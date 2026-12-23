@@ -35,4 +35,13 @@ const seen = new Promise(resolve => {
 perf.performance.mark('parity')
 assert.equal(await seen, true)
 perf.performance.clearMarks('parity')
+const resource = perf.performance.markResourceTiming({
+  startTime: 1, endTime: 8, finalNetworkRequestStartTime: 3, finalNetworkResponseStartTime: 5,
+  encodedBodySize: 12, decodedBodySize: 15,
+}, 'https://example.org/', 'fetch', globalThis, '', {}, 200)
+assert.equal(resource.transferSize, 312)
+assert.equal(resource.responseStatus, 200)
+assert.equal(resource.requestStart, 3)
+assert.equal(resource.duration, 7)
+perf.performance.clearResourceTimings()
 'ok'

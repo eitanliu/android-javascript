@@ -3,6 +3,7 @@ import { IncomingMessage, OutgoingMessage } from './http-server'
 
 // 请求并发在 JS 侧排队，底层连接与证书策略始终归宿主的 HTTP 客户端管理。
 class Agent extends EventEmitter {
+  static defaultMaxSockets = Infinity
   #active = new Set()
   #queue = []
 
@@ -132,6 +133,10 @@ export function httpClient(protocol) {
       if (delay) this.#timeout = setTimeout(() => this.emit('timeout'), delay)
       if (listener) this.once('timeout', listener)
       return this
+    }
+
+    clearTimeout() {
+      return this.setTimeout(0)
     }
 
     abort() {

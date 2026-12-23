@@ -210,8 +210,8 @@ export function createServerTypes(call, Socket, TLSSocket) {
       if (next) this.listen(...next)
     }
 
-    _destroyConnections() {
-      for (const socket of this.#connections) socket.destroy()
+    _destroyConnections(filter = () => true) {
+      for (const socket of this.#connections) if (filter(socket)) socket.destroy()
     }
   })
 

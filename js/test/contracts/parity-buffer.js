@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict')
 const { Buffer, Blob, File, resolveObjectURL, transcode } = require('node:buffer')
+assert.ok(Buffer.isBuffer(require('buffer').SlowBuffer.of(1, 2)))
+assert.throws(() => new (require('buffer').SlowBuffer)('2'), { code: 'ERR_INVALID_ARG_TYPE' })
 const data = Buffer.from('f09f9880', 'hex')
 assert.equal(data.toString('base64url'), '8J-YgA')
 assert.equal(Buffer.from('8J-YgA', 'base64url').toString(), '😀')

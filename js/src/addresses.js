@@ -71,13 +71,81 @@ function asAddress(value, family) {
 
 export class BlockList {
   #rules = []
+  static get PRIVATE_RANGES() {
+    return ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8',
+      '::1/128', '169.254.0.0/16', 'fe80::/10', 'fc00::/7']
+  }
 
   static isBlockList(input) {
     return input instanceof BlockList
   }
 
   get rules() {
-    return this.#rules.map(rule => rule.label)
+    return this.#rules.slice().sort((a, b) => a.order - b.order).map(rule => rule.label)
+  }
+
+  get size() {
+    return this.#rules.length
+  }
+
+  toJSON() {
+    return this.rules
+  }
+
+  fromJSON(rules) {
+    if (!Array.isArray(rules)) throw invalid('ERR_INVALID_ARG_TYPE', 'Expected a list of rules')
+    for (const rule of [...rules].reverse()) {
+      const parts = /^(Address|Range|Subnet): (IPv[46]) (\S+)$/.exec(rule)
+      if (!parts) continue
+      const [, kind, family, value] = parts
+      if (kind === 'Address') this.addAddress(value, family)
+      else if (kind === 'Range') this.addRange(...value.split('-'), family)
+      else this.addCIDR(value)
+    }
+  }
+
+  clear() {
+    this.#rules = []
+  }
+
+  addAddresses(addresses, family) {
+    for (const address of addresses) this.addAddress(address, family)
+  }
+
+  addCIDRs(items) {
+    for (const item of items) this.addCIDR(item)
+  }
+
+  #cidr(value) {
+    const parts = /^(.+)\/(\d+)$/.exec(value)
+    if (!parts || !isIP(parts[1])) throw invalid('ERR_INVALID_ARG_VALUE', 'Expected an IP prefix')
+    return [parts[1], Number(parts[2]), 'ipv' + isIP(parts[1])]
+  }
+
+  addCIDR(value) {
+    this.addSubnet(...this.#cidr(value))
+  }
+
+  removeCIDR(value) {
+    this.removeSubnet(...this.#cidr(value))
+  }
+
+  #remove(type, item, label) {
+    const target = type + ': IPv' + item.family.at(-1) + ' ' + label
+    const index = this.#rules.findIndex(rule => rule.label === target)
+    if (index >= 0) this.#rules.splice(index, 1)
+  }
+  removeAddress(value, family) {
+    const item = asAddress(value, family)
+    this.#remove('Address', item, item.address)
+  }
+  removeSubnet(value, prefix, family) {
+    const item = asAddress(value, family)
+    this.#remove('Subnet', item, item.address + '/' + prefix)
+  }
+  removeRange(from, to, family) {
+    const item = asAddress(from, family)
+    this.#remove('Range', item, item.address + '-' + asAddress(to, family).address)
   }
 
   addAddress(value, family) {
@@ -106,10 +174,13 @@ export class BlockList {
 
   #add(type, item, label, start, end) {
     const family = item.family
-    this.#rules.unshift({ family, start, end, label: type + ': IPv' + family.at(-1) + ' ' + label })
+    const order = ['Address', 'Subnet', 'Range'].indexOf(type)
+    if (order === 0 && this.#rules.some(rule => !rule.order && rule.family === family && rule.start === start)) return
+    this.#rules.unshift({ order, family, start, end, label: type + ': IPv' + family.at(-1) + ' ' + label })
   }
 
   check(value, family) {
+    if (typeof value === 'string' && !isIP(value)) return false
     const item = asAddress(value, family)
     const address = ipaddr.process(item.address)
     const number = numberOf(address.toString())

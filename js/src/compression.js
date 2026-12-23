@@ -76,6 +76,17 @@ function register(name) {
       super(options)
       this.#options = options
     }
+    get bytesWritten() {
+      return this.#size
+    }
+    reset() {
+      this.#parts = []
+      this.#size = 0
+    }
+    close(callback) {
+      if (callback) this.once('close', callback)
+      this.destroy()
+    }
     _transform(chunk, encoding, done) {
       this.#size += chunk.length
       if (this.#size > budget) return done(new RangeError('Input too large'))
@@ -106,6 +117,62 @@ function register(name) {
   }
 }
 
+// 将压缩库的旧式流接入和其他内置模块相同的 Transform、背压及销毁生命周期。
+function legacyStream(name) {
+  const Base = zlib[name]
+  class CompressionStream extends Transform {
+    #codec
+    #finished
+    bytesWritten = 0
+    constructor(options) {
+      super(options)
+      this.#codec = new Base(options)
+      this.#codec.on('data', chunk => {
+        if (!this.push(chunk)) this.#codec.pause()
+      })
+      this.#codec.on('error', error => this.destroy(error))
+      this.#codec.once('end', () => {
+        this.#finished?.()
+        this.#finished = null
+      })
+    }
+    _read(size) {
+      this.#codec.resume()
+      super._read(size)
+    }
+    _transform(chunk, encoding, done) {
+      this.bytesWritten += chunk.length
+      this.#codec.write(chunk, done)
+    }
+    _flush(done) {
+      this.#finished = done
+      this.#codec.end()
+    }
+    _destroy(error, done) {
+      this.#finished = null
+      this.#codec?.close()
+      done(error)
+    }
+    reset() {
+      this.#codec.reset()
+      this.bytesWritten = 0
+    }
+    close(callback) {
+      if (callback) this.once('close', callback)
+      this.destroy()
+    }
+    flush(...args) {
+      return this.#codec.flush(...args)
+    }
+    params(...args) {
+      return this.#codec.params(...args)
+    }
+  }
+  Object.defineProperty(CompressionStream, 'name', { value: name })
+  zlib[name] = CompressionStream
+  zlib['create' + name] = options => new CompressionStream(options)
+}
+
 export async function compression(wasmCodecs) {
   zlib.constants = { ...NODE_ZLIB_CONSTANTS, ...Object.fromEntries(Object.entries(zlib).filter(([name]) => name.startsWith('Z_'))) }
   for (const [key, value] of Object.entries(zlib.constants)) {
@@ -114,6 +181,9 @@ export async function compression(wasmCodecs) {
   zlib.crc32 = (data, value = 0) => {
     if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) throw new RangeError('Invalid CRC seed')
     return crc.buf(bytes(data), value) >>> 0
+  }
+  for (const name of ['Deflate', 'Inflate', 'DeflateRaw', 'InflateRaw', 'Gzip', 'Gunzip', 'Unzip']) {
+    legacyStream(name)
   }
   register('zstdDecompress')
   if (wasmCodecs && typeof WebAssembly === 'object') {

@@ -1,3 +1,5 @@
+import { performance } from './diagnostics'
+
 export class Headers {
   #entries = new Map()
 
@@ -130,6 +132,7 @@ export function createFetch(request) {
     const aborted = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
     if (signal.aborted) throw aborted
     if (req.bytes?.length > 1024 * 1024) throw new RangeError('Request body too large')
+    const startTime = performance.now()
     const task = request('fetch', [req.url, req.method, Object.fromEntries(req.headers), req.consume().toString('base64')])
     let abort
     const cancelled = new Promise((_, reject) => {
@@ -142,7 +145,12 @@ export function createFetch(request) {
     try {
       const result = await Promise.race([task.promise, cancelled])
       const empty = req.method === 'HEAD' || [204, 205, 304].includes(result.status)
-      return new Response(empty ? null : Buffer.from(result.body, 'base64'), result)
+      const body = empty ? null : Buffer.from(result.body, 'base64')
+      performance.markResourceTiming({
+        startTime, postRedirectStartTime: startTime, endTime: performance.now(),
+        decodedBodySize: body?.length ?? 0,
+      }, req.url, 'fetch', globalThis, '', { contentType: result.headers['content-type'] }, result.status)
+      return new Response(body, result)
     } finally {
       signal.removeEventListener('abort', abort)
     }

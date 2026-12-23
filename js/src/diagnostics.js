@@ -1,4 +1,5 @@
 import { diagnostics } from './channels'
+import { Event, EventTarget } from 'event-target-shim'
 
 const tracers = new Set()
 class Tracing {
@@ -67,8 +68,9 @@ class PerformanceMeasure extends PerformanceEntry {
   }
 }
 
-class PerformanceObserverEntryList {
+class PerformanceObserverEntryList extends EventTarget {
   constructor(get) {
+    super()
     this.get = get
   }
 
@@ -272,14 +274,56 @@ function timerify(fn, { histogram } = {}) {
 class PerformanceResourceTiming extends PerformanceEntry {
   constructor(info, url, initiatorType, cacheMode, body, status, deliveryType) {
     super(url, 'resource', info.startTime, info.endTime - info.startTime)
-    this.initiatorType = initiatorType
-    this.responseEnd = info.endTime
-    this.encodedBodySize = body?.encodedBodySize ?? info.encodedBodySize ?? 0
-    this.decodedBodySize = body?.decodedBodySize ?? info.decodedBodySize ?? 0
-    this.transferSize = cacheMode === 'local' ? 0 : this.encodedBodySize + 300
-    this.responseStatus = status
-    this.deliveryType = deliveryType ?? ''
+    const connection = info.finalConnectionTimingInfo
+    const encoded = info.encodedBodySize ?? body?.encodedBodySize ?? 0
+    resourceDetails.set(this, {
+      initiatorType,
+      nextHopProtocol: connection?.ALPNNegotiatedProtocol,
+      workerStart: info.finalServiceWorkerStartTime,
+      redirectStart: info.redirectStartTime,
+      redirectEnd: info.redirectEndTime,
+      fetchStart: info.postRedirectStartTime,
+      domainLookupStart: connection?.domainLookupStartTime,
+      domainLookupEnd: connection?.domainLookupEndTime,
+      connectStart: connection?.connectionStartTime,
+      connectEnd: connection?.connectionEndTime,
+      secureConnectionStart: connection?.secureConnectionStartTime,
+      requestStart: info.finalNetworkRequestStartTime,
+      finalResponseHeadersStart: info.finalNetworkResponseStartTime,
+      firstInterimResponseStart: info.firstInterimNetworkResponseStartTime ?? 0,
+      responseStart: info.finalNetworkResponseStartTime,
+      responseEnd: info.endTime,
+      encodedBodySize: encoded,
+      decodedBodySize: info.decodedBodySize ?? body?.decodedBodySize ?? 0,
+      transferSize: cacheMode === 'local' ? 0 : encoded + 300,
+      responseStatus: status,
+      deliveryType: deliveryType ?? '',
+      renderBlockingStatus: 'non-blocking',
+      contentType: body?.contentType ?? '',
+      contentEncoding: body?.contentEncoding ?? '',
+    })
   }
+
+  toJSON() {
+    const { name, entryType, startTime, duration } = this
+    return { name, entryType, startTime, duration, ...resourceDetails.get(this) }
+  }
+}
+
+const resourceDetails = new WeakMap()
+for (const field of [
+  'initiatorType', 'nextHopProtocol', 'workerStart', 'redirectStart', 'redirectEnd', 'fetchStart',
+  'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'secureConnectionStart',
+  'requestStart', 'finalResponseHeadersStart', 'firstInterimResponseStart', 'responseStart', 'responseEnd',
+  'encodedBodySize', 'decodedBodySize', 'transferSize', 'responseStatus', 'deliveryType',
+  'renderBlockingStatus', 'contentType', 'contentEncoding',
+]) {
+  Object.defineProperty(PerformanceResourceTiming.prototype, field, {
+    enumerable: true,
+    get() {
+      return resourceDetails.get(this)[field]
+    },
+  })
 }
 
 class Performance extends PerformanceObserverEntryList {
@@ -323,7 +367,11 @@ class Performance extends PerformanceObserverEntryList {
   markResourceTiming(info, url, type, global, mode, body, status, delivery) {
     const entry = new PerformanceResourceTiming(info, url, type, mode, body, status, delivery)
     if (this.getEntriesByType('resource').length < this.#limit) publish(entry)
-    else this.onresourcetimingbufferfull?.()
+    else queueMicrotask(() => {
+      const event = new Event('resourcetimingbufferfull')
+      this.dispatchEvent(event)
+      this.onresourcetimingbufferfull?.(event)
+    })
     return entry
   }
   toJSON() {

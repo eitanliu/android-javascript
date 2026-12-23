@@ -40,9 +40,18 @@ function checkHeader(name, value) {
 }
 
 export class IncomingMessage extends Readable {
+  #controller = new AbortController()
+  #headers = Object.create(null)
+  #trailers = Object.create(null)
+
   constructor(socket, info) {
     super({ read() {} })
-    this.socket = this.connection = socket
+    this.socket = socket
+    this.rawHeaders = []
+    this.rawTrailers = []
+    socket?.once('close', () => {
+      if (!this.complete) this.#controller.abort()
+    })
     if (!info) return
     this.method = HTTPParser.methods[info.method]
     this.url = info.url
@@ -69,12 +78,70 @@ export class IncomingMessage extends Readable {
     if (length !== undefined && !/^\d+$/.test(length)) throw new Error('Invalid Content-Length')
     if (Number(length) > maxBody) throw new RangeError('Request too large')
   }
+
+  get connection() {
+    return this.socket
+  }
+  get signal() {
+    return this.#controller.signal
+  }
+  get headers() {
+    return this.#headers
+  }
+  set headers(value) {
+    this.#headers = value
+  }
+  get trailers() {
+    return this.#trailers
+  }
+  get headersDistinct() {
+    return distinct(this.rawHeaders)
+  }
+  get trailersDistinct() {
+    return distinct(this.rawTrailers)
+  }
+  setTimeout(ms, callback) {
+    if (callback) this.on('timeout', callback)
+    this.socket?.setTimeout(ms, () => this.emit('timeout'))
+    return this
+  }
+}
+
+function distinct(raw) {
+  const result = Object.create(null)
+  for (let i = 0; i < raw.length; i += 2) (result[raw[i].toLowerCase()] ??= []).push(raw[i + 1])
+  return result
 }
 
 export class OutgoingMessage extends Writable {
   _fields = new Map()
   #names = new Map()
-  headersSent = false
+  #sent = false
+  #socket = null
+
+  get headersSent() {
+    return this.#sent
+  }
+  set headersSent(value) {
+    this.#sent = value
+  }
+  get socket() {
+    return this.#socket
+  }
+  set socket(value) {
+    this.#socket = value
+  }
+  get connection() {
+    return this.socket
+  }
+  set connection(value) {
+    this.socket = value
+  }
+  setTimeout(ms, callback) {
+    if (callback) this.on('timeout', callback)
+    this.socket?.setTimeout(ms, () => this.emit('timeout'))
+    return this
+  }
 
   setHeader(name, value) {
     if (this.headersSent) throw new Error('Headers already sent')
@@ -124,13 +191,52 @@ export class OutgoingMessage extends Writable {
 class ServerResponse extends OutgoingMessage {
   #chunks = []
   #size = 0
+  #code = 200
+  #message
 
   constructor(request) {
     super()
     this.req = request
     this.socket = this.connection = request.socket
-    this.statusCode = 200
     this.sendDate = true
+  }
+
+  get statusCode() {
+    return this.#code
+  }
+  set statusCode(value) {
+    this.#code = value
+  }
+  get statusMessage() {
+    return this.#message
+  }
+  set statusMessage(value) {
+    this.#message = value
+  }
+  assignSocket(socket) {
+    this.socket = socket
+    this.emit('socket', socket)
+  }
+  detachSocket(socket) {
+    if (this.socket === socket) this.socket = null
+  }
+  writeInformation(status, headers = {}, callback) {
+    if (this.headersSent || !Number.isInteger(status) || status < 100 || status >= 200) throw new RangeError('Expected an interim response')
+    const lines = ['HTTP/1.1 ' + status + ' ' + (STATUS_CODES[status] ?? 'unknown')]
+    for (const [name, value] of Object.entries(headers)) {
+      checkHeader(name, value)
+      lines.push(name + ': ' + value)
+    }
+    this.socket.write(lines.join('\r\n') + '\r\n\r\n', callback)
+  }
+  writeContinue(callback) {
+    this.writeInformation(100, {}, callback)
+  }
+  writeProcessing(callback) {
+    this.writeInformation(102, {}, callback)
+  }
+  writeEarlyHints(headers, callback) {
+    this.writeInformation(103, headers, callback)
   }
 
   writeHead(status, message, headers) {
@@ -183,15 +289,22 @@ class ServerResponse extends OutgoingMessage {
   }
 }
 
+ServerResponse.prototype.writeHeader = ServerResponse.prototype.writeHead
+const processing = new WeakSet()
+
 function handleConnection(server, socket) {
   const parser = idle.pop() ?? new HTTPParser(HTTPParser.REQUEST)
-  const timeout = setTimeout(() => socket.destroy(), server.requestTimeout)
+  const timeout = server.requestTimeout ? setTimeout(() => socket.destroy(), server.requestTimeout) : undefined
+  if (server.timeout) socket.setTimeout(server.timeout, () => {
+    if (!server.emit('timeout', socket)) socket.destroy()
+  })
   socket.once('close', () => {
     clearTimeout(timeout)
     done = true
     if (idle.length >= maxIdle || parser.hadError) return
     // 不在池中保留上个请求的对象、缓冲区或回调。
     delete parser.consumeLine
+    delete parser[HTTPParser.kOnHeaders]
     delete parser[HTTPParser.kOnHeadersComplete]
     delete parser[HTTPParser.kOnBody]
     delete parser[HTTPParser.kOnMessageComplete]
@@ -219,10 +332,18 @@ function handleConnection(server, socket) {
     if (done || info.upgrade || info.versionMajor !== 1 || info.versionMinor > 1) throw new Error('Invalid HTTP request')
     if (previousBytes + parser.offset > maxHeaders) throw new RangeError('Request headers too large')
     request = new IncomingMessage(socket, info)
-    if (request.headers.expect?.toLowerCase() === '100-continue') socket.write('HTTP/1.1 100 Continue\r\n\r\n')
+    processing.add(socket)
     const response = new ServerResponse(request)
     response.on('error', () => socket.destroy())
+    if (request.headers.expect?.toLowerCase() === '100-continue') {
+      if (server.emit('checkContinue', request, response)) return
+      response.writeContinue()
+    }
     server.emit('request', request, response)
+  }
+  parser[HTTPParser.kOnHeaders] = headers => {
+    request.rawTrailers = [...headers]
+    for (const [key, values] of Object.entries(request.trailersDistinct)) request.trailers[key] = values.join(', ')
   }
   parser[HTTPParser.kOnBody] = (chunk, offset, length) => {
     bytes += length
@@ -231,6 +352,7 @@ function handleConnection(server, socket) {
   }
   parser[HTTPParser.kOnMessageComplete] = () => {
     done = true
+    clearTimeout(timeout)
     request.complete = true
     request.push(null)
     // 不把同一数据块内剩余的字节解析成第二个请求。
@@ -265,12 +387,21 @@ export function httpServer(base, secure) {
       const [settings, handler] = serverOptions(options, listener)
       super({ ...settings, allowHalfOpen: true })
       this.requestTimeout = settings.requestTimeout ?? 30000
+      this.timeout = 0
       if (handler) this.on('request', handler)
       this.on(secure ? 'secureConnection' : 'connection', socket => handleConnection(this, socket))
     }
 
     closeAllConnections() {
       this._destroyConnections()
+    }
+    closeIdleConnections() {
+      this._destroyConnections(socket => !processing.has(socket))
+    }
+    setTimeout(delay, callback) {
+      this.timeout = delay
+      if (callback) this.on('timeout', callback)
+      return this
     }
   })
   return {

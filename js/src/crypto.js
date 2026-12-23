@@ -9,7 +9,7 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { compare } from '@stablelib/constant-time'
 import { v4, v7 } from 'uuid'
 import { Transform } from '@jspm/core/nodelibs/stream'
-import { keyBytes, keyMethods, KeyObject } from './keys'
+import { keyBytes, keyMethods, KeyObject, Sign, Verify } from './keys'
 import { X509Certificate } from './certificates'
 
 const ciphers = new Map([['aes-128-gcm', 16], ['aes-192-gcm', 24], ['aes-256-gcm', 32]])
@@ -325,6 +325,11 @@ export async function cryptoModule(request) {
       }
     },
     sign(algorithm, data, key, callback) {
+      if ((key?.key ?? key)?.asymmetricKeyType === 'ec') {
+        const sign = () => new Sign(algorithm).update(data).sign(key)
+        if (callback) return callbackResult(Promise.resolve().then(sign), callback)
+        return sign()
+      }
       if (algorithm != null) throw new TypeError('Use null for ed25519')
       if (key instanceof KeyObject && (key.type !== 'private' || key.asymmetricKeyType !== 'ed25519')) {
         throw new TypeError('Expected an Ed25519 private key')
@@ -334,6 +339,11 @@ export async function cryptoModule(request) {
       return sign()
     },
     verify(algorithm, data, key, signature, callback) {
+      if ((key?.key ?? key)?.asymmetricKeyType === 'ec') {
+        const verify = () => new Verify(algorithm).update(data).verify(key, signature)
+        if (callback) return callbackResult(Promise.resolve().then(verify), callback)
+        return verify()
+      }
       if (algorithm != null) throw new TypeError('Use null for ed25519')
       if (key instanceof KeyObject && (key.type !== 'public' || key.asymmetricKeyType !== 'ed25519')) {
         throw new TypeError('Expected an Ed25519 public key')

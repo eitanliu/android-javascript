@@ -2,8 +2,11 @@ import { ed25519, x25519 } from '@noble/curves/ed25519.js'
 import { p256, p384, p521 } from '@noble/curves/nist.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { compare } from '@stablelib/constant-time'
+import { Writable } from '@jspm/core/nodelibs/stream'
+import { hashFor } from './digests.mjs'
 
 const curves = new Map([['prime256v1', p256], ['secp384r1', p384], ['secp521r1', p521], ['secp256k1', secp256k1]])
+const jwkNames = new Map([['prime256v1', 'P-256'], ['secp384r1', 'P-384'], ['secp521r1', 'P-521'], ['secp256k1', 'secp256k1']])
 const pairs = new Map([['ed25519', ed25519], ['x25519', x25519]])
 const material = new WeakMap()
 
@@ -30,18 +33,20 @@ function curveFor(name) {
 
 const token = Symbol()
 export class KeyObject {
-  constructor(permission, type, bytes, algorithm) {
+  constructor(permission, type, bytes, algorithm, namedCurve) {
     if (permission !== token) throw new TypeError('Illegal constructor')
     material.set(this, Buffer.from(bytes))
     Object.defineProperties(this, {
       type: { value: type },
       asymmetricKeyType: { value: algorithm },
+      asymmetricKeyDetails: { value: namedCurve ? Object.freeze({ namedCurve }) : undefined },
       symmetricKeySize: { value: type === 'secret' ? bytes.length : undefined },
     })
   }
 
   equals(other) {
     return this.type === other?.type && this.asymmetricKeyType === other.asymmetricKeyType &&
+      this.asymmetricKeyDetails?.namedCurve === other.asymmetricKeyDetails?.namedCurve &&
       !!material.has(other) && compare(keyBytes(this), keyBytes(other)) === 1
   }
 
@@ -50,6 +55,19 @@ export class KeyObject {
     if (options.format === 'raw' || (this.type === 'secret' && options.format === undefined)) return Buffer.from(raw)
     if (options.format !== 'jwk') throw new Error('Only raw and JWK key formats are supported')
     if (this.type === 'secret') return { kty: 'oct', k: raw.toString('base64url') }
+    if (this.asymmetricKeyType === 'ec') {
+      const { namedCurve } = this.asymmetricKeyDetails
+      const curve = curveFor(namedCurve)
+      const point = this.type === 'private' ? curve.getPublicKey(raw, false) : raw
+      const width = curve.lengths.secretKey
+      const result = {
+        kty: 'EC', crv: jwkNames.get(namedCurve),
+        x: output(point.subarray(1, 1 + width), 'base64url'),
+        y: output(point.subarray(1 + width), 'base64url'),
+      }
+      if (this.type === 'private') result.d = raw.toString('base64url')
+      return result
+    }
     const key = this.type === 'private' ? pairs.get(this.asymmetricKeyType).getPublicKey(raw) : raw
     const result = { kty: 'OKP', crv: encodedCurve(this.asymmetricKeyType), x: output(key, 'base64url') }
     if (this.type === 'private') result.d = raw.toString('base64url')
@@ -59,10 +77,26 @@ export class KeyObject {
 
 function importKey(input, type) {
   if (input instanceof KeyObject && type === 'public' && input.type === 'private') {
+    if (input.asymmetricKeyType === 'ec') {
+      const { namedCurve } = input.asymmetricKeyDetails
+      return new KeyObject(token, 'public', curveFor(namedCurve).getPublicKey(keyBytes(input), false), 'ec', namedCurve)
+    }
     const publicBytes = pairs.get(input.asymmetricKeyType).getPublicKey(keyBytes(input))
     return new KeyObject(token, 'public', publicBytes, input.asymmetricKeyType)
   }
   const { key, format } = input
+  if (format === 'jwk' && key?.kty === 'EC') {
+    const name = [...jwkNames].find(([, crv]) => crv === key.crv)?.[0]
+    const curve = curveFor(name)
+    const coordinates = [key.x, key.y].map(value => Buffer.from(value, 'base64url'))
+    if (coordinates.some(value => value.length !== curve.lengths.secretKey)) throw new TypeError('Invalid coordinates')
+    const point = Buffer.concat([Buffer.of(4), ...coordinates])
+    if (!curve.utils.isValidPublicKey(point)) throw new TypeError('Invalid public key')
+    if (type === 'public') return new KeyObject(token, type, point, 'ec', name)
+    const secret = Buffer.from(key.d, 'base64url')
+    if (compare(curve.getPublicKey(secret, false), point) !== 1) throw new TypeError('Inconsistent key pair')
+    return new KeyObject(token, type, secret, 'ec', name)
+  }
   if (format !== 'jwk' || key?.kty !== 'OKP' || !['Ed25519', 'X25519'].includes(key.crv)) {
     throw new TypeError('Expected an Ed25519 or X25519 JWK')
   }
@@ -73,6 +107,50 @@ function importKey(input, type) {
     throw new TypeError('Inconsistent key pair')
   }
   return new KeyObject(token, type, value, algorithm)
+}
+
+class SigningStream extends Writable {
+  constructor(algorithm, options) {
+    super(options)
+    this.state = hashFor(algorithm).create()
+  }
+  update(data, encoding) {
+    this.state.update(keyBytes(data, encoding))
+    return this
+  }
+  _write(chunk, encoding, done) {
+    try {
+      this.update(chunk)
+      done()
+    } catch (error) {
+      done(error)
+    }
+  }
+}
+
+function signatureKey(input, type) {
+  const key = input?.key ?? input
+  if (!(key instanceof KeyObject) || key.asymmetricKeyType !== 'ec' || key.type !== type) {
+    throw new TypeError('Expected an EC ' + type + ' key')
+  }
+  const encoding = input.dsaEncoding ?? 'der'
+  if (!['der', 'ieee-p1363'].includes(encoding)) throw new TypeError('Invalid signature encoding')
+  const format = encoding === 'der' ? 'der' : 'compact'
+  return { curve: curveFor(key.asymmetricKeyDetails.namedCurve), bytes: keyBytes(key), options: { prehash: false, format } }
+}
+
+export class Sign extends SigningStream {
+  sign(input, encoding) {
+    const { curve, bytes, options } = signatureKey(input, 'private')
+    return output(curve.sign(this.state.digest(), bytes, options), encoding)
+  }
+}
+
+export class Verify extends SigningStream {
+  verify(input, signature, encoding) {
+    const { curve, bytes, options } = signatureKey(input, 'public')
+    return curve.verify(keyBytes(signature, encoding), this.state.digest(), bytes, options)
+  }
 }
 
 export function keyMethods(randomBytes) {
@@ -128,11 +206,13 @@ export function keyMethods(randomBytes) {
   }
 
   function generateKeyPairSync(type, options = {}) {
-    const scheme = pairs.get(type)
+    const namedCurve = type === 'ec' ? options.namedCurve : undefined
+    const scheme = type === 'ec' ? curveFor(namedCurve) : pairs.get(type)
     if (!scheme) throw new TypeError('Unsupported key type: ' + type)
-    const pair = scheme.keygen(randomBytes(32))
-    const publicKey = new KeyObject(token, 'public', pair.publicKey, type)
-    const privateKey = new KeyObject(token, 'private', pair.secretKey, type)
+    const pair = scheme.keygen(randomBytes(type === 'ec' ? scheme.lengths.seed : 32))
+    const encoded = type === 'ec' ? scheme.getPublicKey(pair.secretKey, false) : pair.publicKey
+    const publicKey = new KeyObject(token, 'public', encoded, type, namedCurve)
+    const privateKey = new KeyObject(token, 'private', pair.secretKey, type, namedCurve)
     return {
       publicKey: options.publicKeyEncoding ? publicKey.export(options.publicKeyEncoding) : publicKey,
       privateKey: options.privateKeyEncoding ? privateKey.export(options.privateKeyEncoding) : privateKey,
@@ -140,7 +220,9 @@ export function keyMethods(randomBytes) {
   }
 
   return {
-    KeyObject, ECDH, generateKeySync, generateKeyPairSync,
+    KeyObject, ECDH, Sign, Verify, generateKeySync, generateKeyPairSync,
+    createSign: (name, options) => new Sign(name, options),
+    createVerify: (name, options) => new Verify(name, options),
     createECDH: name => new ECDH(name),
     getCurves: () => [...curves.keys()],
     createSecretKey: (data, encoding) => new KeyObject(token, 'secret', keyBytes(data, encoding)),
@@ -159,6 +241,11 @@ export function keyMethods(randomBytes) {
     },
     diffieHellman({ privateKey, publicKey }, callback) {
       const derive = () => {
+        if (privateKey?.type === 'private' && publicKey?.type === 'public' && privateKey.asymmetricKeyType === 'ec' &&
+            privateKey.asymmetricKeyDetails.namedCurve === publicKey.asymmetricKeyDetails?.namedCurve) {
+          const scheme = curveFor(privateKey.asymmetricKeyDetails.namedCurve)
+          return Buffer.from(scheme.getSharedSecret(keyBytes(privateKey), keyBytes(publicKey), true).subarray(1))
+        }
         if (privateKey?.type !== 'private' || publicKey?.type !== 'public' ||
             privateKey.asymmetricKeyType !== 'x25519' || publicKey.asymmetricKeyType !== 'x25519') {
           throw new TypeError('Expected X25519 private and public keys')

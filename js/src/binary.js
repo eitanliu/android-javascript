@@ -26,6 +26,14 @@ function transcode(input, from, to) {
 
 export function installBuffer(api) {
   const { Buffer } = api
+  function SlowBuffer(length) {
+    if (typeof length !== 'number') throw Object.assign(new TypeError('Expected a number'), { code: 'ERR_INVALID_ARG_TYPE' })
+    if (length < 0 || length > api.kMaxLength) throw Object.assign(new RangeError('Invalid length'), { code: 'ERR_OUT_OF_RANGE' })
+    return Buffer.allocUnsafeSlow(length)
+  }
+  Object.setPrototypeOf(SlowBuffer, Uint8Array)
+  Object.setPrototypeOf(SlowBuffer.prototype, Uint8Array.prototype)
+  api.SlowBuffer = SlowBuffer
   const prototype = Buffer.prototype
   const from = Buffer.from
   const write = prototype.write

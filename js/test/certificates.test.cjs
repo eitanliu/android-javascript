@@ -21,3 +21,25 @@ test('certificateFormats', async () => {
     ])
   }
 })
+
+// 两个运行环境仅交换公开 JWK 和签名，双向检查原生互操作。
+test('ecSignatureInterop', async () => {
+  const crypto = require('node:crypto')
+  const source = Buffer.from('Node.js Android')
+  const run = await sandbox()
+  const pair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const key = pair.publicKey.export({ format: 'jwk' })
+  const signature = crypto.sign('sha256', source, pair.privateKey)
+  const result = JSON.parse(await run(`
+    const c = require('crypto')
+    const data = Buffer.from('Node.js Android')
+    const input = c.createPublicKey({ key: ${JSON.stringify(key)}, format: 'jwk' })
+    const valid = c.verify('sha256', data, input, Buffer.from('${signature.toString('hex')}', 'hex'))
+    const pair = c.generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    const output = c.sign('sha256', data, pair.privateKey)
+    ;[valid, pair.publicKey.export({ format: 'jwk' }), output.toString('hex')]
+  `, true))
+  assert.equal(result[0], true)
+  const fromSandbox = crypto.createPublicKey({ key: result[1], format: 'jwk' })
+  assert.equal(crypto.verify('sha256', source, fromSandbox, Buffer.from(result[2], 'hex')), true)
+})

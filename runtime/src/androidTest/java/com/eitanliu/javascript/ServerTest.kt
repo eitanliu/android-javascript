@@ -147,7 +147,11 @@ class ServerTest {
                         """
                         async (req, res) => {
                           const body = await require('stream/consumers').buffer(req)
-                          res.writeHead(201, { 'X-Reply': req.headers['x-request'] })
+                          res.writeHead(201, {
+                            'X-Reply': req.headers['x-request'],
+                            'X-Trailer': req.trailers['x-extra'],
+                            'X-Repeat': req.headersDistinct['x-repeat'].join('-')
+                          })
                           res.write(req.method + ' ' + req.url + ' ')
                           res.end(body.toString('hex'))
                         }
@@ -156,12 +160,14 @@ class ServerTest {
                     connect(port, if (name == "https") client else null).use { peer ->
                         val output = peer.getOutputStream()
                         output.write("POST /echo?q=1 HTTP/1.1\r\nHost: localhost\r\nX-Request: test\r\n".toByteArray())
-                        output.write("Transfer-Encoding: chunked\r\n\r\n2\r\n".toByteArray())
+                        output.write("X-Repeat: a\r\nX-Repeat: b\r\nTransfer-Encoding: chunked\r\nTrailer: X-Extra\r\n\r\n2\r\n".toByteArray())
                         output.write(byteArrayOf(0, -1))
-                        output.write("\r\n1\r\n*\r\n0\r\n\r\n".toByteArray())
+                        output.write("\r\n1\r\n*\r\n0\r\nX-Extra: done\r\n\r\n".toByteArray())
                         val response = peer.getInputStream().bufferedReader().readText()
                         assertTrue(response, response.startsWith("HTTP/1.1 201 Created\r\n"))
                         assertTrue(response, response.contains("x-reply: test\r\n", ignoreCase = true))
+                        assertTrue(response, response.contains("x-trailer: done\r\n", ignoreCase = true))
+                        assertTrue(response, response.contains("x-repeat: a-b\r\n", ignoreCase = true))
                         assertEquals("POST /echo?q=1 00ff2a", response.substringAfter("\r\n\r\n"))
                     }
                     session.stopServer()
