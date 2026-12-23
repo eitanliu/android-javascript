@@ -1,7 +1,11 @@
 package com.eitanliu.javascript.webview
 
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -51,6 +55,33 @@ class WebPageTest {
             }
         }
         assertTrue(runCatching { first.evaluate("1") }.isFailure)
+    }
+
+    // 外部跳转不替换当前文档，后续求值仍来自原页面。
+    @Test
+    fun externalNavigationIsBlocked() = runBlocking {
+        WebPage.open(context, """<a href="https://example.org/other">stay</a>""").use { page ->
+            val before = page.evaluate("location.href")
+            page.execute("document.querySelector('a').click()")
+            assertEquals(before, page.execute("await new Promise(r => setTimeout(r, 75)); location.href"))
+            assertEquals("stay", page.evaluate("document.querySelector('a').textContent"))
+        }
+    }
+
+    // 取消等待中的页面脚本后旧页面失效，异步结果不进入新页面。
+    @Test
+    fun cancellationDisposesPage() = runBlocking {
+        WebPage.open(context, "<p>before</p>").use { page ->
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                page.execute("await new Promise(resolve => setTimeout(resolve, 5000)); 'old'")
+            }
+            delay(100)
+            pending.cancelAndJoin()
+            assertTrue(runCatching { page.evaluate("document.title") }.isFailure)
+        }
+        WebPage.open(context, "<title>after</title>").use { page ->
+            assertEquals("after", page.evaluate("document.title"))
+        }
     }
 
     // 未完成的 Promise 超时后，原页面不可复用。
