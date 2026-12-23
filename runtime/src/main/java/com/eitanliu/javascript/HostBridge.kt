@@ -1,0 +1,112 @@
+package com.eitanliu.javascript
+
+import androidx.javascriptengine.JavaScriptIsolate
+import androidx.javascriptengine.JavaScriptSandbox
+import androidx.javascriptengine.Message
+import androidx.javascriptengine.MessagePort
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
+
+/** 收包与任务表只在同一串行调度器操作，宿主函数可并发执行。 */
+class HostBridge(private val options: SessionOptions) : AutoCloseable {
+    private val dispatcher = Dispatchers.Default.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val jobs = mutableMapOf<Long, Job>()
+    private var port: MessagePort? = null
+    private var lastId = 0L
+
+    @Synchronized
+    fun attach(sandbox: JavaScriptSandbox, isolate: JavaScriptIsolate) {
+        check(port == null)
+        if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_MESSAGE_PORTS)) {
+            port = isolate.createMessageChannel("runtime", dispatcher.asExecutor()) { message ->
+                try {
+                    receive(message.string)
+                } catch (_: Exception) {
+                    isolate.close()
+                    close()
+                }
+            }
+        } else {
+            throw UnsupportedOperationException("Message ports unsupported")
+        }
+    }
+
+    private fun receive(data: String) {
+        require(data.length <= 4 * 1024 * 1024)
+        val request = Json.parseToJsonElement(data).jsonObject
+        val id = request.getValue("id").jsonPrimitive.long
+        val method = request.getValue("method").jsonPrimitive.content
+        if (method == "cancel") {
+            jobs.remove(id)?.cancel()
+            return
+        }
+        require(id > lastId)
+        lastId = id
+        if (jobs.size >= 256) {
+            reply(id, "Too many pending operations")
+            return
+        }
+        val args = request.getValue("args").jsonArray
+        jobs[id] = scope.launch {
+            try {
+                val result = when (method) {
+                    "delay" -> {
+                        delay(args.first().jsonPrimitive.long.coerceIn(1, Int.MAX_VALUE.toLong()))
+                        null
+                    }
+                    "fs" -> checkNotNull(options.fileAccess) { "File access denied" }.perform(args)
+                    "fetch" -> checkNotNull(options.networkAccess) { "Network access denied" }.fetch(args)
+                    "call" -> {
+                        val handler = options.functions[args.first().jsonPrimitive.content]
+                            ?: error("Host function not registered")
+                        withContext(Dispatchers.Default) {
+                            handler(args[1].jsonArray)
+                        }
+                    }
+                    else -> error("Unknown operation")
+                }
+                ensureActive()
+                val response = buildJsonObject {
+                    put("id", id)
+                    if (result != null) put("result", result)
+                }
+                port?.postMessage(Message.createStringMessage(response.toString()))
+            } catch (error: Exception) {
+                ensureActive()
+                reply(id, error.message ?: "Host operation failed")
+            } finally {
+                jobs.remove(id)
+            }
+        }
+    }
+
+    private fun reply(id: Long, error: String) {
+        val response = buildJsonObject {
+            put("id", id)
+            put("error", error)
+        }
+        port?.postMessage(Message.createStringMessage(response.toString()))
+    }
+
+    @Synchronized
+    override fun close() {
+        scope.cancel()
+        port?.close()
+    }
+}

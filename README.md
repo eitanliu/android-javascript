@@ -1,0 +1,82 @@
+# Android JavaScript
+
+基于 Android 系统 WebView 提供程序的 Kotlin JavaScript 运行库。无页面脚本使用 `:runtime`，需要 DOM 的脚本使用 `:webview`，`:app` 提供可运行示例。
+
+[实施计划](docs/plans/ROADMAP.md) · [工程结构](docs/ARCHITECTURE.md) · [测试规范](docs/TESTING.md)
+
+构建使用 Gradle 9.9.4、AGP 9.5.3、Kotlin 2.5.0、Android SDK 37.1、Node.js 22.12+ 和 npm。Gradle 守护进程按工程配置使用 JDK 25，Android 编译目标为 Java 17。根目录执行 `./gradlew :app:assembleDebug`，JavaScript 依赖按锁文件安装。
+
+## 接入
+
+在 Android 工程中按需依赖 `implementation(project(":runtime"))` 或 `implementation(project(":webview"))`。示例位于 [Examples.kt](app/src/main/java/com/eitanliu/javascript/sample/Examples.kt)。单独拷贝 AAR 需另行提供其 Gradle 依赖，库不内嵌 V8、Node 或 Chromium。
+
+### 系统沙箱
+
+在协程中使用，进程内共享一个连接，为不同脚本创建独立会话。最低 API 26；还要求系统 WebView 提供 Promise、可终止 isolate、堆限制和消息端口。可用 `JavaScriptRuntime.inspect(context)` 查看提供程序及基础支持情况，完整特性在连接和创建会话时检查。
+
+```kotlin
+val options = SessionOptions(
+    functions = mapOf("echo" to { args -> args.first() }),
+    onConsole = { message -> println(message) },
+)
+JavaScriptRuntime.connect(context).use { runtime ->
+    runtime.openSession(options).use { session ->
+        val value = session.evaluate("6 * 7")
+        val result = session.execute(
+            """
+            await require('node:timers/promises').setTimeout(10)
+            host.echo({ answer: 42 })
+            """.trimIndent(),
+        )
+    }
+}
+```
+
+示例默认用 `execute`，支持顶层 `await`，省略 `return` 时返回最后一条表达式语句的值。末尾是声明或控制语句时不会推测内部结果，仍可显式返回。对象字面量作为独立表达式时请加括号。`evaluate` 按普通脚本读取完成值。两者都等待返回的 Promise。字符串原样返回，对象按 JSON 返回，其他基本值转为文本。没有返回值时结果是 `"undefined"`。脚本应显式等待需要完成的异步任务，关闭不会等待后台定时器。
+
+默认单次求值超时 10 秒、堆上限配置 64 MiB。语法错误和 Promise 拒绝以异常返回。超时或主动取消当前求值会关闭该会话，其他会话可继续使用。宿主函数接收 JsonArray，返回 JsonElement，需配合协程取消并自行校验参数。
+
+### Node.js 与 npm
+
+在开发机安装项目依赖后，将所需的纯 JavaScript 项目放入应用私有目录。只导入明确要交给脚本的代码与 JSON，目录中的配置文件也可能被脚本读取。
+
+```kotlin
+val options = SessionOptions(
+    modules = NodeProject.load(projectDir),
+    fileAccess = FileAccess(dataDir, writable = false),
+    networkAccess = NetworkAccess(setOf("https://api.example.org")),
+)
+runtime.openSession(options).use { session ->
+    val result = session.runModule()
+}
+```
+
+根入口按 package.json 的 main 或 index.js 解析，也可指定 `session.runModule("./app.js")`。已安装包可按 node_modules、作用域包、子路径、条件 exports 和简单星号映射解析。默认导入最多 8 MiB、10000 个 js/cjs/json 文件，跳过符号链接。大型项目、ESM 与 TypeScript 可先在开发机运行以下命令，将产物作为 CommonJS 模块导入。
+
+```sh
+node js/bundle.mjs /path/to/project/src/main.ts /path/to/output/main.cjs
+```
+
+运行期文件与网络均默认关闭。文件目录应为宿主独占的私有目录，绝对路径以授权目录为根，拒绝上级路径和符号链接。单次文件读写和 HTTP 请求体、响应体上限各为 1 MiB。网络按协议、主机、端口匹配，不跟随重定向。OkHttp 的 Android 依赖会合并 INTERNET 权限，脚本仍需显式授予 NetworkAccess 并遵守 Android 网络安全策略。离线应用可参考示例清单移除该权限。
+
+### WebView 页面
+
+```kotlin
+WebPage.open(
+    context,
+    html = "<button id='count'>41</button>",
+    documentStart = "window.step = 1",
+).use { page ->
+    val result = page.execute(
+        """
+        const button = document.querySelector('#count')
+        button.textContent = Number(button.textContent) + window.step
+        button.textContent
+        """.trimIndent(),
+    )
+}
+```
+
+页面使用独立的随机 HTTPS 来源，默认阻止外部资源、导航、文件和内容访问。需要显示时将 `page.view` 挂到界面，持有页面直至移除并调用 `close()`。页面和脚本应由宿主信任，不能把 WebView 当作可强制终止的计算沙箱。
+
+[兼容范围](docs/COMPATIBILITY.md) · [验证记录](docs/TESTING.md)

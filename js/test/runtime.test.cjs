@@ -1,0 +1,67 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const sandbox = require('./sandbox.cjs')
+
+// 验证打包产物在无 DOM、无 Node 环境中初始化。
+test('isolatedValues', async () => {
+  const run = await sandbox()
+  assert.equal(await run('globalThis.x = 42'), '42')
+  assert.equal(await run('Promise.resolve({x})'), '{"x":42}')
+  assert.equal(await run('typeof document'), 'undefined')
+  assert.equal(await (await sandbox())('typeof x'), 'undefined')
+  await assert.rejects(run('Promise.reject(new Error("bad"))'), /bad/)
+})
+
+// 验证异步函数体、定时器清除、微任务与宿主调用。
+test('asyncTasks', async () => {
+  const run = await sandbox({}, {
+    echo: value => value,
+    fail: () => { throw new Error('denied') },
+  })
+  assert.equal(await run(`
+    const list = []
+    const id = setTimeout(() => list.push('bad'), 0)
+    clearTimeout(id)
+    queueMicrotask(() => list.push('micro'))
+    await new Promise(resolve => {
+      const token = setInterval(v => {
+        list.push(v)
+        if (list.length === 3) {
+          clearInterval(token)
+          resolve()
+        }
+      }, 1, 'tick')
+    })
+    return host.echo(list)
+  `, true), '["micro","tick","tick"]')
+  await assert.rejects(run('host.fail()'), /denied/)
+  assert.equal(await run('typeof host.other'), 'undefined')
+})
+
+// 验证 UTF-8、URL、事件和模块相对路径。
+test('webAndCommonJs', async () => {
+  const run = await sandbox({
+    'lib/index.js': "module.exports = require('./value.json')",
+    'lib/value.json': '{"n":42}',
+  })
+  assert.equal(await run("require('./lib').n"), '42')
+  assert.equal(await run("new URL('/x?q=好', 'https://example.org').searchParams.get('q')"), '好')
+  assert.equal(await run("new TextDecoder().decode(new TextEncoder().encode('你好🌍'))"), '你好🌍')
+  assert.equal(await run("Buffer.from('hi').toString('hex')"), '6869')
+  assert.equal(await run("require('node:path').join('a','b')"), 'a/b')
+  assert.equal(await run("new (require('events'))().emit('foo')"), 'false')
+  await assert.rejects(run("require('../lib')"), /Outside/)
+})
+
+// 验证末尾表达式、多行对象、注释、显式返回和只执行一次。
+test('implicitReturn', async () => {
+  const run = await sandbox()
+  assert.equal(await run('const a = await Promise.resolve(40)\na + 2; // return', true), '42')
+  assert.equal(await run('const n = 42;\n({\n  n\n});;', true), '{"n":42}')
+  assert.equal(await run('function f() { return 42 }\nf()', true), '42')
+  assert.equal(await run('if (true) return 42;\n0', true), '42')
+  assert.equal(await run('const n = 42', true), 'undefined')
+  assert.equal(await run('globalThis.calls = 0; ++calls', true), '1')
+  assert.equal(await run('calls'), '1')
+  await assert.rejects(run('const n = ;', true), /Unexpected token/)
+})

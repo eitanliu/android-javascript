@@ -1,0 +1,23 @@
+{
+  "name": "android-javascript-bootstrap",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "npm run build && node --test test/*.test.cjs"
+  },
+  "dependencies": {
+    "abort-controller": "3.0.0",
+    "acorn": "8.19.2",
+    "buffer": "6.0.3",
+    "events": "3.3.0",
+    "fast-text-encoding": "1.0.6",
+    "path-browserify": "1.0.1",
+    "stream-browserify": "3.0.0",
+    "string_decoder": "1.4.0",
+    "whatwg-url": "15.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "ms": "2.1.3"
+  }
+}

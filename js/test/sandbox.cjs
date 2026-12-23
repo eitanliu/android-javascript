@@ -1,0 +1,34 @@
+const vm = require('node:vm')
+const fs = require('node:fs')
+const path = require('node:path')
+const bootstrap = fs.readFileSync(path.join(__dirname, '../../build/javascript-test/eitan/javascript/bootstrap.js'), 'utf8')
+
+module.exports = async function sandbox(sources = {}, functions = {}) {
+  const timers = new Map()
+  const port = {
+    postMessage(data) {
+      const { id, method, args } = JSON.parse(data)
+      if (method === 'cancel') {
+        clearTimeout(timers.get(id))
+        timers.delete(id)
+        return
+      }
+      const reply = value => port.onmessage({ data: JSON.stringify({ id, ...value }) })
+      if (method === 'delay') {
+        timers.set(id, setTimeout(() => {
+          timers.delete(id)
+          reply({})
+        }, args[0]))
+        return
+      }
+      Promise.resolve().then(() => functions[args[0]](...args[1])).then(
+        result => reply({ result }),
+        error => reply({ error: error.message }),
+      )
+    },
+  }
+  const context = vm.createContext({ android: { getNamedPort: async () => port } })
+  vm.runInContext(bootstrap, context)
+  await context.installRuntime(sources, Object.keys(functions))
+  return context.evaluateScript
+}

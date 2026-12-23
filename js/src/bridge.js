@@ -1,0 +1,67 @@
+export function connect(port) {
+  let nextId = 0
+  const pending = new Map()
+  port.onmessage = ({ data }) => {
+    const { id, error, result } = JSON.parse(data)
+    const task = pending.get(id)
+    if (!task) return
+    pending.delete(id)
+    if (error !== undefined) task.reject(new Error(error))
+    else task.resolve(result)
+  }
+
+  function request(method, args) {
+    const id = ++nextId
+    const promise = new Promise((resolve, reject) => {
+      if (pending.size >= 256) throw new Error('Too many pending operations')
+      const data = JSON.stringify({ id, method, args })
+      if (data.length > 4 * 1024 * 1024) throw new RangeError('Message too large')
+      port.postMessage(data)
+      pending.set(id, { resolve, reject })
+    })
+    function cancel() {
+      if (pending.delete(id)) port.postMessage(JSON.stringify({ id, method: 'cancel' }))
+    }
+    return { promise, cancel }
+  }
+  return request
+}
+
+export function installTimers(request) {
+  let sequence = 0
+  const timers = new Map()
+  function schedule(repeat, fn, delay = 0, ...args) {
+    if (typeof fn !== 'function') throw new TypeError('Expected a function')
+    const id = ++sequence
+    const ms = Math.max(1, Math.min(Math.trunc(Number(delay)) || 0, 2147483647))
+    function start() {
+      const task = request('delay', [ms])
+      timers.set(id, task)
+      task.promise.then(() => {
+        if (!timers.has(id)) return
+        if (repeat) start()
+        else timers.delete(id)
+        fn(...args)
+      }).catch(error => {
+        clear(id)
+        console.error(String(error))
+      })
+    }
+    start()
+    return id
+  }
+  function clear(id) {
+    timers.get(id)?.cancel()
+    timers.delete(id)
+  }
+  const timersApi = {
+    setTimeout: schedule.bind(null, false),
+    setInterval: schedule.bind(null, true),
+    setImmediate: (fn, ...args) => schedule(false, fn, 0, ...args),
+    clearTimeout: clear,
+    clearInterval: clear,
+    clearImmediate: clear,
+  }
+  Object.assign(globalThis, timersApi)
+  return timersApi
+}

@@ -1,0 +1,191 @@
+package com.eitanliu.javascript
+
+import android.content.Context
+import androidx.concurrent.futures.await
+import androidx.javascriptengine.IsolateStartupParameters
+import androidx.javascriptengine.JavaScriptIsolate
+import androidx.javascriptengine.JavaScriptSandbox
+import androidx.webkit.WebViewCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resumeWithException
+
+typealias HostFunction = suspend (JsonArray) -> JsonElement
+
+class SandboxConnectionException(cause: Throwable? = null) :
+    IllegalStateException("Cannot connect to the system JavaScript sandbox", cause)
+
+/** 选项按会话生效。处理器在后台协程执行，关闭会话时取消。 */
+data class SessionOptions(
+    val modules: Map<String, String> = emptyMap(),
+    val functions: Map<String, HostFunction> = emptyMap(),
+    val fileAccess: FileAccess? = null,
+    val networkAccess: NetworkAccess? = null,
+    val onConsole: (String) -> Unit = {},
+    val timeoutMillis: Long = 10_000,
+    val heapBytes: Long = 64L * 1024 * 1024,
+) {
+    init {
+        require(timeoutMillis > 0 && heapBytes > 0)
+    }
+}
+
+data class EngineInfo(
+    val packageName: String?,
+    val version: String?,
+    val sandboxSupported: Boolean,
+)
+
+interface JavaScriptSession : AutoCloseable {
+    /** 返回字符串本身、对象的 JSON 或基本值文本。取消正在运行的求值或超时会关闭本会话。 */
+    suspend fun evaluate(source: String): String
+
+    /** 支持 await，默认返回最后一个表达式，也可显式 return。 */
+    suspend fun execute(body: String): String
+}
+
+/** 进程中同时只能有一个系统沙箱连接。关闭时一并回收此连接创建的会话。 */
+class JavaScriptRuntime private constructor(
+    private val sandbox: JavaScriptSandbox,
+    private val bootstrap: String,
+) : AutoCloseable {
+    private val sessions = mutableSetOf<Session>()
+    private var closed = false
+
+    companion object {
+        fun inspect(context: Context): EngineInfo {
+            val provider = WebViewCompat.getCurrentWebViewPackage(context)
+            return EngineInfo(provider?.packageName, provider?.versionName, JavaScriptSandbox.isSupported())
+        }
+
+        suspend fun connect(context: Context): JavaScriptRuntime {
+            val app = context.applicationContext
+            if (!JavaScriptSandbox.isSupported()) throw SandboxConnectionException()
+            val source = withContext(Dispatchers.IO) {
+                app.assets.open("eitan/javascript/bootstrap.js").bufferedReader().use { it.readText() }
+            }
+            // 绑定完成前取消也要释放迟到的连接，否则进程无法重新绑定。
+            val sandbox = suspendCancellableCoroutine<JavaScriptSandbox> { continuation ->
+                val pending = JavaScriptSandbox.createConnectedInstanceAsync(app)
+                pending.addListener({
+                    try {
+                        continuation.resume(pending.get()) { _, value, _ -> value.close() }
+                    } catch (error: Exception) {
+                        val cause = if (error is ExecutionException) error.cause ?: error else error
+                        continuation.resumeWithException(SandboxConnectionException(cause))
+                    }
+                }, Dispatchers.Default.asExecutor())
+            }
+            try {
+                check(sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROMISE_RETURN)) { "Promise return unsupported" }
+                check(sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_ISOLATE_TERMINATION)) { "Isolate termination unsupported" }
+                return JavaScriptRuntime(sandbox, source)
+            } catch (error: Throwable) {
+                sandbox.close()
+                throw error
+            }
+        }
+    }
+
+    suspend fun openSession(options: SessionOptions = SessionOptions()): JavaScriptSession {
+        val session = synchronized(sessions) {
+            check(!closed) { "Runtime closed" }
+            val settings = IsolateStartupParameters()
+            if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_ISOLATE_MAX_HEAP_SIZE)) {
+                settings.maxHeapSizeBytes = options.heapBytes
+            } else {
+                error("Heap limit unsupported")
+            }
+            val isolate = sandbox.createIsolate(settings)
+            Session(isolate, options.copy(functions = options.functions.toMap())) {
+                synchronized(sessions) {
+                    sessions.remove(it)
+                }
+            }.also { sessions.add(it) }
+        }
+        try {
+            session.initialize(sandbox, bootstrap)
+            return session
+        } catch (error: Throwable) {
+            session.close()
+            throw error
+        }
+    }
+
+    override fun close() {
+        val active = synchronized(sessions) {
+            if (closed) return
+            closed = true
+            sessions.toList()
+        }
+        active.forEach { it.close() }
+        sandbox.close()
+    }
+}
+
+private class Session(
+    private val isolate: JavaScriptIsolate,
+    private val options: SessionOptions,
+    private val onClose: (Session) -> Unit,
+) : JavaScriptSession {
+    private val closed = AtomicBoolean()
+    private val lock = Mutex()
+    private val bridge = HostBridge(options)
+
+    suspend fun initialize(sandbox: JavaScriptSandbox, source: String) {
+        bridge.attach(sandbox, isolate)
+        if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_CONSOLE_MESSAGING)) {
+            isolate.setConsoleCallback(Dispatchers.Default.limitedParallelism(1).asExecutor()) { message ->
+                if (!closed.get()) {
+                    try {
+                        options.onConsole(message.message)
+                    } catch (_: Exception) {
+                        // 日志接收方的异常不能中断引擎回调线程。
+                    }
+                }
+            }
+        }
+        isolate.addOnTerminatedCallback(Dispatchers.Default.asExecutor()) { close() }
+        withContext(Dispatchers.Default) {
+            val files = JsonObject(options.modules.mapValues { JsonPrimitive(it.value) })
+            val names = JsonArray(options.functions.keys.map { JsonPrimitive(it) })
+            val json = JsonPrimitive(files.toString())
+            check(run("$source\ninstallRuntime(JSON.parse($json), $names)") == "ready") { "Bootstrap failed" }
+        }
+    }
+
+    override suspend fun evaluate(source: String): String = run("evaluateScript(${JsonPrimitive(source)})")
+
+    override suspend fun execute(body: String): String = run("evaluateScript(${JsonPrimitive(body)}, true)")
+
+    private suspend fun run(code: String): String = lock.withLock {
+        check(!closed.get()) { "Session closed" }
+        try {
+            withTimeout(options.timeoutMillis) {
+                isolate.evaluateJavaScriptAsync(code).await()
+            }
+        } catch (cancelled: CancellationException) {
+            close()
+            throw cancelled
+        }
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        bridge.close()
+        isolate.close()
+        onClose(this)
+    }
+}

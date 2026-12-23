@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Android JavaScript</string>
+    <string name="provider">WebView %1$s</string>
+    <string name="missing_provider">未检测到系统 WebView</string>
+
+    <string name="sandbox">沙箱</string>
+    <string name="node">Node.js</string>
+    <string name="dom">DOM</string>
+    <string name="sandbox_hint">支持 await，默认返回最后一个表达式的值。</string>
+    <string name="node_hint">加载内置示例包，可使用 require 和 Node.js 兼容模块。</string>
+    <string name="dom_hint">在本地页面中操作文档，运行后可与页面交互。</string>
+    <string name="script">JavaScript</string>
+    <string name="reset">恢复示例</string>
+    <string name="run">运行</string>
+    <string name="stop">停止</string>
+
+    <string name="output">输出</string>
+    <string name="empty_output">运行后在这里查看结果</string>
+    <string name="running">正在执行…</string>
+    <string name="stopped">已停止</string>
+    <string name="unavailable">无法连接系统 JavaScript 沙箱，请检查 WebView 服务是否可用。</string>
+    <string name="timed_out">执行超时，本次会话已关闭。</string>
+    <string name="failure">执行失败 · %1$s</string>
+    <string name="page">页面预览</string>
+    <string name="counter">计数</string>
+</resources>

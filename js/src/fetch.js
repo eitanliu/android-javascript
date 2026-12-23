@@ -1,0 +1,144 @@
+export class Headers {
+  #entries = new Map()
+
+  constructor(init = {}) {
+    const entries = init[Symbol.iterator] ? init : Object.entries(init)
+    for (const [key, value] of entries) this.append(key, value)
+  }
+
+  append(key, value) {
+    this.set(key, this.has(key) ? this.get(key) + ', ' + value : value)
+  }
+
+  set(key, value) {
+    this.#entries.set(String(key).toLowerCase(), String(value).trim())
+  }
+
+  get(key) {
+    return this.#entries.get(String(key).toLowerCase()) ?? null
+  }
+
+  has(key) {
+    return this.get(key) !== null
+  }
+
+  delete(key) {
+    this.#entries.delete(String(key).toLowerCase())
+  }
+
+  forEach(fn, receiver) {
+    this.#entries.forEach((value, key) => fn.call(receiver, value, key, this))
+  }
+
+  keys() {
+    return this.#entries.keys()
+  }
+
+  values() {
+    return this.#entries.values()
+  }
+
+  entries() {
+    return this.#entries.entries()
+  }
+
+  [Symbol.iterator]() {
+    return this.entries()
+  }
+}
+
+class Body {
+  constructor(body, headers) {
+    this.headers = new Headers(headers)
+    this.bodyUsed = false
+    if (body instanceof URLSearchParams) {
+      if (!this.headers.has('content-type')) {
+        this.headers.set('content-type', 'application/x-www-form-urlencoded;charset=UTF-8')
+      }
+      body = body.toString()
+    }
+    if (typeof body === 'string' && !this.headers.has('content-type')) {
+      this.headers.set('content-type', 'text/plain;charset=UTF-8')
+    }
+    this.bytes = ArrayBuffer.isView(body)
+      ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
+      : Buffer.from(body ?? '')
+  }
+
+  consume() {
+    if (this.bodyUsed) throw new TypeError('Body already used')
+    this.bodyUsed = true
+    return this.bytes
+  }
+
+  async text() {
+    return this.consume().toString('utf8')
+  }
+
+  async arrayBuffer() {
+    return Uint8Array.from(this.consume()).buffer
+  }
+
+  async json() {
+    return JSON.parse(await this.text())
+  }
+}
+
+export class Request extends Body {
+  constructor(input, init = {}) {
+    const source = input instanceof Request ? input : {}
+    const body = init.body ?? source.bytes
+    super(body, init.headers ?? source.headers)
+    this.url = new URL(source.url ?? String(input)).href
+    this.method = String(init.method ?? source.method ?? 'GET').toUpperCase()
+    this.signal = init.signal ?? source.signal ?? new AbortController().signal
+    if (['GET', 'HEAD'].includes(this.method) && this.bytes.length) {
+      throw new TypeError('GET and HEAD cannot include a body')
+    }
+  }
+
+  clone() {
+    if (this.bodyUsed) throw new TypeError('Body already used')
+    return new Request(this)
+  }
+}
+
+export class Response extends Body {
+  constructor(body, init = {}) {
+    super(body, init.headers)
+    this.url = init.url ?? ''
+    this.status = init.status ?? 200
+    this.statusText = init.statusText ?? ''
+    this.ok = this.status >= 200 && this.status < 300
+  }
+
+  clone() {
+    if (this.bodyUsed) throw new TypeError('Body already used')
+    return new Response(this.bytes, this)
+  }
+}
+
+export function createFetch(request) {
+  return async function fetch(input, init) {
+    const req = new Request(input, init)
+    const signal = req.signal
+    const aborted = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
+    if (signal.aborted) throw aborted
+    if (req.bytes.length > 1024 * 1024) throw new RangeError('Request body too large')
+    const task = request('fetch', [req.url, req.method, Object.fromEntries(req.headers), req.consume().toString('base64')])
+    let abort
+    const cancelled = new Promise((_, reject) => {
+      abort = () => {
+        task.cancel()
+        reject(aborted)
+      }
+      signal.addEventListener('abort', abort, { once: true })
+    })
+    try {
+      const result = await Promise.race([task.promise, cancelled])
+      return new Response(Buffer.from(result.body, 'base64'), result)
+    } finally {
+      signal.removeEventListener('abort', abort)
+    }
+  }
+}
