@@ -5,7 +5,7 @@ import { socketOptions, transportOptions } from './fetch'
 import { tlsPolicy } from './tls-context'
 import { exchangeHttp } from './http-socket'
 
-// 请求并发在 JS 侧排队，底层连接与证书策略始终归宿主的 HTTP 客户端管理。
+// 默认请求由宿主 HTTP 客户端建连，显式套接字额外校验目标与证书策略。
 class Agent extends EventEmitter {
   static defaultMaxSockets = Infinity
   #active = new Set()
@@ -159,6 +159,8 @@ export function httpClient(protocol, hostRequest) {
     #tls
     #path
     #started = false
+    #connecting = false
+    #resume
     #options = {}
 
     constructor(input, options, callback) {
@@ -176,21 +178,39 @@ export function httpClient(protocol, hostRequest) {
       this.protocol = protocol
       this.aborted = false
       this.reusedSocket = false
-      this.agent = options.agent === false ? new Type() : options.agent ?? api.globalAgent
-      if (this.agent.protocol !== protocol) throw new TypeError('Incorrect agent protocol')
-      if (protocol === 'https:') this.#tls = tlsPolicy({ ...this.agent.options, ...options })
+      const direct = options.agent == null && typeof options.createConnection === 'function'
+      this.agent = options.agent === false ? new Type() : direct ? options.agent : options.agent ?? api.globalAgent
+      if (this.agent && this.agent.protocol !== protocol) throw new TypeError('Incorrect agent protocol')
+      if (protocol === 'https:') this.#tls = tlsPolicy({ ...this.agent?.options, ...options })
       for (const [name, value] of Object.entries(options.headers ?? {})) this.setHeader(name, value)
-      if (typeof options.createConnection === 'function') {
+      if (direct || this.agent.createConnection !== Agent.prototype.createConnection ||
+          this.agent.createSocket !== Agent.prototype.createSocket) {
+        this.#connecting = true
+        const connection = {
+          ...options, host: this.host, port: Number(url.port || this.agent?.defaultPort || api.globalAgent.defaultPort),
+          path: direct ? undefined : null,
+        }
         let received = false
         const attach = (error, peer) => {
           if (received) return
           received = true
-          this.onSocket(peer, error)
+          if (error && direct) {
+            queueMicrotask(() => {
+              clearTimeout(this.#timeout)
+              this.#chunks = []
+              this.#resume = undefined
+              this.emit('error', error)
+            })
+          } else this.onSocket(peer, error)
         }
-        const peer = options.createConnection({
-          ...options, host: this.host, port: Number(url.port || this.agent.defaultPort), path: undefined,
-        }, attach)
-        if (peer) attach(null, peer)
+        try {
+          if (direct) {
+            const peer = options.createConnection(connection, attach)
+            if (peer) attach(null, peer)
+          } else this.agent.createSocket(this, connection, attach)
+        } catch (error) {
+          attach(error)
+        }
       }
       if (callback) this.once('response', callback)
       if (options.timeout) this.setTimeout(options.timeout)
@@ -226,6 +246,10 @@ export function httpClient(protocol, hostRequest) {
         if (this.#options.noDelay != null) socket.setNoDelay(this.#options.noDelay)
         if (this.#options.keepAlive != null) socket.setKeepAlive(this.#options.keepAlive, this.#options.initialDelay)
         this.emit('socket', socket)
+        this.#connecting = false
+        const resume = this.#resume
+        this.#resume = undefined
+        if (!this.destroyed) resume?.()
       })
     }
     setNoDelay(value = true) {
@@ -262,6 +286,7 @@ export function httpClient(protocol, hostRequest) {
 
     _destroy(error, done) {
       clearTimeout(this.#timeout)
+      this.#resume = undefined
       this.#controller.abort()
       this.socket?.destroy()
       done(error)
@@ -275,15 +300,22 @@ export function httpClient(protocol, hostRequest) {
       done()
     }
 
-    #dispatch() {
-      if (this.#started) return
-      this.#started = true
-      this.headersSent = true
-      this.agent.addRequest(this, { host: this.host, port: this.#url.port || this.agent.defaultPort })
+    #dispatch(done) {
+      // createConnection 可以稍后才通过回调交付套接字，此时不能走默认 fetch 或提前发出 finish。
+      if (this.#connecting) {
+        this.#resume = () => this.#dispatch(done)
+        return
+      }
+      if (!this.#started) {
+        this.#started = true
+        this.headersSent = true
+        if (this.agent) this.agent.addRequest(this, { host: this.host, port: this.#url.port || this.agent.defaultPort })
+        else this._dispatch()
+      }
+      done?.()
     }
     _final(done) {
-      this.#dispatch()
-      done()
+      this.#dispatch(done)
     }
 
     async #send() {
@@ -297,7 +329,7 @@ export function httpClient(protocol, hostRequest) {
         headers: this.getHeaders(),
         body,
         signal: this.#controller.signal,
-        [proxyOption]: this.agent.options?.proxyEnv,
+        [proxyOption]: this.agent?.options?.proxyEnv,
         [transportOptions]: this.#tls,
         [socketOptions]: this.#options,
       })

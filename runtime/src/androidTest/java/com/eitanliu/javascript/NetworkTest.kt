@@ -22,6 +22,75 @@ import javax.net.ssl.SSLSocket
 class NetworkTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 自定义连接延迟交付时只发送一次请求，失败不回退到默认客户端，显式 Agent 优先。
+    @Test
+    fun delayedHttpConnectionUsesSelectedSocket() = runBlocking {
+        server().use { server ->
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val lines = async(Dispatchers.IO) {
+                List(2) {
+                    server.accept().use { peer ->
+                        peer.soTimeout = 5000
+                        val input = peer.getInputStream().bufferedReader()
+                        val line = input.readLine()
+                        input.headers()
+                        val response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        peer.getOutputStream().write(response.toByteArray())
+                        line
+                    }
+                }
+            }
+            val target = SocketEndpoint("127.0.0.1", server.localPort, Transport.TCP)
+            val options = SessionOptions(
+                socketAccess = SocketAccess(setOf(target)),
+                networkAccess = NetworkAccess(setOf(origin)),
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val result = session.execute(
+                        """
+                        const http = require('http')
+                        const { once } = require('events')
+                        const fail = http.get('$origin/fail', {
+                          createConnection(options, done) {
+                            setTimeout(() => done(new Error('no socket')), 10)
+                          }
+                        })
+                        const trace = [(await once(fail, 'error'))[0].message]
+                        fail.destroy()
+                        for (const mode of ['direct', 'agent']) {
+                          const connect = (options, done) => {
+                            setTimeout(() => {
+                              trace.push('connect')
+                              done(null, require('net').connect(options))
+                            }, 10)
+                          }
+                          const options = { createConnection: connect }
+                          if (mode === 'agent') {
+                            options.agent = new http.Agent()
+                            options.agent.createConnection = connect
+                            options.createConnection = () => { throw new Error('unexpected connection') }
+                          }
+                          const request = http.request('$origin/' + mode, options)
+                          request.on('socket', () => trace.push('socket'))
+                          request.on('finish', () => trace.push('finish'))
+                          const received = once(request, 'response')
+                          request.flushHeaders()
+                          request.end()
+                          const [response] = await received
+                          trace.push(await require('stream/consumers').text(response))
+                          options.agent?.destroy()
+                        }
+                        trace
+                        """.trimIndent(),
+                    )
+                    assertEquals("""["no socket","connect","socket","finish","ok","connect","socket","finish","ok"]""", result)
+                }
+            }
+            assertEquals(listOf("GET /direct HTTP/1.1", "GET /agent HTTP/1.1"), lines.await())
+        }
+    }
+
     // 显式指定套接字时，代理建连与 HTTP 请求使用各自授权，双方尾部字段实际经过网络。
     @Test
     fun explicitAgentSocketAndTrailers() = runBlocking {

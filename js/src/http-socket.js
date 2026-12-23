@@ -10,7 +10,7 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
   const method = outgoing.method
   const url = new URL(target)
   const tls = url.protocol === 'https:'
-  if (proxyFor(url, { [proxyOption]: outgoing.agent.options?.proxyEnv })) {
+  if (proxyFor(url, { [proxyOption]: outgoing.agent?.options?.proxyEnv })) {
     throw Object.assign(new Error('An explicit socket cannot replace an HTTP proxy'), { code: 'EACCES' })
   }
   const headers = outgoing.getHeaders()
