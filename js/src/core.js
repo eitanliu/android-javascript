@@ -5,9 +5,13 @@ import { querystring } from './querystring'
 import stripAnsi from 'strip-ansi'
 import { Console } from './console'
 import { utilityMethods } from './util'
+import { KeyObject } from './keys'
 
 export function coreModules(constants) {
   console.Console = Console
+  util.types.isKeyObject = value => value instanceof KeyObject
+  util.types.isCryptoKey = value => typeof CryptoKey === 'function' && value instanceof CryptoKey
+  util.types.isFloat16Array = value => typeof Float16Array === 'function' && value instanceof Float16Array
   for (const [key, value] of Object.entries(util)) {
     if (key.startsWith('is') && typeof value === 'function') util.types[key] ??= value
   }

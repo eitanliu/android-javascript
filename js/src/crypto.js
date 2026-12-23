@@ -1,17 +1,26 @@
 import { md5, sha1 } from '@noble/hashes/legacy.js'
-import { sha256, sha384, sha512 } from '@noble/hashes/sha2.js'
+import { sha224, sha256, sha384, sha512, sha512_224, sha512_256 } from '@noble/hashes/sha2.js'
+import { sha3_224, sha3_256, sha3_384, sha3_512 } from '@noble/hashes/sha3.js'
+import { hkdf } from '@noble/hashes/hkdf.js'
+import { scrypt, scryptAsync } from '@noble/hashes/scrypt.js'
+import { argon2d, argon2i, argon2id, argon2dAsync, argon2iAsync, argon2idAsync } from '@noble/hashes/argon2.js'
 import { hmac } from '@noble/hashes/hmac.js'
 import { pbkdf2, pbkdf2Async } from '@noble/hashes/pbkdf2.js'
 import { gcm } from '@noble/ciphers/aes.js'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { compare } from '@stablelib/constant-time'
-import { v4 } from 'uuid'
+import { v4, v7 } from 'uuid'
+import { Transform } from '@jspm/core/nodelibs/stream'
+import { keyBytes, keyMethods, KeyObject } from './keys'
 
-const hashes = new Map(Object.entries({ md5, sha1, sha256, sha384, sha512 }))
+const hashes = new Map(Object.entries({
+  md5, sha1, sha224, sha256, sha384, sha512, 'sha512-224': sha512_224, 'sha512-256': sha512_256,
+  'sha3-224': sha3_224, 'sha3-256': sha3_256, 'sha3-384': sha3_384, 'sha3-512': sha3_512,
+}))
 const ciphers = new Map([['aes-128-gcm', 16], ['aes-192-gcm', 24], ['aes-256-gcm', 32]])
 
 function hashFor(name) {
-  const hash = hashes.get(name.toLowerCase().replace('-', ''))
+  const hash = hashes.get(name.toLowerCase()) ?? hashes.get(name.toLowerCase().replace('-', ''))
   if (!hash) throw new Error('Unsupported digest: ' + name)
   return hash
 }
@@ -23,26 +32,81 @@ function bytes(input, encoding) {
 
 function output(raw, encoding) {
   const value = Buffer.from(raw)
-  return encoding ? value.toString(encoding) : value
+  return encoding && encoding !== 'buffer' ? value.toString(encoding) : value
 }
 
-function digest(state) {
-  return {
-    update(input, encoding) {
-      state.update(bytes(input, encoding))
-      return this
-    },
-    copy() {
-      return digest(state.clone())
-    },
-    digest(encoding) {
-      return output(state.digest(), encoding)
-    },
+class Hash extends Transform {
+  #state
+  constructor(name, options, state) {
+    super(options)
+    this.#state = state ?? hashFor(name).create()
   }
+  update(input, encoding) {
+    this.#state.update(bytes(input, encoding))
+    return this
+  }
+  copy(options) {
+    return new Hash(undefined, options, this.#state.clone())
+  }
+  digest(encoding) {
+    return output(this.#state.digest(), encoding)
+  }
+  _transform(input, encoding, done) {
+    try {
+      this.update(input)
+      done()
+    } catch (error) {
+      done(error)
+    }
+  }
+  _flush(done) {
+    done(null, this.digest())
+  }
+}
+
+class Hmac extends Hash {
+  constructor(name, key, options) {
+    if (key instanceof KeyObject && key.type !== 'secret') throw new TypeError('Expected a secret key')
+    super(undefined, options, hmac.create(hashFor(name), keyBytes(key, options?.encoding)))
+  }
+}
+
+class Mac extends Hmac {
+  final(encoding) {
+    return this.digest(encoding)
+  }
+}
+
+function deriveScrypt(async, password, salt, length, options = {}) {
+  const params = {
+    N: options.N ?? options.cost ?? 16384,
+    r: options.r ?? options.blockSize ?? 8,
+    p: options.p ?? options.parallelization ?? 1,
+    maxmem: Math.min(options.maxmem || 32 * 1024 * 1024, 32 * 1024 * 1024),
+    dkLen: length,
+  }
+  return (async ? scryptAsync : scrypt)(bytes(password), bytes(salt), params)
+}
+
+function deriveArgon(async, algorithm, parameters) {
+  const algorithms = new Map([['argon2d', [argon2d, argon2dAsync]], ['argon2i', [argon2i, argon2iAsync]], ['argon2id', [argon2id, argon2idAsync]]])
+  if (!algorithms.has(algorithm)) throw new TypeError('Invalid Argon2 algorithm')
+  const { message, nonce, memory, passes, parallelism, tagLength, secret, associatedData } = parameters
+  if (![memory, passes, parallelism, tagLength].every(Number.isSafeInteger)) throw new TypeError('Invalid Argon2 parameters')
+  if (memory > 32768 || tagLength > 1024 * 1024) throw new RangeError('Argon2 request exceeds the session budget')
+  return algorithms.get(algorithm)[async ? 1 : 0](bytes(message), bytes(nonce), {
+    m: memory, p: parallelism, t: passes, dkLen: tagLength,
+    key: secret === undefined ? undefined : bytes(secret),
+    personalization: associatedData === undefined ? undefined : bytes(associatedData),
+  })
 }
 
 // 使用一次性认证加解密接口，只有 final 成功后才返回结果。
 function cipher(decrypt, algorithm, key, iv, options = {}) {
+  if (key instanceof KeyObject) {
+    if (key.type !== 'secret') throw new TypeError('Expected a secret key')
+    key = keyBytes(key)
+  }
   const length = ciphers.get(algorithm.toLowerCase())
   if (!length || bytes(key).length !== length) throw new TypeError('Unsupported cipher or key size')
   if ((options.authTagLength ?? 16) !== 16) throw new RangeError('Expected a 16-byte tag')
@@ -89,6 +153,34 @@ function cipher(decrypt, algorithm, key, iv, options = {}) {
         parts.length = 0
       }
     },
+  }
+}
+
+class Cipheriv extends Transform {
+  constructor(algorithm, key, iv, options, decrypt = false) {
+    super(options)
+    Object.assign(this, cipher(decrypt, algorithm, key, iv, options))
+  }
+  _transform(input, encoding, done) {
+    try {
+      this.update(input)
+      done()
+    } catch (error) {
+      done(error)
+    }
+  }
+  _flush(done) {
+    try {
+      done(null, this.final())
+    } catch (error) {
+      done(error)
+    }
+  }
+}
+
+class Decipheriv extends Cipheriv {
+  constructor(algorithm, key, iv, options) {
+    super(algorithm, key, iv, options, true)
   }
 }
 
@@ -155,8 +247,32 @@ export async function cryptoModule(request) {
   }
 
   return {
+    ...keyMethods(randomBytes),
     webcrypto, subtle: webcrypto.subtle,
     randomBytes, randomUUID: webcrypto.randomUUID, getRandomValues: webcrypto.getRandomValues,
+    randomUUIDv7: () => v7({ random: randomBytes(16) }),
+    rng: randomBytes, prng: randomBytes, pseudoRandomBytes: randomBytes,
+    randomInt(min, max, callback) {
+      if (max === undefined || typeof max === 'function') {
+        callback = max
+        max = min
+        min = 0
+      }
+      const range = max - min
+      if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || range <= 0 || range >= 2 ** 48) {
+        throw new RangeError('Invalid random integer range')
+      }
+      const bound = 2 ** 48 - (2 ** 48 % range)
+      const draw = () => {
+        let n
+        do {
+          n = randomBytes(6).readUIntBE(0, 6)
+        } while (n >= bound)
+        return min + n % range
+      }
+      if (callback) return callbackResult(Promise.resolve().then(draw), callback)
+      return draw()
+    },
     randomFillSync: fill,
     randomFill(target, ...args) {
       const callback = args.pop()
@@ -164,8 +280,36 @@ export async function cryptoModule(request) {
       fill(target, args[0], args[1], callback)
     },
     getHashes: () => [...hashes.keys()],
-    createHash: name => digest(hashFor(name).create()),
-    createHmac: (name, key) => digest(hmac.create(hashFor(name), bytes(key))),
+    Hash, Hmac, Cipheriv, Decipheriv,
+    hash(name, input, encoding = 'hex') {
+      return output(hashFor(name)(bytes(input)), typeof encoding === 'string' ? encoding : encoding.outputEncoding ?? 'hex')
+    },
+    createHash: (name, options) => new Hash(name, options),
+    createHmac: (name, key, options) => new Hmac(name, key, options),
+    getMacs: () => ['hmac'],
+    createMac(name, key, options) {
+      if (name.toLowerCase() !== 'hmac') throw new Error('Unsupported MAC')
+      return new Mac(options.digest, key, options)
+    },
+    hkdfSync: (name, key, salt, info, length) =>
+      hkdf(hashFor(name), keyBytes(key), bytes(salt), bytes(info), length).buffer,
+    hkdf(name, key, salt, info, length, callback) {
+      callbackResult(Promise.resolve().then(() =>
+        hkdf(hashFor(name), keyBytes(key), bytes(salt), bytes(info), length).buffer), callback)
+    },
+    scryptSync: (password, salt, length, options) =>
+      Buffer.from(deriveScrypt(false, password, salt, length, options)),
+    scrypt(password, salt, length, options, callback) {
+      if (typeof options === 'function') {
+        callback = options
+        options = undefined
+      }
+      callbackResult(deriveScrypt(true, password, salt, length, options).then(data => Buffer.from(data)), callback)
+    },
+    argon2Sync: (name, params) => Buffer.from(deriveArgon(false, name, params)),
+    argon2(name, params, callback) {
+      callbackResult(deriveArgon(true, name, params).then(data => Buffer.from(data)), callback)
+    },
     pbkdf2Sync: (password, salt, count, length, name) =>
       Buffer.from(pbkdf2(hashFor(name), bytes(password), bytes(salt), { c: count, dkLen: length })),
     pbkdf2(password, salt, count, length, name, callback) {
@@ -179,21 +323,34 @@ export async function cryptoModule(request) {
       return compare(left, right) === 1
     },
     getCiphers: () => [...ciphers.keys()],
-    createCipheriv: cipher.bind(null, false),
-    createDecipheriv: cipher.bind(null, true),
-    getCurves: () => ['ed25519'],
-    generateKeyPairSync(type) {
-      if (type !== 'ed25519') throw new TypeError('Only ed25519 is supported')
-      const pair = ed25519.keygen(randomBytes(32))
-      return { publicKey: Buffer.from(pair.publicKey), privateKey: Buffer.from(pair.secretKey) }
+    createCipheriv: (...args) => new Cipheriv(...args),
+    createDecipheriv: (...args) => new Decipheriv(...args),
+    getCipherInfo(name, options = {}) {
+      const keyLength = ciphers.get(name.toLowerCase())
+      if (!keyLength || (options.keyLength !== undefined && options.keyLength !== keyLength)) return undefined
+      return {
+        mode: 'gcm', name: 'id-aes' + keyLength * 8 + '-gcm',
+        nid: new Map([[16, 895], [24, 898], [32, 901]]).get(keyLength),
+        blockSize: 1, ivLength: options.ivLength ?? 12, keyLength,
+      }
     },
-    sign(algorithm, data, key) {
+    sign(algorithm, data, key, callback) {
       if (algorithm != null) throw new TypeError('Use null for ed25519')
-      return Buffer.from(ed25519.sign(bytes(data), bytes(key)))
+      if (key instanceof KeyObject && (key.type !== 'private' || key.asymmetricKeyType !== 'ed25519')) {
+        throw new TypeError('Expected an Ed25519 private key')
+      }
+      const sign = () => Buffer.from(ed25519.sign(bytes(data), keyBytes(key)))
+      if (callback) return callbackResult(Promise.resolve().then(sign), callback)
+      return sign()
     },
-    verify(algorithm, data, key, signature) {
+    verify(algorithm, data, key, signature, callback) {
       if (algorithm != null) throw new TypeError('Use null for ed25519')
-      return ed25519.verify(bytes(signature), bytes(data), bytes(key), { zip215: false })
+      if (key instanceof KeyObject && (key.type !== 'public' || key.asymmetricKeyType !== 'ed25519')) {
+        throw new TypeError('Expected an Ed25519 public key')
+      }
+      const verify = () => ed25519.verify(bytes(signature), bytes(data), keyBytes(key), { zip215: false })
+      if (callback) return callbackResult(Promise.resolve().then(verify), callback)
+      return verify()
     },
   }
 }
