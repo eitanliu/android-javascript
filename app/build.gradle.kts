@@ -22,11 +22,13 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 }
 
 dependencies {
+    implementation(project(":gecko"))
     implementation(project(":runtime"))
     implementation(project(":webview"))
     implementation(libs.coroutines.android)

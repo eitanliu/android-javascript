@@ -1,6 +1,7 @@
 package com.eitanliu.javascript.sample
 
 import android.os.Bundle
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -46,8 +47,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.SandboxConnectionException
+import com.eitanliu.javascript.gecko.GeckoProvider
+import com.eitanliu.javascript.gecko.WebViewSelection
 import com.eitanliu.javascript.sample.theme.SampleTheme
 import com.eitanliu.javascript.webview.WebPage
 import kotlinx.coroutines.CancellationException
@@ -73,9 +75,19 @@ private fun Playground() {
     val colors = MaterialTheme.colorScheme
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val version = remember { JavaScriptRuntime.inspect(context).version }
-    var example by rememberSaveable { mutableStateOf(Example.Sandbox) }
-    var drafts by rememberSaveable { mutableStateOf(Example.entries.map { it.code }) }
+    val version = remember { WebView.getCurrentWebViewPackage()?.versionName }
+    val geckoActive = remember { GeckoProvider.isCurrent(context) }
+    var installed by remember { mutableStateOf(sampleProvider.available(context)?.versionName) }
+    val restored = remember { RestartActivity.consume(context) }
+    var kernel by remember { mutableStateOf(Kernel.selected(context)) }
+    var current by rememberSaveable { mutableStateOf(kernel) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var restarting by rememberSaveable { mutableStateOf(false) }
+    var example by rememberSaveable {
+        val initial = if (geckoActive) Example.Dom else Example.Sandbox
+        mutableStateOf(Example.entries.find { it.name == restored?.first() } ?: initial)
+    }
+    var drafts by rememberSaveable { mutableStateOf(restored?.drop(1) ?: Example.entries.map { it.code }) }
     var output by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
     var task by remember { mutableStateOf<Job?>(null) }
@@ -105,7 +117,7 @@ private fun Playground() {
         task = scope.launch {
             try {
                 output = if (example == Example.Dom) {
-                    val created = openExamplePage(context, colors)
+                    val created = openExamplePage(context, colors, current.engine())
                     page = created
                     created.execute(code)
                 } else {
@@ -119,7 +131,9 @@ private fun Playground() {
                 }
                 failed = true
                 output = when (error) {
-                    is SandboxConnectionException -> resources.getString(R.string.unavailable)
+                    is SandboxConnectionException -> resources.getString(
+                        if (geckoActive) R.string.gecko_sandbox_unavailable else R.string.unavailable,
+                    )
                     is TimeoutCancellationException -> resources.getString(R.string.timed_out)
                     else -> resources.getString(R.string.failure, error.message ?: error.javaClass.simpleName)
                 }
@@ -130,7 +144,13 @@ private fun Playground() {
     }
 
     Editor(
-        version = version,
+        version = if (example == Example.Dom && current == Kernel.Page) installed else version,
+        gecko = geckoActive || (example == Example.Dom && current == Kernel.Page),
+        pending = kernel.needsRestart(),
+        onKernel = {
+            installed = sampleProvider.available(context)?.versionName
+            choosing = true
+        },
         example = example,
         code = drafts[example.ordinal],
         running = task != null,
@@ -152,6 +172,37 @@ private fun Playground() {
         },
         onRun = ::run,
     )
+    fun reportFailure() {
+        failed = true
+        output = resources.getString(R.string.kernel_save_error)
+    }
+    if (choosing) {
+        KernelDialog(
+            selected = kernel,
+            installed = installed,
+            onDismiss = { choosing = false },
+            onSelect = { next ->
+                choosing = false
+                if (next.select(context)) {
+                    kernel = next
+                    restarting = next.needsRestart()
+                    if (!restarting && current != next) {
+                        if (example == Example.Dom) reset()
+                        current = next
+                    }
+                } else reportFailure()
+            },
+        )
+    }
+    if (restarting) {
+        RestartDialog(
+            onLater = { restarting = false },
+            onRestart = {
+                restarting = false
+                if (!RestartActivity.launch(context, example, drafts)) reportFailure()
+            },
+        )
+    }
 }
 
 @Composable
@@ -159,10 +210,13 @@ private fun Editor(
     version: String?,
     example: Example,
     code: String,
+    gecko: Boolean = false,
+    pending: Boolean = false,
     running: Boolean = false,
     output: String? = null,
     failed: Boolean = false,
     page: WebPage? = null,
+    onKernel: () -> Unit = {},
     onSelect: (Example) -> Unit = {},
     onEdit: (String) -> Unit = {},
     onReset: () -> Unit = {},
@@ -177,13 +231,22 @@ private fun Editor(
             Modifier.safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column {
-                Text(stringResource(R.string.app_name), style = type.headlineSmall)
-                Text(
-                    version?.let { stringResource(R.string.provider, it) } ?: stringResource(R.string.missing_provider),
-                    style = type.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.app_name), style = type.headlineSmall)
+                    val label = if (gecko) R.string.kernel_gecko else R.string.provider
+                    Text(
+                        version?.let { stringResource(label, it) } ?: stringResource(R.string.missing_provider),
+                        style = type.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                TextButton(enabled = !running, onClick = onKernel) {
+                    Text(stringResource(if (pending) R.string.kernel_pending else R.string.kernel))
+                }
+            }
+            if (WebViewSelection.state == WebViewSelection.State.FAILED) {
+                Text(stringResource(R.string.kernel_failed), style = type.bodySmall, color = colors.error)
             }
             PrimaryTabRow(selectedTabIndex = example.ordinal) {
                 Example.entries.forEach { item ->

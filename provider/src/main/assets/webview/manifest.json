@@ -1,0 +1,19 @@
+{
+  "manifest_version": 2,
+  "name": "WebView document start",
+  "version": "1.0",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "webview@eitanliu.com"
+    }
+  },
+  "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent"],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "run_at": "document_start",
+      "all_frames": false,
+      "js": ["start.js"]
+    }
+  ]
+}

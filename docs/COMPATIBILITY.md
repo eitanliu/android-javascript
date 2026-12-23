@@ -10,6 +10,7 @@
 | evaluate | 普通脚本 | 按引擎脚本完成值求值，跨次共享 globalThis 上的状态 |
 | runModule | 沙箱 CommonJS 或 ES 模块项目 | CommonJS 等待导出的值或 Promise，ES 模块等待初始化并返回命名空间 |
 | WebPage.open | 可信本地 HTML | 原生 document、事件和 Web API，可选文档启动脚本，可挂载 view |
+| WebPage.openWith | 显式页面引擎 | 由宿主创建独立页面并接入主框架消息，详见 [Gecko 支持范围](GECKO.md) |
 
 两个库共用语法解析代码，均只处理最外层末尾表达式，保留显式返回、注释和嵌套函数。结尾是变量声明、循环、条件语句时没有隐式结果。每次 execute 都有独立局部作用域。对象按 JSON 序列化，循环对象等无法序列化的结果会报错。
 

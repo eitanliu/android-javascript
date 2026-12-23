@@ -37,7 +37,9 @@ subprojects {
     pluginManager.withPlugin("com.android.library") {
         val js = rootProject.layout.projectDirectory.dir("js")
         val module = project.name
+        val usesJavaScriptBundle = module in setOf("runtime", "webview")
         extensions.getByType<LibraryAndroidComponentsExtension>().onVariants { variant ->
+            if (!usesJavaScriptBundle) return@onVariants
             val variantName = variant.name.replaceFirstChar { it.uppercase() }
             val bundle = tasks.register<BundleJavaScript>("bundle${variantName}JavaScript") {
                 dependsOn(installJavaScript)
@@ -63,7 +65,8 @@ subprojects {
             }
         }
         tasks.named("check").configure {
-            dependsOn(architectureCheck, testJavaScript)
+            dependsOn(architectureCheck)
+            if (usesJavaScriptBundle) dependsOn(testJavaScript)
         }
     }
 }

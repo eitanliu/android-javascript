@@ -17,8 +17,16 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        exclusiveContent {
+            forRepository {
+                maven("https://maven.mozilla.org/maven2/")
+            }
+            filter {
+                includeGroup("org.mozilla.geckoview")
+            }
+        }
     }
 }
 
 rootProject.name = "AndroidJavaScript"
-include(":runtime", ":webview", ":app")
+include(":runtime", ":webview", ":gecko", ":provider", ":app")

@@ -3,6 +3,9 @@ androidGradlePlugin = "9.5.3"
 kotlin = "2.5.0"
 androidxWebkit = "1.18.0"
 androidxJavascriptEngine = "1.1.1"
+mozillaGeckoview = "162.0.20261218144139"
+androidxAnnotation = "1.11.0"
+junit = "4.13.2"
 androidxActivity = "1.13.1"
 androidxComposeBom = "2026.12.00"
 coroutines = "1.11.0"
@@ -15,6 +18,9 @@ androidxTestRunner = "1.7.0"
 [libraries]
 androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "androidxWebkit" }
 androidx-javascriptengine = { module = "androidx.javascriptengine:javascriptengine", version.ref = "androidxJavascriptEngine" }
+mozilla-geckoview = { module = "org.mozilla.geckoview:geckoview", version.ref = "mozillaGeckoview" }
+androidx-annotation = { module = "androidx.annotation:annotation", version.ref = "androidxAnnotation" }
+junit = { module = "junit:junit", version.ref = "junit" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidxActivity" }
 androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "androidxComposeBom" }
 androidx-compose-material3 = { module = "androidx.compose.material3:material3" }

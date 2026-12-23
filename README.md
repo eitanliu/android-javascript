@@ -2,13 +2,23 @@
 
 基于 Android 系统 WebView 提供程序的 Kotlin JavaScript 运行库。无页面脚本使用 `:runtime`，需要 DOM 的脚本使用 `:webview`，`:app` 提供可运行示例。
 
-[实施计划](docs/plans/ROADMAP.md) · [工程结构](docs/ARCHITECTURE.md) · [Node.js 模块兼容清单](docs/NODE_MODULES.md) · [测试规范](docs/TESTING.md)
+[实施计划](docs/plans/ROADMAP.md) · [工程结构](docs/ARCHITECTURE.md) · [Gecko WebView 与内核切换](docs/GECKO.md) · [Node.js 模块兼容清单](docs/NODE_MODULES.md) · [测试规范](docs/TESTING.md)
 
 构建使用 Gradle 9.9.4、AGP 9.5.3、Kotlin 2.5.0、Android SDK 37.1、Node.js 24 和 npm。Gradle 守护进程按工程配置使用 JDK 25，Android 编译目标为 Java 17。根目录执行 `./gradlew :app:assembleDebug`，JavaScript 依赖按锁文件安装。
 
 ## 接入
 
 在 Android 工程中按需依赖 `implementation(project(":runtime"))` 或 `implementation(project(":webview"))`。示例位于 [Examples.kt](app/src/main/java/com/eitanliu/javascript/sample/Examples.kt)。单独拷贝 AAR 需另行提供其 Gradle 依赖，库不内嵌 V8、Node 或 Chromium。
+
+### Gecko WebView
+
+Android 11 起可选用独立的 `:provider` APK。构建该模块还需要 Android SDK 37.2。执行 `./gradlew :provider:assembleDebug :app:assembleDebug`，在同一设备上安装两个 Debug APK，在示例顶部选择「内核」。
+
+- 仅 DOM 使用 Gecko。新页面通过 `GeckoProvider(GeckoProvider.DEBUG).create(context)` 创建，不更换进程工厂，沙箱和 Node.js 继续使用系统服务。
+- 整个应用使用 Gecko。保存选择并冷启动主进程，原生 `WebView(context)` 走 Gecko。该方式依赖非 SDK 接口，适合在受控设备验证。
+- 系统切换。需要设备预先认可提供程序的包和签名，普通设备安装 APK 不会自动增加系统候选。
+
+Gecko 提供页面与 DOM，不实现 AndroidX JavaScriptEngine 的独立沙箱。签名校验、正式包、接入代码、数据隔离、系统切换与还原见 [接入说明](docs/GECKO.md)。
 
 ### 系统沙箱
 

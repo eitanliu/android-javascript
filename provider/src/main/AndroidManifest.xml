@@ -1,0 +1,27 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
+        android:hardwareAccelerated="true"
+        android:icon="@drawable/ic_provider"
+        android:label="@string/provider_name"
+        android:multiArch="true">
+        <meta-data
+            android:name="com.android.webview.WebViewLibrary"
+            android:value="libxul.so" />
+        <meta-data
+            android:name="com.eitanliu.javascript.gecko.PROTOCOL"
+            android:value="1" />
+        <service
+            android:name=".GeckoRendererService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.eitanliu.javascript.gecko.RENDER" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

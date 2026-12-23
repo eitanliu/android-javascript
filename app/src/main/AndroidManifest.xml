@@ -6,9 +6,15 @@
         tools:node="remove" />
 
     <application
+        android:name=".SampleApplication"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.AndroidJavaScript">
+        <activity
+            android:name=".RestartActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:process=":restart" />
         <activity
             android:name=".MainActivity"
             android:exported="true">

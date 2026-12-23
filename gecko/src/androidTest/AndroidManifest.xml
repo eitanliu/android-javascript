@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application
+        android:name="com.eitanliu.javascript.gecko.TestApplication"
+        android:usesCleartextTraffic="true">
+        <activity
+            android:name="com.eitanliu.javascript.gecko.TestActivity"
+            android:exported="false" />
+    </application>
+</manifest>

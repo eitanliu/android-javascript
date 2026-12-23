@@ -11,9 +11,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.webkit.WebMessageCompat
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +42,15 @@ class WebPage private constructor(
             html: String,
             documentStart: String = "",
             timeoutMillis: Long = 10_000,
+        ): WebPage = openWith(context, PageEngine.System, html, documentStart, timeoutMillis)
+
+        /** 使用指定的可信页面实现，失败或取消时仍由 WebPage 负责销毁视图。 */
+        suspend fun openWith(
+            context: Context,
+            engine: PageEngine,
+            html: String,
+            documentStart: String = "",
+            timeoutMillis: Long = 10_000,
         ): WebPage {
             require(timeoutMillis > 0)
             val evaluator = withContext(Dispatchers.IO) {
@@ -53,11 +59,10 @@ class WebPage private constructor(
             var page: WebPage? = null
             try {
                 return withContext(Dispatchers.Main.immediate) {
-                    checkNotNull(WebViewCompat.getCurrentWebViewPackage(context)) { "No WebView provider installed" }
-                    val created = WebPage(WebView(context), timeoutMillis)
+                    val created = WebPage(engine.create(context), timeoutMillis)
                     page = created
                     withTimeout(timeoutMillis) {
-                        created.load(html, documentStart)
+                        created.load(engine, html, documentStart)
                         created.loaded.await()
                         created.installEvaluator(evaluator)
                     }
@@ -83,7 +88,7 @@ class WebPage private constructor(
         check(ready.await()) { "Could not initialize script evaluator" }
     }
 
-    private fun load(html: String, documentStart: String) {
+    private fun load(engine: PageEngine, html: String, documentStart: String) {
         view.settings.apply {
             allowFileAccess = false
             allowContentAccess = false
@@ -115,22 +120,7 @@ class WebPage private constructor(
                 return true
             }
         }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebViewCompat.addWebMessageListener(view, channel, setOf(origin)) { _, message, source, main, _ ->
-                if (main && source.toString() == origin && message.type == WebMessageCompat.TYPE_STRING) {
-                    receive(message.data.orEmpty())
-                }
-            }
-        } else {
-            throw UnsupportedOperationException("WebView message listener unsupported")
-        }
-        if (documentStart.isNotBlank()) {
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                WebViewCompat.addDocumentStartJavaScript(view, documentStart, setOf(origin))
-            } else {
-                error("Document start scripts unsupported")
-            }
-        }
+        engine.prepare(view, origin, channel, documentStart, ::receive)
         view.loadDataWithBaseURL("$origin/", html, "text/html", "utf-8", null)
     }
 

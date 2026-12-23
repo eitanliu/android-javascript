@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.SessionOptions
+import com.eitanliu.javascript.webview.PageEngine
 import com.eitanliu.javascript.webview.WebPage
 
 enum class Example(val title: Int, val hint: Int, val code: String) {
@@ -67,10 +68,11 @@ suspend fun runExample(context: Context, example: Example, code: String): String
 
 private fun Color.css(): String = "#" + toArgb().toUInt().toString(16).padStart(8, '0').takeLast(6)
 
-suspend fun openExamplePage(context: Context, colors: ColorScheme): WebPage {
+suspend fun openExamplePage(context: Context, colors: ColorScheme, engine: PageEngine): WebPage {
     val label = context.getString(R.string.counter)
-    return WebPage.open(
+    return WebPage.openWith(
         context,
+        engine,
         html = """
             <!doctype html>
             <meta name="viewport" content="width=device-width, initial-scale=1">

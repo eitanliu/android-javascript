@@ -2,6 +2,23 @@
     <string name="app_name">Android JavaScript</string>
     <string name="provider">WebView %1$s</string>
     <string name="missing_provider">未检测到系统 WebView</string>
+    <string name="kernel">内核</string>
+    <string name="kernel_title">WebView 内核</string>
+    <string name="kernel_system">跟随系统</string>
+    <string name="kernel_system_note">使用设备当前的 WebView 提供程序</string>
+    <string name="kernel_dom">仅 DOM 使用 Gecko</string>
+    <string name="kernel_dom_note">下次运行 DOM 示例时生效，保留系统沙箱</string>
+    <string name="kernel_process">整个应用使用 Gecko</string>
+    <string name="kernel_process_note">重启后生效，Gecko 不提供系统 JavaScript 沙箱</string>
+    <string name="kernel_missing">需要 Android 11 或更高版本，并安装签名匹配的 Gecko WebView。</string>
+    <string name="kernel_gecko">Gecko %1$s</string>
+    <string name="kernel_failed">无法应用所选内核，已保留系统 WebView。</string>
+    <string name="kernel_save_error">未能切换内核，请检查安装状态。</string>
+    <string name="kernel_pending">待重启</string>
+    <string name="kernel_restart">现在重启应用？</string>
+    <string name="kernel_restart_note">重启后应用新内核。保留脚本草稿，结束当前页面和会话。</string>
+    <string name="restart_now">立即重启</string>
+    <string name="restart_later">稍后</string>
 
     <string name="sandbox">沙箱</string>
     <string name="node">Node.js</string>
@@ -19,6 +36,7 @@
     <string name="running">正在执行…</string>
     <string name="stopped">已停止</string>
     <string name="unavailable">无法连接系统 JavaScript 沙箱，请检查 WebView 服务是否可用。</string>
+    <string name="gecko_sandbox_unavailable">Gecko 仅提供页面运行环境。使用沙箱或 Node.js 时，请切回支持 JavaScript 沙箱的系统内核。</string>
     <string name="timed_out">执行超时，本次会话已关闭。</string>
     <string name="failure">执行失败 · %1$s</string>
     <string name="page">页面预览</string>

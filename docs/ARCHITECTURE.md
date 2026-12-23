@@ -6,10 +6,18 @@
 | runtime/src/main | AndroidX JavaScriptEngine 连接、会话生命周期、宿主授权与消息处理 |
 | js | 共享表达式解析、沙箱兼容层、依赖锁、脚本测试和打包工具。WebView 只打包表达式解析入口 |
 | webview | AndroidX WebKit 页面模式，独立管理 WebView 和页面生命周期 |
+| gecko | 应用内选择、显式页面容器、原生回调与 Binder 客户端，不包含 Gecko 原生库 |
+| provider | 独立提供程序 APK，系统工厂入口、Gecko 渲染服务、浏览器扩展与 AndroidX WebKit 适配 |
 | gradle | Wrapper 与版本目录 |
 | reference | 本地参考源码，不参与打包或发布 |
 
-两个库可以单独集成，互不依赖。示例依赖两个库。使用 AGP 内置 Kotlin、Java 17、minSdk 26、compileSdk 37.1、targetSdk 37。系统引擎能力还取决于设备当前 WebView 提供程序。
+`:runtime`、`:webview` 和 `:gecko` 可以单独集成，互不依赖。示例依赖三个库，`:provider` 只依赖 `:gecko` 和官方 GeckoView。使用 AGP 内置 Kotlin、Java 17、minSdk 26、compileSdk 37.1、targetSdk 37。提供程序单独使用 minSdk 30 和 compileSdk 37.2。
+
+## Gecko 提供程序
+
+系统切换和应用冷启动选择共用 `WebViewFactoryProvider`，每个原生 WebView 由 `GeckoWebViewProvider` 接收调用。显式创建通过 `GeckoWebView` 覆盖页面方法，两条路径共用 `GeckoPage`。编译所需的平台声明只进入 compileOnly JAR。系统接口、启动时序与功能边界见 [Gecko WebView](GECKO.md)。
+
+宿主保留 WebViewClient、WebChromeClient 和被授权的 JavaScript 对象。渲染服务进程只创建一个 GeckoRuntime，每个页面创建独立 GeckoSession。SurfaceControlViewHost 承载 GeckoView，窗口重建不重建文档。Binder 死亡和显式销毁都会关闭对应会话。用户目录、应用身份和页面边界分别限制站点存储、服务调用与脚本回传。
 
 ## 参考与取舍
 
