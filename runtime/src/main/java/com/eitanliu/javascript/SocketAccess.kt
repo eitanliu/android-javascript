@@ -1,0 +1,214 @@
+package com.eitanliu.javascript
+
+import android.security.NetworkSecurityPolicy
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
+import java.io.Closeable
+import java.io.IOException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+
+enum class Transport {
+    TCP,
+    TLS,
+    UDP,
+}
+
+data class SocketEndpoint(val host: String, val port: Int, val transport: Transport) {
+    init {
+        require(host.isNotBlank() && port in 1..65535)
+    }
+}
+
+/** 出站套接字和独立域名查询分别授权。默认 TLS 使用系统信任链，宿主可提供专用证书上下文。 */
+class SocketAccess(
+    endpoints: Set<SocketEndpoint> = emptySet(),
+    lookups: Set<String> = emptySet(),
+    val tlsContext: SSLContext = SSLContext.getDefault(),
+) {
+    private val allowed = endpoints.map { it.copy(host = it.host.lowercase()) }.toSet()
+    private val names = lookups.map { it.lowercase() }.toSet()
+
+    fun allows(endpoint: SocketEndpoint): Boolean = endpoint.copy(host = endpoint.host.lowercase()) in allowed
+
+    fun allowsLookup(host: String): Boolean = host.isNotBlank() && host.lowercase() in names
+}
+
+/** 一个会话拥有一张连接表。脚本只能使用当前会话成功建立的连接。 */
+class SessionSockets(private val access: SocketAccess) : AutoCloseable {
+    private val connections = mutableMapOf<Long, Closeable>()
+    private var closed = false
+
+    private fun resolve(host: String, family: Int): List<InetAddress> {
+        require(family == 0 || family == 4 || family == 6)
+        val addresses = InetAddress.getAllByName(host).filter {
+            family == 0 || family == it.family
+        }
+        check(addresses.isNotEmpty()) { "ENOTFOUND" }
+        return addresses
+    }
+
+    private val InetAddress.family: Int
+        get() = if (this is Inet4Address) 4 else 6
+
+    private fun lookup(host: String, family: Int): JsonArray {
+        check(access.allowsLookup(host)) { "DNS lookup denied" }
+        return JsonArray(resolve(host, family).map {
+            buildJsonObject {
+                put("address", it.hostAddress)
+                put("family", it.family)
+            }
+        })
+    }
+
+    private fun connect(id: Long, endpoint: SocketEndpoint, family: Int): JsonElement {
+        check(access.allows(endpoint)) { "Socket endpoint denied" }
+        val (host, port, transport) = endpoint
+        if (transport != Transport.TLS) {
+            check(NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(host)) { "Cleartext denied" }
+        }
+        val address = resolve(host, family).first()
+        val peer = InetSocketAddress(address, port)
+        val socket = if (transport == Transport.UDP) DatagramSocket() else Socket()
+        try {
+            synchronized(connections) {
+                check(!closed && connections.size < 16) { "No available socket slots" }
+                connections[id] = socket
+            }
+            val local: InetSocketAddress
+            var protocol: String? = null
+            if (socket is DatagramSocket) {
+                socket.connect(peer)
+                local = socket.localSocketAddress as InetSocketAddress
+            } else {
+                socket as Socket
+                socket.connect(peer, 10_000)
+                local = socket.localSocketAddress as InetSocketAddress
+                if (transport == Transport.TLS) {
+                    val tls = access.tlsContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
+                    tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                    tls.soTimeout = 10_000
+                    tls.startHandshake()
+                    tls.soTimeout = 0
+                    protocol = tls.session.protocol
+                    synchronized(connections) {
+                        check(!closed && connections[id] === socket) { "Socket closed" }
+                        connections[id] = tls
+                    }
+                }
+            }
+            return buildJsonObject {
+                put("id", id)
+                put("address", address.hostAddress)
+                put("port", port)
+                put("family", "IPv${address.family}")
+                put("localAddress", local.address.hostAddress)
+                put("localPort", local.port)
+                if (protocol != null) put("protocol", protocol)
+            }
+        } catch (error: Throwable) {
+            synchronized(connections) {
+                connections.remove(id)
+            }
+            socket.close()
+            throw error
+        }
+    }
+
+    private fun read(connection: Closeable): JsonElement {
+        val bytes = ByteArray(65536)
+        val count = when (connection) {
+            is DatagramSocket -> {
+                val packet = DatagramPacket(bytes, bytes.size)
+                connection.receive(packet)
+                packet.length
+            }
+            is Socket -> connection.getInputStream().read(bytes)
+            else -> error("Unsupported socket")
+        }
+        if (count < 0) return JsonNull
+        return JsonPrimitive(Base64.encodeToString(bytes, 0, count, Base64.NO_WRAP))
+    }
+
+    private fun write(connection: Closeable, data: String): JsonElement {
+        val bytes = Base64.decode(data, Base64.DEFAULT)
+        require(bytes.size <= 1024 * 1024)
+        when (connection) {
+            is DatagramSocket -> {
+                require(bytes.size <= 65507)
+                connection.send(DatagramPacket(bytes, bytes.size, connection.remoteSocketAddress))
+            }
+            is Socket -> connection.getOutputStream().write(bytes)
+            else -> error("Unsupported socket")
+        }
+        return JsonPrimitive(bytes.size)
+    }
+
+    suspend fun perform(callId: Long, args: JsonArray): JsonElement = withContext(Dispatchers.IO) {
+        val method = args[0].jsonPrimitive.content
+        when (method) {
+            "lookup" -> lookup(args[1].jsonPrimitive.content, args[2].jsonPrimitive.int)
+            "connect" -> {
+                val endpoint = SocketEndpoint(
+                    args[1].jsonPrimitive.content,
+                    args[2].jsonPrimitive.int,
+                    Transport.valueOf(args[3].jsonPrimitive.content),
+                )
+                connect(callId, endpoint, args[4].jsonPrimitive.int)
+            }
+            "close" -> {
+                val connection = synchronized(connections) { connections.remove(args[1].jsonPrimitive.long) }
+                connection?.close()
+                JsonNull
+            }
+            else -> {
+                val connection = checkNotNull(synchronized(connections) { connections[args[1].jsonPrimitive.long] }) {
+                    "Socket closed"
+                }
+                when (method) {
+                    "read" -> read(connection)
+                    "write" -> write(connection, args[2].jsonPrimitive.content)
+                    "end" -> {
+                        (connection as Socket).shutdownOutput()
+                        JsonNull
+                    }
+                    else -> error("Unsupported socket operation")
+                }
+            }
+        }
+    }
+
+    override fun close() {
+        val active = synchronized(connections) {
+            closed = true
+            connections.values.toList().also { connections.clear() }
+        }
+        // 中断阻塞读取并避免在 UI 线程关闭 TLS 连接。
+        for (connection in active) {
+            Dispatchers.IO.asExecutor().execute {
+                try {
+                    connection.close()
+                } catch (_: IOException) {
+                    // 对端可能已经断开连接。
+                }
+            }
+        }
+    }
+}

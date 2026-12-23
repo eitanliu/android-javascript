@@ -1,0 +1,21 @@
+const assert = require('node:assert/strict')
+const net = require('net')
+assert.equal(net.isIP('127.0.0.1'), 4)
+assert.equal(net.isIP('::1'), 6)
+assert.equal(net.isIP('127.1'), 0)
+assert.equal(net.isIP('01.2.3.4'), 0)
+assert.equal(net.isIP('example.org'), 0)
+assert.equal(require('dns').promises, require('node:dns/promises'))
+await assert.rejects(require('dns').promises.lookup('localhost'), /denied/)
+await assert.rejects(new Promise((resolve, reject) => {
+  const socket = net.connect(80, 'localhost', resolve)
+  socket.once('error', reject)
+}), /denied/)
+assert.throws(() => require('tls').connect({host: 'localhost', port: 443, rejectUnauthorized: false}))
+const udp = require('dgram').createSocket('udp4')
+await assert.rejects(new Promise((resolve, reject) => {
+  udp.once('error', reject)
+  udp.connect(1234, 'localhost', resolve)
+}), /denied/)
+udp.close()
+'ok'

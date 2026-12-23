@@ -31,6 +31,7 @@ class HostBridge(private val options: SessionOptions) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val jobs = mutableMapOf<Long, Job>()
     private val random = SecureRandom()
+    private val sockets = options.socketAccess?.let(::SessionSockets)
     private var port: MessagePort? = null
     private var lastId = 0L
 
@@ -82,6 +83,7 @@ class HostBridge(private val options: SessionOptions) : AutoCloseable {
                         JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
                     }
                     "fs" -> checkNotNull(options.fileAccess) { "File access denied" }.perform(args)
+                    "socket" -> checkNotNull(sockets) { "Socket access denied" }.perform(id, args)
                     "fetch" -> checkNotNull(options.networkAccess) { "Network access denied" }.fetch(args)
                     "call" -> {
                         val handler = options.functions[args.first().jsonPrimitive.content]
@@ -118,6 +120,7 @@ class HostBridge(private val options: SessionOptions) : AutoCloseable {
     @Synchronized
     override fun close() {
         scope.cancel()
+        sockets?.close()
         port?.close()
     }
 }

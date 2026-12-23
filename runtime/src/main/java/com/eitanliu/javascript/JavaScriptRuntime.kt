@@ -39,6 +39,7 @@ data class SessionOptions(
     val onConsole: (String) -> Unit = {},
     val timeoutMillis: Long = 10_000,
     val heapBytes: Long = 64L * 1024 * 1024,
+    val socketAccess: SocketAccess? = null,
 ) {
     init {
         require(timeoutMillis > 0 && heapBytes > 0)

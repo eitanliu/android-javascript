@@ -28,6 +28,7 @@ dependencies {
     api(libs.serialization.json)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.okhttp.tls)
 }
 
 abstract class NpmTestAssets : Exec() {

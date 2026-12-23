@@ -1,0 +1,181 @@
+package com.eitanliu.javascript
+
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.ServerSocket
+import javax.net.ssl.SSLSocket
+
+class SocketTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val local = InetAddress.getByName("127.0.0.1")
+
+    // 只允许指定名字的查询和指定端口的 TCP，拒绝复用授权改连 TLS。
+    @Test
+    fun authorizedTcpAndDns() = runBlocking {
+        ServerSocket(0, 1, local).use { server ->
+            server.soTimeout = 5000
+            val received = async(Dispatchers.IO) {
+                server.accept().use { peer ->
+                    peer.soTimeout = 5000
+                    val message = peer.getInputStream().bufferedReader().readLine()
+                    peer.getOutputStream().write("reply".toByteArray())
+                    message
+                }
+            }
+            val access = SocketAccess(
+                endpoints = setOf(SocketEndpoint("127.0.0.1", server.localPort, Transport.TCP)),
+                lookups = setOf("localhost"),
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                    val result = session.execute(
+                        """
+                        const dns = require('dns/promises')
+                        const address = await dns.lookup('localhost', { family: 4 })
+                        const denied = await dns.lookup('other.invalid').catch(e => e.message)
+                        const deniedTls = await new Promise(resolve => {
+                          const client = require('tls').connect(${server.localPort}, '127.0.0.1')
+                          client.on('error', e => resolve(e.message))
+                        })
+                        const reply = await new Promise((resolve, reject) => {
+                          const socket = require('net').createConnection(${server.localPort}, '127.0.0.1')
+                          socket.on('error', reject)
+                          socket.once('data', chunk => {
+                            socket.destroy()
+                            resolve(chunk.toString())
+                          })
+                          socket.write('ping\n')
+                        })
+                        ;[address.family, denied, deniedTls, reply]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""[4,"DNS lookup denied","Socket endpoint denied","reply"]""", result)
+                }
+            }
+            assertEquals("ping", received.await())
+        }
+    }
+
+    // 已连接 UDP 只往返同一目标，二进制消息保留原始字节与来源端口。
+    @Test
+    fun connectedUdp() = runBlocking {
+        DatagramSocket(0, local).use { server ->
+            server.soTimeout = 5000
+            val serving = async(Dispatchers.IO) {
+                val packet = DatagramPacket(ByteArray(64), 64)
+                server.receive(packet)
+                server.send(packet)
+            }
+            val access = SocketAccess(setOf(SocketEndpoint("127.0.0.1", server.localPort, Transport.UDP)))
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                    val result = session.execute(
+                        """
+                        new Promise((resolve, reject) => {
+                          const udp = require('node:dgram').createSocket('udp4')
+                          udp.on('error', reject)
+                          udp.once('message', (bytes, remote) => {
+                            udp.close(() => resolve([bytes.toString('hex'), remote.port]))
+                          })
+                          udp.send(Buffer.from([0, 255, 42]), ${server.localPort}, '127.0.0.1')
+                        })
+                        """.trimIndent(),
+                    )
+                    assertEquals("""["00ff2a",${server.localPort}]""", result)
+                }
+            }
+            serving.await()
+        }
+    }
+
+    // 仅在测试内信任临时证书，验证合法连接以及证书主机名不匹配的拒绝行为。
+    @Test
+    fun tlsPeerVerification() = runBlocking {
+        JavaScriptRuntime.connect(context).use { runtime ->
+            assertEquals("verified", tlsRequest(runtime, "127.0.0.1"))
+            assertEquals("denied", tlsRequest(runtime, "other.invalid"))
+        }
+    }
+
+    private suspend fun tlsRequest(runtime: JavaScriptRuntime, certificateHost: String): String = coroutineScope {
+        val identity = HeldCertificate.Builder()
+            .commonName(certificateHost)
+            .addSubjectAlternativeName(certificateHost)
+            .build()
+        val service = HandshakeCertificates.Builder().heldCertificate(identity).build()
+        val client = HandshakeCertificates.Builder().addTrustedCertificate(identity.certificate).build()
+        service.sslContext().serverSocketFactory.createServerSocket(0, 1, local).use { server ->
+            server.soTimeout = 5000
+            val serving = async(Dispatchers.IO) {
+                server.accept().use { peer ->
+                    peer.soTimeout = 5000
+                    try {
+                        (peer as SSLSocket).startHandshake()
+                        if (peer.getInputStream().read() == 42) peer.getOutputStream().write(42)
+                    } catch (error: IOException) {
+                        if (certificateHost == "127.0.0.1") throw error
+                    }
+                }
+            }
+            val access = SocketAccess(
+                endpoints = setOf(SocketEndpoint("127.0.0.1", server.localPort, Transport.TLS)),
+                tlsContext = client.sslContext(),
+            )
+            val result = runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                session.execute(
+                    """
+                    new Promise(resolve => {
+                      const client = require('tls').connect(${server.localPort}, '127.0.0.1', () => {
+                        client.write(Buffer.from([42]))
+                      })
+                      client.once('error', () => resolve('denied'))
+                      client.once('data', chunk => {
+                        resolve(client.authorized && chunk[0] === 42 ? 'verified' : 'unexpected')
+                        client.destroy()
+                      })
+                    })
+                    """.trimIndent(),
+                )
+            }
+            serving.await()
+            result
+        }
+    }
+
+    // 会话关闭必须回收已建立的空闲连接。
+    @Test
+    fun closeReleasesTcp() = runBlocking {
+        ServerSocket(0, 1, local).use { server ->
+            server.soTimeout = 5000
+            val access = SocketAccess(setOf(SocketEndpoint("127.0.0.1", server.localPort, Transport.TCP)))
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                    session.execute(
+                        """
+                        new Promise((resolve, reject) => {
+                          const client = require('net').connect(${server.localPort}, '127.0.0.1', resolve)
+                          client.on('error', reject)
+                        })
+                        """.trimIndent(),
+                    )
+                }
+                server.accept().use { peer ->
+                    peer.soTimeout = 5000
+                    assertTrue(peer.getInputStream().read() == -1)
+                }
+            }
+        }
+    }
+}

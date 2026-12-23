@@ -15,6 +15,10 @@ module.exports = async function sandbox(sources = {}, functions = {}) {
         return
       }
       const reply = value => port.onmessage({ data: JSON.stringify({ id, ...value }) })
+      if (method === 'socket') {
+        queueMicrotask(() => reply({ error: 'Socket access denied' }))
+        return
+      }
       if (method === 'random') {
         queueMicrotask(() => reply({ result: randomBytes(args[0]).toString('base64') }))
         return

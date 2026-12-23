@@ -16,6 +16,7 @@ import { createLoader } from './modules'
 import { fileSystem } from './files'
 import { createFetch, Headers, Request, Response } from './fetch'
 import { httpClient } from './http'
+import { socketModules } from './sockets'
 import { execute } from './execute'
 
 function queueMicrotask(callback) {
@@ -53,6 +54,10 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   timers.promises = timerPromises
   const fs = fileSystem(request)
   const { process, os } = environment(system, constants)
+  Object.assign(buffer, {
+    atob, btoa,
+    constants: { MAX_LENGTH: buffer.kMaxLength },
+  })
   globalThis.Buffer = buffer.Buffer
   const crypto = await cryptoModule(request)
   globalThis.crypto ??= crypto.webcrypto
@@ -70,6 +75,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
       ...coreModules(constants),
       ...streamModules(buffer),
       ...diagnosticModules,
+      ...socketModules(request),
       buffer, events, process, os, timers, crypto, zlib,
       string_decoder: stringDecoder,
       fs, 'fs/promises': fs.promises,
