@@ -1,5 +1,7 @@
 package com.eitanliu.javascript
 
+import android.os.Build
+import android.os.Debug
 import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -47,12 +49,23 @@ class ProcessAccessTest {
                     val after = RuntimePlatform.usage(thread = false)
                     assertTrue(userTime in before[0]..after[0])
                     assertTrue(session.evaluate("process.availableMemory()").toLong() in 0..Runtime.getRuntime().maxMemory())
+                    val resident = session.evaluate("process.memoryUsage.rss()").toLong()
+                    assertTrue(resident > 0)
+                    if (Build.VERSION.SDK_INT >= 35) {
+                        val current = Debug.getRss() * 1024
+                        assertTrue(resident in current / 2..current * 2)
+                    }
                     assertEquals(
                         "ERR_ACCESS_DENIED",
                         session.execute("try { process.getgroups() } catch (error) { return error.code }"),
                     )
                 }
                 runtime.openSession(base).use { session ->
+                    assertEquals(
+                        "ERR_ACCESS_DENIED",
+                        session.execute("try { process.memoryUsage.rss() } catch (error) { return error.code }"),
+                    )
+                    assertEquals("undefined", session.evaluate("process.memoryUsage().rss"))
                     assertEquals("{}", session.evaluate("process.report.getReport().resourceUsage"))
                     assertEquals("{}", session.evaluate("process.report.getReport().uvthreadResourceUsage"))
                     val denied = session.execute(

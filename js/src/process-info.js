@@ -30,6 +30,8 @@ export function processInfo(process, os, request, { identity, resources }) {
     const userInfo = os.userInfo
     os.userInfo = options => ({ ...userInfo(options), uid: identity.uid, gid: identity.gid })
   }
+  if (resources) process.memoryUsage = hostOperation('memoryUsage', () => request('usage', ['memoryUsage']).promise)
+  process.memoryUsage.rss = resources ? hostOperation('rss', () => request('usage', ['rss']).promise) : denied
   for (const name of usageQueries) {
     if (!resources) {
       process[name] = denied

@@ -11,6 +11,13 @@ assert.ok(process.getgroups().length > 0)
 const first = usage()
 const thread = threadCpuUsage()
 const stats = resourceUsage()
+const { memoryUsage } = process
+const { rss } = memoryUsage
+const memory = memoryUsage()
+assert.ok(Number.isSafeInteger(memory.rss) && memory.rss > 0)
+assert.ok(memory.heapTotal >= memory.heapUsed && memory.heapUsed > 0)
+assert.ok(rss() > 0)
+assert.ok(process.memoryUsage.rss() > 0)
 const { report } = process
 const { excludeNetwork, excludeEnv } = report
 let sample
@@ -22,6 +29,7 @@ try {
   Object.assign(report, { excludeEnv, excludeNetwork })
 }
 assert.ok(sample.resourceUsage.maxRss >= stats.maxRSS * 1024)
+assert.ok(sample.resourceUsage.rss > 0)
 assert.ok(sample.resourceUsage.userCpuSeconds >= first.user / 1e6)
 assert.ok(sample.uvthreadResourceUsage.userCpuSeconds >= thread.user / 1e6)
 assert.ok(sample.resourceUsage.pageFaults.IORequired >= 0)

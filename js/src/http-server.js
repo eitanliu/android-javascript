@@ -23,14 +23,29 @@ function isValidHeaderValue(value) {
   return value !== undefined && !/[^\t\x20-\x7e\x80-\xff]/.test(value)
 }
 
-export function validateHeaderName(name) {
-  if (!isValidHeaderName(name)) throw Object.assign(new TypeError('Invalid HTTP header name'), { code: 'ERR_INVALID_HTTP_TOKEN' })
+export function validateHeaderName(name, label = 'Header name') {
+  if (!isValidHeaderName(name)) {
+    throw Object.assign(new TypeError(label + ' must be a valid HTTP token ["' + name + '"]'), { code: 'ERR_INVALID_HTTP_TOKEN' })
+  }
 }
 
 export function validateHeaderValue(name, value) {
   if (!isValidHeaderValue(value)) {
     const code = value === undefined ? 'ERR_HTTP_INVALID_HEADER_VALUE' : 'ERR_INVALID_CHAR'
-    throw Object.assign(new TypeError('Invalid value for header ' + name), { code })
+    const message = value === undefined ? 'Invalid value "undefined" for header "' + name + '"'
+      : 'Invalid character in header content ["' + name + '"]'
+    throw Object.assign(new TypeError(message), { code })
+  }
+}
+
+for (const validate of [validateHeaderName, validateHeaderValue]) {
+  validate.withoutStackTrace = (...args) => {
+    try {
+      validate(...args)
+    } catch (error) {
+      error.stack = error.name + ' [' + error.code + ']: ' + error.message
+      throw error
+    }
   }
 }
 

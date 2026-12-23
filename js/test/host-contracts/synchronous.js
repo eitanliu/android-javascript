@@ -51,6 +51,11 @@ try {
   assert.equal(fs.statSync('missing', { throwIfNoEntry: false }), undefined)
   assert.equal(fs.lstatSync(file).isFile(), true)
   assert.equal(fs.realpathSync.native(file), path.join(process.cwd(), file))
+  const full = await new Promise((resolve, reject) => {
+    fs.realpath.native(file, { encoding: 'buffer' }, (error, result) => error ? reject(error) : resolve(result))
+  })
+  assert.ok(Buffer.isBuffer(full))
+  assert.equal(full.toString(), path.join(process.cwd(), file))
   try {
     save('overwritten')
     assert.fail('Exclusive creation succeeded twice')

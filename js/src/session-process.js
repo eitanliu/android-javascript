@@ -58,12 +58,15 @@ function diagnostics(process, os, fs, request, resources) {
   async function counters() {
     if (!resources) return
     const read = name => request('usage', [name]).promise
-    const [app, thread, available] = await Promise.all([read('resourceUsage'), read('threadCpuUsage'), read('availableMemory')])
+    const [app, thread, available, rss] = await Promise.all([
+      read('resourceUsage'), read('threadCpuUsage'), read('availableMemory'), read('rss'),
+    ])
     return {
       resourceUsage: {
         userCpuSeconds: app.userCPUTime / 1e6,
         kernelCpuSeconds: app.systemCPUTime / 1e6,
         available_memory: available,
+        rss,
         maxRss: app.maxRSS * 1024,
         pageFaults: { IORequired: app.majorPageFault, IONotRequired: app.minorPageFault },
         fsActivity: { reads: app.fsRead, writes: app.fsWrite },

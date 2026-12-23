@@ -3,11 +3,11 @@ const fs = require('node:fs')
 const io = fs.promises
 const events = require('node:events')
 const wait = require('node:timers/promises').setTimeout
-const beforeTimeout = async task => {
+const beforeTimeout = async (task, action) => {
   let timer
   try {
     return await Promise.race([task, new Promise((resolve, reject) => {
-      timer = setTimeout(() => reject(new Error('Missing file event')), 3000)
+      timer = setTimeout(() => reject(new Error('Missing file event: ' + action)), 3000)
     })])
   } finally {
     clearTimeout(timer)
@@ -24,7 +24,7 @@ try {
     }
   })()
   await io.writeFile('folder/item', 'a')
-  const [type, name] = await beforeTimeout(event)
+  const [type, name] = await beforeTimeout(event, 'watch')
   assert.ok(['rename', 'change'].includes(type))
   assert.ok(Buffer.isBuffer(name))
   assert.equal(name.toString(), 'item')
@@ -32,7 +32,7 @@ try {
   const closed = events.once(watcher, 'close')
   watcher.close()
   watcher.close()
-  await beforeTimeout(closed)
+  await beforeTimeout(closed, 'close')
 }
 const updates = []
 const first = () => updates.push('first')
@@ -48,7 +48,7 @@ const current = new Promise((resolve, reject) => {
 try {
   await wait(80)
   await io.appendFile('folder/item', 'bc')
-  assert.deepStrictEqual(await beforeTimeout(current), [3n, 1n])
+  assert.deepStrictEqual(await beforeTimeout(current, 'watchFile'), [3n, 1n])
   assert.deepStrictEqual(updates, [])
 } finally {
   fs.unwatchFile('folder/item')
@@ -63,8 +63,10 @@ try {
       if (item.filename === 'deep/new') return item
     }
   })()
+  // 让原生事件循环处理异步迭代器的首次订阅，避免递归监听尚未注册就完成写入。
+  await new Promise(resolve => setImmediate(resolve))
   await io.writeFile('tree/deep/new', 'value')
-  const value = await beforeTimeout(next)
+  const value = await beforeTimeout(next, 'recursive watch')
   assert.equal(value.filename, 'deep/new')
 } finally {
   treeController.abort()
@@ -73,5 +75,5 @@ try {
 const controller = new AbortController()
 const aborted = io.watch('tree', { signal: controller.signal }).next()
 controller.abort()
-await assert.rejects(beforeTimeout(aborted), { code: 'ABORT_ERR' })
+await assert.rejects(beforeTimeout(aborted, 'abort'), { code: 'ABORT_ERR' })
 'ok'

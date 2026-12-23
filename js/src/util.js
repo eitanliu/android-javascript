@@ -1,10 +1,10 @@
 import { parseArgs } from '@pkgjs/parseargs'
 import { diffArrays } from 'diff'
+import { inspect, formatWithOptions } from 'node-inspect-extracted'
 import { MIMEType as Mime } from 'whatwg-mimetype'
 import util from '@jspm/core/nodelibs/util'
 import { transferableAbortController, transferableAbortSignal } from './transfer'
 import { setTraceSigInt } from './signals'
-const baseFormat = util.format
 
 class MIMEParams {
   #mime
@@ -107,26 +107,6 @@ function styleText(style, text, options = {}) {
   }, text)
 }
 
-function formatWithOptions(options, format, ...args) {
-  if (!options || typeof options !== 'object') throw new TypeError('Expected format options')
-  if (typeof format !== 'string') return [format, ...args].map(value => util.inspect(value, options)).join(' ')
-  if (!args.length) return format
-  const result = format.replace(/%[sdifjoOc%]/g, token => {
-    if (token === '%%') return '%'
-    if (!args.length) return token
-    const arg = args.shift()
-    switch (token) {
-      case '%i': return String(parseInt(arg))
-      case '%f': return String(parseFloat(arg))
-      case '%o': return util.inspect(arg, { ...options, showHidden: true, depth: 4 })
-      case '%O': return util.inspect(arg, options)
-      case '%c': return ''
-      default: return baseFormat(token, arg)
-    }
-  })
-  return [result, ...args.map(arg => typeof arg === 'string' ? arg : util.inspect(arg, options))].join(' ')
-}
-
 function scheduled(fn, interval, limit, options = {}) {
   if (typeof fn !== 'function' || !Number.isFinite(interval) || interval < 0) throw new TypeError('Invalid scheduling arguments')
   const queue = []
@@ -203,7 +183,7 @@ export function utilityMethods(constants) {
     return errors.get(code) ?? Array(2).fill('Unknown system error ' + code)
   }
   return {
-    MIMEType, MIMEParams, parseArgs, parseEnv, diff, styleText, aborted, formatWithOptions,
+    MIMEType, MIMEParams, parseArgs, parseEnv, diff, styleText, aborted, inspect, formatWithOptions,
     transferableAbortController, transferableAbortSignal, setTraceSigInt,
     format: (...args) => args.length ? formatWithOptions({}, ...args) : '',
     debug: util.debuglog,

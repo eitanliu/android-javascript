@@ -89,5 +89,6 @@ export function environment({ arch = 'unknown', release = '', parallelism = 1, h
     uptime,
     constants: { signals: group('SIG'), errno: group('E'), priority: group('PRIORITY_') },
   }
+  for (const query of [os.homedir, os.hostname, os.uptime]) query.withoutStackTrace = query.bind(os)
   return { process, os }
 }

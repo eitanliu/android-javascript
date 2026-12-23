@@ -40,6 +40,7 @@
     "memfs": "4.80.1",
     "micro-rsa-dsa-dh": "0.4.1",
     "node-forge": "1.4.5",
+    "node-inspect-extracted": "3.3.6",
     "path-browserify": "1.0.1",
     "path-browserify-win32": "2.0.1",
     "picomatch": "4.0.7",

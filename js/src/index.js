@@ -89,6 +89,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     host: Object.freeze(host),
   })
   const fs = system.memoryFileSystem ? memoryFiles(sources, system.heapBytes) : fileSystem(request)
+  for (const resolve of [fs.realpath, fs.realpathSync]) resolve.native ??= resolve.bind(fs)
   accessors(fs, ['F_OK', 'R_OK', 'W_OK', 'X_OK'], { enumerable: false, configurable: false })
   accessors(fs, ['promises', 'Utf8Stream'])
   accessors(fs, ['ReadStream', 'WriteStream', 'FileReadStream', 'FileWriteStream'], { writable: true })
