@@ -10,7 +10,11 @@ const result = await build({
   bundle: true,
   platform: 'browser',
   target: 'es2020',
-  define: { global: 'globalThis' },
+  define: {
+    global: 'globalThis',
+    // JavaScriptIsolate 没有 navigator，依赖内部的默认 locale 不从设备读取。
+    'navigator.language': '"en-US"',
+  },
   minify: true,
   metafile: true,
 })

@@ -48,6 +48,7 @@ androidComponents.onVariants { variant ->
     val fixtures = tasks.register<NpmTestAssets>("prepare${variantName}NpmTestAssets") {
         dependsOn(":installJavaScript")
         workingDir(js)
+        inputs.dir(js.dir("test/contracts"))
         inputs.files(
             js.file("package-lock.json"),
             js.file("bundle.mjs"),

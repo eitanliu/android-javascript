@@ -56,3 +56,43 @@ test('bundleEsm', async () => {
   const run = await sandbox({ 'entry.cjs': fs.readFileSync(out, 'utf8') })
   assert.equal(await run("require('./entry').default"), '60000')
 })
+
+// 验证 require.main、父子关系、缓存与基于文件地址的 createRequire。
+test('moduleMetadata', async () => {
+  const run = await sandbox({
+    'src/start.cjs': `
+      const api = require('node:module')
+      const from = api.createRequire('file:///src/a.mjs')
+      const first = require('./other')
+      const key = from.resolve('./other')
+      const cached = require.cache[key]
+      delete require.cache[key]
+      module.exports = [require.main === module, module.id, module.filename, process.argv[1],
+        cached.parent === module, module.children.includes(cached), first, from('./other'),
+        api.isBuiltin('node:path'), api.isBuiltin('path'), api.builtinModules.includes('fs')]
+    `,
+    'src/other.js': 'globalThis.count ??= 0; module.exports = ++globalThis.count',
+  })
+  assert.deepEqual(JSON.parse(await run("require('module').runMain('./src/start.cjs')")),
+    [true, '.', '/src/start.cjs', '/src/start.cjs', true, true, 1, 2, true, true, true])
+  assert.equal(await run("require.resolve.paths('path')"), 'null')
+  await assert.rejects(run("require('node:module').createRequire('relative')"), { code: 'ERR_INVALID_ARG_VALUE' })
+  await assert.rejects(run("require('missing')"), { code: 'MODULE_NOT_FOUND' })
+})
+
+// 包内 imports、条件导出和包自引用以最近的包边界为准。
+test('packageImportsAndSelfReference', async () => {
+  const run = await sandbox({
+    'package.json': JSON.stringify({
+      name: 'app', main: 'lib/main.js',
+      imports: { '#values/*': './data/*.json', '#p': 'node:path' },
+      exports: { './api': { require: './lib/api.cjs' } },
+    }),
+    'lib/main.js': "module.exports = require('app/api')",
+    'lib/api.cjs': "module.exports = require('#p').join('value', require('#values/a').key)",
+    'data/a.json': '{"key":"42"}',
+  })
+  assert.equal(await run("require('.')"), 'value/42')
+  await assert.rejects(run("require('#notfound')"), { code: 'ERR_PACKAGE_IMPORT_NOT_DEFINED' })
+  await assert.rejects(run("require('app/private')"), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
+})

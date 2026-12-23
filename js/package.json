@@ -6,14 +6,21 @@
     "test": "npm run build && node --test test/*.test.cjs"
   },
   "dependencies": {
+    "@jspm/core": "2.1.0",
+    "@noble/hashes": "2.5.1",
+    "@stablelib/constant-time": "2.0.1",
     "abort-controller": "3.0.0",
     "acorn": "8.19.2",
     "buffer": "6.0.3",
     "events": "3.3.0",
     "fast-text-encoding": "1.0.6",
+    "ipaddr.js": "2.5.0",
     "path-browserify": "1.0.1",
+    "path-browserify-win32": "2.0.1",
     "stream-browserify": "3.0.0",
     "string_decoder": "1.4.0",
+    "strip-ansi": "8.0.0",
+    "web-streams-polyfill": "4.5.1",
     "whatwg-url": "15.1.0"
   },
   "devDependencies": {

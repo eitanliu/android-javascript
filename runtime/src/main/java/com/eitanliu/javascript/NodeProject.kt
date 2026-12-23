@@ -34,4 +34,4 @@ object NodeProject {
 
 /** 在已装入源码的会话运行入口并等待导出的值或 Promise。 */
 suspend fun JavaScriptSession.runModule(entry: String = "."): String =
-    evaluate("require(${JsonPrimitive(entry)})")
+    evaluate("require('node:module').runMain(${JsonPrimitive(entry)})")

@@ -7,6 +7,18 @@ export function canonical(name) {
   return relative === '.' ? '/' : '/' + relative
 }
 
+export function builtinKey(name) {
+  return name.replace(/^(node:|koss:node\/)/, '')
+}
+
+export function modulePaths(dir) {
+  const paths = []
+  for (let parent = dir; ; parent = path.dirname(parent)) {
+    if (path.basename(parent) !== 'node_modules') paths.push(path.join(parent, 'node_modules'))
+    if (parent === '/') return paths
+  }
+}
+
 function condition(value) {
   if (typeof value === 'string' || value === null) return value
   if (Array.isArray(value)) {
@@ -24,8 +36,8 @@ function condition(value) {
   }
 }
 
-function exported(mapping, subpath) {
-  if (mapping && typeof mapping === 'object' && Object.keys(mapping).some(key => key.startsWith('.'))) {
+function mapped(mapping, subpath) {
+  if (mapping && typeof mapping === 'object' && Object.keys(mapping).some(key => /^[.#]/.test(key))) {
     if (Object.hasOwn(mapping, subpath)) return condition(mapping[subpath])
     const patterns = Object.keys(mapping).filter(key => key.includes('*'))
       .sort((a, b) => b.indexOf('*') - a.indexOf('*') || b.length - a.length)
@@ -38,6 +50,10 @@ function exported(mapping, subpath) {
     return
   }
   if (subpath === '.') return condition(mapping)
+}
+
+function failure(code, message) {
+  return Object.assign(new Error(message), { code })
 }
 
 export function resolver(files, builtins) {
@@ -55,6 +71,12 @@ export function resolver(files, builtins) {
     }
     return manifests.get(dir)
   }
+  function scope(dir) {
+    for (let parent = dir; path.basename(parent) !== 'node_modules'; parent = path.dirname(parent)) {
+      if (files.has(path.join(parent, 'package.json'))) return parent
+      if (parent === '/') break
+    }
+  }
   function asFile(base) {
     return ['', '.js', '.json', '.cjs'].map(ext => base + ext).find(file => files.has(file))
   }
@@ -69,38 +91,59 @@ export function resolver(files, builtins) {
     }
     return asFile(path.join(base, 'index'))
   }
+
+  function packageTarget(root, target, name) {
+    if (typeof target !== 'string' || !target.startsWith('./') ||
+        target.split('/').some(part => part === '..' || part === 'node_modules')) {
+      throw failure('ERR_PACKAGE_PATH_NOT_EXPORTED', 'Package path not exported: ' + name)
+    }
+    const entry = path.join(root, target)
+    if (files.has(entry)) return entry
+    throw failure('MODULE_NOT_FOUND', 'Missing package export: ' + name)
+  }
+
   return function resolve(name, dir) {
-    if (typeof name !== 'string' || !name) throw new TypeError('Expected a module name')
-    const key = name.replace(/^node:/, '')
+    if (typeof name !== 'string' || !name) {
+      throw Object.assign(new TypeError('Expected a module name'), {
+        code: typeof name === 'string' ? 'ERR_INVALID_ARG_VALUE' : 'ERR_INVALID_ARG_TYPE',
+      })
+    }
+    const key = builtinKey(name)
     if (Object.hasOwn(builtins, key)) return 'node:' + key
-    if (name.startsWith('node:')) throw new Error('Unsupported builtin ' + name)
+    if (key !== name) throw failure('ERR_UNKNOWN_BUILTIN_MODULE', 'Unsupported builtin ' + name)
     if (name.startsWith('/') || /^\.{1,2}(\/|$)/.test(name)) {
       const file = lookup(canonical(name.startsWith('/') ? name : dir + '/' + name))
       if (file) return file
     } else {
+      const owner = scope(dir)
+      if (name.startsWith('#')) {
+        const target = owner && mapped(metadata(owner).imports, name)
+        if (typeof target !== 'string' || target.startsWith('#')) {
+          throw failure('ERR_PACKAGE_IMPORT_NOT_DEFINED', 'Package import not defined: ' + name)
+        }
+        if (target.startsWith('./')) return packageTarget(owner, target, name)
+        if (target.startsWith('../') || target.startsWith('/')) {
+          throw failure('ERR_INVALID_PACKAGE_TARGET', 'Invalid package import: ' + name)
+        }
+        return resolve(target, owner)
+      }
       const parts = name.split('/')
       if (parts.some(part => !part || part === '.' || part === '..')) throw new Error('Invalid package path')
       const pkg = parts.splice(0, name.startsWith('@') ? 2 : 1).join('/')
       const subpath = parts.length ? './' + parts.join('/') : '.'
-      for (let parent = dir; ; parent = path.dirname(parent)) {
-        const root = path.join(parent, 'node_modules', pkg)
+      if (owner && metadata(owner).name === pkg && metadata(owner).exports != null) {
+        return packageTarget(owner, mapped(metadata(owner).exports, subpath), name)
+      }
+      for (const base of modulePaths(dir)) {
+        const root = path.join(base, pkg)
         if (directories.has(root)) {
           const { exports } = metadata(root)
-          if (exports != null) {
-            const target = exported(exports, subpath)
-            if (typeof target !== 'string' || !target.startsWith('./') || target.split('/').includes('..')) {
-              throw new Error('Package path not exported: ' + name)
-            }
-            const entry = path.join(root, target)
-            if (files.has(entry)) return entry
-            throw new Error('Missing package export: ' + name)
-          }
+          if (exports != null) return packageTarget(root, mapped(exports, subpath), name)
         }
         const found = lookup(path.join(root, ...parts))
         if (found) return found
-        if (parent === '/') break
       }
     }
-    throw new Error('Cannot find module ' + name)
+    throw failure('MODULE_NOT_FOUND', 'Cannot find module ' + name)
   }
 }

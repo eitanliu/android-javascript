@@ -3,7 +3,8 @@ import { URL, URLSearchParams } from 'whatwg-url'
 import { AbortController, AbortSignal } from 'abort-controller/dist/abort-controller.mjs'
 import buffer from 'buffer'
 import events from 'events'
-import path from 'path-browserify'
+import constants from '@jspm/core/nodelibs/constants'
+import { coreModules } from './core'
 import stream from 'stream-browserify'
 import stringDecoder from 'string_decoder'
 import { connect, installTimers } from './bridge'
@@ -48,6 +49,7 @@ globalThis.installRuntime = async (sources, functions) => {
   const fs = fileSystem(request)
   const process = {
     env: Object.create(null),
+    argv: ['android-javascript'],
     platform: 'android',
     cwd: () => '/',
     nextTick(fn, ...args) {
@@ -65,12 +67,11 @@ globalThis.installRuntime = async (sources, functions) => {
     queueMicrotask, process,
     host: Object.freeze(host),
     require: createLoader(sources, {
-      buffer, events, path, 'path/posix': path, process, timers, stream,
+      ...coreModules(constants),
+      buffer, events, process, timers, stream,
       string_decoder: stringDecoder,
       fs, 'fs/promises': fs.promises,
       http: httpClient('http:'), https: httpClient('https:'),
-      url: { URL, URLSearchParams },
-      util: { TextEncoder, TextDecoder },
       'timers/promises': {
         setTimeout: (delay, value) => new Promise(resolve => setTimeout(resolve, delay, value)),
       },
