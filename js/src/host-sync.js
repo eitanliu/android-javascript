@@ -24,6 +24,10 @@ export function operationTarget(fn) {
   return alternates.get(fn) ?? fn
 }
 
+export function isHostOperation(value) {
+  return operations.has(value)
+}
+
 export function alternateCall(fn, implementation) {
   alternates.set(fn, implementation)
 }
@@ -72,32 +76,42 @@ operationTarget.array = values => new Proxy(Object.create(null), {
     return async (fn, ...args) => {
       const length = values.length
       const result = name === 'map' ? new Array(length) : []
+      const reverse = name === 'reduceRight' || name === 'findLast' || name === 'findLastIndex'
+      const reduce = name === 'reduce' || name === 'reduceRight'
+      const find = name === 'find' || name === 'findLast'
+      const findIndex = name === 'findIndex' || name === 'findLastIndex'
       let accumulator = args[0]
       let initialized = args.length !== 0
-      for (let index = 0; index < length; index++) {
-        if (!(index in values) && name !== 'find' && name !== 'findIndex') continue
+      for (let count = 0; count < length; count++) {
+        const index = reverse ? length - count - 1 : count
+        if (!(index in values) && !find && !findIndex) continue
         const item = values[index]
-        if (name === 'reduce') {
+        if (reduce) {
           accumulator = initialized ? await fn(accumulator, item, index, values) : item
           initialized = true
           continue
         }
         const value = await fn.call(args[0], item, index, values)
         if (name === 'map') result[index] = value
+        if (name === 'flatMap') {
+          if (Array.isArray(value)) {
+            for (let i = 0; i < value.length; i++) if (i in value) result.push(value[i])
+          } else result.push(value)
+        }
         if (name === 'filter' && value) result.push(item)
         if (name === 'some' && value) return true
         if (name === 'every' && !value) return false
-        if (name === 'find' && value) return item
-        if (name === 'findIndex' && value) return index
+        if (find && value) return item
+        if (findIndex && value) return index
       }
-      if (name === 'reduce') {
+      if (reduce) {
         if (!initialized) throw new TypeError('Reduce of empty array with no initial value')
         return accumulator
       }
       if (name === 'some') return false
       if (name === 'every') return true
-      if (name === 'findIndex') return -1
-      if (name === 'filter' || name === 'map') return result
+      if (findIndex) return -1
+      if (name === 'filter' || name === 'map' || name === 'flatMap') return result
     }
   },
 })

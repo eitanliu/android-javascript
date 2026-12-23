@@ -4,7 +4,8 @@ import { compileCommonJs, executeModule } from './esm'
 import { registerMap } from './source-maps'
 import { bindings } from './bindings'
 import { prepareCalls, socketPattern } from './host-calls'
-import { alternateCall, exposedOperation, hostOperation, operationTarget } from './host-sync'
+import { alternateCall, exposedOperation, hostOperation, isHostOperation, operationTarget } from './host-sync'
+import { usageQueries } from './process-info'
 
 function moduleFiles(sources, fs) {
   if (fs) {
@@ -34,10 +35,24 @@ export function createLoader(sources, builtins, memory, resources = false) {
   }
   const resolve = resolver(files, builtins)
   const plans = new Map()
+  const aliases = new Map([
+    [builtins.fs, 'fs'], [builtins.fs.promises, 'promises'], [builtins.process, 'process'],
+    [builtins.process.report, 'report'], [builtins.process.memoryUsage, 'memoryUsage'],
+    [builtins.dgram, 'dgram'], [builtins.tls, 'tls'], [builtins.assert, 'assert'], [builtins.assert.strict, 'assert'],
+  ])
+  for (const name of usageQueries) aliases.set(builtins.process[name], 'usage')
+  aliases.set(builtins.process.memoryUsage.rss, 'usage')
+  function globalKind(name) {
+    // 仅识别本会话以前保存的真实模块和操作，不求值脚本注册的 getter。
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name)
+    if (!descriptor || !Object.hasOwn(descriptor, 'value')) return
+    const value = descriptor.value
+    return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
+  }
   const hasHostCalls = resources || Object.values(sources).some(text =>
     socketPattern.test(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
 
-  function prepare(source, directory = '/', module = false) {
+  function prepare(source, directory = '/', module = false, lookup) {
     if (memory && !hasHostCalls && !socketPattern.test(source)) return
     function depends(specifier, mode = 'require') {
       if (!hasHostCalls || Object.hasOwn(builtins, builtinKey(specifier))) return
@@ -48,7 +63,7 @@ export function createLoader(sources, builtins, memory, resources = false) {
         return undefined
       }
     }
-    const compiled = prepareCalls(source, depends, module, memory)
+    const compiled = prepareCalls(source, depends, module, memory, lookup)
     if (compiled) return { ...compiled, target: operationTarget }
   }
   function plan(file) {
@@ -294,7 +309,7 @@ export function createLoader(sources, builtins, memory, resources = false) {
   Module.builtinModules = Object.keys(builtins).flatMap(name => [name, 'node:' + name])
   return {
     require: loader('/'),
-    prepare,
+    prepare: source => prepare(source, '/', false, globalKind),
     execute: (source, host) => executeModule(source, context('/entry.mjs', {}), true, host),
   }
 }

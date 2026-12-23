@@ -4,7 +4,10 @@ import { usageQueries } from './process-info'
 
 const functions = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
 const processCalls = new Set(['chdir', 'loadEnvFile'])
-const arrayCallbacks = new Set(['forEach', 'map', 'filter', 'some', 'every', 'find', 'findIndex', 'reduce'])
+const arrayCallbacks = new Set([
+  'forEach', 'map', 'flatMap', 'filter', 'some', 'every',
+  'find', 'findIndex', 'findLast', 'findLastIndex', 'reduce', 'reduceRight',
+])
 const datagramCalls = new Set([
   'bindSync', 'connectSync', 'addMembership', 'dropMembership',
   'addSourceSpecificMembership', 'dropSourceSpecificMembership',
@@ -32,7 +35,12 @@ function member(kind, key) {
   if (kind === 'assert' && key === 'strict') return 'assert'
   if (kind === 'fs' && (key === 'readdirSync' || key === 'globSync')) return 'filesArray'
   if (kind === 'promises' && key === 'readdir') return 'asyncArray'
-  if (kind === 'array' && ['slice', 'map', 'filter', 'sort', 'toSorted'].includes(key)) return 'asyncArray'
+  if (kind === 'array' && ['slice', 'map', 'flatMap', 'filter', 'sort', 'toSorted', 'reverse', 'toReversed'].includes(key)) {
+    return 'asyncArray'
+  }
+  if (kind === 'arrayConstructor' && (key === 'from' || key === 'of')) return 'asyncArray'
+  if (kind === 'objectConstructor' && ['keys', 'values', 'entries'].includes(key)) return 'asyncArray'
+  if (kind === 'process' && (key === 'argv' || key === 'execArgv')) return 'array'
   if (kind === 'global' && key === 'process') return 'process'
   if (kind === 'dgram' && (key === 'createSocket' || key === 'Socket')) return 'udpFactory'
   if (kind === 'udp' && datagramCalls.has(key)) return 'hostMethod'
@@ -61,8 +69,8 @@ function member(kind, key) {
 }
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
-export function prepareCalls(source, depends, module = false, memory = false) {
-  if (!socketPattern.test(source) &&
+export function prepareCalls(source, depends, module = false, memory = false, globalKind) {
+  if (!socketPattern.test(source) && !(globalKind && source.includes('(')) &&
       !/Sync\b|\b(?:chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|memoryUsage|import)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
@@ -71,7 +79,7 @@ export function prepareCalls(source, depends, module = false, memory = false) {
       allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true,
     })
   } catch (error) {
-    if (!module && /\b(?:import|export)\b/.test(source)) return prepareCalls(source, depends, true, memory)
+    if (!module && /\b(?:import|export)\b/.test(source)) return prepareCalls(source, depends, true, memory, globalKind)
     throw error
   }
   const scopes = new WeakMap()
@@ -83,7 +91,12 @@ export function prepareCalls(source, depends, module = false, memory = false) {
   const exportReferences = new WeakSet()
   const callbackReferences = new WeakSet()
   const root = { node: program, callable: true, active: false, calls: [] }
-  const globals = new Map([['process', 'process'], ['globalThis', 'global'], ['global', 'global'], ['require', 'require']])
+  const globals = new Map([
+    ['process', 'process'], ['globalThis', 'global'], ['global', 'global'], ['require', 'require'],
+    ['Array', 'arrayConstructor'], ['Object', 'objectConstructor'],
+  ])
+  const assigned = new Map()
+  root.scope = { names: new Map() }
   function dependency(name, mode) {
     if (typeof name !== 'string') return
     return moduleName(name) ?? depends?.(name, mode)
@@ -156,7 +169,12 @@ export function prepareCalls(source, depends, module = false, memory = false) {
     if (node.type === 'ExpressionStatement' && ['Program', 'BlockStatement', 'SwitchCase'].includes(parent.type)) {
       statements.add(node.start)
     }
-    if (node.type === 'VariableDeclarator') bind(node.id, scope, node.init)
+    if (node.type === 'VariableDeclarator') bind(node.id, parent.kind === 'var' ? owner.scope : scope, node.init)
+    if (owner === root && node.type === 'AssignmentExpression' && node.operator === '=' &&
+        parent.type === 'ExpressionStatement' && scope === root.scope && node.left.type === 'MemberExpression' &&
+        ['globalThis', 'global'].includes(node.left.object.name) && typeof property(node.left) === 'string') {
+      assigned.set(property(node.left), node.right)
+    }
     if (node.type === 'ImportDeclaration') {
       const kind = dependency(node.source.value, 'import')
       for (const item of node.specifiers) {
@@ -175,8 +193,13 @@ export function prepareCalls(source, depends, module = false, memory = false) {
       } else if (child?.type) walk(child, node, scope, owner)
     }
   }
-  walk(program, null, { names: new Map() }, root)
+  walk(program, null, root.scope, root)
 
+  function globalBinding(name, node, depth) {
+    const value = assigned.get(name)
+    if (value && value.end <= node.start) return kind(value, depth + 1)
+    return globals.get(name) ?? globalKind?.(name)
+  }
   function kind(node, depth = 0) {
     if (!node || depth > 24) return
     if (typeof node === 'string' || node.exposed) return node
@@ -187,9 +210,15 @@ export function prepareCalls(source, depends, module = false, memory = false) {
         const { value, fields } = scope.names.get(node.name)
         return fields.reduce(member, kind(value, depth + 1))
       }
-      return globals.get(node.name)
+      return globalBinding(node.name, node, depth)
     }
-    if (node.type === 'MemberExpression') return member(kind(node.object, depth + 1), property(node))
+    if (node.type === 'MemberExpression') {
+      const owner = kind(node.object, depth + 1)
+      const key = property(node)
+      if (owner === 'global' && typeof key === 'string') return globalBinding(key, node, depth)
+      return member(owner, key)
+    }
+    if (node.type === 'AssignmentExpression' && node.operator === '=') return kind(node.right, depth + 1)
     if (node.type === 'ChainExpression' || node.type === 'AwaitExpression') return kind(node.expression ?? node.argument, depth + 1)
     if (node.type === 'ImportExpression') return dependency(node.source.value, 'import')
     if (node.type === 'NewExpression' && kind(node.callee, depth + 1) === 'udpFactory') return 'udp'
@@ -330,13 +359,17 @@ export function prepareCalls(source, depends, module = false, memory = false) {
   }
   // 新括号不能与上一条依赖自动分号插入的语句拼成一次函数调用。
   for (const start of statements) if (edits.get(start)?.startsWith('(')) insert(start, ';', true)
-  for (const [index, value] of [...edits].sort(([a], [b]) => b - a)) {
-    source = source.slice(0, index) + value + source.slice(index)
+  const pieces = []
+  let cursor = 0
+  for (const [index, value] of [...edits].sort(([a], [b]) => a - b)) {
+    pieces.push(source.slice(cursor, index), value)
+    cursor = index
   }
+  pieces.push(source.slice(cursor))
   const exposed = new Set()
   for (const [key, value] of exported) {
     const frame = kind(value)
     if (frame?.node && frame.callable && frame.active && !frame.node.async) exposed.add(key)
   }
-  return { source, name, suspends: root.active, exposed }
+  return { source: pieces.join(''), name, suspends: root.active, exposed }
 }

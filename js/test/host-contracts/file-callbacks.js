@@ -12,6 +12,16 @@ assert.equal(files.every(name => fs.existsSync(name)), true)
 assert.equal(files.some(name => fs.existsSync(name)), true)
 assert.equal(files.findIndex(name => fs.statSync(name).size > 1), 1)
 assert.equal(files.find(name => fs.statSync(name).size > 1), 'two')
+assert.equal(files.findLast(name => fs.statSync(name).size > 1), 'three')
+assert.equal(files.findLastIndex(name => fs.statSync(name).size === 1), 0)
+assert.equal(files.reduceRight((text, name) => text + fs.statSync(name).size, ''), '321')
+assert.deepStrictEqual(files.flatMap(name => [name, , fs.statSync(name).size]), ['one', 1, 'two', 2, 'three', 3])
+assert.deepStrictEqual(Array.from(files).map(read), ['x', 'xx', 'xxx'])
+assert.deepStrictEqual(Object.keys({ one: 1, two: 2 }).map(read), ['x', 'xx'])
+if (files.length) {
+  var shared = require('node:fs')
+}
+assert.equal(shared.readFileSync('three', 'utf8'), 'xxx')
 const seen = []
 assert.equal(files.some(name => {
   seen.push(name)

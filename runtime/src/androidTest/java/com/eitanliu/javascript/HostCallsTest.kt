@@ -11,6 +11,52 @@ import java.nio.file.Files
 class HostCallsTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 只复用本会话明确保存的模块与函数，跨次求值仍读取实时内容，不触发访问器或误改同名参数。
+    @Test
+    fun storedAliasesKeepLiveFileAccess() = runBlocking {
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "aliases").toFile()
+        try {
+            val file = File(root, "item").apply { writeText("before") }
+            val options = SessionOptions(fileAccess = FileAccess(root, writable = true))
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val result = session.evaluate(
+                        """
+                        globalThis.io = require('node:fs')
+                        globalThis.loadText = io.readFileSync
+                        globalThis.io.readFileSync('item', 'utf8')
+                        """.trimIndent(),
+                    )
+                    assertEquals("before", result)
+                    file.writeText("changed")
+                    assertEquals("CHANGED", session.evaluate("loadText('item', 'utf8').toUpperCase()"))
+                    assertEquals("changed", session.execute("globalThis.loadText('item', 'utf8')"))
+                    session.execute("io.appendFileSync('item', '!')")
+                    assertEquals("changed!", file.readText())
+                    assertEquals(
+                        """[0,42,8]""",
+                        session.execute(
+                            """
+                            globalThis.count = 0
+                            Object.defineProperty(globalThis, 'unread', { get() { count++; return io } })
+                            function local(io) { return io.readFileSync() }
+                            const object = { value: 42, readFileSync() { return this.value } }
+                            if (false) unread.readFileSync('missing')
+                            ;[count, local(object), io.statSync('item').size]
+                            """.trimIndent(),
+                        ),
+                    )
+                    assertEquals("0", session.execute("if (false) unread.readFileSync('item'); count"))
+                }
+                runtime.openSession(options).use { session ->
+                    assertEquals("undefined", session.evaluate("typeof loadText"))
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     // 跨 CommonJS 与 ESM 导出的文件函数仍保持调用顺序、普通返回值和同步风格异常。
     @Test
     fun exportedFileFunctionsCooperate() = runBlocking {
