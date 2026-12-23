@@ -1,6 +1,4 @@
-import { md5, sha1 } from '@noble/hashes/legacy.js'
-import { sha224, sha256, sha384, sha512, sha512_224, sha512_256 } from '@noble/hashes/sha2.js'
-import { sha3_224, sha3_256, sha3_384, sha3_512 } from '@noble/hashes/sha3.js'
+import { hashFor, createState, digestNames } from './digests.mjs'
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { scrypt, scryptAsync } from '@noble/hashes/scrypt.js'
 import { argon2d, argon2i, argon2id, argon2dAsync, argon2iAsync, argon2idAsync } from '@noble/hashes/argon2.js'
@@ -14,17 +12,7 @@ import { Transform } from '@jspm/core/nodelibs/stream'
 import { keyBytes, keyMethods, KeyObject } from './keys'
 import { X509Certificate } from './certificates'
 
-const hashes = new Map(Object.entries({
-  md5, sha1, sha224, sha256, sha384, sha512, 'sha512-224': sha512_224, 'sha512-256': sha512_256,
-  'sha3-224': sha3_224, 'sha3-256': sha3_256, 'sha3-384': sha3_384, 'sha3-512': sha3_512,
-}))
 const ciphers = new Map([['aes-128-gcm', 16], ['aes-192-gcm', 24], ['aes-256-gcm', 32]])
-
-function hashFor(name) {
-  const hash = hashes.get(name.toLowerCase()) ?? hashes.get(name.toLowerCase().replace('-', ''))
-  if (!hash) throw new Error('Unsupported digest: ' + name)
-  return hash
-}
 
 function bytes(input, encoding) {
   if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
@@ -40,7 +28,7 @@ class Hash extends Transform {
   #state
   constructor(name, options, state) {
     super(options)
-    this.#state = state ?? hashFor(name).create()
+    this.#state = state ?? createState(name, options?.outputLength)
   }
   update(input, encoding) {
     this.#state.update(bytes(input, encoding))
@@ -280,10 +268,11 @@ export async function cryptoModule(request) {
       if (typeof callback !== 'function') throw new TypeError('Expected a callback')
       fill(target, args[0], args[1], callback)
     },
-    getHashes: () => [...hashes.keys()],
+    getHashes: () => digestNames.slice(),
     Hash, Hmac, Cipheriv, Decipheriv, X509Certificate,
     hash(name, input, encoding = 'hex') {
-      return output(hashFor(name)(bytes(input)), typeof encoding === 'string' ? encoding : encoding.outputEncoding ?? 'hex')
+      return new Hash(name, typeof encoding === 'object' ? encoding : undefined)
+        .update(input).digest(typeof encoding === 'string' ? encoding : encoding.outputEncoding ?? 'hex')
     },
     createHash: (name, options) => new Hash(name, options),
     createHmac: (name, key, options) => new Hmac(name, key, options),

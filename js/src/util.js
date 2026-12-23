@@ -110,8 +110,8 @@ function formatWithOptions(options, format, ...args) {
   if (typeof format !== 'string') return [format, ...args].map(value => util.inspect(value, options)).join(' ')
   if (!args.length) return format
   const result = format.replace(/%[sdifjoOc%]/g, token => {
-    if (!args.length) return token
     if (token === '%%') return '%'
+    if (!args.length) return token
     const arg = args.shift()
     switch (token) {
       case '%i': return String(parseInt(arg))

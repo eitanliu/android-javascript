@@ -3,6 +3,8 @@ import { cp, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { projectFiles } from './npm-project.mjs'
 import packet from 'dns-packet'
+import { createHash, getHashes } from 'node:crypto'
+import { digestNames } from '../src/digests.mjs'
 
 const root = join(process.argv[2], 'npm-fixture')
 await mkdir(root, { recursive: true })
@@ -12,6 +14,10 @@ await writeFile(join(root, 'NOTICE.txt'), notices.join('\n\n'))
 execFileSync(process.execPath, ['bundle.mjs', 'test/entry.ts', join(root, 'entry.cjs')])
 await cp('test/contracts', join(process.argv[2], 'contracts'), { recursive: true })
 await cp('test/audit/snapshot.cjs', join(process.argv[2], 'audit/snapshot.cjs'))
+const available = new Set(getHashes())
+const vectors = Object.fromEntries(digestNames.filter(name => available.has(name)).map(name =>
+  [name, createHash(name).update('Node.js 中文用例').digest('hex')]))
+await writeFile(join(process.argv[2], 'audit/digests.json'), JSON.stringify(vectors))
 
 const name = 'example.test'
 const records = [

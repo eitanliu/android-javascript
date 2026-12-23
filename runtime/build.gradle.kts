@@ -57,6 +57,7 @@ androidComponents.onVariants { variant ->
             js.file("test/npm-project.mjs"),
             js.file("test/entry.ts"),
             js.file("test/audit/snapshot.cjs"),
+            js.file("src/digests.mjs"),
         )
     }
     assets.addGeneratedSourceDirectory(fixtures, NpmTestAssets::outputDirectory)

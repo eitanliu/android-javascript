@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict')
 const util = require('node:util')
+assert.equal(util.format('100%%'), '100%%')
+assert.equal(util.format('%s %%', 'test'), 'test %')
 const mime = new util.MIMEType('Text/HTML; CHARSET=utf-8; msg="a b"')
 assert.ok(mime.params instanceof util.MIMEParams)
 assert.equal(mime.essence, 'text/html')

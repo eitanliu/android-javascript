@@ -9,6 +9,30 @@ import org.junit.Test
 import java.io.File
 
 class NodeApiTest {
+    // 用构建时原生 Node 计算的固定输入结果逐一比对摘要名称，不能仅依据名称存在判定兼容。
+    @Test
+    fun digestVectors() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val vectors = context.assets.open("audit/digests.json").bufferedReader().use {
+            Json.parseToJsonElement(it.readText()).jsonObject
+        }
+        check(vectors.isNotEmpty())
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession().use { session ->
+                val result = session.execute(
+                    """
+                    const c = require('crypto')
+                    Object.fromEntries(c.getHashes().map(name => [
+                      name, c.createHash(name).update('Node.js 中文用例').digest('hex')
+                    ]))
+                    """.trimIndent(),
+                )
+                val actual = Json.parseToJsonElement(result).jsonObject
+                for ((name, expected) in vectors) assertEquals(name, expected, actual[name])
+            }
+        }
+    }
+
     // 只在测试 APK 的私有目录保存接口名和类型，分别检查宿主模式与隔离内存卷。
     @Test
     fun snapshotPublicApis() = runBlocking {
