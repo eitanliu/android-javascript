@@ -4,6 +4,11 @@ const { promisify, types } = require('node:util')
 const data = Buffer.from('hello')
 assert.ok(crypto.getHashes().includes('sha256'))
 assert.equal(crypto.createHash('shake256', { outputLength: 48 }).update(data).digest().length, 48)
+for (const name of ['keccak-kmac-128', 'keccak-kmac256']) {
+  assert.equal(crypto.createHash(name, { outputLength: 41 }).update(data).digest().length, 41)
+  assert.throws(() => crypto.createHmac(name, 'key'))
+}
+assert.throws(() => crypto.createHash('sha256-192', { outputLength: 22 }), { code: 'ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH' })
 const hash = crypto.createHash('sha256').update('he')
 assert.ok(hash instanceof crypto.Hash)
 assert.equal(hash.copy().update('llo').digest('hex'), crypto.hash('sha256', data))

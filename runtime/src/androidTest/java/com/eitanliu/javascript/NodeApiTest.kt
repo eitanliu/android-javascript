@@ -78,12 +78,19 @@ class NodeApiTest {
                 val result = session.execute(
                     """
                     const c = require('crypto')
-                    Object.fromEntries(c.getHashes().map(name => [
-                      name, c.createHash(name).update('Node.js 中文用例').digest('hex')
-                    ]))
+                    Object.fromEntries(c.getHashes().map(name => {
+                      const state = c.createHash(name).update('Node.js ')
+                      const hash = state.copy().update('中文用例').digest('hex')
+                      let mac = null
+                      try {
+                        mac = c.createHmac(name, 'interop').update('Node.js 中文用例').digest('hex')
+                      } catch {}
+                      return [name, { hash, mac }]
+                    }))
                     """.trimIndent(),
                 )
                 val actual = Json.parseToJsonElement(result).jsonObject
+                assertEquals(vectors.keys, actual.keys)
                 for ((name, expected) in vectors) assertEquals(name, expected, actual[name])
             }
         }

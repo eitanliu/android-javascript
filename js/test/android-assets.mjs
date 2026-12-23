@@ -4,8 +4,7 @@ import { cp, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { projectFiles } from './npm-project.mjs'
 import packet from 'dns-packet'
-import { createHash, generateKeyPairSync, getHashes, sign } from 'node:crypto'
-import { digestNames } from '../src/digests.mjs'
+import { createHash, createHmac, generateKeyPairSync, getHashes, sign } from 'node:crypto'
 import exchange from './audit/key-exchange.cjs'
 import { request as signedRequest } from './audit/rsa-fixture.cjs'
 
@@ -25,9 +24,16 @@ await cp('test/audit/rsa.cjs', join(process.argv[2], 'audit/rsa.cjs'))
 await writeFile(join(process.argv[2], 'audit/request.json'), JSON.stringify(signedRequest()))
 const fixtures = exchange(createRequire(import.meta.url))
 await writeFile(join(process.argv[2], 'audit/key-exchange.json'), JSON.stringify(fixtures))
-const available = new Set(getHashes())
-const vectors = Object.fromEntries(digestNames.filter(name => available.has(name)).map(name =>
-  [name, createHash(name).update('Node.js 中文用例').digest('hex')]))
+const vectors = Object.fromEntries(getHashes().map(name => {
+  const hash = createHash(name).update('Node.js 中文用例').digest('hex')
+  let mac = null
+  try {
+    mac = createHmac(name, 'interop').update('Node.js 中文用例').digest('hex')
+  } catch {
+    // 原生提供程序不接受可变输出摘要作为 HMAC 算法。
+  }
+  return [name, { hash, mac }]
+}))
 await writeFile(join(process.argv[2], 'audit/digests.json'), JSON.stringify(vectors))
 const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
 const signatures = Array.from({ length: 16 }, () => sign('sha256', Buffer.from('Node.js Android'), pair.privateKey).toString('hex'))

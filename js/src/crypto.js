@@ -1,4 +1,4 @@
-import { hashFor, createState, digestNames } from './digests.mjs'
+import { hashFor, fixedDigest, createState, digestNames } from './digests.mjs'
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { scrypt, scryptAsync } from '@noble/hashes/scrypt.js'
 import { argon2d, argon2i, argon2id, argon2dAsync, argon2iAsync, argon2idAsync } from '@noble/hashes/argon2.js'
@@ -61,7 +61,7 @@ class Hash extends Transform {
 class Hmac extends Hash {
   constructor(name, key, options) {
     if (key instanceof KeyObject && key.type !== 'secret') throw new TypeError('Expected a secret key')
-    super(undefined, options, hmac.create(hashFor(name), keyBytes(key, options?.encoding)))
+    super(undefined, options, hmac.create(fixedDigest(name), keyBytes(key, options?.encoding)))
   }
 }
 

@@ -1,9 +1,51 @@
 import { md5, ripemd160, sha1 } from '@noble/hashes/legacy.js'
 import { sha224, sha256, sha384, sha512, sha512_224, sha512_256 } from '@noble/hashes/sha2.js'
 import { blake2b, blake2s } from '@noble/hashes/blake2.js'
+import { createHasher } from '@noble/hashes/utils.js'
+import { SM3 } from '@li0ard/sm3'
 import {
-  sha3_224, sha3_256, sha3_384, sha3_512, keccak_224, keccak_256, keccak_384, keccak_512, shake128, shake256,
+  Keccak, sha3_224, sha3_256, sha3_384, sha3_512, keccak_224, keccak_256, keccak_384, keccak_512, shake128, shake256,
 } from '@noble/hashes/sha3.js'
+
+// 对接 OpenSSL 的组合摘要和固定输出格式。状态更新、复制和摘要运算由依赖库完成。
+class DigestFormat {
+  constructor(states, length) {
+    this.states = states
+    this.outputLen = length
+    this.blockLen = states[0].blockLen
+  }
+  update(bytes) {
+    for (const state of this.states) state.update(bytes)
+    return this
+  }
+  digestInto(target) {
+    let offset = 0
+    for (const state of this.states) {
+      const value = state.digest()
+      target.set(value.subarray(0, this.outputLen - offset), offset)
+      offset += value.length
+    }
+  }
+  digest() {
+    const result = new Uint8Array(this.outputLen)
+    this.digestInto(result)
+    return result
+  }
+  clone() {
+    return new DigestFormat(this.states.map(state => state.clone()), this.outputLen)
+  }
+  destroy() {
+    for (const state of this.states) state.destroy()
+  }
+}
+
+const joint = createHasher(() => new DigestFormat([md5.create(), sha1.create()], 36))
+const sha256_192 = createHasher(() => new DigestFormat([sha256.create()], 24))
+const sm3 = createHasher(() => new SM3())
+// OpenSSL EVP_MD-KECCAK-KMAC 是可变长度摘要，与需要密钥的 KMAC 消息认证接口不同。
+const keccak128 = createHasher(({ dkLen = 32 } = {}) => new Keccak(168, 0x04, dkLen, true))
+const keccak256 = createHasher(({ dkLen = 64 } = {}) => new Keccak(136, 0x04, dkLen, true))
+const variableOutput = new Set([shake128, shake256, keccak128, keccak256])
 
 // 算法与兼容名称逐项映射，所有实际计算交给已安装的摘要库。
 const groups = [
@@ -14,6 +56,11 @@ const groups = [
   [blake2s, 'blake2s256', 'blake2s-256'],
   [shake128, 'shake128', 'shake-128'],
   [shake256, 'shake256', 'shake-256'],
+  [joint, 'md5-sha1'],
+  [sha256_192, 'sha-256/192', 'sha2-256/192', 'sha256-192'],
+  [sm3, 'RSA-SM3', 'sm3', 'sm3WithRSAEncryption'],
+  [keccak128, 'keccak-kmac128', 'keccak-kmac-128'],
+  [keccak256, 'keccak-kmac256', 'keccak-kmac-256'],
 ]
 for (const [bits, sha2, sha3, keccak] of [
   [224, sha224, sha3_224, keccak_224],
@@ -47,14 +94,20 @@ export function hashFor(name) {
   return hash
 }
 
+export function fixedDigest(name) {
+  const algorithm = hashFor(name)
+  if (variableOutput.has(algorithm)) throw new Error('Variable output is not supported for this operation')
+  return algorithm
+}
+
 export function createState(name, outputLength) {
   const algo = hashFor(name)
   if (outputLength === undefined) return algo.create()
   if (!Number.isSafeInteger(outputLength) || outputLength < 0 || outputLength > 1024 * 1024) {
     throw new RangeError('Invalid output length')
   }
-  if (![shake128, shake256].includes(algo) && outputLength !== algo.outputLen) {
-    throw new RangeError('Unexpected digest length')
+  if (!variableOutput.has(algo) && outputLength !== algo.outputLen) {
+    throw Object.assign(new RangeError('Unexpected digest length'), { code: 'ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH' })
   }
   return algo.create({ dkLen: outputLength })
 }
