@@ -1,6 +1,7 @@
 const vm = require('node:vm')
 const fs = require('node:fs')
 const path = require('node:path')
+const { randomBytes } = require('node:crypto')
 const bootstrap = fs.readFileSync(path.join(__dirname, '../../build/javascript-test/eitan/javascript/bootstrap.js'), 'utf8')
 
 module.exports = async function sandbox(sources = {}, functions = {}) {
@@ -14,6 +15,10 @@ module.exports = async function sandbox(sources = {}, functions = {}) {
         return
       }
       const reply = value => port.onmessage({ data: JSON.stringify({ id, ...value }) })
+      if (method === 'random') {
+        queueMicrotask(() => reply({ result: randomBytes(args[0]).toString('base64') }))
+        return
+      }
       if (method === 'delay') {
         timers.set(id, setTimeout(() => {
           timers.delete(id)

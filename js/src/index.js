@@ -3,6 +3,8 @@ import { URL, URLSearchParams } from 'whatwg-url'
 import buffer from '@jspm/core/nodelibs/buffer'
 import events from '@jspm/core/nodelibs/events'
 import constants from '@jspm/core/nodelibs/constants'
+import zlib from '@jspm/core/nodelibs/zlib'
+import { cryptoModule } from './crypto'
 import { coreModules } from './core'
 import stringDecoder from '@jspm/core/nodelibs/string_decoder'
 import { streamModules } from './streams'
@@ -51,13 +53,16 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   timers.promises = timerPromises
   const fs = fileSystem(request)
   const { process, os } = environment(system, constants)
+  globalThis.Buffer = buffer.Buffer
+  const crypto = await cryptoModule(request)
+  globalThis.crypto ??= crypto.webcrypto
+  zlib.constants ??= Object.fromEntries(Object.entries(zlib).filter(([name]) => name.startsWith('Z_')))
   globalThis.performance ??= performance
   Object.assign(globalThis, {
     global: globalThis,
     self: globalThis,
     URL, URLSearchParams,
     Headers, Request, Response, fetch: createFetch(request),
-    Buffer: buffer.Buffer,
     btoa, atob,
     queueMicrotask, process,
     host: Object.freeze(host),
@@ -65,7 +70,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
       ...coreModules(constants),
       ...streamModules(buffer),
       ...diagnosticModules,
-      buffer, events, process, os, timers,
+      buffer, events, process, os, timers, crypto, zlib,
       string_decoder: stringDecoder,
       fs, 'fs/promises': fs.promises,
       http: httpClient('http:'), https: httpClient('https:'),

@@ -1,5 +1,6 @@
 package com.eitanliu.javascript
 
+import android.util.Base64
 import androidx.javascriptengine.JavaScriptIsolate
 import androidx.javascriptengine.JavaScriptSandbox
 import androidx.javascriptengine.Message
@@ -15,18 +16,21 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
+import java.security.SecureRandom
 
 /** 收包与任务表只在同一串行调度器操作，宿主函数可并发执行。 */
 class HostBridge(private val options: SessionOptions) : AutoCloseable {
     private val dispatcher = Dispatchers.Default.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val jobs = mutableMapOf<Long, Job>()
+    private val random = SecureRandom()
     private var port: MessagePort? = null
     private var lastId = 0L
 
@@ -69,6 +73,13 @@ class HostBridge(private val options: SessionOptions) : AutoCloseable {
                     "delay" -> {
                         delay(args.first().jsonPrimitive.long.coerceIn(1, Int.MAX_VALUE.toLong()))
                         null
+                    }
+                    "random" -> {
+                        val size = args.first().jsonPrimitive.long
+                        require(size in 0L..1024L * 1024)
+                        val bytes = ByteArray(size.toInt())
+                        random.nextBytes(bytes)
+                        JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
                     }
                     "fs" -> checkNotNull(options.fileAccess) { "File access denied" }.perform(args)
                     "fetch" -> checkNotNull(options.networkAccess) { "Network access denied" }.fetch(args)
