@@ -12,6 +12,6 @@
 ## 兼容范围
 
 - 阶段 1 使用设备 WebView 提供的 JavaScriptEngine。对缺失的必要特性明确报错，禁止自动切换到页面执行。提供 UTF-8、URL、AbortController、Buffer、events、path 等常用能力。
-- 阶段 2 支持已有 node_modules 的纯 JavaScript 项目。CommonJS 在设备内解析，ESM 及需要转译的入口由构建工具预打包。文件使用异步接口，网络覆盖 fetch 与常用 HTTP 请求。不会在设备上执行安装脚本。
+- 阶段 2 支持已有 node_modules 的纯 JavaScript 项目。CommonJS 和常用 ES 模块直接加载，需要转译的入口预打包。文件、出站网络及标准库扩展见 [Node.js 与 npm 对照计划](NODE_COMPAT.md) 和 [逐模块结果](../NODE_MODULES.md)。不会在设备上执行安装脚本。
 - 阶段 3 针对需要真实 document、布局和事件的浏览器脚本。页面由宿主提供，默认禁止外部加载和导航，脚本结果只回传给当前调用。
 - 暂不承诺完整 Node.js/Bun 兼容、原生扩展、任意系统调用、服务器监听或浏览器自动化。新增兼容项应附具体脚本和验证条件。

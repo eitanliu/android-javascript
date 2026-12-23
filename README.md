@@ -2,9 +2,9 @@
 
 基于 Android 系统 WebView 提供程序的 Kotlin JavaScript 运行库。无页面脚本使用 `:runtime`，需要 DOM 的脚本使用 `:webview`，`:app` 提供可运行示例。
 
-[实施计划](docs/plans/ROADMAP.md) · [工程结构](docs/ARCHITECTURE.md) · [测试规范](docs/TESTING.md)
+[实施计划](docs/plans/ROADMAP.md) · [工程结构](docs/ARCHITECTURE.md) · [Node.js 模块兼容清单](docs/NODE_MODULES.md) · [测试规范](docs/TESTING.md)
 
-构建使用 Gradle 9.9.4、AGP 9.5.3、Kotlin 2.5.0、Android SDK 37.1、Node.js 22.12+ 和 npm。Gradle 守护进程按工程配置使用 JDK 25，Android 编译目标为 Java 17。根目录执行 `./gradlew :app:assembleDebug`，JavaScript 依赖按锁文件安装。
+构建使用 Gradle 9.9.4、AGP 9.5.3、Kotlin 2.5.0、Android SDK 37.1、Node.js 24 和 npm。Gradle 守护进程按工程配置使用 JDK 25，Android 编译目标为 Java 17。根目录执行 `./gradlew :app:assembleDebug`，JavaScript 依赖按锁文件安装。
 
 ## 接入
 
@@ -12,7 +12,7 @@
 
 ### 系统沙箱
 
-在协程中使用，进程内共享一个连接，为不同脚本创建独立会话。最低 API 26；还要求系统 WebView 提供 Promise、可终止 isolate、堆限制和消息端口。可用 `JavaScriptRuntime.inspect(context)` 查看提供程序及基础支持情况，完整特性在连接和创建会话时检查。
+在协程中使用，进程内共享一个连接，为不同脚本创建独立会话。最低 API 26，还要求系统 WebView 提供 Promise、可终止 isolate、堆限制、超出 Binder 单次传输限制的脚本求值和消息端口。可用 `JavaScriptRuntime.inspect(context)` 查看提供程序及基础支持情况，完整特性在连接和创建会话时检查。
 
 ```kotlin
 val options = SessionOptions(
@@ -51,13 +51,32 @@ runtime.openSession(options).use { session ->
 }
 ```
 
-根入口按 package.json 的 main 或 index.js 解析，也可指定 `session.runModule("./app.js")`。已安装包可按 node_modules、作用域包、子路径、条件 exports 和简单星号映射解析。默认导入最多 8 MiB、10000 个 js/cjs/json 文件，跳过符号链接。大型项目、ESM 与 TypeScript 可先在开发机运行以下命令，将产物作为 CommonJS 模块导入。
+根入口按 package.json 的 main 或 index.js 解析，也可指定 `session.runModule("./app.mjs")`。支持 CommonJS、ES 模块、作用域包、子路径、条件 exports、包内 imports 和简单星号映射。默认导入最多 8 MiB、10000 个 js/cjs/mjs/json 文件，跳过符号链接。大型项目、复杂 ESM 循环与 TypeScript 可先在开发机运行以下命令，将产物作为 CommonJS 模块导入。
 
 ```sh
 node js/bundle.mjs /path/to/project/src/main.ts /path/to/output/main.cjs
 ```
 
 运行期文件与网络均默认关闭。文件目录应为宿主独占的私有目录，绝对路径以授权目录为根，拒绝上级路径和符号链接。单次文件读写和 HTTP 请求体、响应体上限各为 1 MiB。网络按协议、主机、端口匹配，不跟随重定向。OkHttp 的 Android 依赖会合并 INTERNET 权限，脚本仍需显式授予 NetworkAccess 并遵守 Android 网络安全策略。离线应用可参考示例清单移除该权限。
+
+需要同步文件 API 时，使用 `SessionOptions(modules = NodeProject.load(projectDir), memoryFileSystem = true)`。虚拟目录由项目内容初始化，写入只保留在当前会话，不能与宿主目录授权并用。
+
+使用 `execute` 可直接导入模块。以下示例要求项目已装入相应 npm 包。
+
+```js
+import { add } from 'lodash-es'
+const { default: ms } = await import('ms')
+add(ms('1s'), 20)
+```
+
+DNS 和出站套接字通过 `SessionOptions.socketAccess` 单独授权。域名查询与连接权限独立，授权 HTTP 来源不会允许任意套接字连接。
+
+```kotlin
+val sockets = SocketAccess(
+    endpoints = setOf(SocketEndpoint("api.example.org", 443, Transport.TLS)),
+    lookups = setOf("api.example.org"),
+)
+```
 
 ### WebView 页面
 

@@ -43,3 +43,21 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.test/and
 adb -s "$ANDROID_SERIAL" install -r webview/build/outputs/apk/androidTest/debug/webview-debug-androidTest.apk
 adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.webview.test/androidx.test.runner.AndroidJUnitRunner
 ```
+
+## 2026-12-23 Node.js 与 npm 扩展验收
+
+| 检查 | 结果 |
+| --- | --- |
+| 工程 | 使用 Node.js 24.24.0 清理后构建 Debug、Release 和设备测试 APK。check、模块依赖检查通过。WebView 保留启用 JavaScript 的一条 Lint 提示 |
+| 本机 | 29 个脚本测试通过。涉及 29 个基线模块、包导出、内存卷、ES 模块和异步执行 |
+| API 35 AVD，系统 WebView 159.0.8154.107 | 运行库 28 个、页面库 5 个仪器测试通过。覆盖域名授权、TCP 释放、UDP 往返、TLS 主机名、HTTPS 证书拒绝、导航拦截与页面取消 |
+| npm 项目 | 同一组源码在本机隔离环境和 Android 系统沙箱运行，验证 ms、semver、dayjs、lodash-es 混合加载及 TypeScript 预打包 |
+| 产物 | 两个 Release AAR 分别包含自身脚本和许可，示例 APK 无 INTERNET 权限，未打包测试项目或参考源码 |
+
+### 参考行为复核
+
+1. 通过临时测试适配器，将一组标准库测试中的 256 段表达式按原有 252 个用例分组，在本机隔离上下文和 Android 系统沙箱分别执行，沿用原有断言及 JSON 对象转换约定。两端均为 244 个通过、8 个差异。
+2. 其中 6 个用例依赖 net、tls、http、https 的服务端创建或监听接口，超出本轮出站客户端范围。另 2 个涉及 diagnostics_channel.hasSubscribers 和 url.resolve，实际返回 false 和不含额外引号的 URL，与本机 Node.js 一致。
+3. 从另一组测试选取路径、查询参数、断言、事件、Buffer 编码、文件 URL、流、计时器和模块别名共 16 段脚本，用 Node.js 23.11.0 生成对照输出，本机隔离上下文及 Android 系统沙箱逐段一致。这里只覆盖所选脚本，未运行整套桌面端测试。
+
+参考用例不复制进仓库，临时对照未计入项目常规通过数。常规回归使用 [共享行为用例](../js/test/contracts/) 和 Android 仪器测试。模块级限制见 [兼容清单](NODE_MODULES.md)。

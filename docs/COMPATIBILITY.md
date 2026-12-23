@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | execute | 示例默认入口 | 异步函数体，支持 await，省略 return 时取最后一条表达式语句的值 |
 | evaluate | 普通脚本 | 按引擎脚本完成值求值，跨次共享 globalThis 上的状态 |
-| runModule | 沙箱 CommonJS 项目 | 加载入口，等待导出的值或 Promise |
+| runModule | 沙箱 CommonJS 或 ES 模块项目 | CommonJS 等待导出的值或 Promise，ES 模块等待初始化并返回命名空间 |
 | WebPage.open | 可信本地 HTML | 原生 document、事件和 Web API，可选文档启动脚本，可挂载 view |
 
 两个库共用语法解析代码，均只处理最外层末尾表达式，保留显式返回、注释和嵌套函数。结尾是变量声明、循环、条件语句时没有隐式结果。每次 execute 都有独立局部作用域。对象按 JSON 序列化，循环对象等无法序列化的结果会报错。
@@ -18,11 +18,11 @@
 | 类别 | 已接入 | 限制 |
 | --- | --- | --- |
 | 异步与日志 | Promise、queueMicrotask、setTimeout、setInterval、setImmediate 及对应清除函数、console | 日志回调要求提供程序支持 console messaging，定时器由宿主调度 |
-| Web 基础对象 | self、URL、URLSearchParams、TextEncoder、TextDecoder、atob、btoa、AbortController | 常用 UTF-8 和 Base64 路径，无 window 或 document |
-| 模块 | require、require.resolve、module.exports、exports、__filename、__dirname、JSON、循环缓存 | 只加载已导入的模块，ESM 和 TypeScript 需预打包，无原生插件或设备端 npm 安装 |
-| Node.js 内置模块 | buffer、events、path、path/posix、process、timers、timers/promises、stream、string_decoder、url、util | 支持 node: 前缀，process 仅提供隔离的 env、platform、cwd、nextTick；url、util 只公开 URL 和文本编解码相关对象 |
-| 文件 | fs 与 fs/promises 的 readFile、writeFile、appendFile、mkdir、readdir、stat、access、unlink | 异步回调和 Promise，授权目录默认只读，无同步文件 API、文件描述符或完整权限模型 |
-| 网络 | fetch、Headers、Request、Response、http 与 https 的 get/request | 精确来源授权，内存缓冲响应，支持 text、json、arrayBuffer 和常用响应事件，无流式网络传输、自动重定向或共享 Cookie |
+| Web 基础对象 | self、URL、URLSearchParams、文本编解码、Base64、AbortController、Blob、File、Web Streams、crypto | 无 window 或 document。只提供部分 WebCrypto 功能 |
+| 模块 | CommonJS、ES 模块、JSON、包导出与缓存 | 只加载已导入的代码和授权的内存卷，不在设备上安装 npm 包或加载原生插件 |
+| Node.js 内置模块 | [29 个模块的能力和差异](NODE_MODULES.md) | 不提供桌面进程或服务端运行环境 |
+| 文件 | fs 与 fs/promises，支持宿主私有目录和会话内存卷 | 宿主目录使用异步回调和 Promise，默认只读。同步文件 API 仅限内存模式 |
+| 网络 | fetch、Headers、Request、Response、HTTP(S)、域名查询和出站套接字 | HTTP 响应在内存缓冲，不自动重定向或共享 Cookie。套接字和 DNS 需额外授权 |
 | 宿主 | host 下显式注册的函数，JSON 参数和结果 | 每会话最多 256 个待处理操作，计时器也占用名额。关闭会取消协程，已发生的外部操作不会自动回滚 |
 
 ## 页面与运行环境
