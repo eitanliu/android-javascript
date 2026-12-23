@@ -1,5 +1,6 @@
 package com.eitanliu.javascript
 
+import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -10,6 +11,42 @@ import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 
 class HostFilesTest {
+    // 所有权变更需独立授权，且只能保持原值或恢复到应用本身的用户和组。
+    @Test
+    fun ownerChangesRequirePermission() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "owner").toFile()
+        val file = File(root, "item").also { it.writeText("info") }
+        try {
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(fileAccess = FileAccess(root, writable = true))).use { session ->
+                    assertEquals("EACCES", session.execute("require('fs/promises').chown('item', -1, -1).catch(e => e.code)"))
+                }
+                val access = FileAccess(root, writable = true, changeOwner = true)
+                runtime.openSession(SessionOptions(fileAccess = access)).use { session ->
+                    val result = session.execute(
+                        """
+                        const io = require('fs/promises')
+                        const handle = await io.open('item', 'r+')
+                        await io.chown('item', ${Os.geteuid()}, -1)
+                        await handle.chown(-1, ${Os.getegid()})
+                        const user = await io.chown('item', ${Os.geteuid() + 1}, -1).catch(e => e.code)
+                        const group = await handle.chown(-1, ${Os.getegid() + 1}).catch(e => e.code)
+                        await handle.close()
+                        ;[user, group]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""["EACCES","EACCES"]""", result)
+                }
+            }
+            val result = Os.lstat(file.path)
+            assertEquals(Os.geteuid(), result.st_uid)
+            assertEquals(Os.getegid(), result.st_gid)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     // 注册前后立即取消都要释放监听，关闭会话不能让遗留等待阻塞下一个会话。
     @Test
     fun watchesStopAndStayInsideRoot() = runBlocking {

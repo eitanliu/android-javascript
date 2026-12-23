@@ -1,5 +1,5 @@
 import { EventEmitter } from '@jspm/core/nodelibs/events'
-import { creationMode, fileMode, timestamp } from './file-metadata'
+import { creationMode, fileMode, ownership, timestamp } from './file-metadata'
 
 function byteView(value) {
   if (!ArrayBuffer.isView(value)) throw new TypeError('Expected an ArrayBuffer view')
@@ -117,6 +117,9 @@ export function fileHandles(fs, request, filename, ready) {
     async chmod(mode) {
       await call('chmod', this.fd, fileMode(mode))
     }
+    async chown(uid, gid) {
+      await call('chown', this.fd, ...ownership(uid, gid))
+    }
     async utimes(atime, mtime) {
       await call('utimes', this.fd, timestamp(atime), timestamp(mtime))
     }
@@ -139,10 +142,11 @@ export function fileHandles(fs, request, filename, ready) {
   }
   for (const [name, method] of Object.entries({
     close: 'close', fstat: 'stat', fsync: 'sync', fdatasync: 'datasync', ftruncate: 'truncate',
-    fchmod: 'chmod', futimes: 'utimes',
+    fchmod: 'chmod', fchown: 'chown', futimes: 'utimes',
   })) {
     fs[name] = (fd, ...args) => {
       const fn = args.pop()
+      if (name === 'fchown') ownership(...args)
       callback(new FileHandle(fd)[method](...args), fn)
     }
   }

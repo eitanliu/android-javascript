@@ -16,6 +16,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
@@ -45,12 +46,14 @@ import java.nio.file.attribute.PosixFilePermissions
  * 仅授权宿主独占的应用私有目录。写入和删除需要开启 writable。
  * links 允许管理目录内的硬链接与安全相对链接，读写始终不跟随符号链接。
  * changeMode 允许修改所有者权限，不能授予组或其他用户权限。
+ * changeOwner 只允许保留现有归属或恢复到应用自身的有效用户和组。
  */
 class FileAccess(
     directory: File,
     private val writable: Boolean = false,
     private val links: Boolean = false,
     private val changeMode: Boolean = false,
+    private val changeOwner: Boolean = false,
 ) {
     private val root = directory.canonicalFile.toPath()
     private val lock = Mutex()
@@ -98,6 +101,20 @@ class FileAccess(
         check(writable && changeMode && mode and OsConstants.S_IRWXU == mode) { "EACCES" }
         require(!Files.isSymbolicLink(path)) { "ENOTSUP" }
         Files.setPosixFilePermissions(path, ownerPermissions(mode))
+    }
+
+    private fun chown(path: Path, args: JsonArray, link: Boolean = false) {
+        check(writable && changeOwner) { "EACCES" }
+        val uid = args[2].jsonPrimitive.long
+        val gid = args[3].jsonPrimitive.long
+        check(uid == -1L || uid == Os.geteuid().toLong()) { "EACCES" }
+        check(gid == -1L || gid == Os.getegid().toLong()) { "EACCES" }
+        try {
+            if (link) Os.lchown(path.toString(), uid.toInt(), gid.toInt())
+            else Os.chown(path.toString(), uid.toInt(), gid.toInt())
+        } catch (failure: ErrnoException) {
+            error(OsConstants.errnoName(failure.errno) ?: "EIO")
+        }
     }
 
     private fun attributes(path: Path) =
@@ -157,7 +174,7 @@ class FileAccess(
         val operation = args[0].jsonPrimitive.content
         val file = resolve(
             args[1].jsonPrimitive.content,
-            operation in setOf("lstat", "readlink", "lchmod", "lutimes", "unlink"),
+            operation in setOf("lstat", "readlink", "lchmod", "lchown", "lutimes", "unlink"),
         )
         val path = file.toPath()
         if (operation in setOf("link", "symlink", "readlink")) check(links) { "EACCES" }
@@ -233,6 +250,10 @@ class FileAccess(
                 }
                 "chmod", "lchmod" -> {
                     chmod(path, args[2].jsonPrimitive.int)
+                    JsonNull
+                }
+                "chown", "lchown" -> {
+                    chown(path, args, link = operation == "lchown")
                     JsonNull
                 }
                 "realpath" -> JsonPrimitive("/" + root.relativize(path))
@@ -384,6 +405,7 @@ class FileAccess(
                     when (method) {
                         "close" -> release(handle)
                         "chmod" -> chmod(currentPath(handle), args[2].jsonPrimitive.int)
+                        "chown" -> chown(currentPath(handle), args)
                         "utimes" -> times(currentPath(handle), args)
                         "stat" -> {
                             val path = runCatching { currentPath(handle) }.getOrNull()

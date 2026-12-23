@@ -28,6 +28,16 @@ export function creationMode(mode = 0o666) {
   return fileMode(mode) & 0o777 & ~mask
 }
 
+export function ownership(uid, gid) {
+  for (const id of [uid, gid]) {
+    if (typeof id !== 'number') throw Object.assign(new TypeError('Invalid owner'), { code: 'ERR_INVALID_ARG_TYPE' })
+    if (!Number.isInteger(id) || id < -1 || id > 0xffffffff) {
+      throw Object.assign(new RangeError('Owner out of range'), { code: 'ERR_OUT_OF_RANGE' })
+    }
+  }
+  return [uid, gid]
+}
+
 export function timestamp(time) {
   if (time instanceof Date && Number.isFinite(time.getTime())) return time.getTime()
   if (typeof time === 'string' && Number.isFinite(Number(time))) return Math.trunc(Number(time) * 1000)

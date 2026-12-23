@@ -4,7 +4,7 @@ import { commonFiles, attachHostStreams } from './volumes'
 import { memoryVolume } from './memory-volume'
 import { pathModules } from './paths'
 import { fileHandles } from './file-handles'
-import { creationMode, fileMode, StatFs, timestamp } from './file-metadata'
+import { creationMode, fileMode, ownership, StatFs, timestamp } from './file-metadata'
 import { fileWatches } from './file-watch'
 import { utf8Stream } from './utf8-stream'
 
@@ -142,6 +142,12 @@ export function fileSystem(request) {
     async lchmod(path, mode) {
       await perform('lchmod', path, fileMode(mode))
     },
+    async chown(path, uid, gid) {
+      await perform('chown', path, ...ownership(uid, gid))
+    },
+    async lchown(path, uid, gid) {
+      await perform('lchown', path, ...ownership(uid, gid))
+    },
     async copyFile(src, dest, mode = 0) {
       await perform('copyFile', src, filename(dest), mode)
     },
@@ -208,6 +214,7 @@ export function fileSystem(request) {
     fs[name] = (...args) => {
       const callback = args.pop()
       if (typeof callback !== 'function') throw new TypeError('Missing callback')
+      if (name === 'chown' || name === 'lchown') ownership(args[1], args[2])
       fn(...args).then(value => callback(null, value), error => callback(error))
     }
   }

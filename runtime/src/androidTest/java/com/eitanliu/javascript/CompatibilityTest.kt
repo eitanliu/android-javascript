@@ -36,7 +36,9 @@ class CompatibilityTest(private val script: String) {
             JavaScriptRuntime.connect(context).use { runtime ->
                 val options = SessionOptions(
                     memoryFileSystem = script.startsWith("contracts/parity-memory"),
-                    fileAccess = root?.let { FileAccess(it, writable = true, links = true, changeMode = true) },
+                    fileAccess = root?.let {
+                        FileAccess(it, writable = true, links = true, changeMode = true, changeOwner = true)
+                    },
                     socketAccess = if (reserved) SocketAccess(boundSockets = List(2) { ListenEndpoint(0) }) else null,
                 )
                 runtime.openSession(options).use { session ->
