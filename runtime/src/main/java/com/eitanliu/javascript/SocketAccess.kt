@@ -1,5 +1,6 @@
 package com.eitanliu.javascript
 
+import android.content.Context
 import android.security.NetworkSecurityPolicy
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
@@ -10,6 +11,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -56,6 +58,7 @@ class SocketAccess(
     lookups: Set<String> = emptySet(),
     val tlsContext: SSLContext = SSLContext.getDefault(),
     listeners: Set<ListenEndpoint> = emptySet(),
+    val records: DnsRecords? = null,
 ) {
     private val allowed = endpoints.map { it.copy(host = it.host.lowercase()) }.toSet()
     private val names = lookups.map { it.lowercase() }.toSet()
@@ -71,7 +74,7 @@ class SocketAccess(
 }
 
 /** 一个会话拥有一张连接表。脚本只能使用当前会话成功建立的连接。 */
-class SessionSockets(private val access: SocketAccess) : AutoCloseable {
+class SessionSockets(private val access: SocketAccess, private val context: Context? = null) : AutoCloseable {
     private val connections = mutableMapOf<Long, Closeable>()
     private var closed = false
 
@@ -132,7 +135,18 @@ class SessionSockets(private val access: SocketAccess) : AutoCloseable {
         socket.soTimeout = 10_000
         socket.startHandshake()
         socket.soTimeout = 0
-        return JsonPrimitive(socket.session.protocol)
+        return tlsDetails(socket)
+    }
+
+    private fun tlsDetails(socket: SSLSocket) = buildJsonObject {
+        val session = socket.session
+        put("protocol", session.protocol)
+        put("cipher", session.cipherSuite)
+        val certificate = runCatching { session.peerCertificates.firstOrNull() }.getOrNull()
+        if (certificate != null) put("certificate", Base64.encodeToString(certificate.encoded, Base64.NO_WRAP))
+        session.localCertificates?.firstOrNull()?.let {
+            put("localCertificate", Base64.encodeToString(it.encoded, Base64.NO_WRAP))
+        }
     }
 
     private fun resolve(host: String, family: Int): List<InetAddress> {
@@ -157,25 +171,40 @@ class SessionSockets(private val access: SocketAccess) : AutoCloseable {
         })
     }
 
-    private fun connect(id: Long, endpoint: SocketEndpoint, family: Int): JsonElement {
+    private fun connect(id: Long, endpoint: SocketEndpoint, family: Int, timeout: Int): JsonElement {
         check(access.allows(endpoint)) { "Socket endpoint denied" }
-        val (host, port, transport) = endpoint
+        val (host, _, transport) = endpoint
         if (transport != Transport.TLS) {
             check(NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(host)) { "Cleartext denied" }
         }
-        val address = resolve(host, family).first()
+        val addresses = resolve(host, family)
+        if (timeout > 0 && family == 0 && transport != Transport.UDP) {
+            for (address in addresses.dropLast(1)) {
+                try {
+                    return connectAddress(id, endpoint, address, timeout.coerceIn(10, 10_000))
+                } catch (_: IOException) {
+                    // 仅在同一授权主机的候选地址间回退，不更改端口、协议或证书校验。
+                }
+            }
+            return connectAddress(id, endpoint, addresses.last(), 10_000)
+        }
+        return connectAddress(id, endpoint, addresses.first(), 10_000)
+    }
+
+    private fun connectAddress(id: Long, endpoint: SocketEndpoint, address: InetAddress, timeout: Int): JsonElement {
+        val (host, port, transport) = endpoint
         val peer = InetSocketAddress(address, port)
         val socket = if (transport == Transport.UDP) DatagramSocket() else Socket()
         try {
             register(id, socket)
             val local: InetSocketAddress
-            var protocol: String? = null
+            var encrypted: SSLSocket? = null
             if (socket is DatagramSocket) {
                 socket.connect(peer)
                 local = socket.localSocketAddress as InetSocketAddress
             } else {
                 socket as Socket
-                socket.connect(peer, 10_000)
+                socket.connect(peer, timeout)
                 local = socket.localSocketAddress as InetSocketAddress
                 if (transport == Transport.TLS) {
                     val tls = access.tlsContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
@@ -183,7 +212,7 @@ class SessionSockets(private val access: SocketAccess) : AutoCloseable {
                     tls.soTimeout = 10_000
                     tls.startHandshake()
                     tls.soTimeout = 0
-                    protocol = tls.session.protocol
+                    encrypted = tls
                     synchronized(connections) {
                         check(!closed && connections[id] === socket) { "Socket closed" }
                         connections[id] = tls
@@ -197,7 +226,11 @@ class SessionSockets(private val access: SocketAccess) : AutoCloseable {
                 put("family", "IPv${address.family}")
                 put("localAddress", local.address.hostAddress)
                 put("localPort", local.port)
-                if (protocol != null) put("protocol", protocol)
+                if (socket is DatagramSocket) {
+                    put("recvBufferSize", socket.receiveBufferSize)
+                    put("sendBufferSize", socket.sendBufferSize)
+                }
+                encrypted?.let { put("tls", tlsDetails(it)) }
             }
         } catch (error: Throwable) {
             synchronized(connections) {
@@ -241,6 +274,16 @@ class SessionSockets(private val access: SocketAccess) : AutoCloseable {
         val method = args[0].jsonPrimitive.content
         when (method) {
             "lookup" -> lookup(args[1].jsonPrimitive.content, args[2].jsonPrimitive.int)
+            "record" -> access.queryRecord(args[1].jsonPrimitive.content, args[2].jsonPrimitive.int, context)
+            "reverse" -> {
+                val ip = args[1].jsonPrimitive.content
+                if (!access.allowsLookup(ip)) throw SecurityException("DNS lookup denied")
+                require(ip.matches(Regex("[0-9a-fA-F:.]+"))) { "EINVAL" }
+                val address = InetAddress.getByName(ip)
+                val host = address.canonicalHostName
+                if (host == address.hostAddress) error("ENOTFOUND")
+                JsonPrimitive(host)
+            }
             "listen" -> listen(callId, args)
             "connect" -> {
                 val endpoint = SocketEndpoint(
@@ -248,7 +291,7 @@ class SessionSockets(private val access: SocketAccess) : AutoCloseable {
                     args[2].jsonPrimitive.int,
                     Transport.valueOf(args[3].jsonPrimitive.content),
                 )
-                connect(callId, endpoint, args[4].jsonPrimitive.int)
+                connect(callId, endpoint, args[4].jsonPrimitive.int, args.getOrNull(5)?.jsonPrimitive?.int ?: 0)
             }
             "close" -> {
                 val connection = synchronized(connections) { connections.remove(args[1].jsonPrimitive.long) }
@@ -264,6 +307,19 @@ class SessionSockets(private val access: SocketAccess) : AutoCloseable {
                     "handshake" -> handshake(connection as SSLSocket)
                     "read" -> read(connection)
                     "write" -> write(connection, args[2].jsonPrimitive.content)
+                    "option" -> {
+                        val value = args[3].jsonPrimitive
+                        when (args[2].jsonPrimitive.content) {
+                            "noDelay" -> (connection as Socket).tcpNoDelay = value.boolean
+                            "keepAlive" -> (connection as Socket).keepAlive = value.boolean
+                            "trafficClass" -> (connection as Socket).trafficClass = value.int
+                            "recvBufferSize" -> (connection as DatagramSocket).receiveBufferSize = value.int
+                            "sendBufferSize" -> (connection as DatagramSocket).sendBufferSize = value.int
+                            "broadcast" -> (connection as DatagramSocket).broadcast = value.boolean
+                            else -> error("ENOTSUP")
+                        }
+                        JsonNull
+                    }
                     "end" -> {
                         (connection as Socket).shutdownOutput()
                         JsonNull

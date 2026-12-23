@@ -153,7 +153,7 @@ export function createServerTypes(call, Socket, TLSSocket) {
 
     async #handshake(socket) {
       try {
-        socket.peer.protocol = await call('handshake', socket.peer.id)
+        socket.peer.tls = await call('handshake', socket.peer.id)
       } catch (failure) {
         socket.destroy()
         this.emit('tlsClientError', failure, socket)

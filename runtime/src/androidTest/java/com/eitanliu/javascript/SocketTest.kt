@@ -56,6 +56,7 @@ class SocketTest {
                             socket.destroy()
                             resolve(chunk.toString())
                           })
+                          socket.setKeepAlive(true).setNoDelay().setTimeout(3000, () => reject(Error('idle')))
                           socket.write('ping\n')
                         })
                         ;[address.family, denied, deniedTls, reply]
@@ -87,6 +88,7 @@ class SocketTest {
                           const udp = require('node:dgram').createSocket('udp4')
                           udp.on('error', reject)
                           udp.once('message', (bytes, remote) => {
+                            if (!udp.getRecvBufferSize() || !udp.getSendBufferSize()) reject(Error('Missing UDP options'))
                             udp.close(() => resolve([bytes.toString('hex'), remote.port]))
                           })
                           udp.send(Buffer.from([0, 255, 42]), ${server.localPort}, '127.0.0.1')
@@ -142,7 +144,10 @@ class SocketTest {
                       })
                       client.once('error', () => resolve('denied'))
                       client.once('data', chunk => {
-                        resolve(client.authorized && chunk[0] === 42 ? 'verified' : 'unexpected')
+                        const valid = client.authorized && chunk[0] === 42 &&
+                          client.getProtocol().startsWith('TLS') && client.getCipher().name &&
+                          client.getPeerCertificate().raw.length > 0
+                        resolve(valid ? 'verified' : 'unexpected')
                         client.destroy()
                       })
                     })

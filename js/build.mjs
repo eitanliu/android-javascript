@@ -25,6 +25,7 @@ const result = await build({
   platform: 'neutral',
   mainFields: ['module', 'main'],
   format: 'iife',
+  alias: { buffer: '@jspm/core/nodelibs/buffer' },
   target: 'es2020',
   define: {
     global: 'globalThis',

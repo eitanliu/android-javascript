@@ -25,6 +25,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLContext
 import kotlin.coroutines.resumeWithException
 
 typealias HostFunction = suspend (JsonArray) -> JsonElement
@@ -68,6 +69,7 @@ interface JavaScriptSession : AutoCloseable {
 class JavaScriptRuntime private constructor(
     private val sandbox: JavaScriptSandbox,
     private val bootstrap: String,
+    private val app: Context,
 ) : AutoCloseable {
     private val sessions = mutableSetOf<Session>()
     private var closed = false
@@ -102,7 +104,7 @@ class JavaScriptRuntime private constructor(
                 check(sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_EVALUATE_WITHOUT_TRANSACTION_LIMIT)) {
                     "System WebView cannot load the runtime bundle beyond the Binder transaction limit"
                 }
-                return JavaScriptRuntime(sandbox, source)
+                return JavaScriptRuntime(sandbox, source, app)
             } catch (error: Throwable) {
                 sandbox.close()
                 throw error
@@ -120,7 +122,7 @@ class JavaScriptRuntime private constructor(
                 error("Heap limit unsupported")
             }
             val isolate = sandbox.createIsolate(settings)
-            Session(isolate, options.copy(functions = options.functions.toMap())) {
+            Session(isolate, options.copy(functions = options.functions.toMap()), app) {
                 synchronized(sessions) {
                     sessions.remove(it)
                 }
@@ -149,11 +151,12 @@ class JavaScriptRuntime private constructor(
 private class Session(
     private val isolate: JavaScriptIsolate,
     private val options: SessionOptions,
+    app: Context,
     private val onClose: (Session) -> Unit,
 ) : JavaScriptSession {
     private val closed = AtomicBoolean()
     private val lock = Mutex()
-    private val bridge = HostBridge(options)
+    private val bridge = HostBridge(options, app)
 
     suspend fun initialize(sandbox: JavaScriptSandbox, source: String) {
         bridge.attach(sandbox, isolate)
@@ -187,6 +190,9 @@ private class Session(
                 put("heapBytes", options.heapBytes)
                 put("priority", Process.getThreadPriority(Process.myPid()))
                 put("constants", platformConstants)
+                val ssl = options.socketAccess?.tlsContext ?: SSLContext.getDefault()
+                put("tlsCiphers", JsonArray(ssl.supportedSSLParameters.cipherSuites.map { JsonPrimitive(it) }))
+                put("tlsProtocols", JsonArray(ssl.defaultSSLParameters.protocols.map { JsonPrimitive(it) }))
                 put("memoryFileSystem", options.memoryFileSystem)
             }
             check(run("$source\ninstallRuntime(JSON.parse($json), $names, $system)") == "ready") { "Bootstrap failed" }

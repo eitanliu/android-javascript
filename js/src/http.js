@@ -1,85 +1,198 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
-import { Readable } from '@jspm/core/nodelibs/stream'
+import { IncomingMessage, OutgoingMessage } from './http-server'
+
+// 请求并发在 JS 侧排队，底层连接与证书策略始终归宿主的 HTTP 客户端管理。
+class Agent extends EventEmitter {
+  #active = new Set()
+  #queue = []
+
+  constructor(options = {}) {
+    super()
+    this.options = { ...options }
+    this.protocol = 'http:'
+    this.defaultPort = 80
+    this.keepAlive = !!options.keepAlive
+    this.maxSockets = options.maxSockets ?? Infinity
+    this.maxTotalSockets = options.maxTotalSockets ?? Infinity
+    this.maxFreeSockets = options.maxFreeSockets ?? 256
+    this.scheduling = options.scheduling ?? 'lifo'
+    if (!(this.maxSockets > 0 && this.maxTotalSockets > 0)) throw new RangeError('Invalid agent limit')
+  }
+
+  getName({ host, hostname, port, localAddress, family, socketPath }) {
+    return (host ?? hostname ?? 'localhost') + ':' + (port ?? this.defaultPort) + ':' +
+      (localAddress ?? '') + (family ? ':' + family : '') + (socketPath ? ':' + socketPath : '')
+  }
+
+  get requests() {
+    const pending = Object.create(null)
+    for (const item of this.#queue) (pending[item.key] ??= []).push(item.request)
+    return pending
+  }
+
+  get totalSocketCount() {
+    return this.#active.size
+  }
+
+  addRequest(request, options) {
+    const item = { key: this.getName(options), request }
+    this.#queue.push(item)
+    this.#drain()
+  }
+
+  #drain() {
+    for (const item of [...this.#queue]) {
+      if (this.#active.size >= this.maxTotalSockets) return
+      const active = [...this.#active].filter(other => other.key === item.key).length
+      if (active >= this.maxSockets) continue
+      this.#queue.splice(this.#queue.indexOf(item), 1)
+      if (item.request.destroyed) continue
+      this.#active.add(item)
+      item.request._dispatch().finally(() => {
+        this.#active.delete(item)
+        this.#drain()
+      })
+    }
+  }
+
+  destroy() {
+    for (const item of [...this.#queue.splice(0), ...this.#active]) item.request.destroy()
+  }
+}
+
+class SecureAgent extends Agent {
+  constructor(options) {
+    super(options)
+    this.protocol = 'https:'
+    this.defaultPort = 443
+  }
+}
+
+function parseOptions(protocol, input, options) {
+  let url
+  if (typeof input === 'string' || input instanceof URL) {
+    url = new URL(input)
+    options ??= {}
+  } else {
+    options = { ...input, ...options }
+    const host = options.hostname ?? options.host ?? 'localhost'
+    const authority = host.includes(':') && !host.startsWith('[') && host.split(':').length > 2 ? '[' + host + ']' : host
+    url = new URL((options.protocol ?? protocol) + '//' + authority)
+  }
+  if (url.protocol !== protocol || (options.protocol && options.protocol !== protocol)) throw new TypeError('Incorrect protocol')
+  if (options.hostname || options.host) url.hostname = options.hostname ?? options.host
+  if (options.port !== undefined) url.port = options.port
+  if (options.path) {
+    const query = options.path.indexOf('?')
+    url.pathname = query < 0 ? options.path : options.path.slice(0, query)
+    url.search = query < 0 ? '' : options.path.slice(query)
+  }
+  return { url, options }
+}
 
 export function httpClient(protocol) {
-  function request(input, options, callback) {
-    if (typeof options === 'function') {
-      callback = options
-      options = {}
-    }
-    let url
-    if (typeof input === 'string' || input instanceof URL) {
-      url = new URL(input)
-      options ??= {}
-    } else {
-      options = { ...input, ...options }
-      const host = options.hostname ?? options.host ?? 'localhost'
-      url = new URL((options.protocol ?? protocol) + '//' + host)
-    }
-    if (url.protocol !== protocol) throw new TypeError('Incorrect protocol')
-    if (options.port) url.port = options.port
-    if (options.path) {
-      const query = options.path.indexOf('?')
-      url.pathname = query < 0 ? options.path : options.path.slice(0, query)
-      url.search = query < 0 ? '' : options.path.slice(query)
-    }
-    const req = new EventEmitter()
-    const headers = new Headers(options.headers)
-    const controller = new AbortController()
-    const chunks = []
-    let length = 0
-    let ended = false
-    if (callback) req.once('response', callback)
-    req.setHeader = (name, value) => headers.set(name, value)
-    req.getHeader = name => headers.get(name)
-    req.destroy = req.abort = () => controller.abort()
-    req.write = (chunk, encoding, callback) => {
-      if (ended) throw new Error('Write after end')
-      if (typeof encoding === 'function') {
-        callback = encoding
-        encoding = undefined
+  const Type = protocol === 'https:' ? SecureAgent : Agent
+  const globalAgent = new Type({ keepAlive: true })
+  class ClientRequest extends OutgoingMessage {
+    #controller = new AbortController()
+    #chunks = []
+    #size = 0
+    #timeout
+    #url
+
+    constructor(input, options, callback) {
+      super({ autoDestroy: false })
+      if (typeof options === 'function') {
+        callback = options
+        options = undefined
       }
-      const bytes = Buffer.from(chunk, encoding)
-      if (length + bytes.length > 1024 * 1024) throw new RangeError('Request body too large')
-      length += bytes.length
-      chunks.push(bytes)
-      if (callback) queueMicrotask(callback)
-      return true
+      const parsed = parseOptions(protocol, input, options)
+      options = parsed.options
+      const url = this.#url = parsed.url
+      this.method = String(options.method ?? 'GET').toUpperCase()
+      this.path = url.pathname + url.search
+      this.host = url.hostname
+      this.protocol = protocol
+      this.aborted = false
+      this.agent = options.agent === false ? new Type() : options.agent ?? globalAgent
+      if (this.agent.protocol !== protocol) throw new TypeError('Incorrect agent protocol')
+      for (const [name, value] of Object.entries(options.headers ?? {})) this.setHeader(name, value)
+      if (callback) this.once('response', callback)
+      if (options.timeout) this.setTimeout(options.timeout)
+      if (options.signal) {
+        const abort = () => this.destroy(Object.assign(new Error('The operation was aborted'), { code: 'ABORT_ERR', name: 'AbortError' }))
+        if (options.signal.aborted) queueMicrotask(abort)
+        else options.signal.addEventListener('abort', abort, { once: true })
+        this.once('close', () => options.signal.removeEventListener('abort', abort))
+      }
     }
-    req.end = (chunk, encoding, done) => {
-      if (typeof chunk === 'function') done = chunk
-      else if (chunk != null) req.write(chunk, typeof encoding === 'string' ? encoding : undefined)
-      if (typeof encoding === 'function') done = encoding
-      if (ended) return req
-      ended = true
-      fetch(url, {
-        method: options.method,
-        headers,
-        body: chunks.length ? Buffer.concat(chunks) : null,
-        signal: controller.signal,
-      }).then(async result => {
-        const bytes = Buffer.from(await result.arrayBuffer())
-        const response = new Readable({
-          read() {
-            this.push(bytes)
-            this.push(null)
-          },
+
+    setTimeout(delay, listener) {
+      clearTimeout(this.#timeout)
+      if (delay) this.#timeout = setTimeout(() => this.emit('timeout'), delay)
+      if (listener) this.once('timeout', listener)
+      return this
+    }
+
+    abort() {
+      if (this.aborted) return
+      this.aborted = true
+      queueMicrotask(() => this.emit('abort'))
+      this.destroy()
+    }
+
+    _destroy(error, done) {
+      clearTimeout(this.#timeout)
+      this.#controller.abort()
+      done(error)
+    }
+
+    _write(chunk, encoding, done) {
+      if (this.#size + chunk.length > 1024 * 1024) return done(new RangeError('Request body too large'))
+      this.headersSent = true
+      this.#chunks.push(Buffer.from(chunk))
+      this.#size += chunk.length
+      done()
+    }
+
+    _final(done) {
+      this.headersSent = true
+      this.agent.addRequest(this, { host: this.host, port: this.#url.port || this.agent.defaultPort })
+      done()
+    }
+
+    async _dispatch() {
+      try {
+        const result = await fetch(this.#url, {
+          method: this.method,
+          headers: this.getHeaders(),
+          body: this.#chunks.length ? Buffer.concat(this.#chunks) : null,
+          signal: this.#controller.signal,
         })
+        const bytes = Buffer.from(await result.arrayBuffer())
+        if (this.destroyed) return
+        const response = new IncomingMessage(null)
         response.headers = Object.fromEntries(result.headers)
+        response.rawHeaders = Object.entries(response.headers).flat()
         response.statusCode = result.status
         response.statusMessage = result.statusText
-        req.emit('response', response)
-      }).catch(error => req.emit('error', error))
-      queueMicrotask(() => {
-        req.emit('finish')
-        done?.()
-      })
-      return req
+        response.complete = true
+        response.req = this
+        this.res = response
+        response.push(bytes)
+        response.push(null)
+        response.once('close', () => this.destroy())
+        if (!this.emit('response', response)) response.resume()
+      } catch (error) {
+        if (!this.destroyed) this.destroy(error)
+      } finally {
+        clearTimeout(this.#timeout)
+        this.#chunks = []
+      }
     }
-    return req
   }
-  return {
-    request,
-    get: (...args) => request(...args).end(),
+  function request(...args) {
+    return new ClientRequest(...args)
   }
+  return { Agent: Type, ClientRequest, globalAgent, request, get: (...args) => request(...args).end() }
 }

@@ -1,0 +1,63 @@
+package com.eitanliu.javascript
+
+import android.content.Context
+import android.net.DnsResolver
+import android.os.Build
+import android.os.CancellationSignal
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.JsonPrimitive
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/** 宿主可以为已授权的域名提供 DNS 应答，返回完整的 IN 类响应报文。 */
+fun interface DnsRecords {
+    suspend fun query(name: String, type: Int): ByteArray
+}
+
+suspend fun SocketAccess.queryRecord(name: String, type: Int, context: Context?): JsonPrimitive {
+    if (!allowsLookup(name)) throw SecurityException("DNS lookup denied")
+    require(type in setOf(1, 2, 5, 6, 12, 15, 16, 28, 33, 35, 52, 255, 257)) { "EBADQUERY" }
+    val result = if (records != null) {
+        records.query(name, type)
+    } else if (Build.VERSION.SDK_INT >= 29) {
+        suspendCancellableCoroutine { continuation ->
+            val cancel = CancellationSignal()
+            continuation.invokeOnCancellation { cancel.cancel() }
+            val resolver = if (Build.VERSION.SDK_INT >= 37 && context != null) {
+                DnsResolver(context, null)
+            } else {
+                DnsResolver.getInstance()
+            }
+            resolver.rawQuery(
+                null, name, DnsResolver.CLASS_IN, type, DnsResolver.FLAG_EMPTY,
+                Dispatchers.IO.asExecutor(), cancel,
+                object : DnsResolver.Callback<ByteArray> {
+                    override fun onAnswer(answer: ByteArray, rcode: Int) {
+                        if (rcode == 0) {
+                            continuation.resume(answer)
+                        } else {
+                            val reason = when (rcode) {
+                                2 -> "ESERVFAIL"
+                                3 -> "ENOTFOUND"
+                                5 -> "EREFUSED"
+                                else -> "EBADRESP"
+                            }
+                            continuation.resumeWithException(IllegalStateException(reason))
+                        }
+                    }
+
+                    override fun onError(error: DnsResolver.DnsException) {
+                        continuation.resumeWithException(IllegalStateException("EBADRESP", error))
+                    }
+                },
+            )
+        }
+    } else {
+        error("ENOTSUP")
+    }
+    require(result.size in 12..65535) { "EBADRESP" }
+    return JsonPrimitive(Base64.encodeToString(result, Base64.NO_WRAP))
+}

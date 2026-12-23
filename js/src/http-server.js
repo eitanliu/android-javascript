@@ -6,16 +6,35 @@ const STATUS_CODES = NODE_HTTP_STATUS_CODES
 const maxBody = 1024 * 1024
 const maxHeaders = 16 * 1024
 
-function checkHeader(name, value) {
-  if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || /[^\t\x20-\x7e\x80-\xff]/.test(value)) {
-    throw new TypeError('Invalid HTTP header')
+function isValidHeaderName(name) {
+  return typeof name === 'string' && /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)
+}
+
+function isValidHeaderValue(value) {
+  return value !== undefined && !/[^\t\x20-\x7e\x80-\xff]/.test(value)
+}
+
+function validateHeaderName(name) {
+  if (!isValidHeaderName(name)) throw Object.assign(new TypeError('Invalid HTTP header name'), { code: 'ERR_INVALID_HTTP_TOKEN' })
+}
+
+function validateHeaderValue(name, value) {
+  if (!isValidHeaderValue(value)) {
+    const code = value === undefined ? 'ERR_HTTP_INVALID_HEADER_VALUE' : 'ERR_INVALID_CHAR'
+    throw Object.assign(new TypeError('Invalid value for header ' + name), { code })
   }
 }
 
-class IncomingMessage extends Readable {
+function checkHeader(name, value) {
+  validateHeaderName(name)
+  validateHeaderValue(name, value)
+}
+
+export class IncomingMessage extends Readable {
   constructor(socket, info) {
     super({ read() {} })
     this.socket = this.connection = socket
+    if (!info) return
     this.method = HTTPParser.methods[info.method]
     this.url = info.url
     this.httpVersionMajor = info.versionMajor
@@ -43,8 +62,57 @@ class IncomingMessage extends Readable {
   }
 }
 
-class ServerResponse extends Writable {
-  #headers = new Map()
+export class OutgoingMessage extends Writable {
+  _fields = new Map()
+  #names = new Map()
+  headersSent = false
+
+  setHeader(name, value) {
+    if (this.headersSent) throw new Error('Headers already sent')
+    validateHeaderName(name)
+    for (const part of Array.isArray(value) ? value : [value]) validateHeaderValue(name, part)
+    this._fields.set(name.toLowerCase(), value)
+    this.#names.set(name.toLowerCase(), name)
+    return this
+  }
+
+  setHeaders(headers) {
+    for (const [key, value] of headers) this.setHeader(key, value)
+    return this
+  }
+
+  appendHeader(name, value) {
+    return this.setHeader(name, this.hasHeader(name) ? [this.getHeader(name), value].flat() : value)
+  }
+
+  getHeader(name) {
+    return this._fields.get(name.toLowerCase())
+  }
+
+  getHeaders() {
+    return Object.assign(Object.create(null), Object.fromEntries(this._fields))
+  }
+
+  getHeaderNames() {
+    return [...this._fields.keys()]
+  }
+
+  getRawHeaderNames() {
+    return [...this.#names.values()]
+  }
+
+  hasHeader(name) {
+    return this._fields.has(name.toLowerCase())
+  }
+
+  removeHeader(name) {
+    if (this.headersSent) throw new Error('Headers already sent')
+    this._fields.delete(name.toLowerCase())
+    this.#names.delete(name.toLowerCase())
+  }
+}
+
+class ServerResponse extends OutgoingMessage {
   #chunks = []
   #size = 0
 
@@ -53,36 +121,7 @@ class ServerResponse extends Writable {
     this.req = request
     this.socket = this.connection = request.socket
     this.statusCode = 200
-    this.headersSent = false
     this.sendDate = true
-  }
-
-  setHeader(name, value) {
-    if (this.headersSent) throw new Error('Headers already sent')
-    for (const part of Array.isArray(value) ? value : [value]) checkHeader(name, String(part))
-    this.#headers.set(name.toLowerCase(), value)
-    return this
-  }
-
-  getHeader(name) {
-    return this.#headers.get(name.toLowerCase())
-  }
-
-  getHeaders() {
-    return Object.assign(Object.create(null), Object.fromEntries(this.#headers))
-  }
-
-  getHeaderNames() {
-    return [...this.#headers.keys()]
-  }
-
-  hasHeader(name) {
-    return this.#headers.has(name.toLowerCase())
-  }
-
-  removeHeader(name) {
-    if (this.headersSent) throw new Error('Headers already sent')
-    this.#headers.delete(name.toLowerCase())
   }
 
   writeHead(status, message, headers) {
@@ -112,13 +151,13 @@ class ServerResponse extends Writable {
     const head = this.req.method === 'HEAD'
     const empty = status < 200 || status === 204 || status === 304
     // 每条连接处理一个请求，按实际字节数封装响应，避免用户提供的长度与输出不一致。
-    this.#headers.set('connection', 'close')
-    this.#headers.delete('transfer-encoding')
-    if (empty) this.#headers.delete('content-length')
-    else if (!head || !this.hasHeader('content-length')) this.#headers.set('content-length', this.#size)
-    if (this.sendDate && !this.hasHeader('date')) this.#headers.set('date', new Date().toUTCString())
+    this._fields.set('connection', 'close')
+    this._fields.delete('transfer-encoding')
+    if (empty) this._fields.delete('content-length')
+    else if (!head || !this.hasHeader('content-length')) this._fields.set('content-length', this.#size)
+    if (this.sendDate && !this.hasHeader('date')) this._fields.set('date', new Date().toUTCString())
     const lines = ['HTTP/1.1 ' + status + ' ' + message]
-    for (const [name, value] of this.#headers) {
+    for (const [name, value] of this._fields) {
       for (const part of Array.isArray(value) ? value : [value]) {
         checkHeader(name, String(part))
         lines.push(name + ': ' + part)
@@ -213,5 +252,8 @@ export function httpServer(base, secure) {
       this._destroyConnections()
     }
   })
-  return { ...api, IncomingMessage, ServerResponse, STATUS_CODES, METHODS: HTTPParser.methods.slice() }
+  return {
+    ...api, IncomingMessage, ServerResponse, OutgoingMessage, STATUS_CODES, METHODS: HTTPParser.methods.slice(),
+    isValidHeaderName, isValidHeaderValue, validateHeaderName, validateHeaderValue, maxHeaderSize: maxHeaders,
+  }
 }

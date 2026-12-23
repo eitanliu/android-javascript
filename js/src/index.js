@@ -79,7 +79,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     host: Object.freeze(host),
   })
   const fs = system.memoryFileSystem ? memoryFiles(sources) : fileSystem(request)
-  const sockets = socketModules(request)
+  const sockets = socketModules(request, system)
   const loader = createLoader(sources, {
     ...coreModules(constants),
     ...streamModules(buffer),

@@ -1,41 +1,8 @@
-import ipaddr from 'ipaddr.js'
 import EventEmitter from '@jspm/core/nodelibs/events'
 import { Duplex } from '@jspm/core/nodelibs/stream'
 import { createServerTypes } from './server'
-
-const isIPv4 = address => typeof address === 'string' && ipaddr.IPv4.isValidFourPartDecimal(address)
-const isIPv6 = address => typeof address === 'string' && ipaddr.IPv6.isValid(address)
-const isIP = address => isIPv4(address) ? 4 : isIPv6(address) ? 6 : 0
-
-function dnsModules(call) {
-  async function lookup(host, options = {}) {
-    const family = typeof options === 'number' ? options : options.family ?? 0
-    const records = await call('lookup', host, family)
-    return options.all ? records : records[0]
-  }
-  const resolve = family => async host => {
-    const entries = await lookup(host, { family, all: true })
-    return entries.map(entry => entry.address)
-  }
-  const promises = { lookup, resolve4: resolve(4), resolve6: resolve(6) }
-  promises.resolve = (host, type = 'A') => {
-    if (type === 'A') return promises.resolve4(host)
-    if (type === 'AAAA') return promises.resolve6(host)
-    return Promise.reject(new Error('Only A and AAAA are supported'))
-  }
-  const dns = { promises }
-  for (const [method, fn] of Object.entries(promises)) {
-    dns[method] = (...args) => {
-      const callback = args.pop()
-      if (typeof callback !== 'function') throw new TypeError('Missing DNS callback')
-      fn(...args).then(result => {
-        if (method === 'lookup' && !Array.isArray(result)) callback(null, result.address, result.family)
-        else callback(null, result)
-      }, callback)
-    }
-  }
-  return { dns, 'dns/promises': promises }
-}
+import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
+import { dnsModules } from './dns'
 
 function optionsFor(args) {
   const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined
@@ -45,9 +12,10 @@ function optionsFor(args) {
   return [{ ...options, port, host }, callback]
 }
 
-export function socketModules(request) {
+export function socketModules(request, system) {
   const call = (...args) => request('socket', args).promise
   const close = id => call('close', id).catch(() => {})
+  const familyDefaults = familyOptions()
 
   class Socket extends Duplex {
     constructor(options = {}) {
@@ -56,6 +24,8 @@ export function socketModules(request) {
       this.bytesRead = 0
       this.bytesWritten = 0
       this.encrypted = false
+      this.options = new Map()
+      this.timeout = 0
     }
 
     connect(...args) {
@@ -68,7 +38,13 @@ export function socketModules(request) {
       }
       if (callback) this.once(this.encrypted ? 'secureConnect' : 'connect', callback)
       this.connecting = true
-      this.pendingConnection = call('connect', host, Number(port), this.encrypted ? 'TLS' : 'TCP', family)
+      if (options.timeout !== undefined) this.setTimeout(options.timeout)
+      if (options.noDelay !== undefined) this.setNoDelay(options.noDelay)
+      if (options.keepAlive !== undefined) this.setKeepAlive(options.keepAlive)
+      const automatic = options.autoSelectFamily ?? familyDefaults.getDefaultAutoSelectFamily()
+      const timeout = options.autoSelectFamilyAttemptTimeout ?? familyDefaults.getDefaultAutoSelectFamilyAttemptTimeout()
+      this.pendingConnection = call('connect', host, Number(port), this.encrypted ? 'TLS' : 'TCP', family,
+        automatic && !family ? timeout : 0)
       this.pendingConnection.then(peer => {
         this.connecting = false
         if (this.destroyed) {
@@ -95,6 +71,58 @@ export function socketModules(request) {
       this.remoteFamily = peer.family
       this.localAddress = peer.localAddress
       this.localPort = peer.localPort
+      this.localFamily = peer.family
+      this.touch()
+      for (const [key, value] of this.options) this.option(key, value)
+    }
+
+    get bufferSize() {
+      return this.peer && !this.destroyed ? this.writableLength : undefined
+    }
+    get pending() {
+      return this.connecting || !this.peer
+    }
+    get readyState() {
+      if (this.connecting) return 'opening'
+      if (this.destroyed) return 'closed'
+      if (this.readable) return this.writable ? 'open' : 'readOnly'
+      return this.writable ? 'writeOnly' : 'closed'
+    }
+    option(key, value) {
+      this.options.set(key, value)
+      if (this.peer) this.operation('option', key, value).catch(error => this.destroy(error))
+      return this
+    }
+    setNoDelay(value = true) {
+      return this.option('noDelay', !!value)
+    }
+    setKeepAlive(value = false) {
+      return this.option('keepAlive', !!value)
+    }
+    setTypeOfService(value) {
+      if (!Number.isInteger(value) || value < 0 || value > 255) throw new RangeError('Invalid traffic class')
+      return this.option('trafficClass', value)
+    }
+    getTypeOfService() {
+      return this.options.get('trafficClass') ?? 0
+    }
+    touch() {
+      clearTimeout(this.idleTimer)
+      if (this.timeout) this.idleTimer = setTimeout(() => this.emit('timeout'), this.timeout)
+    }
+    setTimeout(delay, listener) {
+      if (!Number.isFinite(delay) || delay < 0) throw new RangeError('Invalid timeout')
+      this.timeout = delay
+      if (listener) {
+        if (delay) this.once('timeout', listener)
+        else this.off('timeout', listener)
+      }
+      this.touch()
+      return this
+    }
+    destroySoon() {
+      if (this.writableFinished) this.destroy()
+      else this.end(() => this.destroy())
     }
 
     address() {
@@ -111,6 +139,7 @@ export function socketModules(request) {
     _read() {
       this.operation('read').then(data => {
         if (this.destroyed) return
+        this.touch()
         const chunk = data === null ? null : Buffer.from(data, 'base64')
         this.bytesRead += chunk?.length ?? 0
         this.push(chunk)
@@ -122,6 +151,7 @@ export function socketModules(request) {
     _write(chunk, encoding, done) {
       this.operation('write', Buffer.from(chunk).toString('base64')).then(size => {
         this.bytesWritten += size
+        this.touch()
         done()
       }, done)
     }
@@ -131,6 +161,7 @@ export function socketModules(request) {
     }
 
     _destroy(error, done) {
+      clearTimeout(this.idleTimer)
       if (this.peer) close(this.peer.id).then(() => done(error))
       else done(error)
     }
@@ -144,7 +175,19 @@ export function socketModules(request) {
     }
 
     getProtocol() {
-      return this.peer?.protocol ?? null
+      return this.peer?.tls?.protocol ?? null
+    }
+    getCipher() {
+      const name = this.peer?.tls?.cipher
+      return name ? { name, standardName: name, version: this.getProtocol() } : null
+    }
+    getPeerCertificate() {
+      const raw = this.peer?.tls?.certificate
+      return raw ? { raw: Buffer.from(raw, 'base64') } : {}
+    }
+    getCertificate() {
+      const raw = this.peer?.tls?.localCertificate
+      return raw ? { raw: Buffer.from(raw, 'base64') } : {}
     }
   }
 
@@ -152,6 +195,8 @@ export function socketModules(request) {
     constructor(options, callback) {
       super()
       this.type = typeof options === 'string' ? options : options.type
+      this.queued = 0
+      this.queuedBytes = 0
       if (!['udp4', 'udp6'].includes(this.type)) throw new TypeError('Expected udp4 or udp6')
       if (callback) this.on('message', callback)
     }
@@ -172,20 +217,20 @@ export function socketModules(request) {
         this.peer = peer
         this.emit('listening')
         this.emit('connect')
-        this.receive()
+        this.receive(peer)
       }, error => this.emit('error', error))
       return this
     }
 
-    async receive() {
-      while (!this.closed) {
+    async receive(peer) {
+      while (!this.closed && this.peer === peer) {
         try {
-          const data = await call('read', this.peer.id)
-          if (this.closed) return
+          const data = await call('read', peer.id)
+          if (this.closed || this.peer !== peer) return
           const message = Buffer.from(data, 'base64')
           this.emit('message', message, { ...this.remoteAddress(), size: message.length })
         } catch (error) {
-          if (!this.closed) this.emit('error', error)
+          if (!this.closed && this.peer === peer) this.emit('error', error)
           return
         }
       }
@@ -200,13 +245,54 @@ export function socketModules(request) {
       }
       if (!this.pending) this.connect(...args)
       else if (args.length) throw new Error('Cannot change a connected UDP destination')
+      this.queued++
+      this.queuedBytes += message.length
       this.pending.then(peer => {
         if (this.closed) throw new Error('Socket closed')
         return call('write', peer.id, message.toString('base64'))
+      }).finally(() => {
+        this.queued--
+        this.queuedBytes -= message.length
       }).then(size => callback?.(null, size), error => {
         if (callback) callback(error)
         else if (this.peer) this.emit('error', error)
       })
+    }
+
+    sendto(...args) {
+      return this.send(...args)
+    }
+    getSendQueueCount() {
+      return this.queued
+    }
+    getSendQueueSize() {
+      return this.queuedBytes
+    }
+    setOption(key, value) {
+      if (!this.peer) throw new Error('Socket not bound')
+      this.peer[key] = value
+      call('option', this.peer.id, key, value).catch(error => this.emit('error', error))
+      return this
+    }
+    setBroadcast(enabled) {
+      return this.setOption('broadcast', !!enabled)
+    }
+    setRecvBufferSize(size) {
+      this.setOption('recvBufferSize', size)
+    }
+    setSendBufferSize(size) {
+      this.setOption('sendBufferSize', size)
+    }
+    getRecvBufferSize() {
+      return this.peer.recvBufferSize
+    }
+    getSendBufferSize() {
+      return this.peer.sendBufferSize
+    }
+    disconnect() {
+      if (!this.peer) throw new Error('Socket not connected')
+      close(this.peer.id)
+      this.pending = this.peer = null
     }
 
     address() {
@@ -232,9 +318,25 @@ export function socketModules(request) {
   const connect = (...args) => new Socket().connect(...args)
   const servers = createServerTypes(call, Socket, TLSSocket)
   return {
-    ...dnsModules(call),
-    net: { ...servers.net, isIP, isIPv4, isIPv6, Socket, connect, createConnection: connect },
-    tls: { ...servers.tls, TLSSocket, connect: (...args) => new TLSSocket().connect(...args) },
+    ...dnsModules(request),
+    net: {
+      ...servers.net, ...familyDefaults, isIP, isIPv4, isIPv6, Socket, Stream: Socket,
+      BlockList, SocketAddress, connect, createConnection: connect,
+    },
+    tls: {
+      ...servers.tls, TLSSocket, connect: (...args) => new TLSSocket().connect(...args),
+      DEFAULT_MIN_VERSION: 'TLSv1.2',
+      DEFAULT_MAX_VERSION: system.tlsProtocols?.includes('TLSv1.3') ? 'TLSv1.3' : 'TLSv1.2',
+      DEFAULT_CIPHERS: (system.tlsCiphers ?? []).join(':'),
+      getCiphers: () => (system.tlsCiphers ?? []).map(cipher => cipher.toLowerCase()).sort(),
+      convertALPNProtocols(protocols, target) {
+        target.ALPNProtocols = Array.isArray(protocols) ? Buffer.concat(protocols.map(protocol => {
+          const bytes = Buffer.from(protocol)
+          if (bytes.length > 255) throw new RangeError('ALPN protocol too long')
+          return Buffer.concat([Buffer.of(bytes.length), bytes])
+        })) : Buffer.from(protocols)
+      },
+    },
     dgram: { Socket: DatagramSocket, createSocket: (options, callback) => new DatagramSocket(options, callback) },
   }
 }

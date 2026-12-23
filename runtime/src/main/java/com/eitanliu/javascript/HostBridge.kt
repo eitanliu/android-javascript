@@ -1,5 +1,6 @@
 package com.eitanliu.javascript
 
+import android.content.Context
 import android.util.Base64
 import androidx.javascriptengine.JavaScriptIsolate
 import androidx.javascriptengine.JavaScriptSandbox
@@ -27,12 +28,12 @@ import java.net.BindException
 import java.security.SecureRandom
 
 /** 收包与任务表只在同一串行调度器操作，宿主函数可并发执行。 */
-class HostBridge(private val options: SessionOptions) : AutoCloseable {
+class HostBridge(private val options: SessionOptions, app: Context? = null) : AutoCloseable {
     private val dispatcher = Dispatchers.Default.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val jobs = mutableMapOf<Long, Job>()
     private val random = SecureRandom()
-    private val sockets = options.socketAccess?.let(::SessionSockets)
+    private val sockets = options.socketAccess?.let { SessionSockets(it, app) }
     private var port: MessagePort? = null
     private var lastId = 0L
 
