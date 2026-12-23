@@ -1,5 +1,5 @@
-import EventEmitter from 'events'
-import { Readable } from 'stream-browserify'
+import EventEmitter from '@jspm/core/nodelibs/events'
+import { Readable } from '@jspm/core/nodelibs/stream'
 
 export function httpClient(protocol) {
   function request(input, options, callback) {

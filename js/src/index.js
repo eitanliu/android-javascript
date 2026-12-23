@@ -1,12 +1,14 @@
-import 'fast-text-encoding'
+import './web-globals'
 import { URL, URLSearchParams } from 'whatwg-url'
-import { AbortController, AbortSignal } from 'abort-controller/dist/abort-controller.mjs'
-import buffer from 'buffer'
-import events from 'events'
+import buffer from '@jspm/core/nodelibs/buffer'
+import events from '@jspm/core/nodelibs/events'
 import constants from '@jspm/core/nodelibs/constants'
 import { coreModules } from './core'
-import stream from 'stream-browserify'
-import stringDecoder from 'string_decoder'
+import stringDecoder from '@jspm/core/nodelibs/string_decoder'
+import { streamModules } from './streams'
+import { timerPromises } from './timers'
+import { diagnosticModules, performance } from './diagnostics'
+import { environment } from './environment'
 import { connect, installTimers } from './bridge'
 import { createLoader } from './modules'
 import { fileSystem } from './files'
@@ -38,7 +40,7 @@ function atob(value) {
   return buffer.Buffer.from(text, 'base64').toString('latin1')
 }
 
-globalThis.installRuntime = async (sources, functions) => {
+globalThis.installRuntime = async (sources, functions, system = {}) => {
   delete globalThis.installRuntime
   const request = connect(await android.getNamedPort('runtime'))
   const host = Object.create(null)
@@ -46,21 +48,14 @@ globalThis.installRuntime = async (sources, functions) => {
     host[name] = (...args) => request('call', [name, args]).promise
   }
   const timers = installTimers(request)
+  timers.promises = timerPromises
   const fs = fileSystem(request)
-  const process = {
-    env: Object.create(null),
-    argv: ['android-javascript'],
-    platform: 'android',
-    cwd: () => '/',
-    nextTick(fn, ...args) {
-      if (typeof fn !== 'function') throw new TypeError('Expected a function')
-      queueMicrotask(() => fn(...args))
-    },
-  }
+  const { process, os } = environment(system, constants)
+  globalThis.performance ??= performance
   Object.assign(globalThis, {
     global: globalThis,
     self: globalThis,
-    URL, URLSearchParams, AbortController, AbortSignal,
+    URL, URLSearchParams,
     Headers, Request, Response, fetch: createFetch(request),
     Buffer: buffer.Buffer,
     btoa, atob,
@@ -68,13 +63,13 @@ globalThis.installRuntime = async (sources, functions) => {
     host: Object.freeze(host),
     require: createLoader(sources, {
       ...coreModules(constants),
-      buffer, events, process, timers, stream,
+      ...streamModules(buffer),
+      ...diagnosticModules,
+      buffer, events, process, os, timers,
       string_decoder: stringDecoder,
       fs, 'fs/promises': fs.promises,
       http: httpClient('http:'), https: httpClient('https:'),
-      'timers/promises': {
-        setTimeout: (delay, value) => new Promise(resolve => setTimeout(resolve, delay, value)),
-      },
+      'timers/promises': timerPromises,
     }),
   })
   globalThis.evaluateScript = async (source, body = false) => {

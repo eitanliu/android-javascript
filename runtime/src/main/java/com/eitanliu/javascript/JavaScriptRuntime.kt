@@ -1,6 +1,7 @@
 package com.eitanliu.javascript
 
 import android.content.Context
+import android.os.Build
 import androidx.concurrent.futures.await
 import androidx.javascriptengine.IsolateStartupParameters
 import androidx.javascriptengine.JavaScriptIsolate
@@ -18,6 +19,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resumeWithException
@@ -162,7 +165,20 @@ private class Session(
             val files = JsonObject(options.modules.mapValues { JsonPrimitive(it.value) })
             val names = JsonArray(options.functions.keys.map { JsonPrimitive(it) })
             val json = JsonPrimitive(files.toString())
-            check(run("$source\ninstallRuntime(JSON.parse($json), $names)") == "ready") { "Bootstrap failed" }
+            val system = buildJsonObject {
+                val arch = when (Build.SUPPORTED_ABIS.firstOrNull()) {
+                    "arm64-v8a" -> "arm64"
+                    "armeabi-v7a" -> "arm"
+                    "x86_64" -> "x64"
+                    "x86" -> "ia32"
+                    else -> "unknown"
+                }
+                put("arch", arch)
+                put("release", Build.VERSION.RELEASE)
+                put("parallelism", Runtime.getRuntime().availableProcessors())
+                put("heapBytes", options.heapBytes)
+            }
+            check(run("$source\ninstallRuntime(JSON.parse($json), $names, $system)") == "ready") { "Bootstrap failed" }
         }
     }
 

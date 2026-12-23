@@ -1,0 +1,20 @@
+const assert = require('assert').strict
+const { performance: perf, createHistogram, PerformanceObserver } = require('perf_hooks')
+const records = []
+const observer = new PerformanceObserver(batch => records.push(...batch.getEntries()))
+observer.observe({ entryTypes: ['measure', 'function'] })
+perf.mark('begin', { startTime: 3 })
+perf.mark('end', { startTime: 10 })
+assert.equal(perf.measure('sample', 'begin', 'end').duration, 7)
+const histogram = createHistogram()
+assert.equal(await perf.timerify(async () => 42, { histogram })(), 42)
+await Promise.resolve()
+assert.equal(histogram.count, 1)
+assert.ok(histogram.max >= 1)
+assert.equal(records.length, 2)
+assert.equal(perf.getEntriesByType('mark').length, 2)
+observer.disconnect()
+perf.clearMarks()
+perf.clearMeasures()
+assert.equal(perf.getEntries().length, 0)
+'ok'
