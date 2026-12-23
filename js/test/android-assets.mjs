@@ -3,7 +3,7 @@ import { cp, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { projectFiles } from './npm-project.mjs'
 import packet from 'dns-packet'
-import { createHash, getHashes } from 'node:crypto'
+import { createHash, generateKeyPairSync, getHashes, sign } from 'node:crypto'
 import { digestNames } from '../src/digests.mjs'
 
 const root = join(process.argv[2], 'npm-fixture')
@@ -18,6 +18,11 @@ const available = new Set(getHashes())
 const vectors = Object.fromEntries(digestNames.filter(name => available.has(name)).map(name =>
   [name, createHash(name).update('Node.js 中文用例').digest('hex')]))
 await writeFile(join(process.argv[2], 'audit/digests.json'), JSON.stringify(vectors))
+const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+const signatures = Array.from({ length: 16 }, () => sign('sha256', Buffer.from('Node.js Android'), pair.privateKey).toString('hex'))
+await writeFile(join(process.argv[2], 'audit/signatures.json'), JSON.stringify({
+  key: pair.publicKey.export({ format: 'jwk' }), signatures,
+}))
 
 const name = 'example.test'
 const records = [

@@ -1,14 +1,42 @@
 package com.eitanliu.javascript
 
+import android.os.Build
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.io.File
 
 class NodeApiTest {
+    // 测试 APK 只携带临时公钥和原生 Node 生成的签名，错误消息及损坏签名必须拒绝。
+    @Test
+    fun verifyNodeSignatures() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fixture = context.assets.open("audit/signatures.json").bufferedReader().use { it.readText() }
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(modules = mapOf("test.json" to fixture))).use { session ->
+                val result = session.execute(
+                    """
+                    const c = require('crypto')
+                    const { key, signatures } = require('./test.json')
+                    const publicKey = c.createPublicKey({ key, format: 'jwk' })
+                    signatures.filter(hex => {
+                      const signature = Buffer.from(hex, 'hex')
+                      return c.verify('sha256', Buffer.from('Node.js Android'), publicKey, signature)
+                        && !c.verify('sha256', Buffer.from('other'), publicKey, signature)
+                        && !c.verify('sha256', Buffer.from('Node.js Android'), publicKey, signature.subarray(0, 8))
+                    }).length
+                    """.trimIndent(),
+                )
+                assertEquals("16", result)
+            }
+        }
+    }
+
     // 用构建时原生 Node 计算的固定输入结果逐一比对摘要名称，不能仅依据名称存在判定兼容。
     @Test
     fun digestVectors() = runBlocking {
@@ -33,10 +61,12 @@ class NodeApiTest {
         }
     }
 
-    // 只在测试 APK 的私有目录保存接口名和类型，分别检查宿主模式与隔离内存卷。
+    // 只在测试 APK 的私有目录保存本轮接口清单，两个模式均通过后才写入完成标记。
     @Test
     fun snapshotPublicApis() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val manifest = File(context.filesDir, "node-api-info.json")
+        if (manifest.exists()) check(manifest.delete())
         val source = context.assets.open("audit/snapshot.cjs").bufferedReader().use { it.readText() }
         JavaScriptRuntime.connect(context).use { runtime ->
             for (mode in listOf("host", "memory")) {
@@ -52,5 +82,10 @@ class NodeApiTest {
                 }
             }
         }
+        val info = JavaScriptRuntime.inspect(context)
+        manifest.writeText(buildJsonObject {
+            put("sdk", Build.VERSION.SDK_INT)
+            put("webView", info.version)
+        }.toString())
     }
 }

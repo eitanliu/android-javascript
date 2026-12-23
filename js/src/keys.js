@@ -149,7 +149,8 @@ export class Sign extends SigningStream {
 export class Verify extends SigningStream {
   verify(input, signature, encoding) {
     const { curve, bytes, options } = signatureKey(input, 'public')
-    return curve.verify(keyBytes(signature, encoding), this.state.digest(), bytes, options)
+    // 验证 Node.js/OpenSSL 生成的标准 ECDSA 签名。签名端仍使用库的默认规范化输出。
+    return curve.verify(keyBytes(signature, encoding), this.state.digest(), bytes, { ...options, lowS: false })
   }
 }
 

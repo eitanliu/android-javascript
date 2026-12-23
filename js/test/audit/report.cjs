@@ -11,13 +11,16 @@ function differences(actual) {
     if (!actual[name]) throw new Error('Missing module ' + name)
     const keys = Object.keys(baseline)
     const missing = keys.filter(key => !(key in actual[name]))
-    const types = keys.filter(key => key in actual[name] && baseline[key] !== actual[name][key])
+    const changed = keys.filter(key => key in actual[name] && baseline[key] !== actual[name][key])
+    const numbers = changed.filter(key => baseline[key].startsWith('number:') && actual[name][key].startsWith('number:'))
+    const types = changed.filter(key => !numbers.includes(key))
       .map(key => key + ' (' + baseline[key] + ' → ' + actual[name][key] + ')')
     modules[name] = {
       total: keys.filter(key => !key.includes('.')).length,
       missing: missing.filter(key => !key.includes('.')),
       members: missing.filter(key => key.includes('.')),
       types,
+      values: numbers.map(key => key + ' (' + baseline[key].slice(7) + ' → ' + actual[name][key].slice(7) + ')'),
     }
   }
   return modules
@@ -39,17 +42,65 @@ async function read(mode) {
 }
 
 async function report() {
+  const info = process.argv[2] ? await read('info') : null
   const normal = differences(await read('host'))
   const memory = differences(await read('memory'))
   const scope = process.argv[2] ? 'android' : 'vm'
   fs.mkdirSync(folder, { recursive: true })
-  fs.writeFileSync(path.join(folder, scope + '.json'), JSON.stringify({
-    version: process.version, platform: process.platform, modules: normal, memoryFs: memory.fs,
-  }, null, 2))
-  for (const [name, entry] of [...Object.entries(normal), ['fs (memory)', memory.fs]]) {
+  const report = {
+    version: process.version, platform: process.platform, device: info,
+    modules: normal, memoryFs: memory.fs, memoryProcess: memory.process,
+  }
+  fs.writeFileSync(path.join(folder, scope + '.json'), JSON.stringify(report, null, 2))
+  const rows = [...Object.entries(normal), ['fs (memory)', memory.fs], ['process (memory)', memory.process]]
+  const sum = (all, key) => Object.values(all).reduce((n, item) => n + (item[key].length ?? item[key]), 0)
+  const lines = [
+    '# Node.js 公开 API 差异清单', '',
+    '基线为 Node.js ' + process.version + '（' + process.platform + '），对照端为' +
+      (info ? ' Android API ' + info.sdk + '、系统 WebView ' + info.webView + ' 提供的 JavaScriptEngine' : '本机隔离环境') + '。',
+    '',
+    '29 个模块共 ' + sum(normal, 'total') + ' 个顶层名称，默认模式未导出 ' + sum(normal, 'missing') +
+      ' 个，内存卷模式未导出 ' + sum(memory, 'missing') + ' 个。两种模式独立统计，不将结果合并为覆盖率。',
+    '',
+    '统计字符串属性名，排除下划线开头的内部名称、函数自身元数据和 Symbol。顶层按自有属性比较，成员包含构造器、原型链、部分子命名空间和解码器实例。成员按完整路径计数，同一个继承方法可出现多次。部分实例字段在构造后才存在，不能据此断言调用一定失败。',
+    '',
+    '箭头左侧是 Node.js，右侧是对照端。getter 与字段的差异不一定影响调用。数值只比较两端公开的顶层数字常量，操作系统常量可能因平台而异。行为验证另见测试记录。',
+    '',
+    '| 模块 | 顶层数 | 缺少 | 缺少的成员 | 描述符差异 | 数值差异 |',
+    '| --- | ---: | ---: | ---: | ---: | ---: |',
+  ]
+  for (const [name, entry] of rows) {
+    lines.push('| ' + [name, entry.total, entry.missing.length, entry.members.length, entry.types.length, entry.values.length].join(' | ') + ' |')
     console.log(name, 'exports', entry.total, 'missing', entry.missing.length,
       'nested missing', entry.members.length, 'type differences', entry.types.length)
   }
+  for (const [name, entry] of rows) {
+    lines.push('', '## ' + name, '')
+    if (![entry.missing, entry.members, entry.types, entry.values].some(items => items.length)) {
+      lines.push('本次扫描范围内未见名称或描述符差异。')
+    }
+    for (const [field, title] of [['missing', '缺少的顶层名称'], ['members', '缺少的成员'],
+      ['types', '描述符差异'], ['values', '数值差异']]) {
+      if (!entry[field].length) continue
+      const byGroup = new Map()
+      for (const item of entry[field]) {
+        const group = item.includes('.') ? item.slice(0, item.lastIndexOf('.') + 1) : ''
+        if (!byGroup.has(group)) byGroup.set(group, [])
+        byGroup.get(group).push(item.slice(group.length))
+      }
+      const related = new Map()
+      for (const [group, items] of byGroup) {
+        const text = items.map(item => '`' + item + '`').join('、')
+        if (!related.has(text)) related.set(text, [])
+        related.get(text).push(group ? group.slice(0, -1) : '顶层')
+      }
+      for (const [text, groups] of related) {
+        const qualifier = groups.length === 1 && groups[0] === '顶层' ? '' : '（' + groups.join('、') + '）'
+        lines.push('- ' + title + qualifier + ' ' + text)
+      }
+    }
+  }
+  fs.writeFileSync(path.join(folder, scope + '.md'), lines.join('\n') + '\n')
 }
 
 report().catch(error => {

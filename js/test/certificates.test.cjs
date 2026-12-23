@@ -29,13 +29,20 @@ test('ecSignatureInterop', async () => {
   const run = await sandbox()
   const pair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
   const key = pair.publicKey.export({ format: 'jwk' })
-  const signature = crypto.sign('sha256', source, pair.privateKey)
+  const signatures = Array.from({ length: 16 }, () => crypto.sign('sha256', source, pair.privateKey).toString('hex'))
   const result = JSON.parse(await run(`
     const c = require('crypto')
     const data = Buffer.from('Node.js Android')
     const input = c.createPublicKey({ key: ${JSON.stringify(key)}, format: 'jwk' })
-    const valid = c.verify('sha256', data, input, Buffer.from('${signature.toString('hex')}', 'hex'))
     const pair = c.generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    const signatures = ${JSON.stringify(signatures)}
+    const valid = signatures.every(hex => {
+      const signature = Buffer.from(hex, 'hex')
+      return c.verify('sha256', data, input, signature)
+        && !c.verify('sha256', Buffer.from('other'), input, signature)
+        && !c.verify('sha256', data, pair.publicKey, signature)
+        && !c.verify('sha256', data, input, signature.subarray(0, 8))
+    })
     const output = c.sign('sha256', data, pair.privateKey)
     ;[valid, pair.publicKey.export({ format: 'jwk' }), output.toString('hex')]
   `, true))

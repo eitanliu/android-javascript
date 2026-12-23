@@ -80,3 +80,43 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.webview.
 [原生对照](../js/test/server.test.cjs) 和 [共享断言](../js/test/contracts/serverApi.js) 检查模块入口、类型和对象行为。[服务端仪器测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt) 在回环地址上建立实际连接，临时证书仅在测试进程中生成。未开放非回环监听。
 
 本次干净构建通过 Debug、Release 和 check。常规测试通过 33 个脚本用例、36 个运行库仪器用例和 5 个页面仪器用例。WebView 仍保留启用 JavaScript 的 Lint 提示。
+
+## 2026-12-23 Node.js 24 全模块复核
+
+本轮使用 macOS 上的 Node.js 24.24.0 和 API 35 完整 AVD 上的系统 WebView 159.0.8154.107。逐项结果见 [接口差异清单](NODE_API_AUDIT.md) 和 [模块行为说明](NODE_MODULES.md)。此前各节为对应阶段的历史结果。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 默认模式顶层清点 | 29 个模块、991 个基线名称。初始缺少 487 个，复测缺少 144 个，减少 343 个。17 个模块未发现缺少的顶层名称 |
+| 内存卷模式 | 缺少 86 个顶层名称。相对默认模式，fs 多提供 56 个，process 多提供 2 个。不能将两组差异相加 |
+| 属性和数值 | 公开构造器、原型链、子命名空间与字符串解码器实例单列。两端 66 项顶层数值差异，集中在 Android 和 macOS 系统常量、Buffer 长度边界 |
+| 原生行为 | 15 组 parity 脚本由 Node.js 24、隔离上下文和 Android 系统引擎分别执行。覆盖所有 29 个模块，三端均通过。15 组已包含在后两端各自的用例数中 |
+| 项目回归 | 本机 52 个脚本用例、运行库 60 个仪器用例、页面库 5 个仪器用例通过。Debug、Release 和 check 通过 |
+| 文件与网络 | 临时目录、句柄隔离、UDP 绑定与授权、TLS 证书信息、WebSocket 文本及二进制回环均通过。DNS 记录由测试夹具提供，未验证公网或真实运营商解析结果 |
+| 编解码与密码库 | Node.js 和隔离环境双向验证 Brotli、Zstandard 和 EC 签名。Android 解压原生数据并核对 70 个摘要名称的输出。原生生成的 16 份签名在 Android 通过验证，错误消息及损坏签名被拒绝 |
+| 参考复测 | 252 个用例、256 段表达式在本机隔离环境和 Android 各通过 248 个用例，保留 4 个差异。另选的 16 段脚本与原生 Node.js 输出逐项一致 |
+
+### 四项原始断言差异
+
+| 项目 | 原断言 | Node.js 24.24.0 | Android |
+| --- | --- | --- | --- |
+| diagnostics_channel.hasSubscribers，无订阅 | undefined | false | false |
+| url.resolve，根路径跳转 | URL 前包含双引号 | 直接返回 URL | 直接返回 URL |
+| util.format，仅传入 `100%%` | `100%` | `100%%` | `100%%` |
+| crypto.getHashes().length | 5 | 81 | 70 |
+
+前三项以原生行为为准。最后一项仍有范围差异，未列入的 11 个名称为 RSA-SM3、keccak-kmac-128、keccak-kmac-256、keccak-kmac128、keccak-kmac256、md5-sha1、sha-256/192、sha2-256/192、sha256-192、sm3、sm3WithRSAEncryption。算法名称包括别名，数量不代表独立算法数。
+
+### 重跑接口清点
+
+选定一台具有可用系统沙箱的设备并设置 ANDROID_SERIAL。以下命令从工程根目录执行，使用 Node.js 24。先核对设备和安装签名，测试 APK 与示例包相互独立。
+
+```sh
+./gradlew :runtime:assembleDebugAndroidTest :runtime:check
+npm --prefix js run test:native
+adb -s "$ANDROID_SERIAL" install -r runtime/build/outputs/apk/androidTest/debug/runtime-debug-androidTest.apk
+adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner
+npm --prefix js run audit:node -- "$ANDROID_SERIAL"
+```
+
+确认仪器测试输出成功后读取 `build/node-audit/android.md` 和 `build/node-audit/android.json`。不传序列号时只清点本机隔离上下文，结果写入 vm.md 和 vm.json。清点不会把缺失项改写为已通过的断言，也不采集环境变量、密钥或用户数据。
