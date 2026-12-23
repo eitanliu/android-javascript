@@ -3,7 +3,7 @@ import { URL, URLSearchParams } from 'whatwg-url'
 import buffer from '@jspm/core/nodelibs/buffer'
 import events from './events'
 import constants from '@jspm/core/nodelibs/constants'
-import zlib from '@jspm/core/nodelibs/zlib'
+import { compression } from './compression'
 import { cryptoModule } from './crypto'
 import { coreModules } from './core'
 import stringDecoder from '@jspm/core/nodelibs/string_decoder'
@@ -64,10 +64,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const crypto = await cryptoModule(request)
   crypto.constants = NODE_CRYPTO_CONSTANTS
   globalThis.crypto ??= crypto.webcrypto
-  zlib.constants = { ...NODE_ZLIB_CONSTANTS, ...Object.fromEntries(Object.entries(zlib).filter(([name]) => name.startsWith('Z_'))) }
-  for (const [key, value] of Object.entries(zlib.constants)) {
-    if (!key.startsWith('BROTLI_')) zlib[key] ??= value
-  }
+  const zlib = await compression(system.wasmCodecs)
   globalThis.performance ??= performance
   Object.assign(globalThis, {
     global: globalThis,

@@ -1,5 +1,5 @@
 import { build } from 'esbuild'
-import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { copyFile, readFile, readdir, writeFile } from 'node:fs/promises'
 import { STATUS_CODES } from 'node:http'
 import { kStringMaxLength } from 'node:buffer'
 import { getSystemErrorMap, inspect } from 'node:util'
@@ -29,6 +29,7 @@ const result = await build({
   target: 'es2020',
   define: {
     global: 'globalThis',
+    'import.meta.url': '""',
     NODE_HTTP_STATUS_CODES: JSON.stringify(STATUS_CODES),
     NODE_MAX_STRING_LENGTH: String(kStringMaxLength),
     NODE_STYLES: JSON.stringify(inspect.colors),
@@ -56,7 +57,16 @@ const notices = []
 for (const dir of [...packages].sort()) {
   const { name, version } = JSON.parse(await readFile(dir + '/package.json', 'utf8'))
   const license = (await readdir(dir)).find(file => /^licen[sc]e\b/i.test(file))
+  if (name === '@bokuweb/zstd-wasm') {
+    notices.push(name + '@' + version + '\n' + await readFile('licenses/zstd-wasm.txt', 'utf8'))
+    notices.push(await readFile('licenses/zstd.txt', 'utf8'))
+    continue
+  }
   if (!license) throw new Error('Missing license for ' + name)
   notices.push(name + '@' + version + '\n' + await readFile(dir + '/' + license, 'utf8'))
 }
 await writeFile(output + '/NOTICE.txt', notices.join('\n\n'))
+if (!page) {
+  await copyFile('node_modules/brotli-wasm/pkg.web/brotli_wasm_bg.wasm', output + '/brotli.wasm')
+  await copyFile('node_modules/@bokuweb/zstd-wasm/dist/esm/zstd.wasm', output + '/zstd.wasm')
+}

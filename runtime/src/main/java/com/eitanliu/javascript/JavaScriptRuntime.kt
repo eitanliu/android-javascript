@@ -129,7 +129,7 @@ class JavaScriptRuntime private constructor(
             }.also { sessions.add(it) }
         }
         try {
-            session.initialize(sandbox, bootstrap)
+            session.initialize(sandbox, bootstrap, app)
             return session
         } catch (error: Throwable) {
             session.close()
@@ -158,7 +158,7 @@ private class Session(
     private val lock = Mutex()
     private val bridge = HostBridge(options, app)
 
-    suspend fun initialize(sandbox: JavaScriptSandbox, source: String) {
+    suspend fun initialize(sandbox: JavaScriptSandbox, source: String, context: Context) {
         bridge.attach(sandbox, isolate)
         if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_CONSOLE_MESSAGING)) {
             isolate.setConsoleCallback(Dispatchers.Default.limitedParallelism(1).asExecutor()) { message ->
@@ -173,6 +173,19 @@ private class Session(
         }
         isolate.addOnTerminatedCallback(Dispatchers.Default.asExecutor()) { close() }
         withContext(Dispatchers.Default) {
+            val wasmCodecs = if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER) &&
+                sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_WASM_COMPILATION)
+            ) {
+                for (codec in listOf("brotli", "zstd")) {
+                    val bytes = withContext(Dispatchers.IO) {
+                        context.assets.open("eitan/javascript/$codec.wasm").use { it.readBytes() }
+                    }
+                    isolate.provideNamedData(codec, bytes)
+                }
+                true
+            } else {
+                false
+            }
             val files = JsonObject(options.modules.mapValues { JsonPrimitive(it.value) })
             val names = JsonArray(options.functions.keys.map { JsonPrimitive(it) })
             val json = JsonPrimitive(files.toString())
@@ -194,6 +207,7 @@ private class Session(
                 put("tlsCiphers", JsonArray(ssl.supportedSSLParameters.cipherSuites.map { JsonPrimitive(it) }))
                 put("tlsProtocols", JsonArray(ssl.defaultSSLParameters.protocols.map { JsonPrimitive(it) }))
                 put("memoryFileSystem", options.memoryFileSystem)
+                put("wasmCodecs", wasmCodecs)
             }
             check(run("$source\ninstallRuntime(JSON.parse($json), $names, $system)") == "ready") { "Bootstrap failed" }
         }

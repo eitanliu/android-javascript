@@ -61,3 +61,7 @@ androidComponents.onVariants { variant ->
     }
     assets.addGeneratedSourceDirectory(fixtures, NpmTestAssets::outputDirectory)
 }
+
+tasks.withType<Exec>().matching { it.name.startsWith("bundle") && it.name.endsWith("JavaScript") }.configureEach {
+    inputs.dir(rootProject.layout.projectDirectory.dir("js/licenses"))
+}

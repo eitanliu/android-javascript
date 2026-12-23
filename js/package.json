@@ -8,6 +8,7 @@
     "test": "npm run build && node --test test/*.test.cjs"
   },
   "dependencies": {
+    "@bokuweb/zstd-wasm": "0.0.28",
     "@exodus/bytes": "1.16.0",
     "@jspm/core": "2.1.0",
     "@noble/ciphers": "2.5.0",
@@ -17,8 +18,11 @@
     "@stablelib/constant-time": "2.0.1",
     "abort-controller": "3.0.0",
     "acorn": "8.19.2",
+    "brotli-wasm": "3.0.1",
+    "crc-32": "1.2.2",
     "diff": "9.0.0",
     "dns-packet": "5.6.1",
+    "fzstd": "0.1.1",
     "http-parser-js": "0.5.10",
     "ipaddr.js": "2.5.0",
     "path-browserify": "1.0.1",

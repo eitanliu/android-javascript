@@ -36,9 +36,18 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
       )
     },
   }
-  const context = vm.createContext({ android: { getNamedPort: async () => port } })
+  const context = vm.createContext({
+    android: {
+      getNamedPort: async () => port,
+      async consumeNamedDataAsArrayBuffer(name) {
+        if (!['brotli', 'zstd'].includes(name)) throw new Error('Unknown test codec')
+        const file = path.join(__dirname, '../../build/javascript-test/eitan/javascript', name + '.wasm')
+        return Uint8Array.from(fs.readFileSync(file)).buffer
+      },
+    },
+  })
   vm.runInContext(bootstrap, context)
-  await context.installRuntime(sources, Object.keys(functions), system)
+  await context.installRuntime(sources, Object.keys(functions), { wasmCodecs: true, ...system })
   context.evaluateScript.close = () => {
     for (const timer of timers.values()) clearTimeout(timer)
     timers.clear()
