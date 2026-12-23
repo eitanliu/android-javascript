@@ -66,13 +66,41 @@ function operation(format, input, options = {}) {
   return Buffer.concat(parts, length)
 }
 
+function option(value, min, max) {
+  if (typeof value !== 'number') throw Object.assign(new TypeError('Expected a number'), { code: 'ERR_INVALID_ARG_TYPE' })
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw Object.assign(new RangeError('Invalid compression option'), { code: 'ERR_OUT_OF_RANGE' })
+  }
+}
+
+// RFC 7932 第 9 节。显式中途刷新时输出非末尾的字面数据块，后续仍属于同一个 Brotli 流。
+// WASM 的压缩入口只能结束整帧，普通未刷新路径继续使用原编码器。
+function literalBlocks(data, first, output) {
+  for (let offset = 0; offset < data.length; offset += 65536) {
+    const block = data.subarray(offset, offset + 65536)
+    const header = Buffer.alloc(3)
+    const value = 0x80000 | ((block.length - 1) << 3)
+    header.writeUIntLE(first && offset === 0 ? (value << 4) | 0x0b : value, 0, 3)
+    output(header)
+    output(block)
+  }
+}
+
 function register(name) {
   const key = name[0].toUpperCase() + name.slice(1)
+  const brotliMode = name.startsWith('brotli')
+  const encode = name.endsWith('Compress')
+  const commands = new WeakMap()
   class Codec extends Transform {
     #parts = []
     #size = 0
+    #output = 0
+    #flushed = false
+    #complete = false
+    #decoder
+    #prefix = Buffer.alloc(0)
     #options
-    constructor(options) {
+    constructor(options = {}) {
       super(options)
       this.#options = options
     }
@@ -81,26 +109,142 @@ function register(name) {
     }
     reset() {
       this.#parts = []
-      this.#size = 0
+      this.#output = this.#size = 0
+      this.#flushed = this.#complete = false
+      this.#prefix = Buffer.alloc(0)
+      this.#decoder?.free?.()
+      this.#decoder = undefined
     }
     close(callback) {
       if (callback) this.once('close', callback)
       this.destroy()
     }
-    _transform(chunk, encoding, done) {
-      this.#size += chunk.length
-      if (this.#size > budget) return done(new RangeError('Input too large'))
-      this.#parts.push(Buffer.from(chunk))
-      done()
+    flush(kind, callback) {
+      if (typeof kind === 'function') {
+        callback = kind
+        kind = undefined
+      }
+      option(kind ?? 1, 0, brotliMode ? 3 : 2)
+      if (this.writableEnded) {
+        if (callback) queueMicrotask(callback)
+        return
+      }
+      const marker = Buffer.alloc(0)
+      commands.set(marker, kind ?? 1)
+      this.write(marker, callback)
     }
-    _flush(done) {
+    #store(bytes) {
+      this.#output += bytes.length
+      if (this.#output > Math.min(this.#options.maxOutputLength ?? budget, budget)) {
+        throw new RangeError('Output exceeds maxOutputLength')
+      }
+      if (bytes.length) this.push(Buffer.from(bytes))
+    }
+    #decode(chunk, final) {
+      if (this.#complete) return
+      if (!brotliMode) {
+        if (this.#prefix.length) {
+          chunk = Buffer.concat([this.#prefix, chunk])
+          this.#prefix = Buffer.alloc(0)
+        }
+        if (!this.#decoder && !final && chunk.length < 18) {
+          this.#prefix = Buffer.from(chunk)
+          return
+        }
+        this.#decoder ??= new Decompress(data => this.#store(data))
+        this.#decoder.push(chunk, final)
+        if (final) this.#complete = true
+        return
+      }
+      this.#decoder ??= new DecompressStream()
+      let offset = 0
+      while (true) {
+        const result = this.#decoder.decompress(chunk.subarray(offset), 65536)
+        try {
+          const data = result.buf
+          this.#store(data)
+          offset += result.input_offset
+          if (result.code === 1) {
+            this.#complete = true
+            break
+          }
+          if (result.code === 2) break
+          if (result.code !== 3 || (!result.input_offset && !data.length)) throw new Error('Invalid Brotli data')
+        } finally {
+          result.free()
+        }
+      }
+      if (final && !this.#complete) throw Object.assign(new Error('Unexpected end of file'), { code: 'Z_BUF_ERROR' })
+    }
+    #drain(final) {
+      if (this.#complete) return
+      if (!encode) {
+        if (final) this.#decode(Buffer.alloc(0), true)
+        else if (this.#prefix.length) {
+          // 流式解码器等待完整的最大帧头，小于 18 字节的完整帧可在显式刷新时提前交付。
+          let output
+          try {
+            output = operation(name, this.#prefix, this.#options)
+          } catch (error) {
+            if (error.code === 5) return
+            throw error
+          }
+          this.#prefix = Buffer.alloc(0)
+          this.#store(output)
+        }
+        return
+      }
+      const data = Buffer.concat(this.#parts)
+      this.#parts = []
+      if (brotliMode && (!final || this.#flushed)) {
+        literalBlocks(data, !this.#flushed, bytes => this.#store(bytes))
+        if (final) this.#store(Buffer.of(3))
+      } else if (data.length || (final && !this.#flushed)) {
+        this.#store(operation(name, data, this.#options))
+      }
+      if (data.length) this.#flushed = true
+      if (final) this.#complete = true
+    }
+    _transform(chunk, encoding, done) {
       try {
-        const out = operation(name, Buffer.concat(this.#parts), this.#options)
-        this.#parts = []
-        done(null, out)
+        const command = commands.get(chunk)
+        if (command !== undefined) {
+          if (command) this.#drain(command === 2)
+        } else {
+          if (this.#complete && encode) {
+            throw Object.assign(new Error('Compression failed'), { code: 'ERR_BROTLI_COMPRESSION_FAILED' })
+          }
+          this.#size += chunk.length
+          if (this.#size > budget) throw new RangeError('Input too large')
+          if (encode) this.#parts.push(Buffer.from(chunk))
+          else this.#decode(chunk, false)
+        }
+        done()
       } catch (error) {
         done(error)
       }
+    }
+    _flush(done) {
+      try {
+        this.#drain(true)
+        done()
+      } catch (error) {
+        done(error)
+      }
+    }
+    _destroy(error, done) {
+      this.#decoder?.free?.()
+      this.#decoder = undefined
+      this.#parts.length = 0
+      done(error)
+    }
+  }
+  if (brotliMode) {
+    Codec.prototype.params = function (level, strategy, callback) {
+      option(level, -1, 9)
+      option(strategy, 0, 4)
+      // Node 24 的继承接口使用 Z_SYNC_FLUSH，其值在 Brotli 中对应 FINISH。
+      this.flush(2, callback)
     }
   }
   Object.defineProperty(Codec, 'name', { value: key })
