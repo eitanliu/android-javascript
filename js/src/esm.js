@@ -79,8 +79,12 @@ export async function executeModule(source, context, script = false) {
       const dep = dependency(node.source.value)
       for (const spec of node.specifiers) {
         let value = dep
-        if (spec.type === 'ImportDefaultSpecifier') value += '.default'
-        if (spec.type === 'ImportSpecifier') value += '[' + quote(nameOf(spec.imported)) + ']'
+        if (spec.type !== 'ImportNamespaceSpecifier') {
+          const key = spec.type === 'ImportDefaultSpecifier' ? 'default' : nameOf(spec.imported)
+          const message = 'Missing export ' + key + ' from ' + node.source.value
+          imports.push('if (!Object.hasOwn(' + dep + ', ' + quote(key) + ')) throw new SyntaxError(' + quote(message) + ');')
+          value += '[' + quote(key) + ']'
+        }
         imports.push('const ' + spec.local.name + ' = ' + value + ';')
       }
       edits.push([node.start, node.end, ''])

@@ -134,7 +134,9 @@ test('esmErrors', async () => {
   })
   await assert.rejects(run("import('./a.mjs')", true), /Cyclic ESM/)
   await assert.rejects(run("import './missing.js'", true), { code: 'MODULE_NOT_FOUND' })
+  await assert.rejects(run("import { missing } from 'node:path'", true), /Missing export/)
   assert.equal(await run("const note = 'import(1)'\nnote", true), 'import(1)')
+  assert.equal(await run("const note = 'import(1)'\nthis === globalThis", true), 'true')
 })
 
 // 同一项目混用真实 CommonJS、ES 模块及动态导入，验证包依赖树与入口执行。

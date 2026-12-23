@@ -97,6 +97,9 @@ class JavaScriptRuntime private constructor(
             try {
                 check(sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROMISE_RETURN)) { "Promise return unsupported" }
                 check(sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_ISOLATE_TERMINATION)) { "Isolate termination unsupported" }
+                check(sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_EVALUATE_WITHOUT_TRANSACTION_LIMIT)) {
+                    "System WebView cannot load the runtime bundle beyond the Binder transaction limit"
+                }
                 return JavaScriptRuntime(sandbox, source)
             } catch (error: Throwable) {
                 sandbox.close()

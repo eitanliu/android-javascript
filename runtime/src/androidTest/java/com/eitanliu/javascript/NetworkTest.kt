@@ -7,13 +7,17 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonNull
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedReader
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketException
+import javax.net.ssl.SSLSocket
 
 class NetworkTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -148,6 +152,47 @@ class NetworkTest {
                     assertEquals("42", session.execute("await Promise.resolve(42)"))
                 }
             }
+        }
+    }
+
+    // 即使来源已授权，HTTPS 请求也必须拒绝不受信任的临时证书。
+    @Test
+    fun httpsRejectsUntrustedCertificate() = runBlocking {
+        val certificate = HeldCertificate.Builder()
+            .commonName("127.0.0.1")
+            .addSubjectAlternativeName("127.0.0.1")
+            .build()
+        val identity = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val address = InetAddress.getByName("127.0.0.1")
+        identity.sslContext().serverSocketFactory.createServerSocket(0, 1, address).use { server ->
+            server.soTimeout = 5000
+            val origin = "https://127.0.0.1:${server.localPort}"
+            val rejected = async(Dispatchers.IO) {
+                server.accept().use { peer ->
+                    peer.soTimeout = 5000
+                    try {
+                        (peer as SSLSocket).startHandshake()
+                        false
+                    } catch (_: IOException) {
+                        true
+                    }
+                }
+            }
+            val options = SessionOptions(networkAccess = NetworkAccess(setOf(origin)))
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val error = session.execute(
+                        """
+                        new Promise((resolve, reject) => {
+                          const request = require('node:https').get('$origin/', () => reject(Error('Unexpected response')))
+                          request.on('error', error => resolve(error.message))
+                        })
+                        """.trimIndent(),
+                    )
+                    assertTrue(error, error.contains("cert", ignoreCase = true) || error.contains("trust", ignoreCase = true))
+                }
+            }
+            assertTrue(rejected.await())
         }
     }
 }
