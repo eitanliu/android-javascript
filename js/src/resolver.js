@@ -28,7 +28,7 @@ function condition(value, mode) {
     }
   } else if (value && typeof value === 'object') {
     for (const key of Object.keys(value)) {
-      if (['node', mode, 'default'].includes(key)) {
+      if (['node', 'module-sync', mode, 'default'].includes(key)) {
         const target = condition(value[key], mode)
         if (target !== undefined) return target
       }

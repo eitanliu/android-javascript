@@ -6,11 +6,12 @@
 
 ## 加载规则
 
-- `runModule()` 从项目根入口启动，支持指定文件、package.json 的 main、目录 index、JSON、作用域包、嵌套 node_modules、包自引用、imports 与条件 exports。包条件按定义顺序匹配 node、当前加载方式和 default，支持简单星号映射。
+- `runModule()` 从项目根入口启动，支持指定文件、package.json 的 main、目录 index、JSON、作用域包、嵌套 node_modules、包自引用、imports 与条件 exports。包条件按定义顺序匹配 node、module-sync、当前加载方式和 default，支持简单星号映射。
 - `require` 执行 CommonJS，支持 require.main、resolve、resolve.paths、cache、extensions、module.parent、children 和循环引用。初始化失败移除缓存。另提供 module.createRequire、isBuiltin 和 builtinModules。
 - `execute` 可直接使用静态 import、动态 import() 和顶层 await。加载 .mjs 或 type 为 module 的 .js 文件时，支持默认导出、具名导出、转导出、import.meta 与异步初始化。入口返回命名空间的 JSON 表示。普通 evaluate 使用引擎自己的脚本语义，发生同步调用转换时按 execute 的尾表达式规则返回。
 - 默认模式可识别的同步文件方法、资源查询和部分套接字调用由执行入口自动等待。支持静态模块引用、别名、局部函数、部分模块导出和数组回调。动态代码、未知高阶函数和依赖同一调用栈的用法仍有差异。详见[转换条件](NODE_API_144.md)。
-- ESM 导入的局部变量按加载时取值，未实现完整的实时绑定、循环链接与自定义加载钩子。CommonJS 不能同步 require ES 模块。复杂循环、TypeScript 或需要转译的语法应先预打包。没有设备端安装、生命周期脚本、原生插件或 shell。
+- `require` 可加载同步 ES 模块，按原生行为处理默认导出的 `__esModule` 标记与显式 `module.exports`。整个静态依赖图中存在顶层 await 时抛出 `ERR_REQUIRE_ASYNC_MODULE`。模块内部可转换的同步宿主方法仍会等待真实结果。ESM 的 JSON 导入需声明 `with { type: 'json' }`，动态导入使用 `import('./data.json', { with: { type: 'json' } })`。
+- 静态导入按词法作用域读取实时绑定。支持常见循环依赖、具名转导出、命名空间复用和星号导出冲突过滤。动态自等待、混合 CommonJS 循环、自定义加载钩子及复杂跨模块星号转导出仍有限制。复杂项目或 TypeScript 可先预打包。没有设备端安装、生命周期脚本、原生插件或 shell。
 
 ## 模块逐项对照
 

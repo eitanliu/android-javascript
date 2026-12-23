@@ -193,6 +193,7 @@ class HostCallsTest {
                         import { readFileSync as read } from 'node:fs'
                         export const result = read('item', 'utf8')
                     """.trimIndent(),
+                    "forward.mjs" to "export { result } from './reader.mjs'",
                 ),
             )
             JavaScriptRuntime.connect(context).use { runtime ->
@@ -205,9 +206,11 @@ class HostCallsTest {
                     assertEquals("FRESH:LOADED", session.runModule("entry.cjs"))
                     file.writeText("changed")
                     assertEquals("fresh:loaded", session.evaluate("require('local-reader').text"))
+                    assertEquals("changed", session.evaluate("require('./forward.mjs').result"))
+                    file.writeText("later")
                     assertEquals("changed", session.execute("import {result} from './reader.mjs'; result"))
-                    assertEquals("changed", session.execute("import fs from 'fs'; fs.readFileSync('item','utf8')"))
-                    assertEquals("changed", session.evaluate("process.getBuiltinModule('fs').readFileSync('item','utf8')"))
+                    assertEquals("later", session.execute("import fs from 'fs'; fs.readFileSync('item','utf8')"))
+                    assertEquals("later", session.evaluate("process.getBuiltinModule('fs').readFileSync('item','utf8')"))
                 }
             }
         } finally {

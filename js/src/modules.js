@@ -1,6 +1,6 @@
 import path from 'path-browserify'
 import { canonical, resolver, builtinKey, modulePaths } from './resolver'
-import { compileCommonJs, executeModule } from './esm'
+import { compileCommonJs, executeModule, moduleRequirements } from './esm'
 import { registerMap } from './source-maps'
 import { bindings } from './bindings'
 import { prepareCalls, socketPattern } from './host-calls'
@@ -24,10 +24,32 @@ function moduleFiles(sources, fs) {
   return files
 }
 
+function validateAttributes(file, attributes = {}) {
+  if (attributes == null || typeof attributes !== 'object') throw new TypeError('Expected import attributes')
+  for (const [key, value] of Object.entries(attributes)) {
+    if (typeof value !== 'string') throw new TypeError('Import attributes must be strings')
+    if (key !== 'type' || value !== 'json') {
+      throw Object.assign(new TypeError('Unsupported import attribute: ' + key), { code: 'ERR_IMPORT_ATTRIBUTE_UNSUPPORTED' })
+    }
+  }
+  const json = Object.hasOwn(attributes, 'type')
+  if (file.endsWith('.json') && !json) {
+    throw Object.assign(new TypeError('Missing JSON import type'), { code: 'ERR_IMPORT_ATTRIBUTE_MISSING' })
+  }
+  if (!file.endsWith('.json') && json) {
+    throw Object.assign(new TypeError('Expected a JSON module'), { code: 'ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE' })
+  }
+}
+
 export function createLoader(sources, builtins, memory, resources = false) {
   const files = moduleFiles(sources, memory ? builtins.fs : null)
   const cache = Object.create(null)
   const namespaces = new Map()
+  const completed = new Map()
+  const evaluating = new Map()
+  const linking = new WeakSet()
+  const views = new WeakMap()
+  const requirements = new Map()
   let main
   function setMain(module) {
     main = module
@@ -57,7 +79,12 @@ export function createLoader(sources, builtins, memory, resources = false) {
     function depends(specifier, mode = 'require') {
       if (!hasHostCalls || Object.hasOwn(builtins, builtinKey(specifier))) return
       try {
-        return plan(resolve(specifier, directory, mode))
+        const file = resolve(specifier, directory, mode)
+        const target = plan(file)
+        if (mode === 'require' && resolve.isModule(file) && !target?.suspends && requiredGraph(file).suspends) {
+          return { ...target, suspends: true }
+        }
+        return target
       } catch {
         // 依赖可能位于未执行的条件分支，实际 require 时再报告解析或语法错误。
         return undefined
@@ -81,11 +108,45 @@ export function createLoader(sources, builtins, memory, resources = false) {
     }
   }
 
+  function importPath(name, directory) {
+    const specifier = String(name)
+    return resolve(specifier.startsWith('file:') ? builtins.url.fileURLToPath(specifier) : specifier, directory, 'import')
+  }
+
+  function requiredGraph(file) {
+    if (requirements.has(file) && (!memory || completed.has(file))) return requirements.get(file)
+    const pending = new Set([file])
+    const result = { asynchronous: false, suspends: false }
+    for (const next of pending) {
+      if (next.startsWith('node:')) continue
+      if (resolve.isModule(next)) {
+        const info = moduleRequirements(files.get(next))
+        if (info.asynchronous) {
+          result.asynchronous = true
+          break
+        }
+        for (const specifier of info.dependencies) pending.add(importPath(specifier, path.dirname(next)))
+      }
+      if (plan(next)?.suspends) result.suspends = true
+    }
+    requirements.set(file, result)
+    return result
+  }
+
   function context(file, namespace, chain = []) {
     const dir = path.dirname(file)
-    function resolveImport(name) {
-      const specifier = String(name)
-      return resolve(specifier.startsWith('file:') ? builtins.url.fileURLToPath(specifier) : specifier, dir, 'import')
+    const resolveImport = name => importPath(name, dir)
+    function link(target) {
+      const origin = evaluating.get(file)
+      if (!origin) return
+      // 同时从多个入口 import 时，静态依赖可能已在另一条加载链上等待当前模块。
+      for (let item = evaluating.get(target); item; item = evaluating.get(item.waiting)) {
+        if (item === origin) {
+          const partial = evaluating.get(target).namespace
+          linking.add(partial)
+          return partial
+        }
+      }
     }
     function publish(key, get) {
       if (!plan(file)?.exposed?.has(key)) {
@@ -119,43 +180,144 @@ export function createLoader(sources, builtins, memory, resources = false) {
           return target.startsWith('node:') ? target : builtins.url.pathToFileURL(target).href
         },
       },
-      async load(name) {
-        return importFile(resolveImport(name), chain)
+      async load(name, options) {
+        const target = resolveImport(name)
+        if (options !== undefined && (options == null || typeof options !== 'object')) throw new TypeError('Invalid import options')
+        validateAttributes(target, options?.with)
+        return importFile(target, chain)
+      },
+      async loadStatic(name, attributes) {
+        const target = resolveImport(name)
+        validateAttributes(target, attributes)
+        const partial = link(target)
+        if (partial) return partial
+        const origin = evaluating.get(file)
+        if (origin) origin.waiting = target
+        try {
+          return await importFile(target, chain)
+        } finally {
+          if (origin) origin.waiting = undefined
+        }
+      },
+      loadSync(name, attributes) {
+        const target = resolveImport(name)
+        validateAttributes(target, attributes)
+        if (chain.includes(target) && evaluating.has(target)) {
+          const partial = evaluating.get(target).namespace
+          linking.add(partial)
+          return partial
+        }
+        return importSync(target, chain)
+      },
+      initial(module, key) {
+        if (!linking.has(module)) return module[key]
       },
       export: publish,
-      all(module) {
-        for (const key of Object.keys(module)) {
-          if (key !== 'default' && !Object.hasOwn(namespace, key)) publish(key, () => module[key])
+      all(modules) {
+        const providers = new Map()
+        for (const module of modules) {
+          for (const key of Object.keys(module)) {
+            if (key === 'default' || Object.hasOwn(namespace, key)) continue
+            if (!providers.has(key)) providers.set(key, module)
+            else if (providers.get(key) !== module) providers.set(key, null)
+          }
         }
+        for (const [key, module] of providers) if (module) publish(key, () => module[key])
       },
     }
   }
 
+  function commonExports(file, namespace, value) {
+    namespace.default = value
+    if (file.endsWith('.json')) return
+    if (!file.startsWith('node:')) namespace['module.exports'] = value
+    if (value && ['object', 'function'].includes(typeof value)) {
+      const keys = file === 'node:module' ? Object.getOwnPropertyNames(value) : Object.keys(value)
+      for (const key of keys) {
+        if (['default', 'prototype', 'length', 'name'].includes(key) && typeof value === 'function') continue
+        if (key !== 'default' && key !== 'module.exports') namespace[key] = value[key]
+      }
+    }
+  }
+
+  function freezeNamespace(source, marker = false) {
+    const value = Object.create(null)
+    Object.defineProperty(value, Symbol.toStringTag, { value: 'Module' })
+    const keys = Object.keys(source)
+    if (marker) keys.push('__esModule')
+    for (const key of keys.sort()) {
+      if (marker && key === '__esModule') value[key] = true
+      else Object.defineProperty(value, key, Object.getOwnPropertyDescriptor(source, key))
+    }
+    return Object.freeze(value)
+  }
+
+  function beginModule(file) {
+    const namespace = Object.create(null)
+    Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' })
+    evaluating.set(file, { namespace, waiting: undefined })
+    return namespace
+  }
+
+  function finishModule(file, namespace) {
+    // 环内模块已拿到该对象，完成初始化时必须保留对象身份。
+    const result = linking.delete(namespace) ? Object.freeze(namespace) : freezeNamespace(namespace)
+    completed.set(file, result)
+    return result
+  }
+
+  function importSync(file, chain) {
+    if (completed.has(file)) return completed.get(file)
+    if (evaluating.has(file)) {
+      throw Object.assign(new Error('Cyclic ESM require: ' + file), { code: 'ERR_REQUIRE_CYCLE_MODULE' })
+    }
+    const namespace = beginModule(file)
+    try {
+      if (resolve.isModule(file)) {
+        const host = plan(file)
+        const target = context(file, namespace, [...chain, file])
+        executeModule(host?.source ?? files.get(file), target, false, host, true)
+      } else commonExports(file, namespace, load(file, null))
+      return finishModule(file, namespace)
+    } finally {
+      evaluating.delete(file)
+    }
+  }
+
   function importFile(file, chain) {
+    if (completed.has(file)) return Promise.resolve(completed.get(file))
     if (chain.includes(file)) throw new Error('Cyclic ESM import requires prebundling: ' + file)
     if (namespaces.has(file)) return namespaces.get(file)
     const pending = Promise.resolve().then(async () => {
-      const namespace = Object.create(null)
-      Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' })
-      if (resolve.isModule(file)) {
-        const host = plan(file)
-        await executeModule(host?.source ?? files.get(file), context(file, namespace, [...chain, file]), false, host)
-      } else {
-        const value = plan(file)?.suspends ? await load(file, null, false, true) : load(file, null)
-        namespace.default = value
-        if (value && ['object', 'function'].includes(typeof value)) {
-          const keys = file === 'node:module' ? Object.getOwnPropertyNames(value) : Object.keys(value)
-          for (const key of keys) {
-            if (['default', 'prototype', 'length', 'name'].includes(key) && typeof value === 'function') continue
-            if (key !== 'default') namespace[key] = value[key]
-          }
-        }
+      if (completed.has(file)) {
+        namespaces.delete(file)
+        return completed.get(file)
       }
-      return Object.freeze(namespace)
+      const namespace = beginModule(file)
+      try {
+        if (resolve.isModule(file)) {
+          const host = plan(file)
+          await executeModule(host?.source ?? files.get(file), context(file, namespace, [...chain, file]), false, host)
+        } else {
+          const value = plan(file)?.suspends ? await load(file, null, false, true) : load(file, null)
+          commonExports(file, namespace, value)
+        }
+        return finishModule(file, namespace)
+      } finally {
+        evaluating.delete(file)
+        namespaces.delete(file)
+      }
     })
     namespaces.set(file, pending)
     pending.catch(() => namespaces.delete(file))
     return pending
+  }
+
+  function requireView(namespace) {
+    if (Object.hasOwn(namespace, 'module.exports')) return namespace['module.exports']
+    if (!Object.hasOwn(namespace, 'default') || Object.hasOwn(namespace, '__esModule')) return namespace
+    if (!views.has(namespace)) views.set(namespace, freezeNamespace(namespace, true))
+    return views.get(namespace)
   }
 
   class Module {
@@ -223,7 +385,20 @@ export function createLoader(sources, builtins, memory, resources = false) {
       return builtins[file.slice(5)]
     }
     if (resolve.isModule(file)) {
-      throw Object.assign(new Error('Use import() to load ' + file), { code: 'ERR_REQUIRE_ESM' })
+      const graph = requiredGraph(file)
+      if (graph.asynchronous) {
+        throw Object.assign(new Error('Use import() for a module with top-level await: ' + file), {
+          code: 'ERR_REQUIRE_ASYNC_MODULE',
+        })
+      }
+      if (completed.has(file)) return requireView(completed.get(file))
+      if (graph.suspends) {
+        if (!allowHost) {
+          throw Object.assign(new Error('This require needs a supported script call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
+        }
+        return importFile(file, []).then(requireView)
+      }
+      return requireView(importSync(file, []))
     }
     if (cache[file]) {
       const existing = cache[file]

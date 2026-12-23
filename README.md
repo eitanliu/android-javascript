@@ -61,7 +61,9 @@ runtime.openSession(options).use { session ->
 }
 ```
 
-根入口按 package.json 的 main 或 index.js 解析，也可指定 `session.runModule("./app.mjs")`。支持 CommonJS、ES 模块、作用域包、子路径、条件 exports、包内 imports 和简单星号映射。默认导入最多 8 MiB、10000 个 js/cjs/mjs/json 文件，跳过符号链接。大型项目、复杂 ESM 循环与 TypeScript 可先在开发机运行以下命令，将产物作为 CommonJS 模块导入。
+根入口按 package.json 的 main 或 index.js 解析，也可指定 `session.runModule("./app.mjs")`。支持 CommonJS、ES 模块、作用域包、子路径、条件 exports、包内 imports 和简单星号映射。没有顶层 await 的静态 ES 模块依赖树可用 require 加载，支持 `module-sync` 条件。存在顶层等待时请使用 `await import(...)`。ESM 加载 JSON 需声明 `with { type: 'json' }`，CommonJS 仍可直接使用 require。
+
+默认导入最多 8 MiB、10000 个 js/cjs/mjs/json 文件，跳过符号链接。大型项目、复杂 ESM 循环与 TypeScript 可先在开发机运行以下命令，将产物作为 CommonJS 模块导入。
 
 ```sh
 node js/bundle.mjs /path/to/project/src/main.ts /path/to/output/main.cjs

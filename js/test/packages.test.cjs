@@ -123,16 +123,28 @@ test('dualPackage', async () => {
     ;[value, answer, add(19, 23), module.answer, loaded]
   `, true), '[41,42,42,42,1]')
   assert.equal(await run("require('module').runMain('entry.mjs')"), '{"default":42}')
-  await assert.rejects(run("require('./entry.mjs')"), { code: 'ERR_REQUIRE_ESM' })
+  await assert.rejects(run("require('./entry.mjs')"), { code: 'ERR_REQUIRE_ASYNC_MODULE' })
 })
 
-// 依赖解析失败和 ESM 循环必须结束并报错，不应遗留卡住的求值。
+// 复用原生用例验证 require 同步 ESM、命名空间缓存和依赖图内的顶层等待。
+for (const memoryFileSystem of [false, true]) {
+  test('requireSynchronousModules' + (memoryFileSystem ? ' memory' : ''), async t => {
+    const run = await sandbox(require('./audit/module-sync.cjs'), {}, { memoryFileSystem })
+    t.after(run.close)
+    assert.equal(await run("require('./loader/check.cjs')()"), 'ok')
+    assert.equal(await run("import { value, advance } from './loader/counter.mjs'; advance(); value", true), '4')
+  })
+}
+
+// 静态循环完成链接，动态自等待与缺失依赖及时报错，不能遗留卡住的求值。
 test('esmErrors', async () => {
   const run = await sandbox({
     'a.mjs': "import './b.mjs'",
     'b.mjs': "import './a.mjs'",
+    'waiting.mjs': "await import('./waiting.mjs')",
   })
-  await assert.rejects(run("import('./a.mjs')", true), /Cyclic ESM/)
+  assert.equal(await run("import('./a.mjs')", true), '{}')
+  await assert.rejects(run("import('./waiting.mjs')", true), /Cyclic ESM/)
   await assert.rejects(run("import './missing.js'", true), { code: 'MODULE_NOT_FOUND' })
   await assert.rejects(run("import { missing } from 'node:path'", true), /Missing export/)
   assert.equal(await run("const note = 'import(1)'\nnote", true), 'import(1)')

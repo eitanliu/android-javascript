@@ -7,11 +7,13 @@ import packet from 'dns-packet'
 import { createHash, createHmac, generateKeyPairSync, getHashes, sign } from 'node:crypto'
 import exchange from './audit/key-exchange.cjs'
 import { request as signedRequest } from './audit/rsa-fixture.cjs'
+import synchronousModules from './audit/module-sync.cjs'
 
 const root = join(process.argv[2], 'npm-fixture')
 await mkdir(root, { recursive: true })
 const { modules, notices } = await projectFiles()
 await writeFile(join(root, 'project.json'), JSON.stringify(modules))
+await writeFile(join(root, 'module-sync.json'), JSON.stringify(synchronousModules))
 await writeFile(join(root, 'NOTICE.txt'), notices.join('\n\n'))
 execFileSync(process.execPath, ['bundle.mjs', 'test/entry.ts', join(root, 'entry.cjs')])
 await cp('test/contracts', join(process.argv[2], 'contracts'), { recursive: true })

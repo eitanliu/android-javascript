@@ -1,4 +1,5 @@
 import { parse } from 'acorn'
+import { analyze } from 'eslint-scope'
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const quote = JSON.stringify
@@ -14,10 +15,39 @@ function bindingNames(node) {
 }
 
 // 只替换解析器识别的语法节点，保留字符串、模板文本、注释与嵌套作用域。
-function importEdits(program, context, edits) {
+function importEdits(program, context, edits, bindings) {
+  const reads = new WeakMap()
+  const statements = new Set()
+  const implicit = edits.find(([start, end, text]) => start === end && text === ';return ')?.[0]
+  if (bindings?.size) {
+    const manager = analyze(program, { sourceType: 'module', ecmaVersion: 2025, ignoreEval: true })
+    const scope = manager.scopes.find(item => item.type === 'module')
+    for (const variable of scope.variables) {
+      const target = bindings.get(variable.name)
+      if (!target || variable.defs[0]?.type !== 'ImportBinding') continue
+      for (const ref of variable.references) {
+        // 对导入变量赋值仍由局部 const 抛错。读取通过命名空间获取当前值，函数调用不绑定接收者。
+        if (!ref.isWrite()) reads.set(ref.identifier, '(0, ' + target + ')')
+      }
+    }
+  }
   const pending = [program]
   while (pending.length) {
     const node = pending.pop()
+    if (node.type === 'ExportSpecifier' || node.type === 'ImportDeclaration') continue
+    if (node.type === 'Program' || node.type === 'BlockStatement' || node.type === 'SwitchCase') {
+      for (const statement of node.body ?? node.consequent) {
+        if (statement.type === 'ExpressionStatement' && statement.start !== implicit) statements.add(statement.start)
+      }
+    }
+    if (node.type === 'Property' && node.shorthand && reads.has(node.value)) {
+      reads.set(node.value, node.value.name + ': ' + reads.get(node.value))
+    }
+    if (reads.has(node)) {
+      // 语句开头新增的左括号不能与前一行无分号的表达式连成调用。
+      const prefix = statements.has(node.start) ? ';' : ''
+      edits.push([node.start, node.end, prefix + reads.get(node)])
+    }
     if (node.type === 'ImportExpression') edits.push([node.start, node.start + 6, context + '.load'])
     if (node.type === 'MetaProperty' && node.meta.name === 'import') {
       edits.push([node.start, node.end, context + '.meta'])
@@ -61,37 +91,69 @@ export function compileCommonJs(source, context, host) {
   return new Function(name, prefix + args.join(',') + '){\n' + applyEdits(source, edits) + '\n}')(context)
 }
 
-export async function executeModule(source, context, script = false, host) {
+// require 必须先检查整个静态依赖图，不能在发现异步依赖之前执行其他模块的副作用。
+export function moduleRequirements(source) {
+  const program = parse(source, { ecmaVersion: 'latest', sourceType: 'module' })
+  const dependencies = program.body.filter(item => item.source).map(item => item.source.value)
+  const pending = [...program.body]
+  while (pending.length) {
+    const node = pending.pop()
+    if (node.type === 'AwaitExpression' || node.type === 'ForOfStatement' && node.await ||
+        node.type === 'VariableDeclaration' && node.kind === 'await using') {
+      return { dependencies, asynchronous: true }
+    }
+    if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') continue
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        for (const item of value) if (item?.type) pending.push(item)
+      } else if (value?.type) pending.push(value)
+    }
+  }
+  return { dependencies, asynchronous: false }
+}
+
+export function executeModule(source, context, script = false, host, synchronous = false) {
   const tokens = []
   const program = parse(source, {
     ecmaVersion: 'latest',
     sourceType: 'module',
+    ranges: true,
     allowReturnOutsideFunction: script,
     onToken: tokens,
   })
   const name = identifier(source)
   const edits = []
   const imports = []
-  const exports = []
-  function dependency(specifier) {
+  const exports = new Map()
+  const wildcards = []
+  const bindings = new Map()
+  function dependency(node) {
     const local = name + '_dep' + imports.length
-    imports.push('const ' + local + ' = await ' + name + '.load(' + quote(specifier) + ');')
+    const load = synchronous ? name + '.loadSync' : 'await ' + name + '.loadStatic'
+    const attributes = node.attributes?.map(item => [nameOf(item.key), item.value.value]) ?? []
+    const options = attributes.length ? ', ' + quote(Object.fromEntries(attributes)) : ''
+    imports.push('const ' + local + ' = ' + load + '(' + quote(node.source.value) + options + ');')
     return local
   }
+  function validate(dep, key, source) {
+    const message = 'Missing export ' + key + ' from ' + source
+    imports.push('if (!Object.hasOwn(' + dep + ', ' + quote(key) + ')) throw new SyntaxError(' + quote(message) + ');')
+  }
   function publish(key, expression) {
-    exports.push(name + '.export(' + quote(key) + ', () => ' + expression + ');')
+    exports.set(key, expression)
   }
 
   for (const node of program.body) {
     if (node.type === 'ImportDeclaration') {
-      const dep = dependency(node.source.value)
+      const dep = dependency(node)
       for (const spec of node.specifiers) {
         let value = dep
         if (spec.type !== 'ImportNamespaceSpecifier') {
           const key = spec.type === 'ImportDefaultSpecifier' ? 'default' : nameOf(spec.imported)
-          const message = 'Missing export ' + key + ' from ' + node.source.value
-          imports.push('if (!Object.hasOwn(' + dep + ', ' + quote(key) + ')) throw new SyntaxError(' + quote(message) + ');')
+          validate(dep, key, node.source.value)
           value += '[' + quote(key) + ']'
+          bindings.set(spec.local.name, value)
+          value = name + '.initial(' + dep + ', ' + quote(key) + ')'
         }
         imports.push('const ' + spec.local.name + ' = ' + value + ';')
       }
@@ -103,9 +165,10 @@ export async function executeModule(source, context, script = false, host) {
         for (const key of names) publish(key, key)
         edits.push([node.start, decl.start, ''])
       } else {
-        const dep = node.source ? dependency(node.source.value) : null
+        const dep = node.source ? dependency(node) : null
         for (const spec of node.specifiers) {
           const key = nameOf(spec.local)
+          if (dep) validate(dep, key, node.source.value)
           publish(nameOf(spec.exported), dep ? dep + '[' + quote(key) + ']' : key)
         }
         edits.push([node.start, node.end, ''])
@@ -117,9 +180,9 @@ export async function executeModule(source, context, script = false, host) {
       edits.push([node.start, keyword.end, local ? '' : 'const ' + defaultName + ' = '])
       publish('default', local ?? defaultName)
     } else if (node.type === 'ExportAllDeclaration') {
-      const dep = dependency(node.source.value)
+      const dep = dependency(node)
       if (node.exported) publish(nameOf(node.exported), dep)
-      else exports.push(name + '.all(' + dep + ');')
+      else wildcards.push(dep)
       edits.push([node.start, node.end, ''])
     }
   }
@@ -127,10 +190,17 @@ export async function executeModule(source, context, script = false, host) {
     const last = program.body.findLast(item => item.type !== 'EmptyStatement')
     if (last?.type === 'ExpressionStatement') edits.push([last.start, last.start, ';return '])
   }
-  importEdits(program, name, edits)
+  importEdits(program, name, edits, bindings)
   const body = applyEdits(source.replace(/^#![^\n]*/, line => ' '.repeat(line.length)), edits)
-  context.sourceMap(source, context.meta.url, imports.length + exports.length + 3)
-  const code = ['"use strict";', ...imports, ...exports, body, '//# sourceURL=' + context.meta.url].join('\n')
-  if (host) return new AsyncFunction(name, host.name, code)(context, host.target)
-  return new AsyncFunction(name, code)(context)
+  // 先声明可见的导出，再链接静态依赖。读取未初始化的词法变量由引擎自身抛出 ReferenceError。
+  const declarations = [...exports.keys()].sort().map(key => {
+    const expression = exports.get(key)
+    return name + '.export(' + quote(key) + ', () => ' + (bindings.get(expression) ?? expression) + ');'
+  })
+  if (wildcards.length) imports.push(name + '.all([' + wildcards.join(',') + ']);')
+  context.sourceMap(source, context.meta.url, imports.length + declarations.length + 3)
+  const code = ['"use strict";', ...declarations, ...imports, body, '//# sourceURL=' + context.meta.url].join('\n')
+  const Constructor = synchronous ? Function : AsyncFunction
+  if (host) return new Constructor(name, host.name, code)(context, host.target)
+  return new Constructor(name, code)(context)
 }

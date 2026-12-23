@@ -18,6 +18,23 @@ import java.nio.file.Files
 class NodeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 复用原生测试项目，验证同步模块条件、导出缓存、异步依赖拒绝和两种文件模式。
+    @Test
+    fun requireSynchronousModules() = runBlocking {
+        val modules = context.assets.open("npm-fixture/module-sync.json").bufferedReader().use { input ->
+            Json.parseToJsonElement(input.readText()).jsonObject.mapValues { it.value.jsonPrimitive.content }
+        }
+        JavaScriptRuntime.connect(context).use { runtime ->
+            for (memory in listOf(false, true)) {
+                val options = SessionOptions(modules = modules, memoryFileSystem = memory)
+                runtime.openSession(options).use { session ->
+                    assertEquals("ok", session.evaluate("require('./loader/check.cjs')()"))
+                    assertEquals("4", session.execute("import { value, advance } from './loader/counter.mjs'; advance(); value"))
+                }
+            }
+        }
+    }
+
     // 内存卷中的文件与模块共享数据，写入不会落盘或进入其他会话。
     @Test
     fun memoryVolumeIsolation() = runBlocking {
@@ -77,6 +94,7 @@ class NodeTest {
                     assertEquals("7200000", result.getValue("duration").jsonPrimitive.content)
                     assertEquals("""{"0":[2],"1":[1,3]}""", result.getValue("groups").toString())
                     assertEquals("7200000", session.execute("require('ms')('2h')"))
+                    assertEquals("42", session.evaluate("require('lodash-es').add(19, 23)"))
                     assertEquals("60000", session.execute("require('./entry.cjs').default"))
                     assertEquals("true", session.execute("require('ms') === require('ms')"))
                     assertTrue(runCatching { session.execute("require('missing-package')") }.isFailure)

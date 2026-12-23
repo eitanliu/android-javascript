@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | 异步与日志 | Promise、queueMicrotask、setTimeout、setInterval、setImmediate 及对应清除函数、console | 日志回调要求提供程序支持 console messaging，定时器由宿主调度 |
 | Web 基础对象 | self、URL、URLSearchParams、文本编解码、Base64、AbortController、Blob、File、Web Streams、crypto | 无 window 或 document。只提供部分 WebCrypto 功能 |
-| 模块 | CommonJS、ES 模块、JSON、包导出与缓存 | 只加载已导入的代码和授权的内存卷，不在设备上安装 npm 包或加载原生插件 |
+| 模块 | CommonJS、ES 模块、JSON 导入属性、包导出与缓存，支持 require 加载同步 ES 模块 | 含顶层等待的依赖图使用异步 import。只加载已导入的代码和授权的内存卷，不在设备上安装 npm 包或加载原生插件 |
 | Node.js 内置模块 | [29 个模块的能力和差异](NODE_MODULES.md) | 不提供桌面进程或对外网卡监听 |
 | 文件 | fs 与 fs/promises，支持宿主私有目录和会话内存卷 | 宿主目录需授权，默认只读。回调、Promise 及[可识别的同步调用](NODE_API_144.md)读写实时目录。内存卷直接同步执行 |
 | 进程 | 会话环境、信号、诊断、身份和资源查询 | 身份和资源分别由 ProcessAccess 授权，数据属于宿主应用。无法修改系统身份、进程映像或调度优先级 |

@@ -15,6 +15,23 @@ fs.mkdirSync(output, { recursive: true })
 process.chdir(output)
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const exits = path.join(__dirname, '../process-exit')
+// 真实 npm 目录按模块条件加载，顶层等待必须先于任何模块副作用被拒绝。
+test('requireSynchronousModules', async () => {
+  const dir = fs.mkdtempSync(path.join(output, 'esm-'))
+  try {
+    for (const [name, data] of Object.entries(require('./module-sync.cjs'))) {
+      const file = path.join(dir, name)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, data)
+    }
+    assert.equal(await require(path.join(dir, 'loader/check.cjs'))(), 'ok')
+  } finally {
+    delete globalThis.moduleRuns
+    delete globalThis.sideRuns
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // 区分脚本退出事件的有符号整数和系统进程的低八位状态。
 test('signedExitCode', () => {
   for (const [value, expected] of [[-1, -1], [987, 987], [4294967295, -1]]) {

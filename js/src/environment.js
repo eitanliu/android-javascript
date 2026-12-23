@@ -38,7 +38,7 @@ export function environment({
     features: {
       inspector: false, debug: false, uv: false, ipv6: true,
       tls: true, tls_alpn: tlsAlpn, tls_sni: true, tls_ocsp: false, openssl_is_boringssl: false,
-      cached_builtins: false, require_module: false, quic: false, typescript: false,
+      cached_builtins: false, require_module: true, quic: false, typescript: false,
     },
     constrainedMemory: () => heapBytes,
     ref(value) {
