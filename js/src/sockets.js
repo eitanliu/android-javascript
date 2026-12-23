@@ -3,6 +3,7 @@ import { Duplex } from '@jspm/core/nodelibs/stream'
 import { createServerTypes } from './server'
 import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
 import { checkServerIdentity, X509Certificate } from './certificates'
+import { tlsContext, tlsPolicy } from './tls-context'
 
 function optionsFor(args) {
   const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined
@@ -36,6 +37,7 @@ export function socketModules(request, system) {
       if (this.encrypted && (options.rejectUnauthorized === false || (options.servername && options.servername !== host))) {
         throw new Error('TLS requires the authorized hostname and certificate verification')
       }
+      const policy = this.encrypted ? tlsPolicy(options) : undefined
       if (callback) this.once(this.encrypted ? 'secureConnect' : 'connect', callback)
       this.connecting = true
       if (options.timeout !== undefined) this.setTimeout(options.timeout)
@@ -44,7 +46,7 @@ export function socketModules(request, system) {
       const automatic = options.autoSelectFamily ?? familyDefaults.getDefaultAutoSelectFamily()
       const timeout = options.autoSelectFamilyAttemptTimeout ?? familyDefaults.getDefaultAutoSelectFamilyAttemptTimeout()
       this.pendingConnection = call('connect', host, Number(port), this.encrypted ? 'TLS' : 'TCP', family,
-        automatic && !family ? timeout : 0)
+        automatic && !family ? timeout : 0, policy)
       this.pendingConnection.then(peer => {
         this.connecting = false
         if (this.destroyed) {
@@ -370,12 +372,8 @@ export function socketModules(request, system) {
       ...servers.net, ...familyDefaults, isIP, isIPv4, isIPv6, Socket, Stream: Socket,
       BlockList, SocketAddress, connect, createConnection: connect,
     },
-    tls: {
+    tls: Object.assign(tlsContext(system), {
       ...servers.tls, TLSSocket, checkServerIdentity, connect: (...args) => new TLSSocket().connect(...args),
-      DEFAULT_MIN_VERSION: 'TLSv1.2',
-      DEFAULT_MAX_VERSION: system.tlsProtocols?.includes('TLSv1.3') ? 'TLSv1.3' : 'TLSv1.2',
-      DEFAULT_CIPHERS: (system.tlsCiphers ?? []).join(':'),
-      getCiphers: () => (system.tlsCiphers ?? []).map(cipher => cipher.toLowerCase()).sort(),
       convertALPNProtocols(protocols, target) {
         target.ALPNProtocols = Array.isArray(protocols) ? Buffer.concat(protocols.map(protocol => {
           const bytes = Buffer.from(protocol)
@@ -383,7 +381,7 @@ export function socketModules(request, system) {
           return Buffer.concat([Buffer.of(bytes.length), bytes])
         })) : Buffer.from(protocols)
       },
-    },
+    }),
     dgram: { Socket: DatagramSocket, createSocket: (options, callback) => new DatagramSocket(options, callback) },
   }
 }

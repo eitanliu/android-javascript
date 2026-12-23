@@ -215,7 +215,10 @@ private class Session(
                 put("dnsServers", JsonArray(options.socketAccess?.dnsServers?.keys.orEmpty().map { JsonPrimitive(it) }))
                 val ssl = options.socketAccess?.tlsContext ?: SSLContext.getDefault()
                 put("tlsCiphers", JsonArray(ssl.supportedSSLParameters.cipherSuites.map { JsonPrimitive(it) }))
+                put("tlsDefaultCiphers", JsonArray(ssl.defaultSSLParameters.cipherSuites.map { JsonPrimitive(it) }))
                 put("tlsProtocols", JsonArray(ssl.defaultSSLParameters.protocols.map { JsonPrimitive(it) }))
+                put("tlsSystemRoots", systemRoots)
+                put("tlsCustomContext", ssl !== SSLContext.getDefault())
                 put("memoryFileSystem", options.memoryFileSystem)
                 put("wasmCodecs", wasmCodecs)
             }
@@ -255,6 +258,11 @@ private class Session(
 private val platformConstants by lazy {
     val names = Regex("^(E[A-Z0-9]+|SIG[A-Z0-9]+|O_[A-Z0-9_]+|S_I[A-Z0-9_]+|RTLD_[A-Z]+)$")
     buildJsonObject {
+        // Android NDK dlfcn.h 在 32 位 ABI 上保留旧标志值。这里只公开数值，不提供加载入口。
+        put("RTLD_LOCAL", 0)
+        put("RTLD_LAZY", 1)
+        put("RTLD_NOW", if (Process.is64Bit()) 2 else 0)
+        put("RTLD_GLOBAL", if (Process.is64Bit()) 0x100 else 2)
         for (field in OsConstants::class.java.fields) {
             if (field.type == Int::class.javaPrimitiveType && field.name.matches(names)) {
                 put(field.name, field.getInt(null))

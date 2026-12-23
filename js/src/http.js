@@ -1,6 +1,8 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
 import { IncomingMessage, OutgoingMessage } from './http-server'
 import { proxyOption } from './proxy'
+import { transportOptions } from './fetch'
+import { tlsPolicy } from './tls-context'
 
 // 请求并发在 JS 侧排队，底层连接与证书策略始终归宿主的 HTTP 客户端管理。
 class Agent extends EventEmitter {
@@ -101,6 +103,7 @@ export function httpClient(protocol) {
     #size = 0
     #timeout
     #url
+    #tls
 
     constructor(input, options, callback) {
       super({ autoDestroy: false })
@@ -118,6 +121,7 @@ export function httpClient(protocol) {
       this.aborted = false
       this.agent = options.agent === false ? new Type() : options.agent ?? api.globalAgent
       if (this.agent.protocol !== protocol) throw new TypeError('Incorrect agent protocol')
+      if (protocol === 'https:') this.#tls = tlsPolicy({ ...this.agent.options, ...options })
       for (const [name, value] of Object.entries(options.headers ?? {})) this.setHeader(name, value)
       if (callback) this.once('response', callback)
       if (options.timeout) this.setTimeout(options.timeout)
@@ -175,6 +179,7 @@ export function httpClient(protocol) {
           body: this.#chunks.length ? Buffer.concat(this.#chunks) : null,
           signal: this.#controller.signal,
           [proxyOption]: this.agent.options?.proxyEnv,
+          [transportOptions]: this.#tls,
         })
         const bytes = Buffer.from(await result.arrayBuffer())
         if (this.destroyed) return

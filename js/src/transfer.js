@@ -1,0 +1,111 @@
+const marked = new WeakSet()
+const controllers = new WeakMap()
+const nativeClone = globalThis.structuredClone
+
+function invalidType() {
+  throw Object.assign(new TypeError('Expected an AbortSignal or transferable object'), { code: 'ERR_INVALID_ARG_TYPE' })
+}
+
+function cloneError() {
+  const message = 'The object could not be cloned'
+  throw typeof DOMException === 'function'
+    ? new DOMException(message, 'DataCloneError')
+    : Object.assign(new Error(message), { code: 25, name: 'DataCloneError' })
+}
+
+export function transferableAbortSignal(signal) {
+  if (!(signal instanceof AbortSignal)) invalidType()
+  marked.add(signal)
+  return signal
+}
+
+export function transferableAbortController() {
+  const controller = new AbortController()
+  transferableAbortSignal(controller.signal)
+  return controller
+}
+
+// 只实现当前会话内的转移。源信号仍可复用，每个接收者独立获得取消原因的副本。
+function forward(signal, target) {
+  const ref = typeof WeakRef === 'function' ? new WeakRef(target) : { deref: () => target }
+  signal.addEventListener('abort', () => {
+    const receiver = ref.deref()
+    if (!receiver) return
+    const reason = clone(signal.reason)
+    setImmediate(() => receiver.abort(reason))
+  }, { once: true })
+}
+
+function clone(input, options) {
+  const transfers = new Set()
+  for (const item of options?.transfer ?? []) {
+    if (item == null || typeof item !== 'object') invalidType()
+    if (transfers.has(item)) cloneError()
+    if (!marked.has(item) && !(item instanceof ArrayBuffer && typeof item.transfer === 'function' && !item.detached)) cloneError()
+    transfers.add(item)
+  }
+  const seen = new Map()
+  const subscribe = []
+  function copy(value) {
+    if (typeof value === 'function' || typeof value === 'symbol') cloneError()
+    if (value == null || typeof value !== 'object') return value
+    if (seen.has(value)) return seen.get(value)
+    let target
+    if (marked.has(value)) {
+      if (!transfers.has(value)) cloneError()
+      const controller = transferableAbortController()
+      target = controller.signal
+      controllers.set(target, controller)
+      seen.set(value, target)
+      if (value.aborted) controller.abort(copy(value.reason))
+      else subscribe.push(() => forward(value, controller))
+    } else if (value instanceof ArrayBuffer) {
+      if (value.detached) cloneError()
+      target = value.slice(0)
+    } else if (ArrayBuffer.isView(value)) {
+      const buffer = copy(value.buffer)
+      if (value instanceof DataView) target = new DataView(buffer, value.byteOffset, value.byteLength)
+      else {
+        const Type = Buffer.isBuffer(value) ? Uint8Array : value.constructor
+        target = new Type(buffer, value.byteOffset, value.length)
+      }
+    } else if (value instanceof Date) target = new Date(value.getTime())
+    else if (value instanceof RegExp) target = new RegExp(value.source, value.flags)
+    else if (value instanceof Map) {
+      target = new Map()
+      seen.set(value, target)
+      for (const [key, item] of value) target.set(copy(key), copy(item))
+    } else if (value instanceof Set) {
+      target = new Set()
+      seen.set(value, target)
+      for (const item of value) target.add(copy(item))
+    } else if (value instanceof Error) {
+      target = new Error(value.message)
+      seen.set(value, target)
+      target.name = value.name
+      target.stack = value.stack
+      if ('cause' in value) target.cause = copy(value.cause)
+      if (value.name === 'AbortError') target.code = value.code
+    } else if (value instanceof WeakMap || value instanceof WeakSet || value instanceof Promise) cloneError()
+    else {
+      target = Array.isArray(value) ? new Array(value.length) : {}
+      seen.set(value, target)
+      for (const name of Object.keys(value)) {
+        Object.defineProperty(target, name, { value: copy(value[name]), configurable: true, writable: true, enumerable: true })
+      }
+    }
+    seen.set(value, target)
+    return target
+  }
+  const result = copy(input)
+  for (const item of transfers) if (item instanceof ArrayBuffer) item.transfer()
+  for (const connect of subscribe) connect()
+  return result
+}
+
+export function structuredClone(value, options) {
+  if (nativeClone && !marked.has(value) && !options?.transfer?.some?.(item => marked.has(item))) {
+    return nativeClone(value, options)
+  }
+  return clone(value, options)
+}

@@ -7,6 +7,7 @@ import { constants as cryptoConstants } from 'node:crypto'
 import { constants as zlibConstants } from 'node:zlib'
 import constants from 'node:constants'
 import dns from 'node:dns'
+import { rootCertificates } from 'node:tls'
 
 const page = process.argv[3] === 'webview'
 // 使用构建机 Node 的协议和兼容标志，平台相关的 errno、文件标志以 Android 为准。
@@ -47,6 +48,7 @@ const result = await build({
     NODE_CRYPTO_CONSTANTS: JSON.stringify(cryptoFlags),
     NODE_ZLIB_CONSTANTS: JSON.stringify(zlibConstants),
     NODE_DNS_CODES: JSON.stringify(dnsCodes),
+    NODE_TLS_ROOTS: JSON.stringify(rootCertificates),
     // JavaScriptIsolate 没有 navigator，依赖内部的默认 locale 不从设备读取。
     'navigator.language': '"en-US"',
     'navigator.appName': '"Netscape"',
@@ -79,6 +81,11 @@ for (const dir of [...packages].sort()) {
   }
   if (!license) throw new Error('Missing license for ' + name)
   notices.push(name + '@' + version + '\n' + await readFile(dir + '/' + license, 'utf8'))
+}
+if (!page) {
+  const source = 'https://github.com/nodejs/node/blob/' + process.version + '/src/node_root_certs.h'
+  notices.push('Node.js ' + process.version + ' bundled Mozilla CA certificates\n' + source + '\n' +
+    await readFile('licenses/node.txt', 'utf8'))
 }
 await writeFile(output + '/NOTICE.txt', notices.join('\n\n'))
 if (!page) {

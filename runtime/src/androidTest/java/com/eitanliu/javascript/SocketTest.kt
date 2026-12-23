@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
@@ -15,6 +16,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.ServerSocket
+import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
 class SocketTest {
@@ -153,13 +155,46 @@ class SocketTest {
         }
     }
 
-    private suspend fun tlsRequest(runtime: JavaScriptRuntime, certificateHost: String): String = coroutineScope {
+    // 通过同一握手验证协议版本和附加 CA，脚本信任列表不能扩大 Android 宿主信任范围。
+    @Test
+    fun tlsContextCanOnlyNarrowHostTrust() = runBlocking {
+        JavaScriptRuntime.connect(context).use { runtime ->
+            assertEquals("verified", tlsRequest(runtime, "127.0.0.1", scriptTrust = true))
+            assertEquals("denied", tlsRequest(runtime, "127.0.0.1", scriptTrust = false))
+            assertEquals("denied", tlsRequest(runtime, "127.0.0.1", scriptTrust = true, trusted = false))
+            runtime.openSession().use { session ->
+                assertEquals(
+                    "true",
+                    session.execute(
+                        """
+                        const tls = require('tls')
+                        const roots = tls.getCACertificates('system')
+                        roots.length > 0 && roots.every(value => value.startsWith('-----BEGIN CERTIFICATE-----')) &&
+                          tls.getCACertificates().length === roots.length
+                        """.trimIndent(),
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun tlsRequest(
+        runtime: JavaScriptRuntime,
+        certificateHost: String,
+        scriptTrust: Boolean? = null,
+        trusted: Boolean = true,
+    ): String = coroutineScope {
         val identity = HeldCertificate.Builder()
             .commonName(certificateHost)
             .addSubjectAlternativeName(certificateHost)
             .build()
         val service = HandshakeCertificates.Builder().heldCertificate(identity).build()
         val client = HandshakeCertificates.Builder().addTrustedCertificate(identity.certificate).build()
+        val authority = when (scriptTrust) {
+            null -> null
+            true -> identity.certificatePem()
+            false -> HeldCertificate.Builder().commonName("unrelated.test").build().certificatePem()
+        }
         service.sslContext().serverSocketFactory.createServerSocket(0, 1, local).use { server ->
             server.soTimeout = 5000
             val serving = async(Dispatchers.IO) {
@@ -169,19 +204,23 @@ class SocketTest {
                         (peer as SSLSocket).startHandshake()
                         if (peer.getInputStream().read() == 42) peer.getOutputStream().write(42)
                     } catch (error: IOException) {
-                        if (certificateHost == "127.0.0.1") throw error
+                        if (certificateHost == "127.0.0.1" && trusted && scriptTrust != false) throw error
                     }
                 }
             }
             val access = SocketAccess(
                 endpoints = setOf(SocketEndpoint("127.0.0.1", server.localPort, Transport.TLS)),
-                tlsContext = client.sslContext(),
+                tlsContext = if (trusted) client.sslContext() else SSLContext.getDefault(),
             )
             val result = runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
                 session.execute(
                     """
+                    const tls = require('tls')
+                    const authority = ${JsonPrimitive(authority)}
+                    if (authority) tls.setDefaultCACertificates([authority])
+                    const secureContext = tls.createSecureContext({ minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' })
                     new Promise(resolve => {
-                      const client = require('tls').connect(${server.localPort}, '127.0.0.1', () => {
+                      const client = tls.connect({ port: ${server.localPort}, host: '127.0.0.1', secureContext }, () => {
                         client.write(Buffer.from([42]))
                       })
                       client.once('error', () => resolve('denied'))
@@ -189,7 +228,7 @@ class SocketTest {
                         try {
                           const certificate = client.getPeerX509Certificate()
                           const valid = client.authorized && chunk[0] === 42 &&
-                            client.getProtocol().startsWith('TLS') && client.getCipher().name &&
+                            client.getProtocol() === 'TLSv1.2' && client.getCipher().name &&
                             client.getPeerCertificate().raw.length > 0 && certificate.checkIP('127.0.0.1') &&
                             require('tls').checkServerIdentity('127.0.0.1', certificate) === undefined &&
                             require('tls').checkServerIdentity('other.invalid', certificate)?.code === 'ERR_TLS_CERT_ALTNAME_INVALID'

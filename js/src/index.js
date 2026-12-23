@@ -11,6 +11,7 @@ import { streamModules } from './streams'
 import { timerPromises } from './timers'
 import { beginTurn, endTurn, diagnosticModules, performance } from './diagnostics'
 import { environment } from './environment'
+import { structuredClone } from './transfer'
 import { hasExited, sessionProcess, uncaught } from './session-process'
 import { connect, installTimers } from './bridge'
 import { createLoader } from './modules'
@@ -77,12 +78,13 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     URL, URLSearchParams,
     Headers, Request, Response, fetch: createFetch(request),
     btoa, atob,
-    queueMicrotask, process,
+    queueMicrotask, structuredClone, process,
     host: Object.freeze(host),
   })
   const fs = system.memoryFileSystem ? memoryFiles(sources, system.heapBytes) : fileSystem(request)
   sessionProcess(process, os, fs, request)
   const sockets = socketModules(request, system)
+  constants.defaultCoreCipherList = sockets.tls.DEFAULT_CIPHERS
   const dns = dnsModules(request, system.dnsServers)
   const webSocket = webSockets(request)
   Object.assign(globalThis, webSocket)

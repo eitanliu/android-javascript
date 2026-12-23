@@ -5,6 +5,7 @@ import android.util.Base64
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -64,13 +65,15 @@ class NetworkAccess(origins: Set<String>, proxies: Set<String> = emptySet()) {
         require(payload.size <= 1024 * 1024) { "Request body too large" }
         val body = if (method in setOf("HEAD", "GET")) null else payload.toRequestBody()
         val proxy = args.getOrNull(4)?.jsonPrimitive?.contentOrNull?.toHttpUrl()
-        val selected = if (proxy == null) client else {
+        val builder = client.newBuilder()
+        if (proxy != null) {
             if (origin(proxy) !in allowedProxies) throw SecurityException("Network proxy denied")
             check(NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(proxy.host)) { "Cleartext proxy denied" }
             val address = InetSocketAddress.createUnresolved(proxy.host, proxy.port)
-            client.newBuilder().proxy(Proxy(Proxy.Type.HTTP, address)).build()
+            builder.proxy(Proxy(Proxy.Type.HTTP, address))
         }
-        val call = selected.newCall(request.method(method, body).build())
+        if (url.isHttps) TlsPolicy(args.getOrNull(5) as? JsonObject).configure(client, builder)
+        val call = builder.build().newCall(request.method(method, body).build())
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {

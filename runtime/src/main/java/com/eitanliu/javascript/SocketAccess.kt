@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.boolean
@@ -27,6 +28,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
 enum class Transport {
@@ -109,6 +111,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         val server = endpoint.tlsContext?.serverSocketFactory?.createServerSocket() ?: ServerSocket()
         try {
             register(id, server)
+            if (server is SSLServerSocket) TlsPolicy(args.getOrNull(5) as? JsonObject).configure(server)
             server.reuseAddress = true
             server.bind(InetSocketAddress(address, endpoint.port), args[4].jsonPrimitive.int.coerceIn(1, 511))
             return buildJsonObject {
@@ -180,8 +183,9 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         return JsonPrimitive(bytes.size)
     }
 
-    private fun handshake(socket: SSLSocket): JsonElement {
+    private fun handshake(socket: SSLSocket, policy: TlsPolicy): JsonElement {
         check(!socket.useClientMode)
+        policy.limitRenegotiation(socket)
         socket.soTimeout = 10_000
         socket.startHandshake()
         socket.soTimeout = 0
@@ -221,7 +225,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         })
     }
 
-    private fun connect(id: Long, endpoint: SocketEndpoint, family: Int, timeout: Int): JsonElement {
+    private fun connect(id: Long, endpoint: SocketEndpoint, family: Int, timeout: Int, settings: JsonObject?): JsonElement {
         check(access.allows(endpoint)) { "Socket endpoint denied" }
         val (host, _, transport) = endpoint
         if (transport != Transport.TLS) {
@@ -231,17 +235,23 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         if (timeout > 0 && family == 0 && transport != Transport.UDP) {
             for (address in addresses.dropLast(1)) {
                 try {
-                    return connectAddress(id, endpoint, address, timeout.coerceIn(10, 10_000))
+                    return connectAddress(id, endpoint, address, timeout.coerceIn(10, 10_000), settings)
                 } catch (_: IOException) {
                     // 仅在同一授权主机的候选地址间回退，不更改端口、协议或证书校验。
                 }
             }
-            return connectAddress(id, endpoint, addresses.last(), 10_000)
+            return connectAddress(id, endpoint, addresses.last(), 10_000, settings)
         }
-        return connectAddress(id, endpoint, addresses.first(), 10_000)
+        return connectAddress(id, endpoint, addresses.first(), 10_000, settings)
     }
 
-    private fun connectAddress(id: Long, endpoint: SocketEndpoint, address: InetAddress, timeout: Int): JsonElement {
+    private fun connectAddress(
+        id: Long,
+        endpoint: SocketEndpoint,
+        address: InetAddress,
+        timeout: Int,
+        settings: JsonObject?,
+    ): JsonElement {
         val (host, port, transport) = endpoint
         val peer = InetSocketAddress(address, port)
         val socket = if (transport == Transport.UDP) DatagramSocket() else Socket()
@@ -258,9 +268,12 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                 local = socket.localSocketAddress as InetSocketAddress
                 if (transport == Transport.TLS) {
                     val tls = access.tlsContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
+                    val policy = TlsPolicy(settings)
+                    policy.configure(tls)
                     tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
                     tls.soTimeout = 10_000
                     tls.startHandshake()
+                    policy.verify(tls.session)
                     tls.soTimeout = 0
                     encrypted = tls
                     synchronized(connections) {
@@ -356,7 +369,13 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                     args[2].jsonPrimitive.int,
                     Transport.valueOf(args[3].jsonPrimitive.content),
                 )
-                connect(callId, endpoint, args[4].jsonPrimitive.int, args.getOrNull(5)?.jsonPrimitive?.int ?: 0)
+                connect(
+                    callId,
+                    endpoint,
+                    args[4].jsonPrimitive.int,
+                    args.getOrNull(5)?.jsonPrimitive?.int ?: 0,
+                    args.getOrNull(6) as? JsonObject,
+                )
             }
             "close" -> {
                 val connection = synchronized(connections) { connections.remove(args[1].jsonPrimitive.long) }
@@ -369,7 +388,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                 }
                 when (method) {
                     "accept" -> accept(callId, connection as ServerSocket)
-                    "handshake" -> handshake(connection as SSLSocket)
+                    "handshake" -> handshake(connection as SSLSocket, TlsPolicy(args.getOrNull(2) as? JsonObject))
                     "read" -> read(connection)
                     "sendDatagram" -> sendDatagram(connection as DatagramSocket, args)
                     "write" -> write(connection, args[2].jsonPrimitive.content)

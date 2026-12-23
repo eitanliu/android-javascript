@@ -1,4 +1,5 @@
 import EventEmitter from './events'
+import { serverPolicy } from './tls-context'
 
 function error(code, message, Type = Error) {
   return Object.assign(new Type(message), { code })
@@ -91,7 +92,7 @@ export function createServerTypes(call, Socket, TLSSocket) {
       }
       const { host, port, backlog, signal, callback } = listenOptions(args)
       if (callback) this.once('listening', callback)
-      const binding = call('listen', host, port, this.secure ? 'TLS' : 'TCP', backlog)
+      const binding = call('listen', host, port, this.secure ? 'TLS' : 'TCP', backlog, this.tlsSettings)
       this.#binding = binding
       const abort = () => this.close()
       this.#detach = () => {
@@ -153,7 +154,7 @@ export function createServerTypes(call, Socket, TLSSocket) {
 
     async #handshake(socket) {
       try {
-        socket.peer.tls = await call('handshake', socket.peer.id)
+        socket.peer.tls = await call('handshake', socket.peer.id, this.tlsSettings)
       } catch (failure) {
         socket.destroy()
         this.emit('tlsClientError', failure, socket)
@@ -223,6 +224,7 @@ export function createServerTypes(call, Socket, TLSSocket) {
         throw error('ERR_INVALID_ARG_VALUE', 'TLS identity must be configured by the Android host')
       }
       this.secure = true
+      this.tlsSettings = serverPolicy(settings)
       if (handler) this.on('secureConnection', handler)
     }
   })

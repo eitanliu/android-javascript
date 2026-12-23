@@ -1,5 +1,8 @@
 import { performance } from './diagnostics'
 import { proxyFor } from './proxy'
+import { tlsPolicy } from './tls-context'
+
+export const transportOptions = Symbol('transportOptions')
 
 export class Headers {
   #entries = new Map()
@@ -134,8 +137,9 @@ export function createFetch(request) {
     if (signal.aborted) throw aborted
     if (req.bytes?.length > 1024 * 1024) throw new RangeError('Request body too large')
     const startTime = performance.now()
+    const policy = req.url.startsWith('https:') ? init?.[transportOptions] ?? tlsPolicy() : null
     const task = request('fetch', [
-      req.url, req.method, Object.fromEntries(req.headers), req.consume().toString('base64'), proxyFor(req.url, init),
+      req.url, req.method, Object.fromEntries(req.headers), req.consume().toString('base64'), proxyFor(req.url, init), policy,
     ])
     let abort
     const cancelled = new Promise((_, reject) => {

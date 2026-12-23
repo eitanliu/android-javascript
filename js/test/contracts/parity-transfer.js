@@ -1,0 +1,38 @@
+const assert = require('node:assert/strict')
+const { transferableAbortController, transferableAbortSignal } = require('node:util')
+assert.throws(() => transferableAbortSignal({}), { code: 'ERR_INVALID_ARG_TYPE' })
+const original = new AbortController()
+const signal = transferableAbortSignal(original.signal)
+assert.equal(signal, original.signal)
+assert.throws(() => structuredClone(signal), { name: 'DataCloneError' })
+assert.throws(() => structuredClone(signal, { transfer: [signal, signal] }), { name: 'DataCloneError' })
+const data = new Uint8Array([1, 2])
+const received = structuredClone({ signal, same: signal, data }, { transfer: [signal, data.buffer] })
+assert.ok(received.signal instanceof AbortSignal)
+assert.notEqual(received.signal, signal)
+assert.equal(received.signal, received.same)
+assert.equal(data.byteLength, 0)
+assert.deepStrictEqual([...received.data], [1, 2])
+const aborted = new Promise((resolve, reject) => {
+  const deadline = setTimeout(() => reject(new Error('Transfer not delivered')), 1500)
+  received.signal.addEventListener('abort', () => {
+    clearTimeout(deadline)
+    resolve(received.signal.reason)
+  })
+})
+const reason = { message: 'stop', causes: new Set(['a', 'b']) }
+reason.self = reason
+original.abort(reason)
+assert.equal(received.signal.aborted, false)
+const copy = await aborted
+assert.notEqual(copy, reason)
+assert.equal(copy.self, copy)
+assert.equal(copy.message, 'stop')
+assert.deepStrictEqual([...copy.causes], ['a', 'b'])
+const marked = transferableAbortController()
+marked.abort()
+const already = structuredClone(marked.signal, { transfer: [marked.signal] })
+assert.equal(already.aborted, true)
+assert.equal(already.reason.name, 'AbortError')
+assert.equal(already.reason.code, 20)
+'ok'

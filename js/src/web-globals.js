@@ -16,7 +16,7 @@ if (!('reason' in AbortSignal.prototype)) {
   const abort = AbortController.prototype.abort
   AbortController.prototype.abort = function (reason) {
     if (!this.signal.aborted) {
-      if (reason === undefined) reason = Object.assign(new Error('Operation aborted'), { name: 'AbortError' })
+      if (reason === undefined) reason = Object.assign(new Error('This operation was aborted'), { name: 'AbortError', code: 20 })
       Object.defineProperty(this.signal, 'reason', { value: reason })
     }
     abort.call(this)
