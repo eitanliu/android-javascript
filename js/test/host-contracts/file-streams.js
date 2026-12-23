@@ -69,4 +69,10 @@ const names = []
 for await (const item of dir) names.push(item.name)
 assert.deepStrictEqual(names, ['sub', 'item.txt'])
 await assert.rejects(dir.read(), { code: 'ERR_DIR_CLOSED' })
+const manualDir = fs.opendirSync('dir')
+const first = manualDir.readSync()
+manualDir.readSyncRecursive(first)
+assert.equal(manualDir.readSync().name, 'item.txt')
+assert.equal(manualDir.readSync(), null)
+manualDir.closeSync()
 'ok'

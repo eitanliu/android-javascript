@@ -1,4 +1,7 @@
 import path from 'path-browserify'
+import { hostMethod } from './host-sync'
+
+const readChildren = Symbol('readChildren')
 
 function failure(code, target) {
   return Object.assign(new Error(code + ': ' + target), { code, path: target })
@@ -13,13 +16,15 @@ export class Dir {
   #path
   #rows
   #Dirent
+  #readdir
   #index = 0
   #closed = false
 
-  constructor(folder, rows, Entry) {
+  constructor(folder, rows, Entry, readdir) {
     this.#path = folder
     this.#rows = rows
     this.#Dirent = Entry
+    this.#readdir = readdir
   }
 
   get path() {
@@ -33,9 +38,17 @@ export class Dir {
     }
   }
 
+  async [readChildren](entry) {
+    if (this.#closed) throw failure('ERR_DIR_CLOSED', this.path)
+    const folder = path.join(String(entry.parentPath), String(entry.name))
+    const rows = await this.#readdir(folder, { withFileTypes: true })
+    if (this.#closed) throw failure('ERR_DIR_CLOSED', this.path)
+    for (const row of rows) this.#rows.push(row)
+  }
+
   readSync() {
     if (this.#closed) throw failure('ERR_DIR_CLOSED', this.path)
-    return this.#rows[this.#index++] ?? null
+    return this.#index < this.#rows.length ? this.#rows[this.#index++] : null
   }
 
   read(callback) {
@@ -69,6 +82,10 @@ export class Dir {
   }
 }
 
+Dir.prototype.readSyncRecursive = hostMethod('readSyncRecursive', function (entry) {
+  return this[readChildren](entry)
+})
+
 function patterns(value) {
   const values = Array.isArray(value) ? value : [value]
   return name => values.some(pattern => path.matchesGlob(name, pattern))
@@ -85,7 +102,7 @@ export function commonFiles(fs) {
   fs.promises.constants = fs.constants
   fs.promises.opendir = async (folder, options) => {
     const rows = await fs.promises.readdir(folder, { ...options, withFileTypes: true })
-    return new Dir(folder, rows, fs.Dirent)
+    return new Dir(folder, rows, fs.Dirent, fs.promises.readdir)
   }
   fs.opendir = (folder, ...args) => asCallback(fs.promises.opendir(folder, ...args.slice(0, -1)), args.at(-1))
   fs.openAsBlob = async (file, options) => new Blob([await fs.promises.readFile(file)], options)

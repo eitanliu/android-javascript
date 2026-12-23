@@ -83,7 +83,8 @@ export function tlsPolicy(options = {}) {
 }
 
 export function serverPolicy(options) {
-  const { min, max, ciphers } = tlsPolicy(options)
+  if (!options || typeof options !== 'object') failure('ERR_INVALID_ARG_TYPE', 'Expected TLS options')
+  const { min, max, ciphers } = contexts.get(options) ?? tlsPolicy(options)
   return { min, max, ciphers, limit: api.CLIENT_RENEG_LIMIT, window: api.CLIENT_RENEG_WINDOW }
 }
 

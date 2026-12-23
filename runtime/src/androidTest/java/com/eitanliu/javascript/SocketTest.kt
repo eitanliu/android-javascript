@@ -324,6 +324,71 @@ class SocketTest {
         }
     }
 
+    // 只允许为同一端点选择预授权的域名，握手仍验证证书和域名，分块写入后读取完整响应。
+    @Test
+    fun tlsAuthorizedServerName() = runBlocking {
+        val issuer = HeldCertificate.Builder().certificateAuthority(1).commonName("issuer").build()
+        val host = "endpoint.test"
+        val leaf = HeldCertificate.Builder().commonName(host).addSubjectAlternativeName(host).signedBy(issuer).build()
+        val service = HandshakeCertificates.Builder().heldCertificate(leaf, issuer.certificate).build()
+        val client = HandshakeCertificates.Builder().addTrustedCertificate(issuer.certificate).build()
+        service.sslContext().serverSocketFactory.createServerSocket(0, 1, local).use { server ->
+            server.soTimeout = 5000
+            val serving = async(Dispatchers.IO) {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val input = socket.getInputStream()
+                    val data = ByteArray(1600)
+                    var offset = 0
+                    while (offset < data.size) {
+                        val count = input.read(data, offset, data.size - offset)
+                        check(count > 0)
+                        offset += count
+                    }
+                    socket.getOutputStream().write(if (data.all { it == 37.toByte() }) 42 else 1)
+                }
+            }
+            val endpoint = SocketEndpoint("127.0.0.1", server.localPort, Transport.TLS)
+            val access = SocketAccess(
+                endpoints = setOf(endpoint),
+                tlsContext = client.sslContext(),
+                tlsServerNames = mapOf(endpoint to setOf(host)),
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                    val result = session.execute(
+                        """
+                        const tls = require('tls')
+                        const { once } = require('events')
+                        const options = { host: '127.0.0.1', port: ${server.localPort} }
+                        const denied = tls.connect({ ...options, servername: 'unlisted.test' })
+                        const [failure] = await once(denied, 'error')
+                        const channel = new tls.TLSSocket()
+                        channel.setServername('$host')
+                        channel.disableRenegotiation()
+                        channel.setMaxSendFragment(512)
+                        const ready = once(channel, 'secureConnect')
+                        channel.connect(options)
+                        await ready
+                        const certificate = channel.getPeerX509Certificate()
+                        const chain = certificate.issuerCertificate
+                        const received = once(channel, 'data')
+                        channel.write(Buffer.alloc(1600, 37))
+                        const [data] = await received
+                        const state = [failure.code, channel.authorized, channel.servername, data[0],
+                          channel.bytesWritten, Array.isArray(channel.getSharedSigalgs()),
+                          channel.isSessionReused(), chain?.subject, chain && certificate.verify(chain.publicKey)]
+                        channel.destroy()
+                        state
+                        """.trimIndent(),
+                    )
+                    assertEquals("""["EACCES",true,"endpoint.test",42,1600,true,false,"CN=issuer",true]""", result)
+                }
+            }
+            serving.await()
+        }
+    }
+
     // 仅在测试内信任临时证书，验证合法连接以及证书主机名不匹配的拒绝行为。
     @Test
     fun tlsPeerVerification() = runBlocking {

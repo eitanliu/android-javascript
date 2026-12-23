@@ -52,10 +52,11 @@ export function socketModules(request, system) {
       const [options, callback] = optionsFor(args)
       const { host = 'localhost', port, family = 0 } = options
       if (options.path) throw new Error('Unix sockets unsupported')
-      if (this.encrypted && (options.rejectUnauthorized === false || (options.servername && options.servername !== host))) {
+      if (this.encrypted && options.rejectUnauthorized === false) {
         throw new Error('TLS requires the authorized hostname and certificate verification')
       }
       const policy = this.encrypted ? tlsPolicy(options) : undefined
+      const servername = options.servername ?? this.servername
       destinations.set(this, { host: host.toLowerCase(), port: Number(port), policy: JSON.stringify(policy) })
       if (callback) this.once(this.encrypted ? 'secureConnect' : 'connect', callback)
       this.connecting = true
@@ -67,7 +68,7 @@ export function socketModules(request, system) {
       this.pendingConnection = this.#bound
         ? call('connectBound', this.#bound.id, host, Number(port), family)
         : call('connect', host, Number(port), this.encrypted ? 'TLS' : 'TCP', family,
-          automatic && !family ? timeout : 0, policy)
+          automatic && !family ? timeout : 0, policy, servername)
       this.pendingConnection.then(peer => {
         this.connecting = false
         if (this.destroyed) {
@@ -76,7 +77,10 @@ export function socketModules(request, system) {
         }
         this.#bound = undefined
         this.attach(peer)
-        if (this.encrypted) this.authorized = true
+        if (this.encrypted) {
+          this.authorized = true
+          this.servername = servername ?? null
+        }
         this.emit('connect')
         if (this.encrypted) this.emit('secureConnect')
         this.emit('ready')
@@ -232,13 +236,45 @@ export function socketModules(request, system) {
   }
 
   class TLSSocket extends Socket {
+    #fragment = 16384
     constructor(options) {
       if (options?.handle) throw Object.assign(new Error('A TCP reservation cannot provide TLS'), { code: 'ENOTSUP' })
       super(options)
       this.encrypted = true
       this.authorized = false
+      this.servername = null
     }
 
+    setServername(value) {
+      if (this.server) throw Object.assign(new Error('Expected a TLS client'), { code: 'ERR_TLS_SNI_FROM_SERVER' })
+      if (typeof value !== 'string') throw Object.assign(new TypeError('Expected a server name'), { code: 'ERR_INVALID_ARG_TYPE' })
+      if (this.connecting || this.peer) throw Object.assign(new Error('TLS connection already started'), { code: 'ERR_TLS_INVALID_STATE' })
+      this.servername = value
+    }
+    setMaxSendFragment(value) {
+      if (!Number.isInteger(value) || value < 512 || value > 16384) return false
+      this.#fragment = value
+      return true
+    }
+    _write(chunk, encoding, done) {
+      let offset = 0
+      const write = error => {
+        if (error || offset === chunk.length) return done(error)
+        const part = chunk.subarray(offset, offset + this.#fragment)
+        offset += part.length
+        super._write(part, encoding, write)
+      }
+      write()
+    }
+    disableRenegotiation() {
+      this.option('disableRenegotiation', true)
+    }
+    isSessionReused() {
+      return !!this.peer?.tls?.reused
+    }
+    getSharedSigalgs() {
+      return this.peer?.tls?.sharedSigalgs?.slice() ?? []
+    }
     getProtocol() {
       return this.peer?.tls?.protocol ?? null
     }

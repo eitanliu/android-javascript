@@ -12,16 +12,18 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 
 class ServerTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val local = InetAddress.getByName("127.0.0.1")
 
-    private fun credentials(): Pair<HandshakeCertificates, HandshakeCertificates> {
+    private fun credentials(vararg names: String): Pair<HandshakeCertificates, HandshakeCertificates> {
         val identity = HeldCertificate.Builder()
             .commonName("127.0.0.1")
             .addSubjectAlternativeName("127.0.0.1")
+            .apply { names.forEach { addSubjectAlternativeName(it) } }
             .build()
         val server = HandshakeCertificates.Builder().heldCertificate(identity).build()
         val client = HandshakeCertificates.Builder().addTrustedCertificate(identity.certificate).build()
@@ -172,6 +174,46 @@ class ServerTest {
                     }
                     session.stopServer()
                 }
+            }
+        }
+    }
+
+    // 已监听的服务在下一次握手应用新协议限制，按 SNI 选择附加校验条件。
+    @Test
+    fun serverContextOnNewConnections() = runBlocking {
+        val (service, client) = credentials("match.test", "blocked.test")
+        val access = SocketAccess(listeners = setOf(ListenEndpoint(0, tlsContext = service.sslContext())))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                val port = session.startServer(
+                    "tls",
+                    "peer => { peer.on('error', () => peer.destroy()); peer.end(peer.getProtocol() + '/' + peer.servername) }",
+                )
+                session.execute(
+                    """
+                    server.setSecureContext({ minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' })
+                    server.addContext('match.test', { minVersion: 'TLSv1.2' })
+                    server.addContext('blocked.test', { minVersion: 'TLSv1.3' })
+                    globalThis.policyResult = new Promise(done => server.once('tlsClientError', failure => done(failure.code)))
+                    'registered'
+                    """.trimIndent(),
+                )
+                fun request(name: String): String {
+                    val raw = Socket(local, port)
+                    return (client.sslSocketFactory().createSocket(raw, name, port, true) as SSLSocket).use { socket ->
+                        socket.soTimeout = 5000
+                        socket.sslParameters = socket.sslParameters.apply {
+                            serverNames = listOf(SNIHostName(name))
+                            endpointIdentificationAlgorithm = "HTTPS"
+                        }
+                        socket.startHandshake()
+                        socket.getInputStream().bufferedReader().readText()
+                    }
+                }
+                assertEquals("TLSv1.2/match.test", request("match.test"))
+                assertEquals("", request("blocked.test"))
+                assertEquals("ERR_TLS_INVALID_PROTOCOL_VERSION", session.evaluate("policyResult"))
+                session.stopServer()
             }
         }
     }

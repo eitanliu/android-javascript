@@ -15,7 +15,6 @@ import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
-import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSession
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
@@ -61,9 +60,11 @@ class TlsPolicy(settings: JsonObject?) {
         socket.enabledCipherSuites = select(socket.enabledCipherSuites, ciphers)
     }
 
-    fun configure(server: SSLServerSocket) {
-        server.enabledProtocols = select(server.enabledProtocols, protocols)
-        server.enabledCipherSuites = select(server.enabledCipherSuites, ciphers)
+    @Volatile
+    private var disabled = false
+
+    fun disableRenegotiation() {
+        disabled = true
     }
 
     fun limitRenegotiation(socket: SSLSocket) {
@@ -76,7 +77,7 @@ class TlsPolicy(settings: JsonObject?) {
                 } else {
                     val now = SystemClock.elapsedRealtime()
                     while (starts.isNotEmpty() && now - starts.first() >= window) starts.removeFirst()
-                    if (starts.size >= limit) runCatching { socket.close() } else starts.addLast(now)
+                    if (disabled || starts.size >= limit) runCatching { socket.close() } else starts.addLast(now)
                 }
             }
         }

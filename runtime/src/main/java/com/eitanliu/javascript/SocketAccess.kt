@@ -32,8 +32,10 @@ import java.net.MulticastSocket
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.WeakHashMap
+import javax.net.ssl.ExtendedSSLSession
+import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
 enum class Transport {
@@ -66,6 +68,7 @@ data class ListenEndpoint(
  * dnsRoutes 仅在脚本选择来源 IP 时使用。未授权的来源与服务器组合会被拒绝。
  * boundSockets 为每个会话预留指定的明文回环 TCP 地址，失败时会话初始化失败。未领取的端口随会话关闭。
  * multicastGroups 仅授权已绑定 IPv4 回环套接字在回环接口管理列出的组。不授予组播发送或外部网卡权限。
+ * tlsServerNames 按已授权的 TLS 端点列出附加 SNI 名称。最终主机名校验使用选定的名称。
  */
 class SocketAccess(
     endpoints: Set<SocketEndpoint> = emptySet(),
@@ -78,6 +81,7 @@ class SocketAccess(
     boundSockets: List<ListenEndpoint> = emptyList(),
     dnsRoutes: Map<DnsRoute, DnsRecords> = emptyMap(),
     multicastGroups: Set<Inet4Address> = emptySet(),
+    tlsServerNames: Map<SocketEndpoint, Set<String>> = emptyMap(),
 ) {
     private val groups = multicastGroups.associateBy { address ->
         require(address.isMulticastAddress) { "Expected a multicast address" }
@@ -90,6 +94,10 @@ class SocketAccess(
         require(entries.size < 16 && entries.none { it.tlsContext != null }) { "Expected at most 15 loopback TCP reservations" }
     }
     private val allowed = endpoints.map { it.copy(host = it.host.lowercase()) }.toSet()
+    private val sni = tlsServerNames.entries.associate { (endpoint, names) ->
+        require(endpoint.transport == Transport.TLS && allows(endpoint)) { "SNI requires an authorized TLS endpoint" }
+        endpoint.copy(host = endpoint.host.lowercase()) to names.map { SNIHostName(it).asciiName.lowercase() }.toSet()
+    }
     private val names = lookups.map { it.lowercase() }.toSet()
     private val bindings = listeners.toSet()
     private val datagrams = datagramListeners.toSet().also { entries ->
@@ -97,6 +105,13 @@ class SocketAccess(
     }
 
     fun allows(endpoint: SocketEndpoint): Boolean = endpoint.copy(host = endpoint.host.lowercase()) in allowed
+
+    fun serverName(endpoint: SocketEndpoint, value: String?): String {
+        if (value.isNullOrEmpty() || value.equals(endpoint.host, ignoreCase = true)) return endpoint.host
+        val names = sni[endpoint.copy(host = endpoint.host.lowercase())]
+        if (names == null || value.lowercase() !in names) throw SecurityException("TLS server name denied")
+        return value
+    }
 
     fun allowsLookup(host: String): Boolean = host.isNotBlank() && host.lowercase() in names
 
@@ -112,6 +127,8 @@ class SocketAccess(
 /** 一个会话拥有一张连接表。脚本只能使用当前会话成功建立的连接。 */
 class SessionSockets(private val access: SocketAccess, private val context: Context? = null) : AutoCloseable {
     private val connections = mutableMapOf<Long, Closeable>()
+    private val policies = WeakHashMap<SSLSocket, TlsPolicy>()
+    private val sessionIds = linkedSetOf<String>()
     private var closed = false
 
     suspend fun reserve(): JsonArray = withContext(Dispatchers.IO) {
@@ -151,7 +168,6 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         val server = endpoint.tlsContext?.serverSocketFactory?.createServerSocket() ?: ServerSocket()
         try {
             register(id, server)
-            if (server is SSLServerSocket) TlsPolicy(args.getOrNull(5) as? JsonObject).configure(server)
             server.reuseAddress = true
             server.bind(InetSocketAddress(address, endpoint.port), args[4].jsonPrimitive.int.coerceIn(1, 511))
             return buildJsonObject {
@@ -262,17 +278,46 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
 
     private fun handshake(socket: SSLSocket, policy: TlsPolicy): JsonElement {
         check(!socket.useClientMode)
-        policy.limitRenegotiation(socket)
+        configureTls(socket, policy)
         socket.soTimeout = 10_000
         socket.startHandshake()
         socket.soTimeout = 0
         return tlsDetails(socket)
     }
 
+    private fun configureTls(socket: SSLSocket, policy: TlsPolicy) {
+        policy.configure(socket)
+        policy.limitRenegotiation(socket)
+        synchronized(policies) { policies[socket] = policy }
+    }
+
     private fun tlsDetails(socket: SSLSocket) = buildJsonObject {
         val session = socket.session
         put("protocol", session.protocol)
         put("cipher", session.cipherSuite)
+        // 只比较同一会话观察到的公开会话编号，不向脚本交付会话密钥或序列化状态。
+        val id = session.id
+        val reused = id.isNotEmpty() && synchronized(sessionIds) {
+            val key = "${socket.useClientMode}:${session.peerHost}:" + Base64.encodeToString(id, Base64.NO_WRAP)
+            val known = !sessionIds.add(key)
+            if (sessionIds.size > 64) sessionIds.remove(sessionIds.first())
+            known
+        }
+        put("reused", reused)
+        if (session is ExtendedSSLSession) {
+            val algorithms = runCatching {
+                val local = session.localSupportedSignatureAlgorithms.toSet()
+                session.peerSupportedSignatureAlgorithms.filter { it in local }.map { name ->
+                    val pair = name.uppercase().split("WITH", limit = 2)
+                    JsonPrimitive(if (pair.size == 2) pair[1] + "+" + pair[0] else name)
+                }
+            }.getOrDefault(emptyList())
+            put("sharedSigalgs", JsonArray(algorithms))
+            if (!socket.useClientMode) {
+                val name = runCatching { session.requestedServerNames.filterIsInstance<SNIHostName>().firstOrNull() }.getOrNull()
+                if (name != null) put("servername", name.asciiName)
+            }
+        }
         val chain = runCatching { session.peerCertificates }.getOrNull().orEmpty()
         chain.firstOrNull()?.let { put("certificate", Base64.encodeToString(it.encoded, Base64.NO_WRAP)) }
         if (chain.size > 1) {
@@ -305,9 +350,17 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         })
     }
 
-    private fun connect(id: Long, endpoint: SocketEndpoint, family: Int, timeout: Int, settings: JsonObject?): JsonElement {
+    private fun connect(
+        id: Long,
+        endpoint: SocketEndpoint,
+        family: Int,
+        timeout: Int,
+        settings: JsonObject?,
+        serverName: String?,
+    ): JsonElement {
         if (!access.allows(endpoint)) throw SecurityException("Socket endpoint denied")
         val (host, _, transport) = endpoint
+        val tlsHost = if (transport == Transport.TLS) access.serverName(endpoint, serverName) else host
         if (transport != Transport.TLS) {
             check(NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(host)) { "Cleartext denied" }
         }
@@ -315,14 +368,14 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         if (timeout > 0 && family == 0 && transport != Transport.UDP) {
             for (address in addresses.dropLast(1)) {
                 try {
-                    return connectAddress(id, endpoint, address, timeout.coerceIn(10, 10_000), settings)
+                    return connectAddress(id, endpoint, address, timeout.coerceIn(10, 10_000), settings, tlsHost)
                 } catch (_: IOException) {
                     // 仅在同一授权主机的候选地址间回退，不更改端口、协议或证书校验。
                 }
             }
-            return connectAddress(id, endpoint, addresses.last(), 10_000, settings)
+            return connectAddress(id, endpoint, addresses.last(), 10_000, settings, tlsHost)
         }
-        return connectAddress(id, endpoint, addresses.first(), 10_000, settings)
+        return connectAddress(id, endpoint, addresses.first(), 10_000, settings, tlsHost)
     }
 
     private fun connectAddress(
@@ -331,6 +384,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         address: InetAddress,
         timeout: Int,
         settings: JsonObject?,
+        tlsHost: String,
     ): JsonElement {
         val (host, port, transport) = endpoint
         val peer = InetSocketAddress(address, port)
@@ -347,10 +401,13 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                 socket.connect(peer, timeout)
                 local = socket.localSocketAddress as InetSocketAddress
                 if (transport == Transport.TLS) {
-                    val tls = access.tlsContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
+                    val tls = access.tlsContext.socketFactory.createSocket(socket, tlsHost, port, true) as SSLSocket
                     val policy = TlsPolicy(settings)
-                    policy.configure(tls)
-                    tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                    configureTls(tls, policy)
+                    tls.sslParameters = tls.sslParameters.apply {
+                        endpointIdentificationAlgorithm = "HTTPS"
+                        if (tlsHost != host) serverNames = listOf(SNIHostName(tlsHost))
+                    }
                     tls.soTimeout = 10_000
                     tls.startHandshake()
                     policy.verify(tls.session)
@@ -458,6 +515,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                     args[4].jsonPrimitive.int,
                     args.getOrNull(5)?.jsonPrimitive?.int ?: 0,
                     args.getOrNull(6) as? JsonObject,
+                    args.getOrNull(7)?.jsonPrimitive?.contentOrNull,
                 )
             }
             "close" -> {
@@ -519,6 +577,9 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                         if (connection is BoundTcp) connection.option(name, value) else when (name) {
                             "noDelay" -> (connection as Socket).tcpNoDelay = value.boolean
                             "keepAlive" -> (connection as Socket).keepAlive = value.boolean
+                            "disableRenegotiation" -> synchronized(policies) {
+                                checkNotNull(policies[connection as SSLSocket]).disableRenegotiation()
+                            }
                             "trafficClass" -> (connection as Socket).trafficClass = value.int
                             "recvBufferSize" -> (connection as DatagramSocket).receiveBufferSize = value.int
                             "sendBufferSize" -> (connection as DatagramSocket).sendBufferSize = value.int

@@ -19,6 +19,7 @@ function property(node) {
 
 function moduleName(name) {
   if (name === 'fs' || name === 'node:fs') return 'fs'
+  if (name === 'fs/promises' || name === 'node:fs/promises') return 'promises'
   if (name === 'dgram' || name === 'node:dgram') return 'dgram'
   if (name === 'process' || name === 'node:process') return 'process'
 }
@@ -31,6 +32,10 @@ function member(kind, key) {
   if (kind === 'process' && usageQueries.has(key)) return 'usage'
   if (kind === 'process' && key === 'report') return 'report'
   if (kind === 'report' && key === 'writeReport') return 'operation'
+  if (kind === 'fs' && key === 'promises') return 'promises'
+  if (kind === 'promises' && key === 'opendir') return 'openDir'
+  if (kind === 'fs' && key === 'opendirSync') return 'openDirSync'
+  if (kind === 'dir' && key === 'readSyncRecursive') return 'hostMethod'
   if (kind === 'process' && processCalls.has(key)) return 'operation'
   if (kind === 'fs' && key === 'mkdtempDisposableSync') return 'temporary'
   if (kind === 'fs' && key === 'Utf8Stream') return 'logClass'
@@ -43,7 +48,7 @@ function member(kind, key) {
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
 export function prepareCalls(source, depends, module = false, memory = false) {
-  if (!/Sync\b|Membership\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream|availableMemory|cpuUsage|threadCpuUsage|resourceUsage)\b|\brequire\s*\(/.test(source)) return
+  if (!/Sync\b|Membership\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
     program = parse(source, {
@@ -140,6 +145,7 @@ export function prepareCalls(source, depends, module = false, memory = false) {
     if (node.type === 'CallExpression') {
       const callee = kind(node.callee, depth + 1)
       if (callee === 'udpFactory') return 'udp'
+      if (callee === 'openDir' || callee === 'openDirSync') return 'dir'
       if (callee === 'require') return moduleName(node.arguments[0]?.value)
       if (callee === 'temporary') return 'directory'
     }
@@ -167,12 +173,12 @@ export function prepareCalls(source, depends, module = false, memory = false) {
       continue
     }
     const name = node.arguments[0]?.value
-    if (callee === 'hostMethod' && node.callee.type === 'MemberExpression') {
+    if (callee === 'hostMethod' && node.callee.type === 'MemberExpression' && (!memory || kind(node.callee.object) === 'udp')) {
       call.receiver = node.callee.object
       owner.active = true
       continue
     }
-    if (callee === 'usage' || (!memory && (callee === 'operation' || callee === 'temporary')) ||
+    if (callee === 'usage' || (!memory && ['operation', 'temporary', 'openDirSync'].includes(callee)) ||
         (callee === 'require' && typeof name === 'string' && depends?.(name))) {
       call.operation = true
       owner.active = true

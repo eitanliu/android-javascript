@@ -233,6 +233,8 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
     async #handshake(socket) {
       try {
         socket.peer.tls = await call('handshake', socket.peer.id, this.tlsSettings)
+        socket.servername = socket.peer.tls.servername ?? false
+        this.checkServerContext(socket)
       } catch (failure) {
         socket.destroy()
         this.emit('tlsClientError', failure, socket)
@@ -296,6 +298,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
   })
 
   const tls = serverApi(class Server extends net.Server {
+    #contexts = new Map()
     constructor(options, listener) {
       const [settings, handler] = serverOptions(options, listener)
       super(settings)
@@ -305,6 +308,25 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       this.secure = true
       this.tlsSettings = serverPolicy(settings)
       if (handler) this.on('secureConnection', handler)
+    }
+    setSecureContext(options) {
+      this.tlsSettings = serverPolicy(options)
+    }
+    addContext(hostname, context) {
+      if (!hostname) throw error('ERR_TLS_REQUIRED_SERVER_NAME', 'Server name required', TypeError)
+      if (typeof hostname !== 'string') throw error('ERR_INVALID_ARG_TYPE', 'Invalid server name', TypeError)
+      this.#contexts.set(hostname.toLowerCase(), serverPolicy(context ?? {}))
+    }
+    checkServerContext(socket) {
+      if (!this.#contexts.size || !socket.servername) return
+      const name = socket.servername.toLowerCase()
+      const context = this.#contexts.get(name) ?? this.#contexts.get('*.' + name.split('.').slice(1).join('.'))
+      if (!context) return
+      const version = socket.getProtocol()
+      const suite = socket.getCipher()?.standardName
+      if (version < context.min || version > context.max || context.ciphers && !context.ciphers.includes(suite)) {
+        throw error('ERR_TLS_INVALID_PROTOCOL_VERSION', 'Negotiated TLS parameters do not match the server name policy')
+      }
     }
   })
   return { net: { ...net, BoundSocket }, tls }
