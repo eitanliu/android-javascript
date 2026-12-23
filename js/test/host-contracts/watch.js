@@ -3,6 +3,8 @@ const fs = require('node:fs')
 const io = fs.promises
 const events = require('node:events')
 const wait = require('node:timers/promises').setTimeout
+// macOS 原生目录监听会异步注册首次订阅，Android 仍测试监听后立即写入。
+const registered = () => process.platform === 'darwin' ? wait(50) : undefined
 const beforeTimeout = async (task, action) => {
   let timer
   try {
@@ -23,6 +25,7 @@ try {
       if (row[1]?.toString() === 'item') return row
     }
   })()
+  await registered()
   await io.writeFile('folder/item', 'a')
   const [type, name] = await beforeTimeout(event, 'watch')
   assert.ok(['rename', 'change'].includes(type))
@@ -63,8 +66,7 @@ try {
       if (item.filename === 'deep/new') return item
     }
   })()
-  // 让原生事件循环处理异步迭代器的首次订阅，避免递归监听尚未注册就完成写入。
-  await new Promise(resolve => setImmediate(resolve))
+  await registered()
   await io.writeFile('tree/deep/new', 'value')
   const value = await beforeTimeout(next, 'recursive watch')
   assert.equal(value.filename, 'deep/new')
