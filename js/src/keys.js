@@ -6,6 +6,8 @@ import { Writable } from '@jspm/core/nodelibs/stream'
 import { hashFor } from './digests.mjs'
 import { exportKem, importKem, kemMethods, kemPublic, kems } from './kem'
 import { exportRsa, importRsa, rsaMethods } from './rsa'
+import { decodeKey, encodeKey } from './key-encoding'
+import { asCryptoKey, nodeKey } from './web-keys'
 
 const curves = new Map([['prime256v1', p256], ['secp384r1', p384], ['secp521r1', p521], ['secp256k1', secp256k1]])
 const jwkNames = new Map([['prime256v1', 'P-256'], ['secp384r1', 'P-384'], ['secp521r1', 'P-521'], ['secp256k1', 'secp256k1']])
@@ -39,15 +41,28 @@ function makeKey(type, bytes, algorithm, details) {
 }
 
 export class KeyObject {
+  #type
+  static from(value) {
+    const key = nodeKey(value)
+    if (key.asymmetricKeyType === 'rsa') return importRsa(key, key.type, makeKey)
+    return makeKey(key.type, keyBytes(key), key.asymmetricKeyType, key.asymmetricKeyDetails)
+  }
   constructor(permission, type, bytes, algorithm, namedCurve, details) {
     if (permission !== token) throw new TypeError('Illegal constructor')
     material.set(this, Buffer.from(bytes))
+    this.#type = type
     Object.defineProperties(this, {
-      type: { value: type },
       asymmetricKeyType: { value: algorithm },
       asymmetricKeyDetails: { value: algorithm ? Object.freeze(details ?? (namedCurve ? { namedCurve } : {})) : undefined },
       symmetricKeySize: { value: type === 'secret' ? bytes.length : undefined },
     })
+  }
+
+  get type() {
+    return this.#type
+  }
+  toCryptoKey(algorithm, extractable, usages) {
+    return asCryptoKey(this, algorithm, extractable, usages)
   }
 
   equals(other) {
@@ -59,7 +74,12 @@ export class KeyObject {
   export(options = {}) {
     const raw = keyBytes(this)
     if (this.asymmetricKeyType === 'rsa') return exportRsa(this, options)
+    if (this.asymmetricKeyType && ['pem', 'der'].includes(options.format)) {
+      return encodeKey(this, raw, options, () => keyBytes(importKey(this, 'public')))
+    }
     if (kems.has(this.asymmetricKeyType)) return exportKem(this, raw, options.format)
+    if (this.type === 'public' && options.format === 'raw-public' ||
+        this.type === 'private' && options.format === 'raw-private') return Buffer.from(raw)
     if (options.format === 'raw' || (this.type === 'secret' && options.format === undefined)) return Buffer.from(raw)
     if (options.format !== 'jwk') throw new Error('Only raw and JWK key formats are supported')
     if (this.type === 'secret') return { kty: 'oct', k: raw.toString('base64url') }
@@ -83,7 +103,7 @@ export class KeyObject {
   }
 }
 
-function importKey(input, type) {
+export function importKey(input, type) {
   if (input instanceof KeyObject && type === 'public' && input.type === 'private') {
     if (input.asymmetricKeyType === 'rsa') return importRsa(input, type, makeKey)
     if (kems.has(input.asymmetricKeyType)) {
@@ -97,9 +117,27 @@ function importKey(input, type) {
     return new KeyObject(token, 'public', publicBytes, input.asymmetricKeyType)
   }
   const { key, format } = input
-  if (format === 'pem' || format === 'der' || (format === 'jwk' && key?.kty === 'RSA') ||
+  if (format === 'jwk' && key?.kty === 'RSA') return importRsa(input, type, makeKey)
+  if (format === 'pem' || format === 'der' ||
       (!format && (typeof input === 'string' || ArrayBuffer.isView(input) || typeof key === 'string' || ArrayBuffer.isView(key)))) {
-    return importRsa(input, type, makeKey)
+    const value = decodeKey(input)
+    if (!value) return importRsa(input, type, makeKey)
+    const { algorithm, namedCurve, secret, raw, publicKey } = value
+    if (kems.has(algorithm)) {
+      return importKem({ key: raw, format: secret ? 'raw-seed' : 'raw-public', asymmetricKeyType: algorithm }, type, makeKey)
+    }
+    if (!secret && type !== 'public') throw new TypeError('Expected a private key')
+    if (algorithm === 'ec') {
+      const curve = curveFor(namedCurve)
+      if (!secret) return new KeyObject(token, type, curve.Point.fromBytes(raw).toBytes(false), algorithm, namedCurve)
+      const point = curve.getPublicKey(raw, false)
+      if (publicKey && compare(curve.Point.fromBytes(new Uint8Array(publicKey)).toBytes(false), point) !== 1) {
+        throw new TypeError('Inconsistent public key')
+      }
+      return new KeyObject(token, type, type === 'public' ? point : raw, algorithm, namedCurve)
+    }
+    if (raw.length !== 32) throw new TypeError('Invalid key length')
+    return makeKey(type, secret && type === 'public' ? pairs.get(algorithm).getPublicKey(raw) : raw, algorithm)
   }
   if ((format === 'jwk' && key?.kty === 'AKP') || format === 'raw-public' || format === 'raw-seed') {
     return importKem(input, type, makeKey)

@@ -1,19 +1,26 @@
 import { X509Certificate } from './certificates'
+import { library, setEntropy } from './forge'
 
 const keys = new WeakMap()
 const jwkFields = { n: 'n', e: 'e', d: 'd', p: 'p', q: 'q', dp: 'dP', dq: 'dQ', qi: 'qInv' }
-let entropy
-let provider
-function library() {
-  if (!provider) {
-    const forge = require('node-forge/lib/forge')
-    require('node-forge/lib/pki')
-    require('node-forge/lib/sha256')
-    require('node-forge/lib/sha512')
-    forge.random.getBytesSync = length => entropy(length).toString('latin1')
-    provider = forge
+
+export function rsaSignature(algorithm, data, input, signature) {
+  const key = keys.get(input?.key ?? input)
+  const digest = String(algorithm).toLowerCase().replace(/^rsa-/, '').replace('-', '')
+  if (!key || !['sha1', 'sha256', 'sha384', 'sha512'].includes(digest)) invalid('ERR_CRYPTO_UNSUPPORTED_OPERATION')
+  if (input.padding != null && input.padding !== NODE_CRYPTO_CONSTANTS.RSA_PKCS1_PADDING) invalid('ERR_CRYPTO_UNSUPPORTED_OPERATION')
+  const state = library().md[digest].create().update(bytes(data).toString('latin1'))
+  if (signature === undefined) {
+    if (!key.d) invalid('ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE')
+    return Buffer.from(key.sign(state), 'latin1')
   }
-  return provider
+  const publicKey = key.d ? library().pki.setRsaPublicKey(key.n, key.e) : key
+  const inputSignature = bytes(signature).toString('latin1')
+  try {
+    return publicKey.verify(state.digest().getBytes(), inputSignature)
+  } catch {
+    return false
+  }
 }
 
 function invalid(code = 'ERR_INVALID_ARG_TYPE') {
@@ -162,7 +169,7 @@ Object.assign(Certificate, {
 })
 Object.assign(Certificate.prototype, Certificate)
 
-function parseBundle(bundle, options, makeKey) {
+function parseBundle(bundle, options, makeKey, getKey) {
   if (!ArrayBuffer.isView(bundle) && !(bundle instanceof ArrayBuffer)) invalid()
   if (!options || typeof options !== 'object' || Array.isArray(options)) invalid()
   const passphrase = options.passphrase === undefined ? '' : bytes(options.passphrase).toString()
@@ -172,15 +179,16 @@ function parseBundle(bundle, options, makeKey) {
     const pfx = pkcs12.pkcs12FromAsn1(asn1.fromDer(bytes(bundle).toString('latin1')), true, passphrase)
     const bags = pfx.safeContents.flatMap(content => content.safeBags)
     const secret = bags.find(bag => [pki.oids.keyBag, pki.oids.pkcs8ShroudedKeyBag].includes(bag.type))
-    if (secret && !secret.key) invalid('ERR_CRYPTO_UNSUPPORTED_OPERATION')
-    const privateKey = secret ? asKey(secret.key, 'private', makeKey) : null
+    let privateKey = null
+    if (secret?.key) privateKey = asKey(secret.key, 'private', makeKey)
+    else if (secret?.asn1) privateKey = getKey({ key: asDer(secret.asn1), format: 'der', type: 'pkcs8' }, 'private')
+    else if (secret) invalid('ERR_CRYPTO_UNSUPPORTED_OPERATION')
     let certificate = null
     const additionalCertificates = []
     for (const bag of bags) {
       if (bag.type !== pki.oids.certBag) continue
       const cert = new X509Certificate(asDer(bag.asn1 ?? pki.certificateToAsn1(bag.cert)))
-      const pub = bag.cert?.publicKey
-      if (!certificate && pub && secret?.key && pub.n.equals(secret.key.n) && pub.e.equals(secret.key.e)) certificate = cert
+      if (!certificate && privateKey && cert.checkPrivateKey(privateKey)) certificate = cert
       else additionalCertificates.push(cert)
     }
     return { privateKey, certificate, additionalCertificates }
@@ -192,7 +200,7 @@ function parseBundle(bundle, options, makeKey) {
 }
 
 export function rsaMethods(randomBytes, makeKey, getKey) {
-  entropy = randomBytes
+  setEntropy(randomBytes)
   function transform(method, keyType, padding) {
     return (options, data) => {
       const input = options?.key && keys.has(options.key) ? options.key : options
@@ -211,7 +219,7 @@ export function rsaMethods(randomBytes, makeKey, getKey) {
   const { RSA_PKCS1_PADDING, RSA_PKCS1_OAEP_PADDING } = NODE_CRYPTO_CONSTANTS
   return {
     Certificate,
-    parsePKCS12: (bundle, options = {}) => parseBundle(bundle, options, makeKey),
+    parsePKCS12: (bundle, options = {}) => parseBundle(bundle, options, makeKey, getKey),
     publicEncrypt: transform((key, text, options) => key.encrypt(text, 'RSA-OAEP', oaep(options)), 'public', RSA_PKCS1_OAEP_PADDING),
     privateDecrypt: transform((key, text, options) => key.decrypt(text, 'RSA-OAEP', oaep(options)), 'private', RSA_PKCS1_OAEP_PADDING),
     privateEncrypt: transform((key, text) => key.sign(text, 'NONE'), 'private', RSA_PKCS1_PADDING),

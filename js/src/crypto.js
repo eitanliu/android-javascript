@@ -9,6 +9,10 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { compare } from '@stablelib/constant-time'
 import { v4, v7 } from 'uuid'
 import { Transform } from '@jspm/core/nodelibs/stream'
+import { StringDecoder } from '@jspm/core/nodelibs/string_decoder'
+import { library } from './forge'
+import { rsaSignature } from './rsa'
+import { CryptoKey, webKeyMethods } from './web-keys'
 import { keyBytes, keyMethods, KeyObject, Sign, Verify } from './keys'
 import { X509Certificate } from './certificates'
 import { dhMethods } from './dh'
@@ -91,70 +95,101 @@ function deriveArgon(async, algorithm, parameters) {
   })
 }
 
-// 使用一次性认证加解密接口，只有 final 成功后才返回结果。
-function cipher(decrypt, algorithm, key, iv, options = {}) {
-  if (key instanceof KeyObject) {
-    if (key.type !== 'secret') throw new TypeError('Expected a secret key')
-    key = keyBytes(key)
-  }
-  const length = ciphers.get(algorithm.toLowerCase())
-  if (!length || bytes(key).length !== length) throw new TypeError('Unsupported cipher or key size')
-  if ((options.authTagLength ?? 16) !== 16) throw new RangeError('Expected a 16-byte tag')
-  const secret = Buffer.from(bytes(key))
-  const nonce = Buffer.from(bytes(iv))
-  let aad
-  let tag
-  let done = false
-  const parts = []
-  return {
-    setAAD(value) {
-      if (done || parts.length) throw new Error('AAD must precede data')
-      aad = Buffer.from(bytes(value))
-      return this
-    },
-    setAuthTag(value) {
-      if (!decrypt || done || tag || bytes(value).length !== 16) throw new Error('Invalid authentication tag')
-      tag = Buffer.from(bytes(value))
-      return this
-    },
-    getAuthTag() {
-      if (decrypt || !tag) throw new Error('No authentication tag')
-      return Buffer.from(tag)
-    },
-    update(input, encoding, resultEncoding) {
-      if (done) throw new Error('Cipher finalized')
-      parts.push(Buffer.from(bytes(input, encoding)))
-      return resultEncoding ? '' : Buffer.alloc(0)
-    },
-    final(encoding) {
-      if (done) throw new Error('Cipher finalized')
-      done = true
-      try {
-        const operation = gcm(secret, nonce, aad)
-        if (decrypt) {
-          if (!tag) throw new Error('Authentication tag required')
-          return output(operation.decrypt(Buffer.concat([...parts, tag])), encoding)
-        }
-        const result = operation.encrypt(Buffer.concat(parts))
-        tag = result.slice(-16)
-        return output(result.subarray(0, -16), encoding)
-      } finally {
-        secret.fill(0)
-        parts.length = 0
-      }
-    },
-  }
+function invalidState() {
+  throw Object.assign(new Error('Invalid state for operation'), { code: 'ERR_CRYPTO_INVALID_STATE' })
 }
 
-class Cipheriv extends Transform {
-  constructor(algorithm, key, iv, options, decrypt = false) {
+const authentication = new WeakMap()
+class CipherBase extends Transform {
+  #secret
+  #nonce
+  #aad = []
+  #encrypted = []
+  #decrypt
+  #engine
+  #decoder
+  #started = false
+  #finished = false
+  constructor(decrypt, algorithm, key, iv, options = {}) {
     super(options)
-    Object.assign(this, cipher(decrypt, algorithm, key, iv, options))
+    if (key instanceof KeyObject) {
+      if (key.type !== 'secret') throw new TypeError('Expected a secret key')
+      key = keyBytes(key)
+    }
+    const length = ciphers.get(algorithm.toLowerCase())
+    if (!length) throw Object.assign(new Error('Unknown cipher'), { code: 'ERR_CRYPTO_UNKNOWN_CIPHER' })
+    if (bytes(key).length !== length) throw Object.assign(new RangeError('Invalid key length'), { code: 'ERR_CRYPTO_INVALID_KEYLEN' })
+    if ((options.authTagLength ?? 16) !== 16) {
+      throw Object.assign(new RangeError('Expected a 16-byte tag'), { code: 'ERR_CRYPTO_INVALID_AUTH_TAG' })
+    }
+    this.#nonce = Buffer.from(bytes(iv))
+    if (this.#nonce.length < 8) throw Object.assign(new TypeError('Invalid IV'), { code: 'ERR_CRYPTO_INVALID_IV' })
+    this.#secret = Buffer.from(bytes(key))
+    this.#decrypt = decrypt
+    authentication.set(this, { finished: false })
+  }
+
+  #encryptor() {
+    if (!this.#engine) {
+      this.#engine = library().cipher.createCipher('AES-GCM', this.#secret.toString('latin1'))
+      this.#engine.start({ iv: this.#nonce.toString('latin1'), additionalData: Buffer.concat(this.#aad).toString('latin1') })
+    }
+    return this.#engine
+  }
+  setAAD(value) {
+    if (this.#finished || this.#started) invalidState()
+    this.#aad.push(Buffer.from(bytes(value)))
+    return this
+  }
+  setAutoPadding() {
+    // GCM 不使用块填充。与原生一致，结束前可链式调用。
+    if (this.#finished) invalidState()
+    return this
+  }
+  #format(data, encoding, final) {
+    if (!encoding || encoding === 'buffer') return data
+    this.#decoder ??= new StringDecoder(encoding)
+    return final ? this.#decoder.end(data) : this.#decoder.write(data)
+  }
+  update(input, encoding, resultEncoding) {
+    if (this.#finished) invalidState()
+    const data = Buffer.from(bytes(input, encoding))
+    this.#started = true
+    if (this.#decrypt) {
+      // 认证通过前不交付明文。
+      this.#encrypted.push(data)
+      return this.#format(Buffer.alloc(0), resultEncoding, false)
+    }
+    const engine = this.#encryptor()
+    engine.update(library().util.createBuffer(data.toString('latin1')))
+    return this.#format(Buffer.from(engine.output.getBytes(), 'latin1'), resultEncoding, false)
+  }
+  final(encoding) {
+    if (this.#finished) invalidState()
+    this.#finished = true
+    const state = authentication.get(this)
+    state.finished = true
+    try {
+      if (this.#decrypt) {
+        if (!state.tag) invalidState()
+        const operation = gcm(this.#secret, this.#nonce, Buffer.concat(this.#aad))
+        const data = operation.decrypt(Buffer.concat([...this.#encrypted, state.tag]))
+        return this.#format(Buffer.from(data), encoding, true)
+      }
+      const engine = this.#encryptor()
+      if (!engine.finish()) invalidState()
+      state.tag = Buffer.from(engine.mode.tag.getBytes(), 'latin1')
+      return this.#format(Buffer.from(engine.output.getBytes(), 'latin1'), encoding, true)
+    } finally {
+      this.#secret.fill(0)
+      this.#engine = undefined
+      this.#encrypted.length = 0
+      this.#aad.length = 0
+    }
   }
   _transform(input, encoding, done) {
     try {
-      this.update(input)
-      done()
+      done(null, this.update(input))
     } catch (error) {
       done(error)
     }
@@ -168,9 +203,27 @@ class Cipheriv extends Transform {
   }
 }
 
-class Decipheriv extends Cipheriv {
-  constructor(algorithm, key, iv, options) {
-    super(algorithm, key, iv, options, true)
+class Cipheriv extends CipherBase {
+  constructor(...args) {
+    super(false, ...args)
+  }
+  getAuthTag() {
+    const tag = authentication.get(this)?.tag
+    if (!tag) invalidState()
+    return Buffer.from(tag)
+  }
+}
+
+class Decipheriv extends CipherBase {
+  constructor(...args) {
+    super(true, ...args)
+  }
+  setAuthTag(value) {
+    const state = authentication.get(this)
+    if (state.finished || state.tag) invalidState()
+    if (bytes(value).length !== 16) throw Object.assign(new RangeError('Invalid tag length'), { code: 'ERR_CRYPTO_INVALID_AUTH_TAG' })
+    state.tag = Buffer.from(bytes(value))
+    return this
   }
 }
 
@@ -236,7 +289,7 @@ export async function cryptoModule(request) {
     },
   }
 
-  return {
+  const api = {
     ...keyMethods(randomBytes),
     ...dhMethods(randomBytes),
     getFips: () => 0,
@@ -332,6 +385,11 @@ export async function cryptoModule(request) {
       }
     },
     sign(algorithm, data, key, callback) {
+      if ((key?.key ?? key)?.asymmetricKeyType === 'rsa') {
+        const sign = () => rsaSignature(algorithm, data, key)
+        if (callback) return callbackResult(Promise.resolve().then(sign), callback)
+        return sign()
+      }
       if ((key?.key ?? key)?.asymmetricKeyType === 'ec') {
         const sign = () => new Sign(algorithm).update(data).sign(key)
         if (callback) return callbackResult(Promise.resolve().then(sign), callback)
@@ -346,6 +404,12 @@ export async function cryptoModule(request) {
       return sign()
     },
     verify(algorithm, data, key, signature, callback) {
+      if ((key?.key ?? key)?.asymmetricKeyType === 'rsa') {
+        if (signature === undefined) throw Object.assign(new TypeError('Missing signature'), { code: 'ERR_INVALID_ARG_TYPE' })
+        const verify = () => rsaSignature(algorithm, data, key, signature)
+        if (callback) return callbackResult(Promise.resolve().then(verify), callback)
+        return verify()
+      }
       if ((key?.key ?? key)?.asymmetricKeyType === 'ec') {
         const verify = () => new Verify(algorithm).update(data).verify(key, signature)
         if (callback) return callbackResult(Promise.resolve().then(verify), callback)
@@ -360,4 +424,7 @@ export async function cryptoModule(request) {
       return verify()
     },
   }
+  globalThis.CryptoKey ??= CryptoKey
+  Object.assign(webcrypto.subtle, webKeyMethods(api))
+  return api
 }

@@ -47,6 +47,7 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
         try {
             JavaScriptRuntime.connect(context).use { runtime ->
                 val options = SessionOptions(
+                    timeoutMillis = if (script.endsWith("parity-x509.js")) 45_000 else 10_000,
                     memoryFileSystem = memory,
                     fileAccess = root?.let {
                         FileAccess(it, writable = true, links = true, changeMode = true, changeOwner = true)

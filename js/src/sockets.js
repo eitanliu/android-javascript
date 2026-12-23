@@ -253,8 +253,10 @@ export function socketModules(request, system) {
       return this.getX509Certificate()?.toLegacyObject() ?? {}
     }
     getPeerX509Certificate() {
-      const raw = this.peer?.tls?.certificate
-      return raw ? new X509Certificate(Buffer.from(raw, 'base64')) : undefined
+      const tls = this.peer?.tls
+      if (!tls?.certificate) return
+      const chain = [tls.certificate, ...(tls.issuers ?? [])].map(value => Buffer.from(value, 'base64'))
+      return X509Certificate.fromChain(chain)
     }
     getX509Certificate() {
       const raw = this.peer?.tls?.localCertificate

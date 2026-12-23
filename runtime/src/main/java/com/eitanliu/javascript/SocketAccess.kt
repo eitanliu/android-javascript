@@ -273,8 +273,11 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         val session = socket.session
         put("protocol", session.protocol)
         put("cipher", session.cipherSuite)
-        val certificate = runCatching { session.peerCertificates.firstOrNull() }.getOrNull()
-        if (certificate != null) put("certificate", Base64.encodeToString(certificate.encoded, Base64.NO_WRAP))
+        val chain = runCatching { session.peerCertificates }.getOrNull().orEmpty()
+        chain.firstOrNull()?.let { put("certificate", Base64.encodeToString(it.encoded, Base64.NO_WRAP)) }
+        if (chain.size > 1) {
+            put("issuers", JsonArray(chain.drop(1).take(8).map { JsonPrimitive(Base64.encodeToString(it.encoded, Base64.NO_WRAP)) }))
+        }
         session.localCertificates?.firstOrNull()?.let {
             put("localCertificate", Base64.encodeToString(it.encoded, Base64.NO_WRAP))
         }

@@ -1,9 +1,38 @@
 import 'reflect-metadata'
-import { X509Certificate as Certificate, BasicConstraintsExtension, SubjectAlternativeNameExtension } from '@peculiar/x509'
+import {
+  X509Certificate as Certificate, BasicConstraintsExtension, SubjectAlternativeNameExtension,
+  AuthorityInfoAccessExtension, AuthorityKeyIdentifierExtension, SubjectKeyIdentifierExtension,
+  KeyUsagesExtension, KeyUsageFlags, ExtendedKeyUsageExtension,
+} from '@peculiar/x509'
+import { AsnParser } from '@peculiar/asn1-schema'
+import { Certificate as AsnCertificate, AuthorityInfoAccessSyntax } from '@peculiar/asn1-x509'
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { importKey, keyBytes, KeyObject, Verify } from './keys'
+import { rsaSignature } from './rsa'
 import { sha1 } from '@noble/hashes/legacy.js'
 import { sha256, sha512 } from '@noble/hashes/sha2.js'
 import ipaddr from 'ipaddr.js'
 import { isIP } from './addresses'
+
+const algorithms = {
+  '1.2.840.113549.1.1.5': 'sha1WithRSAEncryption',
+  '1.2.840.113549.1.1.10': 'rsassaPss',
+  '1.2.840.113549.1.1.11': 'sha256WithRSAEncryption',
+  '1.2.840.113549.1.1.12': 'sha384WithRSAEncryption',
+  '1.2.840.113549.1.1.13': 'sha512WithRSAEncryption',
+  '1.2.840.10045.4.1': 'ecdsa-with-SHA1',
+  '1.2.840.10045.4.3.2': 'ecdsa-with-SHA256',
+  '1.2.840.10045.4.3.3': 'ecdsa-with-SHA384',
+  '1.2.840.10045.4.3.4': 'ecdsa-with-SHA512',
+  '1.3.101.112': 'ED25519',
+}
+
+function validateKey(key, type) {
+  if (!(key instanceof KeyObject)) {
+    throw Object.assign(new TypeError('Expected a KeyObject'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  if (key.type !== type) throw Object.assign(new TypeError('Expected a ' + type + ' key'), { code: 'ERR_INVALID_ARG_VALUE' })
+}
 
 function namesOf(name) {
   const out = Object.create(null)
@@ -44,6 +73,18 @@ function ipMatch(host, value) {
 export class X509Certificate {
   #certificate
   #alternatives
+  #algorithm
+  #key
+  #issuer
+  static fromChain(chain) {
+    let issuer
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const cert = new X509Certificate(chain[i])
+      if (issuer && cert.checkIssued(issuer)) cert.#issuer = issuer
+      issuer = cert
+    }
+    return issuer
+  }
   constructor(input) {
     const data = typeof input === 'string' ? input : ArrayBuffer.isView(input)
       ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : new Uint8Array(input)
@@ -58,6 +99,67 @@ export class X509Certificate {
   }
   get issuer() {
     return this.#certificate.issuer.replace(/, (?=[A-Za-z0-9.]+=)/g, '\n')
+  }
+  get issuerCertificate() {
+    return this.#issuer
+  }
+  get signatureAlgorithmOid() {
+    this.#algorithm ??= AsnParser.parse(this.#certificate.rawData, AsnCertificate).signatureAlgorithm.algorithm
+    return this.#algorithm
+  }
+  get signatureAlgorithm() {
+    return algorithms[this.signatureAlgorithmOid]
+  }
+  get infoAccess() {
+    const extension = this.#certificate.getExtension(AuthorityInfoAccessExtension)
+    if (!extension) return
+    const methods = { '1.3.6.1.5.5.7.48.1': 'OCSP', '1.3.6.1.5.5.7.48.2': 'CA Issuers' }
+    return AsnParser.parse(extension.value, AuthorityInfoAccessSyntax).flatMap(({ accessMethod, accessLocation }) => {
+      const url = accessLocation.uniformResourceIdentifier
+      if (!url) return []
+      const value = /[,"\\\x00-\x1f]/.test(url) ? JSON.stringify(url) : url
+      return [(methods[accessMethod] ?? accessMethod) + ' - URI:' + value]
+    }).join('\n') || undefined
+  }
+  get keyUsage() {
+    const usages = this.#certificate.getExtension(ExtendedKeyUsageExtension)?.usages
+    return usages && Array.from(usages)
+  }
+  get publicKey() {
+    this.#key ??= importKey({ key: this.#certificate.publicKey.rawData, type: 'spki', format: 'der' }, 'public')
+    return this.#key
+  }
+  checkIssued(other) {
+    if (!(other instanceof X509Certificate)) {
+      throw Object.assign(new TypeError('Expected a certificate'), { code: 'ERR_INVALID_ARG_TYPE' })
+    }
+    if (this.issuer !== other.subject) return false
+    const authority = this.#certificate.getExtension(AuthorityKeyIdentifierExtension)?.keyId
+    const subject = other.#certificate.getExtension(SubjectKeyIdentifierExtension)?.keyId
+    if (authority && subject && authority !== subject) return false
+    const usage = other.#certificate.getExtension(KeyUsagesExtension)
+    return !usage || !!(usage.usages & KeyUsageFlags.keyCertSign)
+  }
+  checkPrivateKey(key) {
+    validateKey(key, 'private')
+    return this.publicKey.equals(importKey(key, 'public'))
+  }
+  verify(key) {
+    validateKey(key, 'public')
+    const { tbs, signature, signatureAlgorithm } = this.#certificate
+    const digest = signatureAlgorithm.hash?.name
+    const input = Buffer.from(tbs)
+    const bytes = Buffer.from(signature)
+    if (signatureAlgorithm.name === 'RSASSA-PKCS1-v1_5' && key.asymmetricKeyType === 'rsa') {
+      return rsaSignature(digest, input, key, bytes)
+    }
+    if (signatureAlgorithm.name === 'ECDSA' && key.asymmetricKeyType === 'ec') {
+      return new Verify(digest).update(input).verify(key, bytes)
+    }
+    if (this.signatureAlgorithmOid === '1.3.101.112' && key.asymmetricKeyType === 'ed25519') {
+      return ed25519.verify(bytes, input, keyBytes(key), { zip215: false })
+    }
+    return false
   }
   get serialNumber() {
     return this.#certificate.serialNumber.toUpperCase()
