@@ -9,16 +9,23 @@ import org.junit.runners.Parameterized
 import java.nio.file.Files
 
 @RunWith(Parameterized::class)
-class CompatibilityTest(private val script: String) {
+class CompatibilityTest(private val script: String, private val memory: Boolean) {
     companion object {
         @JvmStatic
-        @Parameterized.Parameters(name = "{0}")
-        fun scripts(): List<String> {
+        @Parameterized.Parameters(name = "{0}, memory={1}")
+        fun scripts(): List<Array<Any>> {
             val assets = InstrumentationRegistry.getInstrumentation().targetContext.assets
             return listOf("contracts", "host-contracts").flatMap { folder ->
                 val files = assets.list(folder).orEmpty().filter { it.endsWith(".js") }
                 check(files.isNotEmpty()) { "Missing compatibility tests in $folder" }
-                files.sorted().map { "$folder/$it" }
+                files.sorted().flatMap { name ->
+                    val modes = when {
+                        name.startsWith("parity-memory") -> listOf(true)
+                        name.startsWith("parity-") || name == "bound-socket.js" -> listOf(false, true)
+                        else -> listOf(false)
+                    }
+                    modes.map { arrayOf<Any>("$folder/$name", it) }
+                }
             }
         }
     }
@@ -35,7 +42,7 @@ class CompatibilityTest(private val script: String) {
         try {
             JavaScriptRuntime.connect(context).use { runtime ->
                 val options = SessionOptions(
-                    memoryFileSystem = script.startsWith("contracts/parity-memory"),
+                    memoryFileSystem = memory,
                     fileAccess = root?.let {
                         FileAccess(it, writable = true, links = true, changeMode = true, changeOwner = true)
                     },

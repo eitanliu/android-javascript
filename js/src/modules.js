@@ -2,6 +2,7 @@ import path from 'path-browserify'
 import { canonical, resolver, builtinKey, modulePaths } from './resolver'
 import { compileCommonJs, executeModule } from './esm'
 import { registerMap } from './source-maps'
+import { bindings } from './bindings'
 
 function moduleFiles(sources, fs) {
   if (fs) {
@@ -190,6 +191,7 @@ export function createLoader(sources, builtins, memory) {
   }
 
   builtins.module = Module
+  builtins.process.binding = bindings(builtins)
   const loadedModules = new Set()
   builtins.process.getBuiltinModule = name => {
     if (typeof name !== 'string') throw new TypeError('Expected a module name')

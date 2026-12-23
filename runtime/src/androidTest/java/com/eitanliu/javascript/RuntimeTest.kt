@@ -33,10 +33,11 @@ class RuntimeTest {
         )
         JavaScriptRuntime.connect(context).use { runtime ->
             runtime.openSession().use { survivor ->
-                for (name in scripts.sorted()) {
+                val cases = scripts.sorted().flatMap { name -> listOf(name to false, name to true) }
+                for ((name, memory) in cases) {
                     val code = name.substringAfterLast('-').substringBefore('.').toInt()
                     val source = context.assets.open("process-exit/$name").bufferedReader().use { it.readText() }
-                    runtime.openSession(options).use { session ->
+                    runtime.openSession(options.copy(memoryFileSystem = memory)).use { session ->
                         val error = runCatching { session.execute(source) }.exceptionOrNull()
                         assertTrue("$name $error", error is JavaScriptExitException)
                         assertEquals(name, code, (error as JavaScriptExitException).exitCode)
