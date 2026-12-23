@@ -96,3 +96,58 @@ test('packageImportsAndSelfReference', async () => {
   await assert.rejects(run("require('#notfound')"), { code: 'ERR_PACKAGE_IMPORT_NOT_DEFINED' })
   await assert.rejects(run("require('app/private')"), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
 })
+
+// 同一包根据加载方式分别匹配 import 与 require，复用已完成的 ESM 命名空间。
+test('dualPackage', async () => {
+  const run = await sandbox({
+    'node_modules/dual/package.json': JSON.stringify({
+      type: 'module', exports: { import: './index.js', require: './index.cjs' },
+    }),
+    'node_modules/dual/index.js': `
+      export { answer } from './helper.mjs'
+      export * from './more.js'
+      globalThis.loaded = (globalThis.loaded || 0) + 1
+      export default (await Promise.resolve(41))
+    `,
+    'node_modules/dual/helper.mjs': 'export const answer = 42',
+    'node_modules/dual/more.js': 'export function sum(a, b) { return a + b }',
+    'node_modules/dual/index.cjs': 'module.exports = "commonjs"',
+    'lib/app.cjs': "module.exports = import('dual').then(value => value.answer)",
+    'entry.mjs': "import value, {sum} from 'dual'; export default sum(value, 1)",
+  })
+  assert.equal(await run("require('dual')"), 'commonjs')
+  assert.equal(await run("require('./lib/app.cjs')"), '42')
+  assert.equal(await run(`
+    import value, { answer, sum as add } from 'dual'
+    const module = await import('dual')
+    ;[value, answer, add(19, 23), module.answer, loaded]
+  `, true), '[41,42,42,42,1]')
+  assert.equal(await run("require('module').runMain('entry.mjs')"), '{"default":42}')
+  await assert.rejects(run("require('./entry.mjs')"), { code: 'ERR_REQUIRE_ESM' })
+})
+
+// 依赖解析失败和 ESM 循环必须结束并报错，不应遗留卡住的求值。
+test('esmErrors', async () => {
+  const run = await sandbox({
+    'a.mjs': "import './b.mjs'",
+    'b.mjs': "import './a.mjs'",
+  })
+  await assert.rejects(run("import('./a.mjs')", true), /Cyclic ESM/)
+  await assert.rejects(run("import './missing.js'", true), { code: 'MODULE_NOT_FOUND' })
+  assert.equal(await run("const note = 'import(1)'\nnote", true), 'import(1)')
+})
+
+// 同一项目混用真实 CommonJS、ES 模块及动态导入，验证包依赖树与入口执行。
+test('realNpmProject', async () => {
+  const { projectFiles } = await import('./npm-project.mjs')
+  const { modules } = await projectFiles()
+  const run = await sandbox(modules)
+  const result = JSON.parse(await run("require('module').runMain()"))
+  assert.deepEqual(result, {
+    time: '1970-01-02',
+    sum: 42,
+    groups: { 0: [2], 1: [1, 3] },
+    match: true,
+    duration: 7200000,
+  })
+})

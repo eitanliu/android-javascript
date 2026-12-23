@@ -54,6 +54,7 @@ androidComponents.onVariants { variant ->
             js.file("package-lock.json"),
             js.file("bundle.mjs"),
             js.file("test/android-assets.mjs"),
+            js.file("test/npm-project.mjs"),
             js.file("test/entry.ts"),
         )
     }

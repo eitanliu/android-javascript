@@ -21,7 +21,7 @@ object NodeProject {
             for (file in entries) {
                 ensureActive()
                 if (Files.isSymbolicLink(file.toPath()) || !file.isFile) continue
-                if (file.extension !in setOf("js", "cjs", "json")) continue
+                if (file.extension !in setOf("js", "cjs", "mjs", "json")) continue
                 require(file.length() <= remaining && modules.size < 10_000) { "Project too large" }
                 val bytes = file.readBytes()
                 remaining -= bytes.size

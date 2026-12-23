@@ -4,6 +4,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,16 +23,27 @@ class NodeTest {
     fun installedNpmAndBundledEsm() = runBlocking {
         val root = Files.createTempDirectory(context.cacheDir.toPath(), "npm").toFile()
         try {
-            for (name in listOf("node_modules/ms/package.json", "node_modules/ms/index.js", "entry.cjs")) {
-                val file = File(root, name)
+            val project = context.assets.open("npm-fixture/project.json").bufferedReader().use {
+                Json.parseToJsonElement(it.readText()).jsonObject
+            }
+            for ((name, source) in project) {
+                val file = File(root, name).canonicalFile
+                require(file.toPath().startsWith(root.canonicalFile.toPath()))
                 file.parentFile?.mkdirs()
-                context.assets.open("npm-fixture/$name").use { source ->
-                    file.outputStream().use { target -> source.copyTo(target) }
-                }
+                file.writeText(source.jsonPrimitive.content)
+            }
+            context.assets.open("npm-fixture/entry.cjs").use { source ->
+                File(root, "entry.cjs").outputStream().use { target -> source.copyTo(target) }
             }
             val modules = NodeProject.load(root)
             JavaScriptRuntime.connect(context).use { runtime ->
                 runtime.openSession(SessionOptions(modules = modules)).use { session ->
+                    val result = Json.parseToJsonElement(session.runModule()).jsonObject
+                    assertEquals("1970-01-02", result.getValue("time").jsonPrimitive.content)
+                    assertEquals("42", result.getValue("sum").jsonPrimitive.content)
+                    assertEquals("true", result.getValue("match").jsonPrimitive.content)
+                    assertEquals("7200000", result.getValue("duration").jsonPrimitive.content)
+                    assertEquals("""{"0":[2],"1":[1,3]}""", result.getValue("groups").toString())
                     assertEquals("7200000", session.execute("require('ms')('2h')"))
                     assertEquals("60000", session.execute("require('./entry.cjs').default"))
                     assertEquals("true", session.execute("require('ms') === require('ms')"))

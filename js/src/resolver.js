@@ -19,37 +19,37 @@ export function modulePaths(dir) {
   }
 }
 
-function condition(value) {
+function condition(value, mode) {
   if (typeof value === 'string' || value === null) return value
   if (Array.isArray(value)) {
     for (const item of value) {
-      const target = condition(item)
+      const target = condition(item, mode)
       if (target !== undefined) return target
     }
   } else if (value && typeof value === 'object') {
     for (const key of Object.keys(value)) {
-      if (['node', 'require', 'default'].includes(key)) {
-        const target = condition(value[key])
+      if (['node', mode, 'default'].includes(key)) {
+        const target = condition(value[key], mode)
         if (target !== undefined) return target
       }
     }
   }
 }
 
-function mapped(mapping, subpath) {
+function mapped(mapping, subpath, mode) {
   if (mapping && typeof mapping === 'object' && Object.keys(mapping).some(key => /^[.#]/.test(key))) {
-    if (Object.hasOwn(mapping, subpath)) return condition(mapping[subpath])
+    if (Object.hasOwn(mapping, subpath)) return condition(mapping[subpath], mode)
     const patterns = Object.keys(mapping).filter(key => key.includes('*'))
       .sort((a, b) => b.indexOf('*') - a.indexOf('*') || b.length - a.length)
     for (const key of patterns) {
       const [prefix, suffix] = key.split('*')
       if (!subpath.startsWith(prefix) || !subpath.endsWith(suffix)) continue
       const part = subpath.slice(prefix.length, subpath.length - suffix.length)
-      if (part) return condition(mapping[key])?.replaceAll('*', () => part)
+      if (part) return condition(mapping[key], mode)?.replaceAll('*', () => part)
     }
     return
   }
-  if (subpath === '.') return condition(mapping)
+  if (subpath === '.') return condition(mapping, mode)
 }
 
 function failure(code, message) {
@@ -78,7 +78,7 @@ export function resolver(files, builtins) {
     }
   }
   function asFile(base) {
-    return ['', '.js', '.json', '.cjs'].map(ext => base + ext).find(file => files.has(file))
+    return ['', '.js', '.json', '.cjs', '.mjs'].map(ext => base + ext).find(file => files.has(file))
   }
   function lookup(base) {
     const file = asFile(base)
@@ -102,7 +102,7 @@ export function resolver(files, builtins) {
     throw failure('MODULE_NOT_FOUND', 'Missing package export: ' + name)
   }
 
-  return function resolve(name, dir) {
+  function resolve(name, dir, mode = 'require') {
     if (typeof name !== 'string' || !name) {
       throw Object.assign(new TypeError('Expected a module name'), {
         code: typeof name === 'string' ? 'ERR_INVALID_ARG_VALUE' : 'ERR_INVALID_ARG_TYPE',
@@ -117,7 +117,7 @@ export function resolver(files, builtins) {
     } else {
       const owner = scope(dir)
       if (name.startsWith('#')) {
-        const target = owner && mapped(metadata(owner).imports, name)
+        const target = owner && mapped(metadata(owner).imports, name, mode)
         if (typeof target !== 'string' || target.startsWith('#')) {
           throw failure('ERR_PACKAGE_IMPORT_NOT_DEFINED', 'Package import not defined: ' + name)
         }
@@ -125,20 +125,20 @@ export function resolver(files, builtins) {
         if (target.startsWith('../') || target.startsWith('/')) {
           throw failure('ERR_INVALID_PACKAGE_TARGET', 'Invalid package import: ' + name)
         }
-        return resolve(target, owner)
+        return resolve(target, owner, mode)
       }
       const parts = name.split('/')
       if (parts.some(part => !part || part === '.' || part === '..')) throw new Error('Invalid package path')
       const pkg = parts.splice(0, name.startsWith('@') ? 2 : 1).join('/')
       const subpath = parts.length ? './' + parts.join('/') : '.'
       if (owner && metadata(owner).name === pkg && metadata(owner).exports != null) {
-        return packageTarget(owner, mapped(metadata(owner).exports, subpath), name)
+        return packageTarget(owner, mapped(metadata(owner).exports, subpath, mode), name)
       }
       for (const base of modulePaths(dir)) {
         const root = path.join(base, pkg)
         if (directories.has(root)) {
           const { exports } = metadata(root)
-          if (exports != null) return packageTarget(root, mapped(exports, subpath), name)
+          if (exports != null) return packageTarget(root, mapped(exports, subpath, mode), name)
         }
         const found = lookup(path.join(root, ...parts))
         if (found) return found
@@ -146,4 +146,11 @@ export function resolver(files, builtins) {
     }
     throw failure('MODULE_NOT_FOUND', 'Cannot find module ' + name)
   }
+  resolve.isModule = file => {
+    if (file.endsWith('.mjs')) return true
+    if (!file.endsWith('.js')) return false
+    const root = scope(path.dirname(file))
+    return root !== undefined && metadata(root).type === 'module'
+  }
+  return resolve
 }

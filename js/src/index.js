@@ -71,20 +71,21 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     btoa, atob,
     queueMicrotask, process,
     host: Object.freeze(host),
-    require: createLoader(sources, {
-      ...coreModules(constants),
-      ...streamModules(buffer),
-      ...diagnosticModules,
-      ...socketModules(request),
-      buffer, events, process, os, timers, crypto, zlib,
-      string_decoder: stringDecoder,
-      fs, 'fs/promises': fs.promises,
-      http: httpClient('http:'), https: httpClient('https:'),
-      'timers/promises': timerPromises,
-    }),
   })
+  const loader = createLoader(sources, {
+    ...coreModules(constants),
+    ...streamModules(buffer),
+    ...diagnosticModules,
+    ...socketModules(request),
+    buffer, events, process, os, timers, crypto, zlib,
+    string_decoder: stringDecoder,
+    fs, 'fs/promises': fs.promises,
+    http: httpClient('http:'), https: httpClient('https:'),
+    'timers/promises': timerPromises,
+  })
+  globalThis.require = loader.require
   globalThis.evaluateScript = async (source, body = false) => {
-    const result = await (body ? execute(source) : (0, eval)(source))
+    const result = await (body ? execute(source, loader.execute) : (0, eval)(source))
     return typeof result === 'object' ? JSON.stringify(result) : String(result)
   }
   return 'ready'

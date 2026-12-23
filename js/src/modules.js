@@ -1,9 +1,11 @@
 import path from 'path-browserify'
 import { canonical, resolver, builtinKey, modulePaths } from './resolver'
+import { compileCommonJs, executeModule } from './esm'
 
 export function createLoader(sources, builtins) {
   const files = new Map()
   const cache = Object.create(null)
+  const namespaces = new Map()
   let main
   for (const [name, source] of Object.entries(sources)) {
     const file = canonical(name)
@@ -11,6 +13,63 @@ export function createLoader(sources, builtins) {
     files.set(file, source.replace(/^\uFEFF/, ''))
   }
   const resolve = resolver(files, builtins)
+
+  function context(file, namespace, chain = []) {
+    const dir = path.dirname(file)
+    function resolveImport(name) {
+      const specifier = String(name)
+      return resolve(specifier.startsWith('file:') ? builtins.url.fileURLToPath(specifier) : specifier, dir, 'import')
+    }
+    function publish(key, get) {
+      Object.defineProperty(namespace, key, { get, enumerable: true })
+    }
+    return {
+      meta: {
+        url: builtins.url.pathToFileURL(file).href,
+        filename: file,
+        dirname: dir,
+        resolve(name) {
+          const target = resolveImport(name)
+          return target.startsWith('node:') ? target : builtins.url.pathToFileURL(target).href
+        },
+      },
+      async load(name) {
+        return importFile(resolveImport(name), chain)
+      },
+      export: publish,
+      all(module) {
+        for (const key of Object.keys(module)) {
+          if (key !== 'default' && !Object.hasOwn(namespace, key)) publish(key, () => module[key])
+        }
+      },
+    }
+  }
+
+  function importFile(file, chain) {
+    if (chain.includes(file)) throw new Error('Cyclic ESM import requires prebundling: ' + file)
+    if (namespaces.has(file)) return namespaces.get(file)
+    const pending = Promise.resolve().then(async () => {
+      const namespace = Object.create(null)
+      Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' })
+      if (resolve.isModule(file)) {
+        await executeModule(files.get(file), context(file, namespace, [...chain, file]))
+      } else {
+        const value = load(file, null)
+        namespace.default = value
+        if (value && ['object', 'function'].includes(typeof value)) {
+          const keys = file === 'node:module' ? Object.getOwnPropertyNames(value) : Object.keys(value)
+          for (const key of keys) {
+            if (['default', 'prototype', 'length', 'name'].includes(key) && typeof value === 'function') continue
+            if (key !== 'default') namespace[key] = value[key]
+          }
+        }
+      }
+      return Object.freeze(namespace)
+    })
+    namespaces.set(file, pending)
+    pending.catch(() => namespaces.delete(file))
+    return pending
+  }
 
   class Module {
     constructor(id, parent = null) {
@@ -26,8 +85,10 @@ export function createLoader(sources, builtins) {
     }
 
     _compile(source, file) {
-      const compile = new Function('exports', 'require', 'module', '__filename', '__dirname',
-        source.replace(/^#![^\n]*/, '') + '\n//# sourceURL=' + encodeURI(file))
+      const compile = compileCommonJs(
+        source.replace(/^#![^\n]*/, '') + '\n//# sourceURL=' + encodeURI(file),
+        context(file, {}),
+      )
       compile.call(this.exports, this.exports, this.require, this, file, path.dirname(file))
     }
 
@@ -45,7 +106,12 @@ export function createLoader(sources, builtins) {
     }
 
     static runMain(entry = '.') {
-      return load(resolve(entry, '/'), null, true)
+      const file = resolve(files.has('/' + entry) ? './' + entry : entry, '/')
+      if (resolve.isModule(file)) {
+        globalThis.process.argv[1] = file
+        return importFile(file, [])
+      }
+      return load(file, null, true)
     }
   }
 
@@ -57,6 +123,9 @@ export function createLoader(sources, builtins) {
 
   function load(file, parent, entry = false) {
     if (file.startsWith('node:')) return builtins[file.slice(5)]
+    if (resolve.isModule(file)) {
+      throw Object.assign(new Error('Use import() to load ' + file), { code: 'ERR_REQUIRE_ESM' })
+    }
     if (cache[file]) {
       const existing = cache[file]
       if (parent && !parent.children.includes(existing)) parent.children.push(existing)
@@ -74,7 +143,7 @@ export function createLoader(sources, builtins) {
     cache[file] = module
     try {
       const extension = path.extname(file)
-      if (extension === '.node' || extension === '.mjs') {
+      if (extension === '.node') {
         throw new Error('Unsupported CommonJS extension: ' + extension)
       }
       const compile = extensions[extension] ?? extensions['.js']
@@ -106,5 +175,8 @@ export function createLoader(sources, builtins) {
   Module._cache = cache
   Module._extensions = extensions
   Module.builtinModules = Object.keys(builtins).flatMap(name => [name, 'node:' + name])
-  return loader('/')
+  return {
+    require: loader('/'),
+    execute: source => executeModule(source, context('/entry.mjs', {}), true),
+  }
 }
