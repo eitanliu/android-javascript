@@ -44,12 +44,17 @@ function identifier(source) {
 
 export function compileCommonJs(source, context) {
   const args = ['exports', 'require', 'module', '__filename', '__dirname']
-  if (!source.includes('import')) return new Function(...args, source)
+  const compile = () => {
+    context.sourceMap(source, encodeURI(context.meta.filename), 2)
+    return new Function(...args, source)
+  }
+  if (!source.includes('import')) return compile()
   const program = parse(source, { ecmaVersion: 'latest', allowReturnOutsideFunction: true })
   const name = identifier(source)
   const edits = []
   importEdits(program, name, edits)
-  if (!edits.length) return new Function(...args, source)
+  if (!edits.length) return compile()
+  context.sourceMap(source, encodeURI(context.meta.filename), 3)
   return new Function(name, 'return function(' + args.join(',') + '){\n' + applyEdits(source, edits) + '\n}')(context)
 }
 
@@ -121,6 +126,7 @@ export async function executeModule(source, context, script = false) {
   }
   importEdits(program, name, edits)
   const body = applyEdits(source.replace(/^#![^\n]*/, line => ' '.repeat(line.length)), edits)
+  context.sourceMap(source, context.meta.url, imports.length + exports.length + 3)
   const code = ['"use strict";', ...imports, ...exports, body, '//# sourceURL=' + context.meta.url].join('\n')
   return new AsyncFunction(name, code)(context)
 }

@@ -1,6 +1,7 @@
 import path from 'path-browserify'
 import { canonical, resolver, builtinKey, modulePaths } from './resolver'
 import { compileCommonJs, executeModule } from './esm'
+import { registerMap } from './source-maps'
 
 function moduleFiles(sources, fs) {
   if (fs) {
@@ -36,6 +37,9 @@ export function createLoader(sources, builtins, memory) {
       Object.defineProperty(namespace, key, { get, enumerable: true })
     }
     return {
+      sourceMap(source, url, offset) {
+        registerMap(source, file, url, offset, files)
+      },
       meta: {
         url: builtins.url.pathToFileURL(file).href,
         filename: file,

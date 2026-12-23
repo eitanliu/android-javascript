@@ -12,6 +12,84 @@ const EventEmitter = new Proxy(Base, {
   },
 })
 
+// 资源编号和同步嵌套作用域只属于当前 isolate，不引用宿主线程或进程标识。
+let executionId = 1
+let lastResource = executionId
+class EmitterResource {
+  #id = ++lastResource
+  #trigger
+  #emitter
+  constructor(emitter, trigger = executionId) {
+    if (!Number.isSafeInteger(trigger) || trigger < -1) {
+      throw Object.assign(new RangeError('Invalid triggerAsyncId'), { code: 'ERR_INVALID_ASYNC_ID' })
+    }
+    this.#emitter = emitter
+    this.#trigger = trigger
+  }
+  get eventEmitter() {
+    return this.#emitter
+  }
+  asyncId() {
+    return this.#id
+  }
+  triggerAsyncId() {
+    return this.#trigger
+  }
+  runInAsyncScope(fn, receiver, ...args) {
+    const previous = executionId
+    executionId = this.#id
+    try {
+      return Reflect.apply(fn, receiver, args)
+    } finally {
+      executionId = previous
+    }
+  }
+  bind(fn, receiver) {
+    if (typeof fn !== 'function') throw Object.assign(new TypeError('Expected a function'), { code: 'ERR_INVALID_ARG_TYPE' })
+    const resource = this
+    const explicit = arguments.length > 1
+    function bound(...args) {
+      return resource.runInAsyncScope(fn, explicit ? receiver : this, ...args)
+    }
+    Object.defineProperty(bound, 'length', { configurable: true, value: fn.length })
+    return bound
+  }
+  emitDestroy() {
+    return this
+  }
+}
+
+class EventEmitterAsyncResource extends EventEmitter {
+  #resource
+  constructor(options) {
+    if (typeof options === 'string') options = { name: options }
+    if (new.target === EventEmitterAsyncResource && typeof options?.name !== 'string') {
+      throw Object.assign(new TypeError('Expected a resource name'), { code: 'ERR_INVALID_ARG_TYPE' })
+    }
+    super(options)
+    this.#resource = new EmitterResource(this, options?.triggerAsyncId)
+  }
+  get asyncResource() {
+    return this.#resource
+  }
+  get asyncId() {
+    return this.#resource.asyncId()
+  }
+  get triggerAsyncId() {
+    return this.#resource.triggerAsyncId()
+  }
+  emit(name, ...args) {
+    return this.#resource.runInAsyncScope(super.emit, this, name, ...args)
+  }
+  emitDestroy() {
+    this.#resource.emitDestroy()
+  }
+}
+
+Object.defineProperty(EventEmitter, 'EventEmitterAsyncResource', {
+  configurable: true, enumerable: true, get: () => EventEmitterAsyncResource,
+})
+
 Object.assign(EventEmitter, {
   EventEmitter,
   usingDomains: false,

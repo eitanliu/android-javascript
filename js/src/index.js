@@ -11,6 +11,7 @@ import { streamModules } from './streams'
 import { timerPromises } from './timers'
 import { diagnosticModules, performance } from './diagnostics'
 import { environment } from './environment'
+import { hasExited, sessionProcess, uncaught } from './session-process'
 import { connect, installTimers } from './bridge'
 import { createLoader } from './modules'
 import { fileSystem, memoryFiles } from './files'
@@ -25,7 +26,7 @@ function queueMicrotask(callback) {
   if (typeof callback !== 'function') throw new TypeError('Expected a function')
   Promise.resolve().then(() => {
     callback()
-  }).catch(error => console.error(String(error)))
+  }).catch(uncaught)
 }
 
 function invalidCharacter() {
@@ -77,6 +78,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     host: Object.freeze(host),
   })
   const fs = system.memoryFileSystem ? memoryFiles(sources, system.heapBytes) : fileSystem(request)
+  sessionProcess(process, os, fs, request)
   const sockets = socketModules(request, system)
   const webSocket = webSockets(request)
   Object.assign(globalThis, webSocket)
@@ -94,8 +96,14 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   }, system.memoryFileSystem)
   globalThis.require = loader.require
   globalThis.evaluateScript = async (source, body = false) => {
-    const result = await (body ? execute(source, loader.execute) : (0, eval)(source))
-    return typeof result === 'object' ? JSON.stringify(result) : String(result)
+    try {
+      const result = await (body ? execute(source, loader.execute) : (0, eval)(source))
+      if (!hasExited()) return typeof result === 'object' ? JSON.stringify(result) : String(result)
+    } catch (error) {
+      if (!hasExited()) throw error
+    }
+    // 退出由宿主销毁 isolate，并把退出码交给调用方。即使脚本捕获了异常也不再交付求值结果。
+    return new Promise(() => {})
   }
   return 'ready'
 }

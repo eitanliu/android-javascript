@@ -1,0 +1,218 @@
+import path from 'path-browserify'
+import { installSourceMaps } from './source-maps'
+
+function invalid(name, code = 'ERR_INVALID_ARG_TYPE') {
+  throw Object.assign(new TypeError('Invalid ' + name), { code })
+}
+
+function finalizers(process) {
+  const subscriptions = new Map()
+  const registry = new FinalizationRegistry(remove)
+  function remove(item) {
+    const group = subscriptions.get(item.event)
+    if (!group?.items.delete(item)) return
+    registry.unregister(item)
+    if (group.items.size === 0) {
+      process.off(item.event, group.run)
+      subscriptions.delete(item.event)
+    }
+  }
+  function register(event, value, callback) {
+    if (!value || !['function', 'object'].includes(typeof value) || Array.isArray(value)) invalid('obj')
+    if (typeof callback !== 'function') invalid('fn')
+    let group = subscriptions.get(event)
+    if (!group) {
+      const items = new Set()
+      const run = () => {
+        for (const item of [...items]) {
+          const object = item.ref.deref()
+          remove(item)
+          if (object) item.callback(object, event)
+        }
+      }
+      group = { items, run }
+      process.on(event, run)
+      subscriptions.set(event, group)
+    }
+    const item = { event, ref: new WeakRef(value), callback }
+    group.items.add(item)
+    registry.register(value, item, item)
+  }
+  return {
+    register: (value, fn) => register('exit', value, fn),
+    registerBeforeExit: (value, fn) => register('beforeExit', value, fn),
+    unregister(value) {
+      for (const { items } of subscriptions.values()) {
+        for (const item of items) if (item.ref.deref() === value) remove(item)
+      }
+    },
+  }
+}
+
+function diagnostics(process, os, fs) {
+  let number = 0
+  function report(error, filename = null) {
+    if (error === undefined) {
+      error = Object.assign(new Error('JavaScript Callstack'), { code: 'ERR_SYNTHETIC' })
+      error.name = 'Error [ERR_SYNTHETIC]'
+    } else if (!error || typeof error !== 'object' || Array.isArray(error)) invalid('err')
+    const time = new Date()
+    const [message, ...stack] = String(error.stack ?? 'No stack.').split('\n')
+    const header = {
+      reportVersion: 5, event: 'JavaScript API', trigger: filename ? 'API' : 'GetReport', filename,
+      dumpEventTime: time.toISOString(), dumpEventTimeStamp: String(time.getTime()),
+      processId: process.pid, cwd: process.cwd(), commandLine: process.argv.slice(),
+      arch: process.arch, platform: process.platform, componentVersions: { ...process.versions },
+      release: { ...process.release }, osName: os.type(), osRelease: os.release(),
+      osVersion: os.version(), osMachine: os.machine(), cpus: os.cpus(), host: os.hostname(),
+    }
+    if (!api.excludeNetwork) header.networkInterfaces = Object.values(os.networkInterfaces()).flat()
+    const errorProperties = Object.fromEntries(Object.entries(error).filter(([key]) =>
+      !['name', 'message', 'stack'].includes(key)).map(([key, value]) => [key, String(value)]))
+    const result = {
+      header,
+      javascriptStack: { message, stack: stack.map(line => line.trim()), errorProperties },
+      javascriptHeap: { memoryLimit: process.constrainedMemory() },
+      nativeStack: [], resourceUsage: {}, uvthreadResourceUsage: {}, libuv: [], workers: [], userLimits: {}, sharedObjects: [],
+    }
+    if (!api.excludeEnv) result.environmentVariables = { ...process.env }
+    return result
+  }
+  const api = {
+    getReport: error => report(error),
+    writeReport(file, error) {
+      if (file && typeof file === 'object') {
+        error = file
+        file = undefined
+      }
+      if (file !== undefined && typeof file !== 'string') invalid('file')
+      const name = file || api.filename || 'report.' + Date.now() + '.' + (++number) + '.json'
+      const data = JSON.stringify(report(error, name), null, api.compact ? 0 : 2) + '\n'
+      if (name === 'stdout' || name === 'stderr') process[name].write(data)
+      else {
+        if (!fs.writeFileSync) invalid('synchronous report destination', 'ERR_METHOD_NOT_IMPLEMENTED')
+        fs.writeFileSync(api.directory ? path.join(api.directory, name) : name, data)
+      }
+      return name
+    },
+  }
+  for (const [name, initial] of Object.entries({
+    directory: '', filename: '', compact: false, excludeNetwork: false, excludeEnv: false, reportOnUncaughtException: false,
+  })) {
+    let value = initial
+    Object.defineProperty(api, name, {
+      enumerable: true,
+      get: () => value,
+      set(next) {
+        if (typeof next !== typeof initial) invalid(name)
+        value = next
+      },
+    })
+  }
+  return api
+}
+
+// 没有 Node 启动器或 NODE_OPTIONS 解析器，因此没有可注入会话的启动标志。
+class EnvironmentFlags extends Set {
+  add() {
+    return this
+  }
+  delete() {
+    return false
+  }
+  clear() {}
+}
+
+let capture
+let exiting = false
+let exited = false
+export function uncaught(error) {
+  if (exited) return
+  try {
+    process.emit('uncaughtExceptionMonitor', error, 'uncaughtException')
+    if (capture) capture(error)
+    else if (!process.emit('uncaughtException', error, 'uncaughtException')) {
+      if (process.report.reportOnUncaughtException) process.report.writeReport('stderr', error)
+      console.error(String(error))
+    }
+  } catch (failure) {
+    if (!exited) console.error(String(failure))
+  }
+}
+
+export function hasExited() {
+  return exited
+}
+
+export function sessionProcess(process, os, fs, request) {
+  installSourceMaps(process)
+  let code
+  let savedFlag
+  const report = diagnostics(process, os, fs)
+  const config = Object.freeze({
+    variables: Object.freeze({
+      target_arch: process.arch, node_use_openssl: false,
+      v8_enable_i18n_support: typeof Intl === 'object' ? 1 : 0,
+    }),
+    target_defaults: Object.freeze({ libraries: Object.freeze([]), include_dirs: Object.freeze([]) }),
+  })
+  Object.defineProperties(process, {
+    config: { value: config, enumerable: true, configurable: true },
+    report: { get: () => report, enumerable: true, configurable: true },
+    exitCode: {
+      enumerable: true,
+      get: () => code,
+      set(value) {
+        if (value == null) {
+          code = undefined
+          return
+        }
+        if (typeof value === 'string' && value.length && !Number.isNaN(Number(value))) value = Number(value)
+        if (typeof value !== 'number') invalid('code')
+        if (!Number.isSafeInteger(value)) throw Object.assign(new RangeError('Invalid exit code'), { code: 'ERR_OUT_OF_RANGE' })
+        code = value | 0
+      },
+    },
+  })
+  if (typeof WeakRef === 'function' && typeof FinalizationRegistry === 'function') {
+    let registrations
+    Object.defineProperty(process, 'finalization', {
+      enumerable: true, configurable: true,
+      get: () => registrations ??= finalizers(process),
+      set(value) {
+        registrations = value
+      },
+    })
+  }
+  Object.assign(process, {
+    domain: null,
+    allowedNodeEnvironmentFlags: Object.freeze(new EnvironmentFlags()),
+    hasUncaughtExceptionCaptureCallback: () => capture != null,
+    setUncaughtExceptionCaptureCallback(fn) {
+      if (fn !== null && typeof fn !== 'function') invalid('fn')
+      if (fn && capture) {
+        throw Object.assign(new Error('Capture callback already set'), { code: 'ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET' })
+      }
+      if (fn) {
+        savedFlag = report.reportOnUncaughtException
+        report.reportOnUncaughtException = false
+      } else if (capture) report.reportOnUncaughtException = savedFlag
+      capture = fn
+    },
+    exit(value) {
+      if (arguments.length) process.exitCode = value
+      if (!exiting) {
+        exiting = true
+        process.emit('exit', code ?? 0)
+      }
+      process.reallyExit(code ?? 0)
+    },
+    reallyExit(value = 0) {
+      if (!exited) {
+        exited = true
+        request.exit(value | 0)
+      }
+      throw new Error('Session exited')
+    },
+  })
+}

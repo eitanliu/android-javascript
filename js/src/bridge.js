@@ -1,5 +1,8 @@
+import { uncaught } from './session-process'
+
 export function connect(port) {
   let nextId = 0
+  let terminated = false
   const pending = new Map()
   port.onmessage = ({ data }) => {
     const { id, error, code, result } = JSON.parse(data)
@@ -16,6 +19,7 @@ export function connect(port) {
   function request(method, args) {
     const id = ++nextId
     const promise = new Promise((resolve, reject) => {
+      if (terminated) throw new Error('Session exited')
       if (pending.size >= 256) throw new Error('Too many pending operations')
       const data = JSON.stringify({ id, method, args })
       if (data.length > 4 * 1024 * 1024) throw new RangeError('Message too large')
@@ -26,6 +30,10 @@ export function connect(port) {
       if (pending.delete(id)) port.postMessage(JSON.stringify({ id, method: 'cancel' }))
     }
     return { promise, cancel }
+  }
+  request.exit = code => {
+    terminated = true
+    port.postMessage(JSON.stringify({ id: ++nextId, method: 'exit', args: [code] }))
   }
   request.resources = () => Array.from(pending.values(), task => ({
     delay: 'Timeout', fs: 'FSReqCallback', watch: 'FSEventWrap', file: 'FSReqCallback',
@@ -51,7 +59,7 @@ export function installTimers(request) {
         fn(...args)
       }).catch(error => {
         clear(id)
-        console.error(String(error))
+        uncaught(error)
       })
     }
     start()

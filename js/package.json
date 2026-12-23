@@ -10,6 +10,7 @@
   "dependencies": {
     "@bokuweb/zstd-wasm": "0.0.28",
     "@exodus/bytes": "1.16.0",
+    "@jridgewell/trace-mapping": "0.3.31",
     "@jsonjoy.com/fs-core": "4.80.1",
     "@jspm/core": "2.1.0",
     "@noble/ciphers": "2.5.0",

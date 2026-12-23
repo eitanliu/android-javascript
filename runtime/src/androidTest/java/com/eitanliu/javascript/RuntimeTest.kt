@@ -18,6 +18,37 @@ import org.junit.Test
 class RuntimeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 对照原生子进程的结束码，退出后不能继续调用宿主或影响同一个引擎里的其他会话。
+    @Test
+    fun processExitOnlyTerminatesCallingSession() = runBlocking {
+        val scripts = context.assets.list("process-exit").orEmpty()
+        assertTrue(scripts.isNotEmpty())
+        val unexpected = CompletableDeferred<Unit>()
+        val options = SessionOptions(
+            timeoutMillis = 3_000,
+            functions = mapOf("unexpected" to {
+                unexpected.complete(Unit)
+                JsonPrimitive(false)
+            }),
+        )
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession().use { survivor ->
+                for (name in scripts.sorted()) {
+                    val code = name.substringAfterLast('-').substringBefore('.').toInt()
+                    val source = context.assets.open("process-exit/$name").bufferedReader().use { it.readText() }
+                    runtime.openSession(options).use { session ->
+                        val error = runCatching { session.execute(source) }.exceptionOrNull()
+                        assertTrue("$name $error", error is JavaScriptExitException)
+                        assertEquals(name, code, (error as JavaScriptExitException).exitCode)
+                        assertTrue(runCatching { session.evaluate("1") }.isFailure)
+                    }
+                    assertEquals("42", survivor.evaluate("40 + 2"))
+                }
+            }
+        }
+        assertTrue(!unexpected.isCompleted)
+    }
+
     // 验证同步完成值、异步返回、错误恢复、会话隔离和关闭。
     @Test
     fun sessionsAreIsolated() = runBlocking {

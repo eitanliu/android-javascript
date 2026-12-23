@@ -22,13 +22,18 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import java.net.BindException
 import java.security.SecureRandom
 
 /** 收包与任务表只在同一串行调度器操作，宿主函数可并发执行。 */
-class HostBridge(private val options: SessionOptions, app: Context? = null) : AutoCloseable {
+class HostBridge(
+    private val options: SessionOptions,
+    app: Context? = null,
+    private val onExit: (Int) -> Unit = {},
+) : AutoCloseable {
     private val dispatcher = Dispatchers.Default.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val jobs = mutableMapOf<Long, Job>()
@@ -68,11 +73,15 @@ class HostBridge(private val options: SessionOptions, app: Context? = null) : Au
         }
         require(id > lastId)
         lastId = id
+        val args = request.getValue("args").jsonArray
+        if (method == "exit") {
+            onExit(args.single().jsonPrimitive.int)
+            return
+        }
         if (jobs.size >= 256) {
             reply(id, "Too many pending operations")
             return
         }
-        val args = request.getValue("args").jsonArray
         jobs[id] = scope.launch {
             try {
                 val result = when (method) {

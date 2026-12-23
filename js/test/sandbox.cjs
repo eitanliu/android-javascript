@@ -6,9 +6,15 @@ const bootstrap = fs.readFileSync(path.join(__dirname, '../../build/javascript-t
 
 module.exports = async function sandbox(sources = {}, functions = {}, system = {}) {
   const timers = new Map()
+  let exit
+  const termination = new Promise(resolve => { exit = resolve })
   const port = {
     postMessage(data) {
       const { id, method, args } = JSON.parse(data)
+      if (method === 'exit') {
+        exit(args[0])
+        return
+      }
       if (method === 'cancel') {
         clearTimeout(timers.get(id))
         timers.delete(id)
@@ -48,9 +54,13 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   })
   vm.runInContext(bootstrap, context)
   await context.installRuntime(sources, Object.keys(functions), { wasmCodecs: true, ...system })
-  context.evaluateScript.close = () => {
+  const run = (...args) => Promise.race([
+    context.evaluateScript(...args),
+    termination.then(exitCode => { throw Object.assign(new Error('Session exited'), { exitCode }) }),
+  ])
+  run.close = () => {
     for (const timer of timers.values()) clearTimeout(timer)
     timers.clear()
   }
-  return context.evaluateScript
+  return run
 }

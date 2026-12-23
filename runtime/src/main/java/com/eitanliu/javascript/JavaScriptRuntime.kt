@@ -25,6 +25,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import kotlin.coroutines.resumeWithException
 
@@ -32,6 +33,9 @@ typealias HostFunction = suspend (JsonArray) -> JsonElement
 
 class SandboxConnectionException(cause: Throwable? = null) :
     IllegalStateException("Cannot connect to the system JavaScript sandbox", cause)
+
+/** 脚本显式退出，只销毁当前会话。exitCode 保留转换后的有符号整数。 */
+class JavaScriptExitException(val exitCode: Int) : IllegalStateException("JavaScript session exited with code $exitCode")
 
 /** 选项按会话生效。处理器在后台协程执行，关闭会话时取消。 */
 data class SessionOptions(
@@ -59,10 +63,10 @@ data class EngineInfo(
 )
 
 interface JavaScriptSession : AutoCloseable {
-    /** 返回字符串本身、对象的 JSON 或基本值文本。取消正在运行的求值或超时会关闭本会话。 */
+    /** 返回字符串本身、对象的 JSON 或基本值文本。取消或超时会关闭本会话，脚本退出时抛出 JavaScriptExitException。 */
     suspend fun evaluate(source: String): String
 
-    /** 支持 await，默认返回最后一个表达式，也可显式 return。 */
+    /** 支持 await，默认返回最后一个表达式，也可显式 return。退出和取消行为同 evaluate。 */
     suspend fun execute(body: String): String
 }
 
@@ -157,7 +161,11 @@ private class Session(
 ) : JavaScriptSession {
     private val closed = AtomicBoolean()
     private val lock = Mutex()
-    private val bridge = HostBridge(options, app)
+    private val exitCode = AtomicReference<Int?>()
+    private val bridge = HostBridge(options, app) { code ->
+        exitCode.compareAndSet(null, code)
+        close()
+    }
 
     suspend fun initialize(sandbox: JavaScriptSandbox, source: String, context: Context) {
         bridge.attach(sandbox, isolate)
@@ -219,6 +227,7 @@ private class Session(
     override suspend fun execute(body: String): String = run("evaluateScript(${JsonPrimitive(body)}, true)")
 
     private suspend fun run(code: String): String = lock.withLock {
+        exitCode.get()?.let { throw JavaScriptExitException(it) }
         check(!closed.get()) { "Session closed" }
         try {
             withTimeout(options.timeoutMillis) {
@@ -227,6 +236,9 @@ private class Session(
         } catch (cancelled: CancellationException) {
             close()
             throw cancelled
+        } catch (failure: Exception) {
+            exitCode.get()?.let { throw JavaScriptExitException(it) }
+            throw failure
         }
     }
 
