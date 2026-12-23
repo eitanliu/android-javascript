@@ -11,6 +11,57 @@ import java.nio.file.Files
 class HostCallsTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 跨 CommonJS 与 ESM 导出的文件函数仍保持调用顺序、普通返回值和同步风格异常。
+    @Test
+    fun exportedFileFunctionsCooperate() = runBlocking {
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "exports").toFile()
+        try {
+            val options = SessionOptions(
+                fileAccess = FileAccess(root, writable = true),
+                modules = mapOf(
+                    "node_modules/read-local/index.js" to """
+                        const { readFileSync: read } = require('fs')
+                        module.exports = name => read(name, 'utf8')
+                    """.trimIndent(),
+                    "names.js" to """
+                        const fs = require('fs')
+                        module.exports = {
+                          base: 'data/',
+                          read(name) { return fs.readFileSync(this.base + name, 'utf8') },
+                          save: (name, text) => fs.writeFileSync('data/' + name, text)
+                        }
+                    """.trimIndent(),
+                    "text.mjs" to """
+                        import { readFileSync as read } from 'fs'
+                        export function readText(name) { return read('data/' + name, 'utf8') }
+                    """.trimIndent(),
+                ),
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val result = session.execute(
+                        """
+                        const fs = require('fs')
+                        const names = require('./names')
+                        const read = require('read-local')
+                        fs.mkdirSync('data')
+                        names.save('one', 'a')
+                        names.save('two', 'bc')
+                        const state = names.read('one').toUpperCase()
+                        ;[state, read('data/two').length, read === require('read-local')]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""["A",2,true]""", result)
+                    assertEquals("BC", session.execute("import { readText as read } from './text.mjs'; read('two').toUpperCase()"))
+                    assertEquals("a", session.evaluate("require('read-local')('data/one')"))
+                    assertEquals("bc", File(root, "data/two").readText())
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     // 每次读取都查询真实授权目录，不缓存文件副本。脚本写入完成后宿主立即可见。
     @Test
     fun transformedCallsUseLiveFiles() = runBlocking {

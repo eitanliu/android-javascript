@@ -4,7 +4,7 @@ import { compileCommonJs, executeModule } from './esm'
 import { registerMap } from './source-maps'
 import { bindings } from './bindings'
 import { datagramPattern, prepareCalls } from './host-calls'
-import { alternateCall, hostOperation, operationTarget } from './host-sync'
+import { alternateCall, exposedOperation, hostOperation, operationTarget } from './host-sync'
 
 function moduleFiles(sources, fs) {
   if (fs) {
@@ -35,13 +35,13 @@ export function createLoader(sources, builtins, memory, resources = false) {
 
   function prepare(source, directory = '/', module = false) {
     if (memory && !hasHostCalls && !datagramPattern.test(source)) return
-    function depends(specifier) {
-      if (!hasHostCalls || Object.hasOwn(builtins, builtinKey(specifier))) return false
+    function depends(specifier, mode = 'require') {
+      if (!hasHostCalls || Object.hasOwn(builtins, builtinKey(specifier))) return
       try {
-        return !!plan(resolve(specifier, directory))?.suspends
+        return plan(resolve(specifier, directory, mode))
       } catch {
         // 依赖可能位于未执行的条件分支，实际 require 时再报告解析或语法错误。
-        return false
+        return undefined
       }
     }
     const compiled = prepareCalls(source, depends, module, memory)
@@ -69,7 +69,23 @@ export function createLoader(sources, builtins, memory, resources = false) {
       return resolve(specifier.startsWith('file:') ? builtins.url.fileURLToPath(specifier) : specifier, dir, 'import')
     }
     function publish(key, get) {
-      Object.defineProperty(namespace, key, { get, enumerable: true })
+      if (!plan(file)?.exposed?.has(key)) {
+        Object.defineProperty(namespace, key, { get, enumerable: true })
+        return
+      }
+      let original
+      let wrapped
+      Object.defineProperty(namespace, key, {
+        enumerable: true,
+        get() {
+          const current = get()
+          if (current !== original) {
+            original = current
+            wrapped = exposedOperation(current, undefined)
+          }
+          return wrapped
+        },
+      })
     }
     return {
       sourceMap(source, url, offset) {
@@ -211,6 +227,13 @@ export function createLoader(sources, builtins, memory, resources = false) {
       throw error
     }
     function complete() {
+      for (const key of plan(file)?.exposed ?? []) {
+        if (key === 'default' && typeof module.exports === 'function') {
+          module.exports = exposedOperation(module.exports, undefined)
+        } else if (module.exports && Object.hasOwn(module.exports, key)) {
+          module.exports[key] = exposedOperation(module.exports[key], module.exports)
+        }
+      }
       module.loaded = true
       return module.exports
     }

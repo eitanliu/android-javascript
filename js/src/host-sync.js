@@ -28,6 +28,14 @@ export function alternateCall(fn, implementation) {
   alternates.set(fn, implementation)
 }
 
+export function exposedOperation(fn, receiver) {
+  if (typeof fn !== 'function' || operations.has(fn)) return fn
+  const operation = hostOperation(fn.name, (...args) => Reflect.apply(fn, receiver, args))
+  Object.defineProperty(operation, 'length', { value: fn.length })
+  for (const key of Object.keys(fn)) Object.defineProperty(operation, key, Object.getOwnPropertyDescriptor(fn, key))
+  return operation
+}
+
 export function hostMethod(name, task) {
   const method = {
     [name](token, ...args) {
@@ -47,6 +55,50 @@ operationTarget.receiver = value => new Proxy(Object.create(null), {
     const method = value[key]
     if (methods.has(method)) return method.bind(value, entry)
     return typeof method === 'function' ? method.bind(value) : method
+  },
+})
+
+operationTarget.assert = value => ({
+  throws: value.rejects.bind(value),
+  doesNotThrow: value.doesNotReject.bind(value),
+})
+
+// 按数组原顺序执行需要宿主结果的同步回调。保留稀疏位置、短路和初始累加值语义。
+operationTarget.array = values => new Proxy(Object.create(null), {
+  get(_, name) {
+    if (!Array.isArray(values) || values[name] !== Array.prototype[name]) {
+      throw Object.assign(new Error('Expected a native Array method'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
+    }
+    return async (fn, ...args) => {
+      const length = values.length
+      const result = name === 'map' ? new Array(length) : []
+      let accumulator = args[0]
+      let initialized = args.length !== 0
+      for (let index = 0; index < length; index++) {
+        if (!(index in values) && name !== 'find' && name !== 'findIndex') continue
+        const item = values[index]
+        if (name === 'reduce') {
+          accumulator = initialized ? await fn(accumulator, item, index, values) : item
+          initialized = true
+          continue
+        }
+        const value = await fn.call(args[0], item, index, values)
+        if (name === 'map') result[index] = value
+        if (name === 'filter' && value) result.push(item)
+        if (name === 'some' && value) return true
+        if (name === 'every' && !value) return false
+        if (name === 'find' && value) return item
+        if (name === 'findIndex' && value) return index
+      }
+      if (name === 'reduce') {
+        if (!initialized) throw new TypeError('Reduce of empty array with no initial value')
+        return accumulator
+      }
+      if (name === 'some') return false
+      if (name === 'every') return true
+      if (name === 'findIndex') return -1
+      if (name === 'filter' || name === 'map') return result
+    }
   },
 })
 

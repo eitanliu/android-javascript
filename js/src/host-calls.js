@@ -4,6 +4,7 @@ import { usageQueries } from './process-info'
 
 const functions = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
 const processCalls = new Set(['chdir', 'loadEnvFile'])
+const arrayCallbacks = new Set(['forEach', 'map', 'filter', 'some', 'every', 'find', 'findIndex', 'reduce'])
 const datagramCalls = new Set([
   'bindSync', 'connectSync', 'addMembership', 'dropMembership',
   'addSourceSpecificMembership', 'dropSourceSpecificMembership',
@@ -22,9 +23,15 @@ function moduleName(name) {
   if (name === 'fs/promises' || name === 'node:fs/promises') return 'promises'
   if (name === 'dgram' || name === 'node:dgram') return 'dgram'
   if (name === 'process' || name === 'node:process') return 'process'
+  if (typeof name === 'string' && /^(?:node:)?assert(?:\/strict)?$/.test(name)) return 'assert'
 }
 
 function member(kind, key) {
+  if (kind?.exposed?.has(key)) return 'published'
+  if (kind === 'assert' && key === 'strict') return 'assert'
+  if (kind === 'fs' && (key === 'readdirSync' || key === 'globSync')) return 'filesArray'
+  if (kind === 'promises' && key === 'readdir') return 'asyncArray'
+  if (kind === 'array' && ['slice', 'map', 'filter', 'sort', 'toSorted'].includes(key)) return 'asyncArray'
   if (kind === 'global' && key === 'process') return 'process'
   if (kind === 'dgram' && (key === 'createSocket' || key === 'Socket')) return 'udpFactory'
   if (kind === 'udp' && datagramCalls.has(key)) return 'hostMethod'
@@ -43,12 +50,12 @@ function member(kind, key) {
   if (kind === 'fs' && fileNames.has(key)) return 'operation'
   if (kind === 'directory' && (key === 'remove' || key === 'dispose')) return 'operation'
   if (kind === 'operation' && key === 'native') return 'operation'
-  if (['fs', 'process', 'dgram'].includes(kind) && key === 'default') return kind
+  if (['fs', 'process', 'dgram', 'assert', 'promises'].includes(kind) && key === 'default') return kind
 }
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
 export function prepareCalls(source, depends, module = false, memory = false) {
-  if (!/Sync\b|Membership\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage)\b|\brequire\s*\(/.test(source)) return
+  if (!/Sync\b|Membership\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|import)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
     program = parse(source, {
@@ -64,8 +71,43 @@ export function prepareCalls(source, depends, module = false, memory = false) {
   const calls = []
   const identifiers = []
   const statements = new Set()
+  const exported = new Map()
+  const exportReferences = new WeakSet()
+  const callbackReferences = new WeakSet()
   const root = { node: program, callable: true, active: false, calls: [] }
   const globals = new Map([['process', 'process'], ['globalThis', 'global'], ['global', 'global'], ['require', 'require']])
+  function dependency(name, mode) {
+    if (typeof name !== 'string') return
+    return moduleName(name) ?? depends?.(name, mode)
+  }
+  function expose(key, value) {
+    if (!value || typeof key !== 'string') return
+    exported.set(key, value)
+    exportReferences.add(value)
+  }
+  function moduleExports(node) {
+    return node?.type === 'MemberExpression' && node.object.name === 'module' && property(node) === 'exports'
+  }
+  function exportsOf(node) {
+    if (node.type === 'AssignmentExpression' && node.operator === '=') {
+      const { left, right } = node
+      if (moduleExports(left)) {
+        if (right.type === 'ObjectExpression') {
+          for (const prop of right.properties) {
+            if (prop.type === 'Property' && prop.kind === 'init') expose(property(prop), prop.value)
+          }
+        } else expose('default', right)
+      } else if (left.type === 'MemberExpression' && (left.object.name === 'exports' || moduleExports(left.object))) {
+        expose(property(left), right)
+      }
+    }
+    if (node.type === 'ExportDefaultDeclaration') expose('default', node.declaration)
+    if (node.type === 'ExportNamedDeclaration' && node.declaration) {
+      const value = node.declaration
+      if (value.type === 'FunctionDeclaration') expose(value.id?.name, value)
+      if (value.type === 'VariableDeclaration') for (const item of value.declarations) expose(item.id.name, item.init)
+    }
+  }
   function bind(pattern, scope, value, fields = []) {
     if (!pattern) return
     if (pattern.type === 'Identifier') {
@@ -81,12 +123,16 @@ export function prepareCalls(source, depends, module = false, memory = false) {
   }
   function walk(node, parent, scope, owner) {
     if (!node?.type) return
+    if (owner === root) exportsOf(node)
     if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') bind(node.id, scope, node)
     if (functions.has(node.type)) {
-      const local = node.type === 'FunctionDeclaration' ||
+      const local = exportReferences.has(node) || node.type === 'FunctionDeclaration' ||
         (parent.type === 'VariableDeclarator' && parent.id.type === 'Identifier') ||
         (parent.type === 'CallExpression' && parent.callee === node)
-      const frame = { node, callable: !node.generator && (node.async || local), active: false, calls: [] }
+      const frame = {
+        node, callable: !node.generator && (node.async || local), active: false, calls: [],
+        start: parent.type === 'Property' && parent.method ? parent.start : node.start,
+      }
       frames.set(node, frame)
       scope = { parent: scope, names: new Map() }
       owner = frame
@@ -103,7 +149,7 @@ export function prepareCalls(source, depends, module = false, memory = false) {
     }
     if (node.type === 'VariableDeclarator') bind(node.id, scope, node.init)
     if (node.type === 'ImportDeclaration') {
-      const kind = moduleName(node.source.value)
+      const kind = dependency(node.source.value, 'import')
       for (const item of node.specifiers) {
         const field = item.type === 'ImportSpecifier' ? [item.imported.name ?? item.imported.value] : []
         bind(item.local, scope, kind, field)
@@ -124,7 +170,8 @@ export function prepareCalls(source, depends, module = false, memory = false) {
 
   function kind(node, depth = 0) {
     if (!node || depth > 24) return
-    if (typeof node === 'string') return node
+    if (typeof node === 'string' || node.exposed) return node
+    if (node.type === 'ArrayExpression') return 'array'
     if (node.type === 'Identifier') {
       for (let scope = scopes.get(node); scope; scope = scope.parent) {
         if (!scope.names.has(node.name)) continue
@@ -135,7 +182,7 @@ export function prepareCalls(source, depends, module = false, memory = false) {
     }
     if (node.type === 'MemberExpression') return member(kind(node.object, depth + 1), property(node))
     if (node.type === 'ChainExpression' || node.type === 'AwaitExpression') return kind(node.expression ?? node.argument, depth + 1)
-    if (node.type === 'ImportExpression') return moduleName(node.source.value)
+    if (node.type === 'ImportExpression') return dependency(node.source.value, 'import')
     if (node.type === 'NewExpression' && kind(node.callee, depth + 1) === 'udpFactory') return 'udp'
     if (node.type === 'NewExpression' && kind(node.callee, depth + 1) === 'logClass') {
       const options = node.arguments[0]
@@ -144,17 +191,39 @@ export function prepareCalls(source, depends, module = false, memory = false) {
     }
     if (node.type === 'CallExpression') {
       const callee = kind(node.callee, depth + 1)
+      if (callee === 'filesArray' || callee === 'asyncArray') return 'array'
       if (callee === 'udpFactory') return 'udp'
       if (callee === 'openDir' || callee === 'openDirSync') return 'dir'
-      if (callee === 'require') return moduleName(node.arguments[0]?.value)
+      if (callee === 'require') return dependency(node.arguments[0]?.value)
       if (callee === 'temporary') return 'directory'
     }
     return frames.get(node)
   }
 
+  for (const value of exported.values()) {
+    const frame = kind(value)
+    if (frame?.node) frame.exported = true
+  }
+  for (const call of calls) {
+    const { node } = call
+    if (node.type !== 'CallExpression' || node.callee.type !== 'MemberExpression') continue
+    const fn = node.arguments[0]
+    const frame = kind(fn)
+    if (!frame?.node || frame.node.async || frame.node.generator) continue
+    const target = kind(node.callee.object)
+    const method = property(node.callee)
+    if (target === 'array' && arrayCallbacks.has(method)) call.adapter = 'array'
+    else if (target === 'assert' && ['throws', 'doesNotThrow'].includes(method)) call.adapter = 'assert'
+    else continue
+    frame.callable = true
+    frame.calls.push(call)
+    callbackReferences.add(fn)
+  }
+
   // 函数作为回调传给未知代码时保留原同步边界，不能把 Promise 交给要求即时返回的调用者。
   for (const { node, parent } of identifiers) {
     if (parent.type === 'CallExpression' && parent.callee === node) continue
+    if (exportReferences.has(node) || callbackReferences.has(node)) continue
     const frame = kind(node)
     if (frame?.node && !frame.node.async) frame.callable = false
   }
@@ -178,8 +247,9 @@ export function prepareCalls(source, depends, module = false, memory = false) {
       owner.active = true
       continue
     }
-    if (callee === 'usage' || (!memory && ['operation', 'temporary', 'openDirSync'].includes(callee)) ||
-        (callee === 'require' && typeof name === 'string' && depends?.(name))) {
+    if (callee === 'usage' || callee === 'published' || callee?.exposed?.has('default') ||
+        (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(callee)) ||
+        (callee === 'require' && typeof name === 'string' && depends?.(name)?.suspends)) {
       call.operation = true
       owner.active = true
     }
@@ -190,7 +260,7 @@ export function prepareCalls(source, depends, module = false, memory = false) {
     changed = false
     for (const frame of frames.values()) {
       if (frame.node.async || !frame.callable) continue
-      if (!frame.calls.length || frame.calls.some(call => !call.owner.callable)) {
+      if ((!frame.exported && !frame.calls.length) || frame.calls.some(call => !call.owner.callable)) {
         frame.callable = false
         changed = true
       }
@@ -202,6 +272,7 @@ export function prepareCalls(source, depends, module = false, memory = false) {
       if (frame.node.async || !frame.callable || !frame.active) continue
       for (const call of frame.calls) {
         call.wait = true
+        if (call.adapter) call.receiver = call.node.callee.object
         if (!call.owner.active) {
           call.owner.active = true
           changed = true
@@ -216,11 +287,11 @@ export function prepareCalls(source, depends, module = false, memory = false) {
     const existing = edits.get(index) ?? ''
     edits.set(index, before ? text + existing : existing + text)
   }
-  for (const { node, owner, operation, wait, receiver } of calls) {
+  for (const { node, owner, operation, wait, receiver, adapter } of calls) {
     if (!owner.callable || (!operation && !wait && !receiver)) continue
     insert(node.start, '(await ')
     if (receiver) {
-      insert(receiver.start, name + '.receiver(')
+      insert(receiver.start, name + '.' + (adapter ?? 'receiver') + '(')
       insert(receiver.end, ')')
     }
     if (operation) {
@@ -231,13 +302,18 @@ export function prepareCalls(source, depends, module = false, memory = false) {
     insert(node.end, ')', true)
   }
   if (!edits.size) return
-  for (const { node, callable, active } of frames.values()) {
-    if (!node.async && callable && active) insert(node.start, 'async ')
+  for (const { node, callable, active, start } of frames.values()) {
+    if (!node.async && callable && active) insert(start, 'async ')
   }
   // 新括号不能与上一条依赖自动分号插入的语句拼成一次函数调用。
   for (const start of statements) if (edits.get(start)?.startsWith('(')) insert(start, ';', true)
   for (const [index, value] of [...edits].sort(([a], [b]) => b - a)) {
     source = source.slice(0, index) + value + source.slice(index)
   }
-  return { source, name, suspends: root.active }
+  const exposed = new Set()
+  for (const [key, value] of exported) {
+    const frame = kind(value)
+    if (frame?.node && frame.callable && frame.active && !frame.node.async) exposed.add(key)
+  }
+  return { source, name, suspends: root.active, exposed }
 }
