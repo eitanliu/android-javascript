@@ -197,6 +197,7 @@ private class Session(
             }
             val files = JsonObject(options.modules.mapValues { JsonPrimitive(it.value) })
             val names = JsonArray(options.functions.keys.map { JsonPrimitive(it) })
+            val boundSockets = bridge.reserveSockets()
             val json = JsonPrimitive(files.toString())
             val system = buildJsonObject {
                 val arch = when (Build.SUPPORTED_ABIS.firstOrNull()) {
@@ -213,6 +214,7 @@ private class Session(
                 put("priority", Process.getThreadPriority(Process.myPid()))
                 put("constants", platformConstants)
                 put("dnsServers", JsonArray(options.socketAccess?.dnsServers?.keys.orEmpty().map { JsonPrimitive(it) }))
+                put("boundSockets", boundSockets)
                 val ssl = options.socketAccess?.tlsContext ?: SSLContext.getDefault()
                 put("tlsCiphers", JsonArray(ssl.supportedSSLParameters.cipherSuites.map { JsonPrimitive(it) }))
                 put("tlsDefaultCiphers", JsonArray(ssl.defaultSSLParameters.cipherSuites.map { JsonPrimitive(it) }))

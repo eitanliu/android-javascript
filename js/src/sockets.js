@@ -366,7 +366,7 @@ export function socketModules(request, system) {
   }
 
   const connect = (...args) => new Socket().connect(...args)
-  const servers = createServerTypes(call, Socket, TLSSocket)
+  const servers = createServerTypes(call, Socket, TLSSocket, system.boundSockets)
   return {
     net: {
       ...servers.net, ...familyDefaults, isIP, isIPv4, isIPv6, Socket, Stream: Socket,

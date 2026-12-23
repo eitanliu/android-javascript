@@ -58,6 +58,7 @@ data class ListenEndpoint(
 /**
  * 出站、独立域名查询和回环监听分别授权。出站 TLS 默认使用系统信任链。
  * dnsServers 按规范化的 IP 或 IP 与端口映射到宿主解析器。脚本不能自行增加地址或绕过域名授权。
+ * boundSockets 为每个会话预留指定的明文回环 TCP 地址，失败时会话初始化失败。未领取的端口随会话关闭。
  */
 class SocketAccess(
     endpoints: Set<SocketEndpoint> = emptySet(),
@@ -67,8 +68,12 @@ class SocketAccess(
     val records: DnsRecords? = null,
     datagramListeners: Set<ListenEndpoint> = emptySet(),
     dnsServers: Map<String, DnsRecords> = emptyMap(),
+    boundSockets: List<ListenEndpoint> = emptyList(),
 ) {
     val dnsServers = dnsServers.toMap()
+    val boundSockets = boundSockets.toList().also { entries ->
+        require(entries.size < 16 && entries.none { it.tlsContext != null }) { "Expected at most 15 loopback TCP reservations" }
+    }
     private val allowed = endpoints.map { it.copy(host = it.host.lowercase()) }.toSet()
     private val names = lookups.map { it.lowercase() }.toSet()
     private val bindings = listeners.toSet()
@@ -94,9 +99,29 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
     private val connections = mutableMapOf<Long, Closeable>()
     private var closed = false
 
+    suspend fun reserve(): JsonArray = withContext(Dispatchers.IO) {
+        JsonArray(access.boundSockets.mapIndexed { index, endpoint ->
+            // 正数由端口请求序号分配，预留使用独立的负数空间。
+            val id = -1L - index
+            val socket = BoundTcp.bind(endpoint)
+            try {
+                val details = socket.details(id)
+                register(id, socket)
+                buildJsonObject {
+                    put("host", endpoint.host)
+                    put("requestedPort", endpoint.port)
+                    put("socket", details)
+                }
+            } catch (error: Exception) {
+                socket.close()
+                throw error
+            }
+        })
+    }
+
     private fun register(id: Long, connection: Closeable) {
         synchronized(connections) {
-            check(!closed && connections.size < 16) { "No available socket slots" }
+            check(!closed && connections.size < 16 && id !in connections) { "No available socket slots" }
             connections[id] = connection
         }
     }
@@ -127,7 +152,19 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         }
     }
 
-    private fun accept(id: Long, server: ServerSocket): JsonElement {
+    private fun accept(id: Long, listener: Closeable): JsonElement {
+        if (listener is BoundTcp) {
+            val peer = listener.accept()
+            try {
+                val details = peer.details(id)
+                register(id, peer)
+                return details
+            } catch (failure: Exception) {
+                peer.close()
+                throw failure
+            }
+        }
+        val server = listener as ServerSocket
         val socket = server.accept()
         try {
             check(socket.inetAddress.isLoopbackAddress) { "Expected a loopback peer" }
@@ -322,6 +359,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                 packet.length
             }
             is Socket -> connection.getInputStream().read(bytes)
+            is BoundTcp -> connection.read(bytes)
             else -> error("Unsupported socket")
         }
         if (count < 0) return JsonNull
@@ -337,6 +375,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                 connection.send(DatagramPacket(bytes, bytes.size, connection.remoteSocketAddress))
             }
             is Socket -> connection.getOutputStream().write(bytes)
+            is BoundTcp -> connection.write(bytes)
             else -> error("Unsupported socket")
         }
         return JsonPrimitive(bytes.size)
@@ -387,14 +426,20 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                     "Socket closed"
                 }
                 when (method) {
-                    "accept" -> accept(callId, connection as ServerSocket)
+                    "adopt" -> {
+                        val socket = connection as BoundTcp
+                        socket.listen(args[2].jsonPrimitive.int)
+                        socket.details(args[1].jsonPrimitive.long)
+                    }
+                    "accept" -> accept(callId, connection)
                     "handshake" -> handshake(connection as SSLSocket, TlsPolicy(args.getOrNull(2) as? JsonObject))
                     "read" -> read(connection)
                     "sendDatagram" -> sendDatagram(connection as DatagramSocket, args)
                     "write" -> write(connection, args[2].jsonPrimitive.content)
                     "option" -> {
                         val value = args[3].jsonPrimitive
-                        when (args[2].jsonPrimitive.content) {
+                        val name = args[2].jsonPrimitive.content
+                        if (connection is BoundTcp) connection.option(name, value) else when (name) {
                             "noDelay" -> (connection as Socket).tcpNoDelay = value.boolean
                             "keepAlive" -> (connection as Socket).keepAlive = value.boolean
                             "trafficClass" -> (connection as Socket).trafficClass = value.int
@@ -406,7 +451,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                         JsonNull
                     }
                     "end" -> {
-                        (connection as Socket).shutdownOutput()
+                        if (connection is BoundTcp) connection.end() else (connection as Socket).shutdownOutput()
                         JsonNull
                     }
                     else -> error("Unsupported socket operation")

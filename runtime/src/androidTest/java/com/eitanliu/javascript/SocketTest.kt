@@ -4,7 +4,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
@@ -16,12 +18,58 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
 class SocketTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val local = InetAddress.getByName("127.0.0.1")
+
+    // 预留地址在接管前不监听，接管后可双向通信。未接管的地址在会话关闭后可重用。
+    @Test
+    fun reservedTcpSocketOwnership() = runBlocking {
+        val access = SocketAccess(boundSockets = List(2) { ListenEndpoint(0) })
+        JavaScriptRuntime.connect(context).use { runtime ->
+            val unused = runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                val port = session.execute(
+                    """
+                    const net = require('net')
+                    globalThis.reserved = new net.BoundSocket({ host: '127.0.0.1' })
+                    globalThis.spare = new net.BoundSocket({ host: '127.0.0.1' })
+                    require('assert').throws(() => new net.BoundSocket({ host: '127.0.0.1' }), { code: 'EACCES' })
+                    reserved.address().port
+                    """.trimIndent(),
+                ).toInt()
+                assertTrue(runCatching { Socket(local, port).use { } }.isFailure)
+                assertEquals(
+                    port.toString(),
+                    session.execute(
+                        """
+                        globalThis.service = require('net').createServer(peer => {
+                          peer.setNoDelay(true)
+                          peer.on('error', () => peer.destroy())
+                          peer.once('data', data => peer.end(Buffer.from([data[0] + 1])))
+                        })
+                        const listening = require('events').once(service, 'listening')
+                        service.listen(reserved)
+                        await listening
+                        service.address().port
+                        """.trimIndent(),
+                    ),
+                )
+                Socket(local, port).use { client ->
+                    client.soTimeout = 5000
+                    client.getOutputStream().write(41)
+                    assertEquals(42, client.getInputStream().read())
+                }
+                session.execute("await new Promise(done => service.close(done)); spare.address().port").toInt()
+            }
+            withTimeout(3000) {
+                while (runCatching { ServerSocket(unused, 1, local).use { } }.isFailure) delay(20)
+            }
+        }
+    }
 
     // UDP 回环监听与出站目标独立授权，客户端来源端口可回传，未授权端口拒绝发送。
     @Test

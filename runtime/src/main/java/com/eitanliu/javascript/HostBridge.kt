@@ -17,6 +17,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -44,6 +45,8 @@ class HostBridge(
     private val webSockets = options.webSocketAccess?.let(::SessionWebSockets)
     private var port: MessagePort? = null
     private var lastId = 0L
+
+    suspend fun reserveSockets() = sockets?.reserve() ?: JsonArray(emptyList())
 
     @Synchronized
     fun attach(sandbox: JavaScriptSandbox, isolate: JavaScriptIsolate) {

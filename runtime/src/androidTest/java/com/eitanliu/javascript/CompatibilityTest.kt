@@ -28,7 +28,8 @@ class CompatibilityTest(private val script: String) {
     fun executeContract() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val source = context.assets.open(script).bufferedReader().use { it.readText() }
-        val root = if (script.startsWith("host-contracts/")) {
+        val reserved = script == "host-contracts/bound-socket.js"
+        val root = if (!reserved && script.startsWith("host-contracts/")) {
             Files.createTempDirectory(context.cacheDir.toPath(), "contract").toFile()
         } else null
         try {
@@ -36,6 +37,7 @@ class CompatibilityTest(private val script: String) {
                 val options = SessionOptions(
                     memoryFileSystem = script.startsWith("contracts/parity-memory"),
                     fileAccess = root?.let { FileAccess(it, writable = true, links = true, changeMode = true) },
+                    socketAccess = if (reserved) SocketAccess(boundSockets = List(2) { ListenEndpoint(0) }) else null,
                 )
                 runtime.openSession(options).use { session ->
                     assertEquals(script, "ok", session.execute(source))

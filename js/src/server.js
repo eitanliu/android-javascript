@@ -1,5 +1,8 @@
 import EventEmitter from './events'
 import { serverPolicy } from './tls-context'
+import { isIP } from './addresses'
+
+const reserved = new WeakMap()
 
 function error(code, message, Type = Error) {
   return Object.assign(new Type(message), { code })
@@ -28,6 +31,10 @@ export function serverApi(Type) {
 function listenOptions(args) {
   const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined
   const [first, second, third] = args
+  if (reserved.has(first)) {
+    const { address, port } = first.address()
+    return { host: address, port, backlog: 511, callback, bound: first }
+  }
   const options = first && typeof first === 'object' ? first : {
     port: first,
     host: typeof second === 'string' ? second : undefined,
@@ -48,7 +55,57 @@ function listenOptions(args) {
   return { host, port, backlog, signal: options.signal, callback }
 }
 
-export function createServerTypes(call, Socket, TLSSocket) {
+export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
+  function getSocket(object) {
+    const state = reserved.get(object)
+    if (!state) throw error('ERR_SOCKET_HANDLE_ADOPTED', 'Bound socket already consumed')
+    return state
+  }
+  class BoundSocket {
+    constructor(options = {}) {
+      if (!options || typeof options !== 'object' || Array.isArray(options)) {
+        throw error('ERR_INVALID_ARG_TYPE', 'Expected options', TypeError)
+      }
+      if (options.path != null || options.reusePort) throw error('ENOTSUP', 'Only reserved TCP sockets are available')
+      const host = options.host ?? (options.ipv6Only ? '::1' : '127.0.0.1')
+      if (!isIP(host)) throw error('ERR_INVALID_ARG_VALUE', 'Expected an IP address', TypeError)
+      const port = Number(options.port ?? 0)
+      if (typeof options.port === 'boolean' || !Number.isInteger(port) || port < 0 || port > 65535) {
+        throw error('ERR_SOCKET_BAD_PORT', 'Invalid port', RangeError)
+      }
+      const index = reservations.findIndex(item => item.host === host && item.requestedPort === port)
+      if (index < 0) throw error('EACCES', 'No authorized loopback reservation')
+      const { socket } = reservations.splice(index, 1)[0]
+      const { id, address, family } = socket
+      reserved.set(this, { id, address: { address, family, port: socket.port } })
+    }
+    address() {
+      return getSocket(this).address
+    }
+    fd() {
+      // 此编号仅在会话内标识预留对象，不是 Android 文件描述符。
+      return 0x40000000 - getSocket(this).id
+    }
+    get isPipe() {
+      return false
+    }
+    close() {
+      const { id } = getSocket(this)
+      reserved.set(this, null)
+      call('close', id).catch(() => {})
+    }
+    [Symbol.dispose]() {
+      this.close()
+    }
+  }
+  function adopt(socket, backlog) {
+    const { id } = getSocket(socket)
+    reserved.set(socket, null)
+    return call('adopt', id, backlog).catch(failure => {
+      call('close', id).catch(() => {})
+      throw failure
+    })
+  }
   const net = serverApi(class Server extends EventEmitter {
     #binding
     #listener
@@ -90,9 +147,10 @@ export function createServerTypes(call, Socket, TLSSocket) {
       if (this.#binding || this.#listener || this.#closing) {
         throw error('ERR_SERVER_ALREADY_LISTEN', 'Server is already listening')
       }
-      const { host, port, backlog, signal, callback } = listenOptions(args)
+      const { host, port, backlog, signal, callback, bound } = listenOptions(args)
+      if (bound && this.secure) throw error('ENOTSUP', 'The reserved socket is not a TLS listener')
       if (callback) this.once('listening', callback)
-      const binding = call('listen', host, port, this.secure ? 'TLS' : 'TCP', backlog, this.tlsSettings)
+      const binding = bound ? adopt(bound, backlog) : call('listen', host, port, this.secure ? 'TLS' : 'TCP', backlog, this.tlsSettings)
       this.#binding = binding
       const abort = () => this.close()
       this.#detach = () => {
@@ -228,5 +286,5 @@ export function createServerTypes(call, Socket, TLSSocket) {
       if (handler) this.on('secureConnection', handler)
     }
   })
-  return { net, tls }
+  return { net: { ...net, BoundSocket }, tls }
 }
