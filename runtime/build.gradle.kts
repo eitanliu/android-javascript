@@ -60,6 +60,9 @@ androidComponents.onVariants { variant ->
             js.file("test/entry.ts"),
             js.file("test/audit/snapshot.cjs"),
             js.file("test/audit/histograms.cjs"),
+            js.file("test/audit/key-exchange.cjs"),
+            js.file("test/audit/rsa.cjs"),
+            js.file("test/audit/rsa-fixture.cjs"),
             js.file("src/digests.mjs"),
         )
     }

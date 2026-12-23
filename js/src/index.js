@@ -64,6 +64,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   })
   globalThis.Buffer = buffer.Buffer
   const crypto = await cryptoModule(request)
+  Object.defineProperty(crypto, 'fips', { get: crypto.getFips, set: crypto.setFips })
   crypto.constants = NODE_CRYPTO_CONSTANTS
   globalThis.crypto ??= crypto.webcrypto
   const zlib = await compression(system.wasmCodecs)

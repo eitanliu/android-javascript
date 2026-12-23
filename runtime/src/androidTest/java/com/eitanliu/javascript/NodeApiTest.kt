@@ -12,6 +12,21 @@ import org.junit.Test
 import java.io.File
 
 class NodeApiTest {
+    // 校验三种标准规格的原生输入，返回反向验证需要的密文与摘要。
+    @Test
+    fun exchangeKemFixtures() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val modules = listOf("key-exchange.cjs", "key-exchange.json").associateWith { name ->
+            context.assets.open("audit/$name").bufferedReader().use { it.readText() }
+        }
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(modules = modules)).use { session ->
+                val result = session.evaluate("require('./key-exchange.cjs')(require, require('./key-exchange.json'))")
+                File(context.filesDir, "node-api-key-exchange.json").writeText(result)
+            }
+        }
+    }
+
     // 读取原生直方图并追加样本，设备导出结果再由 Node.js 导入比对。
     @Test
     fun exchangeHistograms() = runBlocking {

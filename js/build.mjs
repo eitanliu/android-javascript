@@ -25,6 +25,8 @@ const result = await build({
   platform: 'neutral',
   mainFields: ['module', 'main'],
   format: 'iife',
+  // Forge 仅在 Node 环境加载该分支，沙箱的 require 只解析本地内置模块。
+  external: ['crypto'],
   alias: {
     buffer: '@jspm/core/nodelibs/buffer',
     'node:buffer': '@jspm/core/nodelibs/buffer',
@@ -47,6 +49,7 @@ const result = await build({
     NODE_DNS_CODES: JSON.stringify(dnsCodes),
     // JavaScriptIsolate 没有 navigator，依赖内部的默认 locale 不从设备读取。
     'navigator.language': '"en-US"',
+    'navigator.appName': '"Netscape"',
   },
   minify: true,
   metafile: true,

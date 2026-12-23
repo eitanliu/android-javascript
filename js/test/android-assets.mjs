@@ -1,10 +1,13 @@
 import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { cp, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { projectFiles } from './npm-project.mjs'
 import packet from 'dns-packet'
 import { createHash, generateKeyPairSync, getHashes, sign } from 'node:crypto'
 import { digestNames } from '../src/digests.mjs'
+import exchange from './audit/key-exchange.cjs'
+import { request as signedRequest } from './audit/rsa-fixture.cjs'
 
 const root = join(process.argv[2], 'npm-fixture')
 await mkdir(root, { recursive: true })
@@ -17,6 +20,11 @@ await cp('test/host-contracts', join(process.argv[2], 'host-contracts'), { recur
 await cp('test/process-exit', join(process.argv[2], 'process-exit'), { recursive: true })
 await cp('test/audit/snapshot.cjs', join(process.argv[2], 'audit/snapshot.cjs'))
 await cp('test/audit/histograms.cjs', join(process.argv[2], 'audit/histograms.cjs'))
+await cp('test/audit/key-exchange.cjs', join(process.argv[2], 'audit/key-exchange.cjs'))
+await cp('test/audit/rsa.cjs', join(process.argv[2], 'audit/rsa.cjs'))
+await writeFile(join(process.argv[2], 'audit/request.json'), JSON.stringify(signedRequest()))
+const fixtures = exchange(createRequire(import.meta.url))
+await writeFile(join(process.argv[2], 'audit/key-exchange.json'), JSON.stringify(fixtures))
 const available = new Set(getHashes())
 const vectors = Object.fromEntries(digestNames.filter(name => available.has(name)).map(name =>
   [name, createHash(name).update('Node.js 中文用例').digest('hex')]))

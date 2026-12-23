@@ -11,6 +11,7 @@ import { v4, v7 } from 'uuid'
 import { Transform } from '@jspm/core/nodelibs/stream'
 import { keyBytes, keyMethods, KeyObject, Sign, Verify } from './keys'
 import { X509Certificate } from './certificates'
+import { dhMethods } from './dh'
 
 const ciphers = new Map([['aes-128-gcm', 16], ['aes-192-gcm', 24], ['aes-256-gcm', 32]])
 
@@ -237,6 +238,12 @@ export async function cryptoModule(request) {
 
   return {
     ...keyMethods(randomBytes),
+    ...dhMethods(randomBytes),
+    getFips: () => 0,
+    setFips(enabled) {
+      if (enabled) throw Object.assign(new Error('No FIPS provider in this isolate'), { code: 'ERR_CRYPTO_FIPS_UNAVAILABLE' })
+    },
+    secureHeapUsed: () => ({ total: 0, used: 0, min: 2, utilization: NaN }),
     webcrypto, subtle: webcrypto.subtle,
     randomBytes, randomUUID: webcrypto.randomUUID, getRandomValues: webcrypto.getRandomValues,
     randomUUIDv7: () => v7({ random: randomBytes(16) }),

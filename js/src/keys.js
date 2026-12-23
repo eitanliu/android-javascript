@@ -4,6 +4,8 @@ import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { compare } from '@stablelib/constant-time'
 import { Writable } from '@jspm/core/nodelibs/stream'
 import { hashFor } from './digests.mjs'
+import { exportKem, importKem, kemMethods, kemPublic, kems } from './kem'
+import { exportRsa, importRsa, rsaMethods } from './rsa'
 
 const curves = new Map([['prime256v1', p256], ['secp384r1', p384], ['secp521r1', p521], ['secp256k1', secp256k1]])
 const jwkNames = new Map([['prime256v1', 'P-256'], ['secp384r1', 'P-384'], ['secp521r1', 'P-521'], ['secp256k1', 'secp256k1']])
@@ -32,14 +34,18 @@ function curveFor(name) {
 }
 
 const token = Symbol()
+function makeKey(type, bytes, algorithm, details) {
+  return new KeyObject(token, type, bytes, algorithm, undefined, details)
+}
+
 export class KeyObject {
-  constructor(permission, type, bytes, algorithm, namedCurve) {
+  constructor(permission, type, bytes, algorithm, namedCurve, details) {
     if (permission !== token) throw new TypeError('Illegal constructor')
     material.set(this, Buffer.from(bytes))
     Object.defineProperties(this, {
       type: { value: type },
       asymmetricKeyType: { value: algorithm },
-      asymmetricKeyDetails: { value: namedCurve ? Object.freeze({ namedCurve }) : undefined },
+      asymmetricKeyDetails: { value: algorithm ? Object.freeze(details ?? (namedCurve ? { namedCurve } : {})) : undefined },
       symmetricKeySize: { value: type === 'secret' ? bytes.length : undefined },
     })
   }
@@ -52,6 +58,8 @@ export class KeyObject {
 
   export(options = {}) {
     const raw = keyBytes(this)
+    if (this.asymmetricKeyType === 'rsa') return exportRsa(this, options)
+    if (kems.has(this.asymmetricKeyType)) return exportKem(this, raw, options.format)
     if (options.format === 'raw' || (this.type === 'secret' && options.format === undefined)) return Buffer.from(raw)
     if (options.format !== 'jwk') throw new Error('Only raw and JWK key formats are supported')
     if (this.type === 'secret') return { kty: 'oct', k: raw.toString('base64url') }
@@ -77,6 +85,10 @@ export class KeyObject {
 
 function importKey(input, type) {
   if (input instanceof KeyObject && type === 'public' && input.type === 'private') {
+    if (input.asymmetricKeyType === 'rsa') return importRsa(input, type, makeKey)
+    if (kems.has(input.asymmetricKeyType)) {
+      return makeKey(type, kemPublic(input.asymmetricKeyType, keyBytes(input)), input.asymmetricKeyType)
+    }
     if (input.asymmetricKeyType === 'ec') {
       const { namedCurve } = input.asymmetricKeyDetails
       return new KeyObject(token, 'public', curveFor(namedCurve).getPublicKey(keyBytes(input), false), 'ec', namedCurve)
@@ -85,6 +97,13 @@ function importKey(input, type) {
     return new KeyObject(token, 'public', publicBytes, input.asymmetricKeyType)
   }
   const { key, format } = input
+  if (format === 'pem' || format === 'der' || (format === 'jwk' && key?.kty === 'RSA') ||
+      (!format && (typeof input === 'string' || ArrayBuffer.isView(input) || typeof key === 'string' || ArrayBuffer.isView(key)))) {
+    return importRsa(input, type, makeKey)
+  }
+  if ((format === 'jwk' && key?.kty === 'AKP') || format === 'raw-public' || format === 'raw-seed') {
+    return importKem(input, type, makeKey)
+  }
   if (format === 'jwk' && key?.kty === 'EC') {
     const name = [...jwkNames].find(([, crv]) => crv === key.crv)?.[0]
     const curve = curveFor(name)
@@ -208,9 +227,12 @@ export function keyMethods(randomBytes) {
 
   function generateKeyPairSync(type, options = {}) {
     const namedCurve = type === 'ec' ? options.namedCurve : undefined
-    const scheme = type === 'ec' ? curveFor(namedCurve) : pairs.get(type)
+    const scheme = type === 'ec' ? curveFor(namedCurve) : pairs.get(type) ?? kems.get(type)
     if (!scheme) throw new TypeError('Unsupported key type: ' + type)
-    const pair = scheme.keygen(randomBytes(type === 'ec' ? scheme.lengths.seed : 32))
+    const seed = randomBytes(scheme.lengths.seed ?? 32)
+    const pair = kems.has(type)
+      ? { publicKey: kemPublic(type, seed), secretKey: seed }
+      : scheme.keygen(seed)
     const encoded = type === 'ec' ? scheme.getPublicKey(pair.secretKey, false) : pair.publicKey
     const publicKey = new KeyObject(token, 'public', encoded, type, namedCurve)
     const privateKey = new KeyObject(token, 'private', pair.secretKey, type, namedCurve)
@@ -220,7 +242,16 @@ export function keyMethods(randomBytes) {
     }
   }
 
+  function getKey(input, type) {
+    if (!(input instanceof KeyObject)) return importKey(input, type)
+    if (input.type === type) return input
+    if (type === 'public' && input.type === 'private') return importKey(input, type)
+    throw Object.assign(new TypeError('Wrong key type'), { code: 'ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE' })
+  }
+
   return {
+    ...kemMethods(randomBytes, getKey, keyBytes),
+    ...rsaMethods(randomBytes, makeKey, getKey),
     KeyObject, ECDH, Sign, Verify, generateKeySync, generateKeyPairSync,
     createSign: (name, options) => new Sign(name, options),
     createVerify: (name, options) => new Verify(name, options),

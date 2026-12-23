@@ -3,6 +3,7 @@ const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const snapshot = require('./snapshot.cjs')
 const histograms = require('./histograms.cjs')
+const exchange = require('./key-exchange.cjs')
 const assert = require('node:assert/strict')
 const { importHistogram } = require('node:perf_hooks')
 const native = snapshot(require)
@@ -38,6 +39,7 @@ async function read(mode) {
   }
   const run = await require('../sandbox.cjs')({}, {}, { memoryFileSystem: mode === 'memory' })
   try {
+    if (mode === 'key-exchange') return JSON.parse(await run('(' + exchange + ')(require,' + JSON.stringify(exchange(require)) + ')'))
     const script = mode === 'histograms' ? histograms : snapshot
     return JSON.parse(await run('(' + script + ')(require)'))
   } finally {
@@ -49,6 +51,7 @@ async function report() {
   const info = process.argv[2] ? await read('info') : null
   const unpack = data => importHistogram(Buffer.from(data, 'base64')).toJSON()
   assert.deepEqual((await read('histograms')).map(unpack), histograms(require).map(unpack))
+  exchange(require, await read('key-exchange'))
   const normal = differences(await read('host'))
   const memory = differences(await read('memory'))
   const scope = process.argv[2] ? 'android' : 'vm'
