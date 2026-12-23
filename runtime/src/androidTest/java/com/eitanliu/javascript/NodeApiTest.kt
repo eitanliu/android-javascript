@@ -12,6 +12,19 @@ import org.junit.Test
 import java.io.File
 
 class NodeApiTest {
+    // 读取原生直方图并追加样本，设备导出结果再由 Node.js 导入比对。
+    @Test
+    fun exchangeHistograms() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = context.assets.open("audit/histograms.cjs").bufferedReader().use { it.readText() }
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(modules = mapOf("histograms.cjs" to source))).use { session ->
+                val result = session.evaluate("require('./histograms.cjs')(require)")
+                File(context.filesDir, "node-api-histograms.json").writeText(result)
+            }
+        }
+    }
+
     // 测试 APK 只携带临时公钥和原生 Node 生成的签名，错误消息及损坏签名必须拒绝。
     @Test
     fun verifyNodeSignatures() = runBlocking {

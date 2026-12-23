@@ -1,4 +1,5 @@
 import { uncaught } from './session-process'
+import { beginTurn, endTurn } from './diagnostics'
 
 export function connect(port) {
   let nextId = 0
@@ -8,12 +9,14 @@ export function connect(port) {
     const { id, error, code, result } = JSON.parse(data)
     const task = pending.get(id)
     if (!task) return
+    beginTurn()
     pending.delete(id)
     if (error !== undefined) {
       const failure = new Error(error)
       if (code) failure.code = code
       task.reject(failure)
     } else task.resolve(result)
+    Promise.resolve().then(endTurn)
   }
 
   function request(method, args) {
@@ -24,6 +27,7 @@ export function connect(port) {
       const data = JSON.stringify({ id, method, args })
       if (data.length > 4 * 1024 * 1024) throw new RangeError('Message too large')
       port.postMessage(data)
+      Promise.resolve().then(endTurn)
       pending.set(id, { resolve, reject, method })
     })
     function cancel() {

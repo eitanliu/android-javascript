@@ -16,6 +16,7 @@ await cp('test/contracts', join(process.argv[2], 'contracts'), { recursive: true
 await cp('test/host-contracts', join(process.argv[2], 'host-contracts'), { recursive: true })
 await cp('test/process-exit', join(process.argv[2], 'process-exit'), { recursive: true })
 await cp('test/audit/snapshot.cjs', join(process.argv[2], 'audit/snapshot.cjs'))
+await cp('test/audit/histograms.cjs', join(process.argv[2], 'audit/histograms.cjs'))
 const available = new Set(getHashes())
 const vectors = Object.fromEntries(digestNames.filter(name => available.has(name)).map(name =>
   [name, createHash(name).update('Node.js 中文用例').digest('hex')]))

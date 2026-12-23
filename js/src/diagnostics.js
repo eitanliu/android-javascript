@@ -1,5 +1,6 @@
 import { diagnostics } from './channels'
 import { Event, EventTarget } from 'event-target-shim'
+import { createHistogram, importHistogram } from './histogram'
 
 const tracers = new Set()
 class Tracing {
@@ -38,6 +39,29 @@ const nativeNow = globalThis.performance?.now?.bind(globalThis.performance)
 function now() {
   previous = Math.max(previous, nativeNow ? nativeNow() : Date.now() - origin)
   return previous
+}
+
+// 将脚本交还给宿主到下一次端口消息或求值开始的时间作为空闲时间。
+let idleTime = 0
+let idleStart
+export function beginTurn() {
+  if (idleStart == null) return
+  idleTime += now() - idleStart
+  idleStart = undefined
+}
+
+export function endTurn() {
+  idleStart ??= now()
+}
+
+function eventLoopUtilization(first, second) {
+  const current = now()
+  const total = idleTime + (idleStart == null ? 0 : current - idleStart)
+  const newer = second ? first : { idle: total, active: current - total }
+  const prior = second || first || { idle: 0, active: 0 }
+  const idle = newer.idle - prior.idle
+  const active = newer.active - prior.active
+  return { idle, active, utilization: active / (idle + active) }
 }
 
 const observers = new Set()
@@ -137,59 +161,6 @@ function timestamp(value) {
 
 function clear(type, name) {
   entries = entries.filter(item => item.entryType !== type || (name !== undefined && item.name !== name))
-}
-
-function createHistogram() {
-  let values = []
-  let last = now()
-  return {
-    record(value) {
-      if (typeof value === 'bigint') value = Number(value)
-      if (!Number.isSafeInteger(value) || value < 1) throw new RangeError('Expected a positive integer')
-      values.push(value)
-    },
-    reset() {
-      values = []
-      last = now()
-    },
-    recordDelta() {
-      const current = now()
-      this.record(Math.max(1, Math.round((current - last) * 1e6)))
-      last = current
-    },
-    get count() {
-      return values.length
-    },
-    get min() {
-      return values.reduce((a, b) => Math.min(a, b), Number(2n ** 63n - 1n))
-    },
-    get max() {
-      return values.reduce((a, b) => Math.max(a, b), 0)
-    },
-    get mean() {
-      return values.reduce((a, b) => a + b, 0) / values.length
-    },
-    get stddev() {
-      const mean = this.mean
-      return Math.sqrt(values.reduce((sum, n) => sum + (n - mean) ** 2, 0) / values.length)
-    },
-    get countBigInt() {
-      return BigInt(this.count)
-    },
-    get minBigInt() {
-      return this.count ? BigInt(this.min) : 2n ** 63n - 1n
-    },
-    get maxBigInt() {
-      return BigInt(this.max)
-    },
-    percentileBigInt(percent) {
-      return BigInt(this.percentile(percent))
-    },
-    percentile(percent) {
-      if (!(percent > 0 && percent <= 100)) throw new RangeError('Invalid percentile')
-      return [...values].sort((a, b) => a - b)[Math.ceil(percent * values.length / 100) - 1] ?? 0
-    },
-  }
 }
 
 function createSlidingWindowHistogram({ chunks, recordsPerChunk, chunkDuration }) {
@@ -380,12 +351,16 @@ class Performance extends PerformanceObserverEntryList {
 }
 
 export const performance = new Performance(() => entries)
+Object.defineProperty(Performance.prototype, 'eventLoopUtilization', {
+  configurable: true, writable: true, value: eventLoopUtilization,
+})
 
 export const diagnosticModules = {
   diagnostics_channel: diagnostics,
   trace_events: traceEvents,
   perf_hooks: {
-    performance, timerify, createHistogram, createSlidingWindowHistogram, monitorEventLoopDelay,
+    performance, timerify, createHistogram, createSlidingWindowHistogram, importHistogram, monitorEventLoopDelay,
+    eventLoopUtilization,
     Performance, PerformanceObserverEntryList, PerformanceResourceTiming, PerformanceObserver, PerformanceMark,
     PerformanceEntry, PerformanceMeasure, constants: { NODE_PERFORMANCE_GC_MAJOR: 4, NODE_PERFORMANCE_GC_MINOR: 1 },
   },

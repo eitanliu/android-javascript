@@ -9,7 +9,7 @@ import { coreModules } from './core'
 import stringDecoder from '@jspm/core/nodelibs/string_decoder'
 import { streamModules } from './streams'
 import { timerPromises } from './timers'
-import { diagnosticModules, performance } from './diagnostics'
+import { beginTurn, endTurn, diagnosticModules, performance } from './diagnostics'
 import { environment } from './environment'
 import { hasExited, sessionProcess, uncaught } from './session-process'
 import { connect, installTimers } from './bridge'
@@ -96,11 +96,14 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   }, system.memoryFileSystem)
   globalThis.require = loader.require
   globalThis.evaluateScript = async (source, body = false) => {
+    beginTurn()
     try {
       const result = await (body ? execute(source, loader.execute) : (0, eval)(source))
       if (!hasExited()) return typeof result === 'object' ? JSON.stringify(result) : String(result)
     } catch (error) {
       if (!hasExited()) throw error
+    } finally {
+      endTurn()
     }
     // 退出由宿主销毁 isolate，并把退出码交给调用方。即使脚本捕获了异常也不再交付求值结果。
     return new Promise(() => {})

@@ -2,6 +2,9 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const snapshot = require('./snapshot.cjs')
+const histograms = require('./histograms.cjs')
+const assert = require('node:assert/strict')
+const { importHistogram } = require('node:perf_hooks')
 const native = snapshot(require)
 const folder = path.resolve(__dirname, '../../../build/node-audit')
 
@@ -35,7 +38,8 @@ async function read(mode) {
   }
   const run = await require('../sandbox.cjs')({}, {}, { memoryFileSystem: mode === 'memory' })
   try {
-    return JSON.parse(await run('(' + snapshot + ')(require)'))
+    const script = mode === 'histograms' ? histograms : snapshot
+    return JSON.parse(await run('(' + script + ')(require)'))
   } finally {
     run.close()
   }
@@ -43,6 +47,8 @@ async function read(mode) {
 
 async function report() {
   const info = process.argv[2] ? await read('info') : null
+  const unpack = data => importHistogram(Buffer.from(data, 'base64')).toJSON()
+  assert.deepEqual((await read('histograms')).map(unpack), histograms(require).map(unpack))
   const normal = differences(await read('host'))
   const memory = differences(await read('memory'))
   const scope = process.argv[2] ? 'android' : 'vm'
