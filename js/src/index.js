@@ -18,6 +18,7 @@ import { createFetch, Headers, Request, Response } from './fetch'
 import { httpClient } from './http'
 import { httpServer } from './http-server'
 import { socketModules } from './sockets'
+import { webSockets } from './websocket'
 import { execute } from './execute'
 
 function queueMicrotask(callback) {
@@ -77,6 +78,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   })
   const fs = system.memoryFileSystem ? memoryFiles(sources) : fileSystem(request)
   const sockets = socketModules(request, system)
+  const webSocket = webSockets(request)
+  Object.assign(globalThis, webSocket)
   const loader = createLoader(sources, {
     ...coreModules(constants),
     ...streamModules(buffer),
@@ -85,7 +88,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     buffer, events, process, os, timers, crypto, zlib,
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,
-    http: { ...httpClient('http:'), ...httpServer(sockets.net, false) },
+    http: { ...httpClient('http:'), ...httpServer(sockets.net, false), ...webSocket },
     https: { ...httpClient('https:'), ...httpServer(sockets.tls, true) },
     'timers/promises': timerPromises,
   }, system.memoryFileSystem)

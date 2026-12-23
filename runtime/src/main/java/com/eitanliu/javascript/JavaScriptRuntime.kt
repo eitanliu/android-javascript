@@ -44,6 +44,7 @@ data class SessionOptions(
     val heapBytes: Long = 64L * 1024 * 1024,
     val socketAccess: SocketAccess? = null,
     val memoryFileSystem: Boolean = false,
+    val webSocketAccess: WebSocketAccess? = null,
 ) {
     init {
         require(timeoutMillis > 0 && heapBytes > 0)

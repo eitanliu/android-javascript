@@ -34,6 +34,7 @@ class HostBridge(private val options: SessionOptions, app: Context? = null) : Au
     private val jobs = mutableMapOf<Long, Job>()
     private val random = SecureRandom()
     private val sockets = options.socketAccess?.let { SessionSockets(it, app) }
+    private val webSockets = options.webSocketAccess?.let(::SessionWebSockets)
     private var port: MessagePort? = null
     private var lastId = 0L
 
@@ -86,6 +87,7 @@ class HostBridge(private val options: SessionOptions, app: Context? = null) : Au
                     }
                     "fs" -> checkNotNull(options.fileAccess) { "File access denied" }.perform(args)
                     "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
+                    "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
                     "fetch" -> checkNotNull(options.networkAccess) { "Network access denied" }.fetch(args)
                     "call" -> {
                         val handler = options.functions[args.first().jsonPrimitive.content]
@@ -129,6 +131,7 @@ class HostBridge(private val options: SessionOptions, app: Context? = null) : Au
     override fun close() {
         scope.cancel()
         sockets?.close()
+        webSockets?.close()
         port?.close()
     }
 }

@@ -1,0 +1,178 @@
+import { Event, EventTarget, defineEventAttribute } from 'event-target-shim'
+
+class CloseEvent extends Event {
+  #code
+  #reason
+  #clean
+  constructor(type, options = {}) {
+    super(type, options)
+    this.#code = options.code ?? 0
+    this.#reason = options.reason ?? ''
+    this.#clean = !!options.wasClean
+  }
+  get code() {
+    return this.#code
+  }
+  get reason() {
+    return this.#reason
+  }
+  get wasClean() {
+    return this.#clean
+  }
+}
+
+class MessageEvent extends Event {
+  #options
+  constructor(type, options = {}) {
+    super(type, options)
+    this.#options = options
+  }
+  get data() {
+    return this.#options.data ?? null
+  }
+  get origin() {
+    return this.#options.origin ?? ''
+  }
+  get lastEventId() {
+    return this.#options.lastEventId ?? ''
+  }
+  get source() {
+    return this.#options.source ?? null
+  }
+  get ports() {
+    return this.#options.ports ?? []
+  }
+}
+
+function invalid(name, code, message) {
+  return Object.assign(new Error(message), { name, code })
+}
+
+export function webSockets(request) {
+  const call = (...args) => request('websocket', args).promise
+  class WebSocket extends EventTarget {
+    #url
+    #id
+    #protocol = ''
+    #extensions = ''
+    #state = 0
+    #buffered = 0
+    #binary = 'blob'
+    #writes = Promise.resolve()
+
+    constructor(value, protocols = []) {
+      super()
+      try {
+        this.#url = new URL(value)
+      } catch {
+        throw invalid('SyntaxError', 12, 'Invalid WebSocket URL')
+      }
+      if (this.#url.protocol === 'http:') this.#url.protocol = 'ws:'
+      if (this.#url.protocol === 'https:') this.#url.protocol = 'wss:'
+      if (!['ws:', 'wss:'].includes(this.#url.protocol) || this.#url.href.includes('#') || this.#url.username || this.#url.password) {
+        throw invalid('SyntaxError', 12, 'Invalid WebSocket URL')
+      }
+      if (typeof protocols === 'string') protocols = [protocols]
+      if (!Array.isArray(protocols) || protocols.some(name => !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) ||
+          new Set(protocols.map(name => name.toLowerCase())).size !== protocols.length) {
+        throw invalid('SyntaxError', 12, 'Invalid WebSocket protocols')
+      }
+      this.#listen(protocols)
+    }
+
+    async #listen(protocols) {
+      try {
+        this.#id = await call('open', this.url, protocols)
+        if (this.#state === WebSocket.CLOSING) await call('close', this.#id, 1000, '')
+        while (this.#state !== WebSocket.CLOSED) {
+          const value = await call('next', this.#id)
+          if (value.type === 'open' && this.#state === WebSocket.CONNECTING) {
+            this.#state = WebSocket.OPEN
+            this.#protocol = value.protocol
+            this.#extensions = value.extensions
+            this.dispatchEvent(new Event('open'))
+          } else if (value.type === 'message' && this.#state === WebSocket.OPEN) {
+            let data = value.text
+            if (value.bytes !== undefined) {
+              const raw = Uint8Array.from(Buffer.from(value.bytes, 'base64'))
+              data = this.#binary === 'blob' ? new Blob([raw]) : raw.buffer
+            }
+            this.dispatchEvent(new MessageEvent('message', { data, origin: this.#url.origin }))
+          } else if (value.type === 'close') {
+            this.#state = WebSocket.CLOSED
+            this.dispatchEvent(new CloseEvent('close', { ...value, wasClean: true }))
+          }
+        }
+      } catch {
+        this.#fail()
+      }
+    }
+
+    #fail() {
+      if (this.#state === WebSocket.CLOSED) return
+      this.#state = WebSocket.CLOSED
+      if (this.#id) call('discard', this.#id).catch(() => {})
+      this.dispatchEvent(new Event('error'))
+      this.dispatchEvent(new CloseEvent('close', { code: 1006 }))
+    }
+
+    send(value) {
+      if (this.#state === WebSocket.CONNECTING) throw invalid('InvalidStateError', 11, 'WebSocket is connecting')
+      if (this.#state !== WebSocket.OPEN) return
+      const blob = value instanceof Blob
+      const binary = blob || value instanceof ArrayBuffer || ArrayBuffer.isView(value)
+      let content = value
+      if (!binary) content = String(value)
+      else if (!blob) {
+        const view = ArrayBuffer.isView(value) ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array(value)
+        content = Buffer.from(view)
+      }
+      const length = blob ? value.size : Buffer.byteLength(content)
+      if (length > 1024 * 1024 || this.#buffered + length > 4 * 1024 * 1024) throw new RangeError('WebSocket message buffer full')
+      this.#buffered += length
+      this.#writes = this.#writes.then(async () => {
+        if (blob) content = Buffer.from(await value.arrayBuffer())
+        await call(binary ? 'bytes' : 'text', this.#id, binary ? content.toString('base64') : content)
+      }).catch(() => this.#fail()).finally(() => { this.#buffered -= length })
+    }
+
+    close(code = 1000, reason = '') {
+      if (code !== 1000 && !(Number.isInteger(code) && code >= 3000 && code <= 4999)) {
+        throw invalid('InvalidAccessError', 15, 'Invalid close code')
+      }
+      if (Buffer.byteLength(reason) > 123) throw invalid('SyntaxError', 12, 'Close reason too long')
+      if (this.#state >= WebSocket.CLOSING) return
+      this.#state = WebSocket.CLOSING
+      if (this.#id) this.#writes.then(() => call('close', this.#id, code, reason)).catch(() => this.#fail())
+    }
+
+    get readyState() {
+      return this.#state
+    }
+    get bufferedAmount() {
+      return this.#buffered
+    }
+    get url() {
+      return this.#url.href
+    }
+    get protocol() {
+      return this.#protocol
+    }
+    get extensions() {
+      return this.#extensions
+    }
+    get binaryType() {
+      return this.#binary
+    }
+    set binaryType(value) {
+      this.#binary = value === 'arraybuffer' ? value : 'blob'
+    }
+  }
+
+  for (const type of ['open', 'message', 'error', 'close']) defineEventAttribute(WebSocket.prototype, type)
+  for (const [key, value] of Object.entries({ CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 })) {
+    Object.defineProperty(WebSocket, key, { value, enumerable: true })
+    Object.defineProperty(WebSocket.prototype, key, { value, enumerable: true })
+  }
+  return { WebSocket, MessageEvent, CloseEvent }
+}
