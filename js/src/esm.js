@@ -42,23 +42,26 @@ function identifier(source) {
   return name
 }
 
-export function compileCommonJs(source, context) {
+export function compileCommonJs(source, context, host) {
   const args = ['exports', 'require', 'module', '__filename', '__dirname']
+  if (host) args.push(host.name)
   const compile = () => {
     context.sourceMap(source, encodeURI(context.meta.filename), 2)
-    return new Function(...args, source)
+    const Constructor = host?.suspends ? AsyncFunction : Function
+    return new Constructor(...args, source)
   }
   if (!source.includes('import')) return compile()
-  const program = parse(source, { ecmaVersion: 'latest', allowReturnOutsideFunction: true })
+  const program = parse(source, { ecmaVersion: 'latest', allowReturnOutsideFunction: true, allowAwaitOutsideFunction: !!host?.suspends })
   const name = identifier(source)
   const edits = []
   importEdits(program, name, edits)
   if (!edits.length) return compile()
   context.sourceMap(source, encodeURI(context.meta.filename), 3)
-  return new Function(name, 'return function(' + args.join(',') + '){\n' + applyEdits(source, edits) + '\n}')(context)
+  const prefix = host?.suspends ? 'return async function(' : 'return function('
+  return new Function(name, prefix + args.join(',') + '){\n' + applyEdits(source, edits) + '\n}')(context)
 }
 
-export async function executeModule(source, context, script = false) {
+export async function executeModule(source, context, script = false, host) {
   const tokens = []
   const program = parse(source, {
     ecmaVersion: 'latest',
@@ -128,5 +131,6 @@ export async function executeModule(source, context, script = false) {
   const body = applyEdits(source.replace(/^#![^\n]*/, line => ' '.repeat(line.length)), edits)
   context.sourceMap(source, context.meta.url, imports.length + exports.length + 3)
   const code = ['"use strict";', ...imports, ...exports, body, '//# sourceURL=' + context.meta.url].join('\n')
+  if (host) return new AsyncFunction(name, host.name, code)(context, host.target)
   return new AsyncFunction(name, code)(context)
 }

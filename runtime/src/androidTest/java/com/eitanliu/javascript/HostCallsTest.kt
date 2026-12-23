@@ -1,0 +1,152 @@
+package com.eitanliu.javascript
+
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
+class HostCallsTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    // 每次读取都查询真实授权目录，不缓存文件副本。脚本写入完成后宿主立即可见。
+    @Test
+    fun transformedCallsUseLiveFiles() = runBlocking {
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "live").toFile()
+        try {
+            val file = File(root, "item").apply { writeText("before") }
+            val options = SessionOptions(fileAccess = FileAccess(root, writable = true))
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val read = "require('node:fs').readFileSync('item', 'utf8')"
+                    assertEquals("before", session.evaluate(read))
+                    file.writeText("after")
+                    assertEquals("after", session.evaluate(read))
+                    assertEquals(
+                        "after!",
+                        session.execute(
+                            """
+                            const { readFileSync: read, appendFileSync: append } = require('fs')
+                            function suffix() {
+                              append('item', '!')
+                              return read('item', 'utf8')
+                            }
+                            function line() {
+                              return suffix().trim()
+                            }
+                            line()
+                            """.trimIndent(),
+                        ),
+                    )
+                    assertEquals("after!", file.readText())
+                    assertEquals("undefined", session.evaluate("require('fs').mkdirSync('nested')"))
+                    session.execute("process.chdir('nested'); require('fs').writeFileSync('child', 'value')")
+                    assertEquals("value", File(root, "nested/child").readText())
+                    assertEquals("after!", session.evaluate("require('fs').readFileSync('../item', 'utf8')"))
+                    assertEquals("value", session.execute("require('fs/promises').readFile('child', 'utf8')"))
+                    val error = session.execute(
+                        """
+                        let code
+                        try { process.chdir('../../outside') } catch (error) { code = error.code }
+                        ;[code, process.cwd()]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""["EACCES","/nested"]""", error)
+                }
+                runtime.openSession(SessionOptions(fileAccess = FileAccess(root))).use { session ->
+                    assertEquals("/", session.evaluate("process.cwd()"))
+                    assertEquals(
+                        "EACCES",
+                        session.execute("try { require('fs').writeFileSync('item', 'bad') } catch (error) { return error.code }"),
+                    )
+                }
+                assertEquals("after!", file.readText())
+                runtime.openSession().use { session ->
+                    assertEquals("false", session.evaluate("require('fs').existsSync('item')"))
+                    assertEquals(
+                        "EACCES",
+                        session.execute("try { require('fs').readFileSync('item') } catch (error) { return error.code }"),
+                    )
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    // 覆盖静态 npm 依赖、循环引用、模块失败重试、具名导入和内置模块别名。
+    @Test
+    fun transformedModulesKeepLoaderSemantics() = runBlocking {
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "modules").toFile()
+        try {
+            val options = SessionOptions(
+                fileAccess = FileAccess(root, writable = true),
+                modules = mapOf(
+                    "entry.cjs" to "module.exports = require('local-reader').text.toUpperCase()",
+                    "node_modules/local-reader/package.json" to """{"main":"start.js"}""",
+                    "node_modules/local-reader/start.js" to """
+                        exports.first = 'loaded'
+                        const fs = require('fs')
+                        exports.text = fs.readFileSync('item', 'utf8') + require('./part').result
+                    """.trimIndent(),
+                    "node_modules/local-reader/part.js" to "exports.result = ':' + require('./start').first",
+                    "reader.mjs" to """
+                        import { readFileSync as read } from 'node:fs'
+                        export const result = read('item', 'utf8')
+                    """.trimIndent(),
+                ),
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    assertEquals(
+                        "ENOENT",
+                        session.execute("try { require('local-reader') } catch (failure) { return failure.code }"),
+                    )
+                    val file = File(root, "item").apply { writeText("fresh") }
+                    assertEquals("FRESH:LOADED", session.runModule("entry.cjs"))
+                    file.writeText("changed")
+                    assertEquals("fresh:loaded", session.evaluate("require('local-reader').text"))
+                    assertEquals("changed", session.execute("import {result} from './reader.mjs'; result"))
+                    assertEquals("changed", session.execute("import fs from 'fs'; fs.readFileSync('item','utf8')"))
+                    assertEquals("changed", session.evaluate("process.getBuiltinModule('fs').readFileSync('item','utf8')"))
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    // 不转换同名普通方法，动态代码和不能暂停的回调必须在发生写入之前报错。
+    @Test
+    fun unsupportedCallsHaveNoSideEffects() = runBlocking {
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "guard").toFile()
+        try {
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(fileAccess = FileAccess(root, writable = true))).use { session ->
+                    val result = session.execute(
+                        """
+                        const fs = require('fs')
+                        const other = { value: 42, readFileSync() { return this.value } }
+                        function test(fs) { return fs.readFileSync() }
+                        const errors = []
+                        for (const run of [
+                          () => eval("fs.writeFileSync('bad', 'x')"),
+                          () => [2, 1].sort(() => fs.writeFileSync('bad', 'x')),
+                        ]) {
+                          try { run() } catch (e) { errors.push(e.code) }
+                        }
+                        if (false) fs.writeFileSync('bad', 'x')
+                        ;[test(other), errors, fs.existsSync('bad')]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""[42,["ERR_SYNC_CALL_UNSUPPORTED","ERR_SYNC_CALL_UNSUPPORTED"],false]""", result)
+                    assertFalse(File(root, "bad").exists())
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+}

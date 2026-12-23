@@ -20,10 +20,11 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.int
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import java.net.BindException
@@ -45,6 +46,8 @@ class HostBridge(
     private val webSockets = options.webSocketAccess?.let(::SessionWebSockets)
     private var port: MessagePort? = null
     private var lastId = 0L
+    var exitSignal: String? = null
+        private set
 
     suspend fun reserveSockets() = sockets?.reserve() ?: JsonArray(emptyList())
 
@@ -78,7 +81,12 @@ class HostBridge(
         lastId = id
         val args = request.getValue("args").jsonArray
         if (method == "exit") {
-            onExit(args.single().jsonPrimitive.int)
+            exitSignal = args.getOrNull(1)?.jsonPrimitive?.contentOrNull
+            val trace = args.getOrNull(2)?.jsonPrimitive?.contentOrNull
+            if (exitSignal == "SIGINT" && trace != null) {
+                runCatching { options.onConsole(trace.take(16_384)) }
+            }
+            onExit(args.first().jsonPrimitive.int)
             return
         }
         if (jobs.size >= 256) {

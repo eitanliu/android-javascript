@@ -3,6 +3,8 @@ import { canonical, resolver, builtinKey, modulePaths } from './resolver'
 import { compileCommonJs, executeModule } from './esm'
 import { registerMap } from './source-maps'
 import { bindings } from './bindings'
+import { prepareCalls } from './host-calls'
+import { alternateCall, hostOperation, operationTarget } from './host-sync'
 
 function moduleFiles(sources, fs) {
   if (fs) {
@@ -27,6 +29,36 @@ export function createLoader(sources, builtins, memory) {
   const namespaces = new Map()
   let main
   const resolve = resolver(files, builtins)
+  const plans = new Map()
+  const hasHostCalls = !memory && Object.values(sources).some(text => /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
+
+  function prepare(source, directory = '/', module = false) {
+    if (memory) return
+    function depends(specifier) {
+      if (!hasHostCalls || Object.hasOwn(builtins, builtinKey(specifier))) return false
+      try {
+        return !!plan(resolve(specifier, directory))?.suspends
+      } catch {
+        // 依赖可能位于未执行的条件分支，实际 require 时再报告解析或语法错误。
+        return false
+      }
+    }
+    const compiled = prepareCalls(source, depends, module)
+    if (compiled) return { ...compiled, target: operationTarget }
+  }
+  function plan(file) {
+    if (!hasHostCalls || file.endsWith('.json') || file.startsWith('node:')) return
+    if (plans.has(file)) return plans.get(file)
+    plans.set(file, null)
+    try {
+      const compiled = prepare(files.get(file), path.dirname(file), resolve.isModule(file))
+      plans.set(file, compiled)
+      return compiled
+    } catch (error) {
+      plans.delete(file)
+      throw error
+    }
+  }
 
   function context(file, namespace, chain = []) {
     const dir = path.dirname(file)
@@ -69,9 +101,10 @@ export function createLoader(sources, builtins, memory) {
       const namespace = Object.create(null)
       Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' })
       if (resolve.isModule(file)) {
-        await executeModule(files.get(file), context(file, namespace, [...chain, file]))
+        const host = plan(file)
+        await executeModule(host?.source ?? files.get(file), context(file, namespace, [...chain, file]), false, host)
       } else {
-        const value = load(file, null)
+        const value = plan(file)?.suspends ? await load(file, null, false, true) : load(file, null)
         namespace.default = value
         if (value && ['object', 'function'].includes(typeof value)) {
           const keys = file === 'node:module' ? Object.getOwnPropertyNames(value) : Object.keys(value)
@@ -102,11 +135,16 @@ export function createLoader(sources, builtins, memory) {
     }
 
     _compile(source, file) {
+      const host = source === files.get(file) ? plan(file) : prepare(source, path.dirname(file))
       const compile = compileCommonJs(
-        source.replace(/^#![^\n]*/, '') + '\n//# sourceURL=' + encodeURI(file),
+        (host?.source ?? source).replace(/^#![^\n]*/, '') + '\n//# sourceURL=' + encodeURI(file),
         context(file, {}),
+        host,
       )
-      compile.call(this.exports, this.exports, this.require, this, file, path.dirname(file))
+      const args = [this.exports, this.require, this, file, path.dirname(file)]
+      if (host) args.push(host.target)
+      const result = compile.apply(this.exports, args)
+      if (host?.suspends) return result
     }
 
     static createRequire(base) {
@@ -128,7 +166,7 @@ export function createLoader(sources, builtins, memory) {
         globalThis.process.argv[1] = file
         return importFile(file, [])
       }
-      return load(file, null, true)
+      return load(file, null, true, true)
     }
   }
 
@@ -138,7 +176,7 @@ export function createLoader(sources, builtins, memory) {
     module.exports = JSON.parse(files.get(file))
   }
 
-  function load(file, parent, entry = false) {
+  function load(file, parent, entry = false, allowHost = false) {
     if (file.startsWith('node:')) {
       loadedModules.add('NativeModule ' + file.slice(5))
       return builtins[file.slice(5)]
@@ -152,6 +190,9 @@ export function createLoader(sources, builtins, memory) {
       if (entry) main = existing
       return existing.exports
     }
+    if (!allowHost && plan(file)?.suspends) {
+      throw Object.assign(new Error('This require needs a supported script call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
+    }
     const module = new Module(file, parent)
     if (parent) parent.children.push(module)
     if (entry) {
@@ -161,20 +202,26 @@ export function createLoader(sources, builtins, memory) {
     }
     // 在执行前缓存，允许循环引用读取部分初始化的 exports。
     cache[file] = module
+    function failure(error) {
+      delete cache[file]
+      if (parent) parent.children = parent.children.filter(child => child !== module)
+      if (main === module) main = undefined
+      throw error
+    }
+    function complete() {
+      module.loaded = true
+      return module.exports
+    }
     try {
       const extension = path.extname(file)
       if (extension === '.node') {
         throw new Error('Unsupported CommonJS extension: ' + extension)
       }
       const compile = extensions[extension] ?? extensions['.js']
-      compile(module, file)
-      module.loaded = true
-      return module.exports
+      const pending = compile(module, file)
+      return pending && plan(file)?.suspends ? pending.then(complete, failure) : complete()
     } catch (error) {
-      delete cache[file]
-      if (parent) parent.children = parent.children.filter(child => child !== module)
-      if (main === module) main = undefined
-      throw error
+      return failure(error)
     }
   }
 
@@ -182,6 +229,7 @@ export function createLoader(sources, builtins, memory) {
     function requireModule(name) {
       return load(resolve(name, dir), parent)
     }
+    if (hasHostCalls) alternateCall(requireModule, name => load(resolve(name, dir), parent, false, true))
     requireModule.resolve = name => resolve(name, dir)
     requireModule.resolve.paths = name => Module.isBuiltin(name) ? null : modulePaths(dir)
     requireModule.cache = cache
@@ -199,18 +247,20 @@ export function createLoader(sources, builtins, memory) {
   }
   Object.defineProperty(builtins.process, 'mainModule', { get: () => main })
   Object.defineProperty(builtins.process, 'moduleLoadList', { get: () => [...loadedModules] })
-  if (memory) {
-    builtins.process.loadEnvFile = (name = '.env') => {
-      const env = builtins.util.parseEnv(builtins.fs.readFileSync(name, 'utf8'))
-      for (const [key, value] of Object.entries(env)) builtins.process.env[key] ??= value
-    }
+  function loadEnvironment(text) {
+    const env = builtins.util.parseEnv(text)
+    for (const [key, value] of Object.entries(env)) builtins.process.env[key] ??= value
   }
+  builtins.process.loadEnvFile = memory
+    ? (name = '.env') => loadEnvironment(builtins.fs.readFileSync(name, 'utf8'))
+    : hostOperation('loadEnvFile', async (name = '.env') => loadEnvironment(await builtins.fs.promises.readFile(name, 'utf8')))
   Module.Module = Module
   Module._cache = cache
   Module._extensions = extensions
   Module.builtinModules = Object.keys(builtins).flatMap(name => [name, 'node:' + name])
   return {
     require: loader('/'),
-    execute: source => executeModule(source, context('/entry.mjs', {}), true),
+    prepare,
+    execute: (source, host) => executeModule(source, context('/entry.mjs', {}), true, host),
   }
 }

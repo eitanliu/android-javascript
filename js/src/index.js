@@ -112,7 +112,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   globalThis.evaluateScript = async (source, body = false) => {
     beginTurn()
     try {
-      const result = await (body ? execute(source, loader.execute) : (0, eval)(source))
+      const plan = loader.prepare(source)
+      const result = await (body || plan ? execute(plan?.source ?? source, loader.execute, plan) : (0, eval)(source))
       if (!hasExited()) return typeof result === 'object' ? JSON.stringify(result) : String(result)
     } catch (error) {
       if (!hasExited()) throw error

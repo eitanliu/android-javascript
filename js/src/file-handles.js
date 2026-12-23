@@ -1,5 +1,6 @@
 import { EventEmitter } from '@jspm/core/nodelibs/events'
 import { creationMode, fileMode, ownership, timestamp } from './file-metadata'
+import { hostSyncFiles } from './host-sync'
 
 function byteView(value) {
   if (!ArrayBuffer.isView(value)) throw new TypeError('Expected an ArrayBuffer view')
@@ -57,7 +58,7 @@ export function fileHandles(fs, request, filename, ready) {
         buffer = options.buffer ?? Buffer.alloc(16384)
         offset = options
       }
-      if (typeof offset === 'object') ({ offset, length, position } = offset)
+      if (offset && typeof offset === 'object') ({ offset, length, position } = offset)
       const target = range(buffer, offset, length)
       const data = Buffer.from(await call('read', this.fd, target.length, position ?? -1), 'base64')
       target.set(data)
@@ -69,7 +70,7 @@ export function fileHandles(fs, request, filename, ready) {
         raw = Buffer.from(buffer, typeof length === 'string' ? length : 'utf8')
         position = offset
       } else {
-        if (typeof offset === 'object') ({ offset, length, position } = offset)
+        if (offset && typeof offset === 'object') ({ offset, length, position } = offset)
         raw = Buffer.from(range(buffer, offset, length))
       }
       if (raw.length > 1024 * 1024) throw new RangeError('File too large')
@@ -157,5 +158,5 @@ export function fileHandles(fs, request, filename, ready) {
       callback(new FileHandle(fd)[method](...args), fn, field, method.endsWith('v') ? 'buffers' : 'buffer')
     }
   }
-  return fs
+  return hostSyncFiles(fs, fd => new FileHandle(fd))
 }

@@ -1,18 +1,20 @@
 import EventEmitter from './events'
 import path from 'path-browserify'
+import { alternateCall, hostOperation } from './host-sync'
 
 function invalid(message, code = 'ERR_INVALID_ARG_TYPE') {
   throw Object.assign(new TypeError(message), { code })
 }
 
-export function utf8Stream(fs) {
+export function utf8Stream(fs, host = false) {
   function call(operation, ...args) {
     return new Promise((resolve, reject) => {
       fs[operation](...args, (error, value) => error ? reject(error) : resolve(value))
     })
   }
 
-  return class Utf8Stream extends EventEmitter {
+  const prepared = Symbol()
+  class Utf8Stream extends EventEmitter {
     #options
     #fd = -1
     #file = null
@@ -24,16 +26,79 @@ export function utf8Stream(fs) {
     #tasks = Promise.resolve()
     #pending = 0
 
-    constructor(options = {}) {
+    constructor(options = {}, modeToken) {
       super()
       const { fd = options.dest, sync = false, fsync = false, append = true, minLength = 0,
         maxLength = 0, periodicFlush = 0, mkdir = false, mode = 0o666, contentMode = 'utf8' } = options
       if (typeof fd !== 'string' && !Number.isInteger(fd)) invalid('Expected a descriptor or path')
       if (!['utf8', 'buffer'].includes(contentMode)) invalid('Unknown content mode', 'ERR_INVALID_ARG_VALUE')
-      if (sync && !fs.writeSync) invalid('The host directory requires asynchronous writes', 'ERR_METHOD_NOT_IMPLEMENTED')
       this.#options = { sync, fsync, append, minLength, maxLength, periodicFlush, mkdir, mode, contentMode }
+      if (host && sync) {
+        if (modeToken !== prepared) invalid('Unsupported synchronous log call site', 'ERR_SYNC_CALL_UNSUPPORTED')
+        return
+      }
       this.#open(fd)
       if (periodicFlush > 0) this.#timer = setInterval(() => this.flush(), periodicFlush)
+    }
+
+    static {
+      if (host) {
+        alternateCall(Utf8Stream, function (options) {
+          return Utf8Stream.#openHost(options)
+        })
+      }
+    }
+
+    static async #openHost(options) {
+      const stream = new Utf8Stream(options, prepared)
+      if (!stream.sync) return stream
+      await stream.#openFile(options.fd ?? options.dest)
+      stream.write = hostOperation('write', async value => {
+        const ready = stream.#buffer(value)
+        if (stream.#length >= stream.minLength) await stream.#persist()
+        return ready
+      })
+      stream.flushSync = hostOperation('flushSync', () => stream.#persist())
+      stream.reopen = hostOperation('reopen', async (file = stream.file) => {
+        if (!file || stream.#ended) throw new Error('Cannot reopen this stream')
+        await stream.#persist()
+        await call('close', stream.fd)
+        await stream.#openFile(file)
+        stream.emit('ready')
+      })
+      stream.end = hostOperation('end', () => stream.#closeFile(true))
+      stream.destroy = hostOperation('destroy', () => stream.#closeFile(false))
+      if (stream.periodicFlush > 0) stream.#timer = setInterval(() => stream.flush(), stream.periodicFlush)
+      setImmediate(() => stream.emit('ready'))
+      return stream
+    }
+
+    async #openFile(fd) {
+      if (typeof fd === 'string') {
+        if (this.mkdir) await fs.promises.mkdir(path.dirname(fd), { recursive: true })
+        this.#fd = await call('open', fd, this.append ? 'a' : 'w', this.mode)
+        this.#file = fd
+      } else this.#fd = fd
+    }
+
+    async #persist() {
+      await this.#tasks
+      if (this.#length) await this.#writeBytes(this.#take())
+    }
+
+    async #closeFile(complete) {
+      if (this.#ended) return
+      this.#ended = true
+      clearInterval(this.#timer)
+      try {
+        if (complete) await this.#persist()
+        else await this.#tasks
+      } finally {
+        await call('close', this.#fd)
+        this.#closed = true
+      }
+      if (complete) this.emit('finish')
+      this.emit('close')
     }
 
     get fd() {
@@ -100,19 +165,13 @@ export function utf8Stream(fs) {
         queueMicrotask(() => this.emit('ready'))
         return
       }
-      this.#queue(async () => {
-        if (typeof fd === 'string') {
-          if (this.mkdir) await fs.promises.mkdir(path.dirname(fd), { recursive: true })
-          this.#fd = await call('open', fd, flags, this.mode)
-          this.#file = fd
-        } else this.#fd = fd
-      }, error => {
+      this.#queue(() => this.#openFile(fd), error => {
         if (error) this.emit('error', error)
         else this.emit('ready')
       })
     }
 
-    write(value) {
+    #buffer(value) {
       if (this.#ended) throw new Error('Stream closed')
       let data
       if (this.contentMode === 'utf8') {
@@ -128,7 +187,10 @@ export function utf8Stream(fs) {
         this.#parts.push(data)
         this.#length += data.length
       }
-      const belowLimit = this.#length < Math.max(16387, this.minLength)
+      return this.#length < Math.max(16387, this.minLength)
+    }
+    write(value) {
+      const belowLimit = this.#buffer(value)
       if (this.#length >= this.minLength) {
         if (this.sync) this.flushSync()
         else this.flush()
@@ -158,24 +220,26 @@ export function utf8Stream(fs) {
       this.emit('write', written)
     }
 
+    async #writeBytes(data) {
+      let written = 0
+      while (written < data.length) {
+        const size = await call('write', this.#fd, data, written, data.length - written)
+        if (!size) throw new Error('No write progress')
+        written += size
+      }
+      if (this.fsync) await call('fsync', this.#fd)
+      this.emit('write', written)
+    }
+
     flush(callback) {
       if (this.#ended) return
-      if (this.sync) {
+      if (this.sync && !host) {
         this.flushSync()
         queueMicrotask(() => callback?.(null))
         return
       }
       const data = this.#take()
-      this.#queue(async () => {
-        let written = 0
-        while (written < data.length) {
-          const size = await call('write', this.#fd, data, written, data.length - written)
-          if (!size) throw new Error('No write progress')
-          written += size
-        }
-        if (this.fsync) await call('fsync', this.#fd)
-        this.emit('write', written)
-      }, error => {
+      this.#queue(() => this.#writeBytes(data), error => {
         if (!error && !this.writing) this.emit('drain')
         if (callback) callback(error)
         else if (error) this.emit('error', error)
@@ -217,4 +281,5 @@ export function utf8Stream(fs) {
       this.#finish(false)
     }
   }
+  return Utf8Stream
 }

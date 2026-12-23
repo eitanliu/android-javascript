@@ -15,7 +15,9 @@ for (const name of fs.readdirSync(exits).filter(file => file.endsWith('.js'))) {
   // 每个退出脚本使用独立进程，避免退出回调或捕获器影响测试运行器。
   test(name, () => {
     const result = spawnSync(process.execPath, [path.join(exits, name)], { encoding: 'utf8', timeout: 5000 })
-    assert.equal(result.status, Number(/-(\d+)\.js$/.exec(name)[1]), result.error?.message ?? result.stderr)
+    const code = result.signal ? 128 + require('node:os').constants.signals[result.signal] : result.status
+    assert.equal(code, Number(/-(\d+)\.js$/.exec(name)[1]), result.error?.message ?? result.stderr)
+    if (name.startsWith('interrupt-')) assert.match(result.stderr, /KEYBOARD_INTERRUPT/)
   })
 }
 for (const name of fs.readdirSync(folder).filter(file => file.startsWith('parity-') && file.endsWith('.js'))) {

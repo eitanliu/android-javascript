@@ -1,5 +1,7 @@
 import path from 'path-browserify'
 import { installSourceMaps } from './source-maps'
+import { alternateCall, operationTarget } from './host-sync'
+import { installSignals } from './signals'
 
 function invalid(name, code = 'ERR_INVALID_ARG_TYPE') {
   throw Object.assign(new TypeError('Invalid ' + name), { code })
@@ -78,24 +80,31 @@ function diagnostics(process, os, fs) {
     if (!api.excludeEnv) result.environmentVariables = { ...process.env }
     return result
   }
+  function output(file, error) {
+    if (file && typeof file === 'object') {
+      error = file
+      file = undefined
+    }
+    if (file !== undefined && typeof file !== 'string') invalid('file')
+    const name = file || api.filename || 'report.' + Date.now() + '.' + (++number) + '.json'
+    const data = JSON.stringify(report(error, name), null, api.compact ? 0 : 2) + '\n'
+    const destination = name === 'stdout' || name === 'stderr' ? null : api.directory ? path.join(api.directory, name) : name
+    if (destination == null) process[name].write(data)
+    return { name, destination, data }
+  }
   const api = {
     getReport: error => report(error),
     writeReport(file, error) {
-      if (file && typeof file === 'object') {
-        error = file
-        file = undefined
-      }
-      if (file !== undefined && typeof file !== 'string') invalid('file')
-      const name = file || api.filename || 'report.' + Date.now() + '.' + (++number) + '.json'
-      const data = JSON.stringify(report(error, name), null, api.compact ? 0 : 2) + '\n'
-      if (name === 'stdout' || name === 'stderr') process[name].write(data)
-      else {
-        if (!fs.writeFileSync) invalid('synchronous report destination', 'ERR_METHOD_NOT_IMPLEMENTED')
-        fs.writeFileSync(api.directory ? path.join(api.directory, name) : name, data)
-      }
+      const { name, destination, data } = output(file, error)
+      if (destination != null) fs.writeFileSync(destination, data)
       return name
     },
   }
+  alternateCall(api.writeReport, async (file, error) => {
+    const { name, destination, data } = output(file, error)
+    if (destination != null) await operationTarget(fs.writeFileSync)(destination, data)
+    return name
+  })
   for (const [name, initial] of Object.entries({
     directory: '', filename: '', compact: false, excludeNetwork: false, excludeEnv: false, reportOnUncaughtException: false,
   })) {
@@ -146,6 +155,14 @@ export function hasExited() {
 
 export function sessionProcess(process, os, fs, request) {
   installSourceMaps(process)
+  function stop(value, signal, trace) {
+    if (!exited) {
+      exited = true
+      request.exit(value, signal, trace)
+    }
+    throw new Error('Session exited')
+  }
+  installSignals(process, os, stop)
   let code
   let savedFlag
   const report = diagnostics(process, os, fs)
@@ -208,11 +225,7 @@ export function sessionProcess(process, os, fs, request) {
       process.reallyExit(code ?? 0)
     },
     reallyExit(value = 0) {
-      if (!exited) {
-        exited = true
-        request.exit(value | 0)
-      }
-      throw new Error('Session exited')
+      stop(value | 0)
     },
   })
 }

@@ -41,6 +41,7 @@ import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.attribute.PosixFilePermissions
+import java.security.SecureRandom
 
 /**
  * 仅授权宿主独占的应用私有目录。写入和删除需要开启 writable。
@@ -59,6 +60,7 @@ class FileAccess(
     private val lock = Mutex()
     private val limit = 1024 * 1024
     private val opened = mutableSetOf<OpenFile>()
+    private val random = SecureRandom()
 
     init {
         require(directory.isDirectory && root.parent != null)
@@ -172,14 +174,17 @@ class FileAccess(
 
     private fun performLocked(args: JsonArray): JsonElement {
         val operation = args[0].jsonPrimitive.content
+        val requested = args[1].jsonPrimitive.content
         val file = resolve(
-            args[1].jsonPrimitive.content,
+            requested,
             operation in setOf("lstat", "readlink", "lchmod", "lchown", "lutimes", "unlink"),
         )
         val path = file.toPath()
+        val childTemp = operation == "mkdtemp" && requested.endsWith('/')
+        if (operation == "mkdir" && path == root && args[2].jsonPrimitive.boolean) return JsonNull
         if (operation in setOf("link", "symlink", "readlink")) check(links) { "EACCES" }
         if (operation !in setOf("readFile", "readdir", "stat", "lstat", "statfs", "access", "realpath", "readlink")) {
-            check(writable && path != root) { "Read-only directory" }
+            check(writable && (path != root || childTemp)) { "Read-only directory" }
         }
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS) &&
             operation !in setOf("writeFile", "appendFile", "mkdir", "mkdtemp", "symlink")
@@ -190,6 +195,7 @@ class FileAccess(
         return try {
             when (operation) {
                 "readFile" -> {
+                    require(!file.isDirectory) { "EISDIR" }
                     require(file.isFile && file.length() <= limit) { "Not a regular file or too large" }
                     val bytes = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readBytes() }
                     require(bytes.size <= limit)
@@ -262,7 +268,7 @@ class FileAccess(
                     JsonNull
                 }
                 "mkdtemp" -> {
-                    val created = Files.createTempDirectory(path.parent, file.name)
+                    val created = if (childTemp) createTemp(path, "") else createTemp(path.parent, file.name)
                     JsonPrimitive("/" + root.relativize(created))
                 }
                 "copyFile", "rename" -> {
@@ -310,9 +316,16 @@ class FileAccess(
                 }
                 "mkdir" -> {
                     val mode = creationMode(args.getOrNull(3), directory = true)
-                    if (args[2].jsonPrimitive.boolean) Files.createDirectories(path, mode)
-                    else Files.createDirectory(path, mode)
-                    JsonNull
+                    if (args[2].jsonPrimitive.boolean) {
+                        var first = path
+                        while (first.parent != root && !Files.exists(first.parent, LinkOption.NOFOLLOW_LINKS)) first = first.parent
+                        val existing = Files.exists(first, LinkOption.NOFOLLOW_LINKS)
+                        Files.createDirectories(path, mode)
+                        if (existing) JsonNull else JsonPrimitive("/" + root.relativize(first))
+                    } else {
+                        Files.createDirectory(path, mode)
+                        JsonNull
+                    }
                 }
                 "unlink" -> {
                     require(Files.isSymbolicLink(path) || file.isFile) { "Not a regular file" }
@@ -326,6 +339,21 @@ class FileAccess(
         } catch (error: ErrnoException) {
             error(OsConstants.errnoName(error.errno) ?: "EIO")
         }
+    }
+
+    private fun createTemp(parent: Path, prefix: String): Path {
+        val characters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        repeat(32) {
+            val suffix = buildString {
+                repeat(6) { append(characters[random.nextInt(characters.length)]) }
+            }
+            try {
+                return Files.createDirectory(parent.resolve(prefix + suffix), creationMode(null, directory = true))
+            } catch (_: FileAlreadyExistsException) {
+                // 仅在原子创建遇到重名时重试。
+            }
+        }
+        error("EEXIST")
     }
 
     private fun fileError(error: IOException): IllegalStateException {

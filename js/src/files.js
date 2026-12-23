@@ -7,6 +7,7 @@ import { fileHandles } from './file-handles'
 import { creationMode, fileMode, ownership, StatFs, timestamp } from './file-metadata'
 import { fileWatches } from './file-watch'
 import { utf8Stream } from './utf8-stream'
+import { hostOperation } from './host-sync'
 
 export function memoryFiles(sources, heapBytes) {
   // 仅选择内存模式时创建虚拟卷，不调用宿主文件端口。
@@ -64,25 +65,44 @@ class Stats extends Dirent {
 }
 
 export function fileSystem(request) {
-  function filename(value) {
+  let cwd = '/'
+  process.cwd = () => cwd
+  function rawPath(value) {
     if (value instanceof URL) return pathModules.url.fileURLToPath(value)
     if (Buffer.isBuffer(value)) return value.toString()
-    if (typeof value !== 'string') throw new TypeError('Expected a path, Buffer or file URL')
+    if (typeof value !== 'string') {
+      throw Object.assign(new TypeError('Expected a path, Buffer or file URL'), { code: 'ERR_INVALID_ARG_TYPE' })
+    }
+    if (value.includes('\0')) throw Object.assign(new TypeError('Null byte in path'), { code: 'ERR_INVALID_ARG_VALUE' })
     return value
+  }
+  function filename(value) {
+    const name = rawPath(value)
+    if (!name) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT', path: name })
+    const parts = (name.startsWith('/') ? name : cwd + '/' + name).split('/')
+    const result = []
+    for (const part of parts) {
+      if (!part || part === '.') continue
+      if (part !== '..') result.push(part)
+      else if (result.length) result.pop()
+      // 越过虚拟根的路径交给宿主拒绝，不把它折叠为另一个合法路径。
+      else return '/' + parts.join('/')
+    }
+    return '/' + result.join('/') + (result.length && name.endsWith('/') ? '/' : '')
   }
   const watches = fileWatches(request, filename)
   const perform = async (op, file, ...args) => {
+    const target = filename(file)
     try {
       if (op !== 'stat') await watches.ready()
-      return await request('fs', [op, filename(file), ...args]).promise
+      return await request('fs', [op, target, ...args]).promise
     } catch (error) {
       error.syscall = op
-      error.path = filename(file)
+      error.path = rawPath(file)
       if (/^E[A-Z0-9_]+$/.test(error.message)) {
         error.code = error.message
         error.message += ": " + op + " '" + error.path + "'"
-      }
-      if (/denied|Read-only|Outside|Symbolic links/.test(error.message)) error.code = 'EACCES'
+      } else if (/denied|Read-only|Outside|Symbolic links/.test(error.message)) error.code = 'EACCES'
       throw error
     }
   }
@@ -90,6 +110,17 @@ export function fileSystem(request) {
   const write = method => async (path, value, options) => {
     const bytes = Buffer.from(value, encoding(options))
     if (bytes.length > 1024 * 1024) throw new RangeError('File too large')
+    if (options?.flag != null || options?.flush) {
+      const flags = options.flag ?? (method === 'appendFile' ? 'a' : 'w')
+      const handle = await promises.open(path, flags, options.mode)
+      try {
+        await handle.writeFile(bytes)
+        if (options.flush) await handle.sync()
+      } finally {
+        await handle.close()
+      }
+      return
+    }
     await perform(method, path, bytes.toString('base64'), creationMode(options?.mode))
   }
   const promises = {
@@ -106,7 +137,8 @@ export function fileSystem(request) {
     },
     async mkdir(path, options) {
       const mode = typeof options === 'number' || typeof options === 'string' ? options : options?.mode
-      await perform('mkdir', path, !!options?.recursive, creationMode(mode ?? 0o777))
+      const first = await perform('mkdir', path, !!options?.recursive, creationMode(mode ?? 0o777))
+      if (first != null) return rawPath(path).startsWith('/') ? first : pathModules.path.relative(cwd, first)
     },
     async unlink(path) {
       await perform('unlink', path)
@@ -130,7 +162,7 @@ export function fileSystem(request) {
       if (type != null && !['dir', 'file', 'junction'].includes(type)) {
         throw Object.assign(new TypeError('Invalid link type'), { code: 'ERR_INVALID_ARG_VALUE' })
       }
-      await perform('symlink', path, filename(target))
+      await perform('symlink', path, rawPath(target))
     },
     async readlink(path, options) {
       const data = Buffer.from(await perform('readlink', path))
@@ -174,8 +206,9 @@ export function fileSystem(request) {
       return encoding(options) === 'buffer' ? Buffer.from(value) : value
     },
     async mkdtemp(prefix, options) {
-      const value = await perform('mkdtemp', prefix)
-      return encoding(options) === 'buffer' ? Buffer.from(value) : value
+      const value = await perform('mkdtemp', rawPath(prefix) || './')
+      const result = rawPath(prefix).startsWith('/') ? value : path.relative(cwd, value)
+      return encoding(options) === 'buffer' ? Buffer.from(result) : result
     },
     async cp(src, dest, options = {}) {
       const from = filename(src)
@@ -224,6 +257,18 @@ export function fileSystem(request) {
     return { path: folder, remove, [Symbol.asyncDispose]: remove }
   }
   watches.attach(fs)
-  fs.Utf8Stream = utf8Stream(fs)
+  process.chdir = hostOperation('chdir', async folder => {
+    if (typeof folder !== 'string') throw Object.assign(new TypeError('Expected a directory'), { code: 'ERR_INVALID_ARG_TYPE' })
+    try {
+      const target = filename(folder)
+      const stat = await promises.stat(target)
+      if (!stat.isDirectory()) throw Object.assign(new Error('Not a directory'), { code: 'ENOTDIR' })
+      await promises.access(target, fs.X_OK)
+      cwd = path.resolve('/', target)
+    } catch (error) {
+      throw Object.assign(error, { syscall: 'chdir', path: cwd, dest: folder })
+    }
+  })
+  fs.Utf8Stream = utf8Stream(fs, true)
   return fileHandles(attachHostStreams(commonFiles(fs)), request, filename, watches.ready)
 }

@@ -18,6 +18,35 @@ import org.junit.Test
 class RuntimeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 会话信号不会触达其他会话或宿主进程，异常终止不执行普通退出监听器。
+    @Test
+    fun signalsStayInTheCallingSession() = runBlocking {
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession().use { survivor ->
+                val other = survivor.evaluate("process.pid")
+                val trace = CompletableDeferred<String>()
+                val options = SessionOptions(onConsole = { trace.complete(it) })
+                runtime.openSession(options).use { session ->
+                    assertEquals("ESRCH", session.execute("try { process.kill($other, 0) } catch (e) { return e.code }"))
+                    val error = runCatching {
+                        session.execute("require('node:util').setTraceSigInt(true); process.kill(process.pid, 'SIGINT')")
+                    }.exceptionOrNull() as JavaScriptExitException
+                    assertEquals("SIGINT", error.signal)
+                    assertEquals(130, error.exitCode)
+                    assertTrue(withTimeout(1000) { trace.await() }.contains("KEYBOARD_INTERRUPT"))
+                }
+                runtime.openSession().use { session ->
+                    val error = runCatching {
+                        session.execute("process.on('exit', () => process.exit(7)); process.abort()")
+                    }.exceptionOrNull() as JavaScriptExitException
+                    assertEquals("SIGABRT", error.signal)
+                    assertEquals(134, error.exitCode)
+                }
+                assertEquals("42", survivor.evaluate("40 + 2"))
+            }
+        }
+    }
+
     // 对照原生子进程的结束码，退出后不能继续调用宿主或影响同一个引擎里的其他会话。
     @Test
     fun processExitOnlyTerminatesCallingSession() = runBlocking {

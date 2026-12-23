@@ -3,6 +3,7 @@ import { diffArrays } from 'diff'
 import { MIMEType as Mime } from 'whatwg-mimetype'
 import util from '@jspm/core/nodelibs/util'
 import { transferableAbortController, transferableAbortSignal } from './transfer'
+import { setTraceSigInt } from './signals'
 const baseFormat = util.format
 
 class MIMEParams {
@@ -203,7 +204,7 @@ export function utilityMethods(constants) {
   }
   return {
     MIMEType, MIMEParams, parseArgs, parseEnv, diff, styleText, aborted, formatWithOptions,
-    transferableAbortController, transferableAbortSignal,
+    transferableAbortController, transferableAbortSignal, setTraceSigInt,
     format: (...args) => args.length ? formatWithOptions({}, ...args) : '',
     debug: util.debuglog,
     markPromiseAsHandled(promise) {

@@ -19,7 +19,7 @@ function hrtime(since = [0, 0]) {
 }
 hrtime.bigint = () => BigInt(Math.floor(performance.now() * 1e6))
 
-export function environment({ arch = 'unknown', release = '', parallelism = 1, heapBytes = 0, priority = 0 }, constants) {
+export function environment({ arch = 'unknown', release = '', parallelism = 1, heapBytes = 0, priority = 0, sessionId = 1 }, constants) {
   const uptime = () => performance.now() / 1000
   const process = Object.assign(new EventEmitter(), {
     env: Object.create(null),
@@ -29,7 +29,7 @@ export function environment({ arch = 'unknown', release = '', parallelism = 1, h
     execPath: '/android-javascript',
     arch, platform: 'android', title: 'android-javascript',
     // 仅表示隔离环境，不伪造 Node 版本、宿主进程 ID 或设备用户信息。
-    pid: 0, ppid: 0, version: '', versions: {}, exitCode: undefined,
+    ppid: 0, version: '', versions: {}, exitCode: undefined,
     release: { name: 'android-javascript' },
     features: { inspector: false, debug: false, uv: false, require_module: false, typescript: false },
     constrainedMemory: () => heapBytes,
@@ -59,6 +59,7 @@ export function environment({ arch = 'unknown', release = '', parallelism = 1, h
       if (!this.emit('warning', warning)) console.warn(String(warning))
     },
   })
+  Object.defineProperty(process, 'pid', { value: sessionId, enumerable: true })
   const group = prefix => Object.fromEntries(Object.entries(constants).filter(([key]) => key.startsWith(prefix)))
   const os = {
     arch: () => arch,
@@ -75,7 +76,7 @@ export function environment({ arch = 'unknown', release = '', parallelism = 1, h
     userInfo: () => ({ username: 'sandbox', homedir: '/', uid: -1, gid: -1, shell: null }),
     availableParallelism: () => parallelism,
     getPriority(pid = 0) {
-      if (pid !== 0) throw Object.assign(new Error('Host PID access denied'), { code: 'EACCES' })
+      if (pid !== 0 && pid !== sessionId) throw Object.assign(new Error('Host PID access denied'), { code: 'EACCES' })
       return priority
     },
     networkInterfaces: () => ({}),

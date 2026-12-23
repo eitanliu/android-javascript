@@ -35,9 +35,9 @@ export function connect(port) {
     }
     return { promise, cancel }
   }
-  request.exit = code => {
+  request.exit = (code, signal, trace) => {
     terminated = true
-    port.postMessage(JSON.stringify({ id: ++nextId, method: 'exit', args: [code] }))
+    port.postMessage(JSON.stringify({ id: ++nextId, method: 'exit', args: [code, signal, trace] }))
   }
   request.resources = () => Array.from(pending.values(), task => ({
     delay: 'Timeout', fs: 'FSReqCallback', watch: 'FSEventWrap', file: 'FSReqCallback',
