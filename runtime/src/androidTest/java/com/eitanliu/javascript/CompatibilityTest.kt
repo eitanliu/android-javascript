@@ -26,7 +26,8 @@ class CompatibilityTest(private val script: String) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val source = context.assets.open("contracts/$script").bufferedReader().use { it.readText() }
         JavaScriptRuntime.connect(context).use { runtime ->
-            runtime.openSession().use { session ->
+            val options = SessionOptions(memoryFileSystem = script.startsWith("parity-memory"))
+            runtime.openSession(options).use { session ->
                 assertEquals(script, "ok", session.execute(source))
             }
         }

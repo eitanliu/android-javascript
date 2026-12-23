@@ -1,5 +1,7 @@
 import path from 'path-browserify'
 import { canonical } from './resolver'
+import { commonFiles, extendVolume, attachHostStreams } from './volumes'
+import { pathModules } from './paths'
 
 export function memoryFiles(sources) {
   // 仅选择内存模式时创建虚拟卷，不调用宿主文件端口。
@@ -12,11 +14,48 @@ export function memoryFiles(sources) {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, source)
   }
-  return fs
+  return extendVolume(fs)
+}
+
+class Dirent {
+  constructor(data) {
+    Object.assign(this, data)
+  }
+  isDirectory() {
+    return this.directory
+  }
+  isFile() {
+    return !this.directory && !this.link
+  }
+  isSymbolicLink() {
+    return !!this.link
+  }
+}
+
+class Stats extends Dirent {
+  get mtime() {
+    return new Date(this.mtimeMs)
+  }
 }
 
 export function fileSystem(request) {
-  const perform = (...args) => request('fs', args).promise
+  function filename(value) {
+    if (value instanceof URL) return pathModules.url.fileURLToPath(value)
+    if (Buffer.isBuffer(value)) return value.toString()
+    if (typeof value !== 'string') throw new TypeError('Expected a path, Buffer or file URL')
+    return value
+  }
+  const perform = async (op, file, ...args) => {
+    try {
+      return await request('fs', [op, filename(file), ...args]).promise
+    } catch (error) {
+      error.syscall = op
+      error.path = filename(file)
+      if (/^E[A-Z]+$/.test(error.message)) error.code = error.message
+      if (/denied|Read-only|Outside|Symbolic links/.test(error.message)) error.code = 'EACCES'
+      throw error
+    }
+  }
   const encoding = options => typeof options === 'string' ? options : options?.encoding
   const write = method => async (path, value, options) => {
     const bytes = Buffer.from(value, encoding(options))
@@ -30,27 +69,55 @@ export function fileSystem(request) {
     },
     writeFile: write('writeFile'),
     appendFile: write('appendFile'),
-    readdir: path => perform('readdir', path),
+    async readdir(file, options) {
+      const data = await perform('readdir', file, !!options?.withFileTypes)
+      if (options?.withFileTypes) return data.map(entry => new Dirent(entry))
+      return encoding(options) === 'buffer' ? data.map(value => Buffer.from(value)) : data
+    },
     async mkdir(path, options) {
       await perform('mkdir', path, !!options?.recursive)
     },
     async unlink(path) {
       await perform('unlink', path)
     },
-    async access(path) {
-      await perform('access', path)
+    async access(path, mode = 0) {
+      await perform('access', path, mode)
     },
     async stat(path) {
-      const data = await perform('stat', path)
-      return {
-        ...data,
-        mtime: new Date(data.mtimeMs),
-        isFile: () => !data.directory,
-        isDirectory: () => data.directory,
-      }
+      return new Stats(await perform('stat', path))
+    },
+    async copyFile(src, dest, mode = 0) {
+      await perform('copyFile', src, filename(dest), mode)
+    },
+    async rename(src, dest) {
+      await perform('rename', src, filename(dest))
+    },
+    async truncate(file, length = 0) {
+      await perform('truncate', file, length)
+    },
+    async rmdir(file) {
+      await perform('rmdir', file)
+    },
+    async rm(file, options = {}) {
+      await perform('rm', file, !!options.recursive, !!options.force)
+    },
+    async realpath(file, options) {
+      const value = await perform('realpath', file)
+      return encoding(options) === 'buffer' ? Buffer.from(value) : value
+    },
+    async mkdtemp(prefix, options) {
+      const value = await perform('mkdtemp', prefix)
+      return encoding(options) === 'buffer' ? Buffer.from(value) : value
     },
   }
-  const fs = { promises }
+  promises.lstat = promises.stat
+  const constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1, COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4 }
+  const fs = {
+    ...constants, constants, Dirent, Stats, promises,
+    exists(file, callback) {
+      promises.access(file).then(() => callback(true), () => callback(false))
+    },
+  }
   for (const [name, fn] of Object.entries(promises)) {
     fs[name] = (...args) => {
       const callback = args.pop()
@@ -58,5 +125,5 @@ export function fileSystem(request) {
       fn(...args).then(value => callback(null, value), error => callback(error))
     }
   }
-  return fs
+  return attachHostStreams(commonFiles(fs))
 }

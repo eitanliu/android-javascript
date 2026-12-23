@@ -10,12 +10,19 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.file.DirectoryNotEmptyException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 
 /** 仅授权宿主独占的应用私有目录。写入和删除需要单独开启。 */
@@ -51,8 +58,12 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
         val file = resolve(args[1].jsonPrimitive.content)
         val path = file.toPath()
         val limit = 1024 * 1024
-        if (operation !in setOf("readFile", "readdir", "stat", "access")) {
+        if (operation !in setOf("readFile", "readdir", "stat", "access", "realpath")) {
             check(writable && path != root) { "Read-only directory" }
+        }
+        if (!file.exists() && operation !in setOf("writeFile", "appendFile", "mkdir", "mkdtemp")) {
+            if (operation == "rm" && args[3].jsonPrimitive.boolean) return JsonNull
+            error("ENOENT")
         }
         return try {
             when (operation) {
@@ -70,14 +81,79 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
                     Files.write(path, data, StandardOpenOption.CREATE, StandardOpenOption.WRITE, mode, LinkOption.NOFOLLOW_LINKS)
                     JsonNull
                 }
-                "readdir" -> JsonArray(checkNotNull(file.list()) { "Not a directory" }.sorted().map { JsonPrimitive(it) })
+                "readdir" -> {
+                    val entries = checkNotNull(file.list()) { "ENOTDIR" }.sorted()
+                    val types = args[2].jsonPrimitive.boolean
+                    JsonArray(entries.map { name ->
+                        if (types) {
+                            val child = path.resolve(name)
+                            buildJsonObject {
+                                put("name", name)
+                                put("parentPath", "/" + root.relativize(path))
+                                put("directory", Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS))
+                                put("link", Files.isSymbolicLink(child))
+                            }
+                        } else {
+                            JsonPrimitive(name)
+                        }
+                    })
+                }
                 "stat", "access" -> {
-                    check(file.exists()) { "ENOENT" }
+                    if (operation == "access") {
+                        val mode = args[2].jsonPrimitive.int
+                        require(mode in 0..7) { "EINVAL" }
+                        if (mode and 4 != 0) check(file.canRead()) { "EACCES" }
+                        if (mode and 2 != 0) check(writable && file.canWrite()) { "EACCES" }
+                        if (mode and 1 != 0) check(file.canExecute()) { "EACCES" }
+                    }
                     buildJsonObject {
                         put("directory", file.isDirectory)
                         put("size", file.length())
                         put("mtimeMs", file.lastModified())
                     }
+                }
+                "realpath" -> JsonPrimitive("/" + root.relativize(path))
+                "mkdtemp" -> {
+                    val created = Files.createTempDirectory(path.parent, file.name)
+                    JsonPrimitive("/" + root.relativize(created))
+                }
+                "copyFile", "rename" -> {
+                    val target = resolve(args[2].jsonPrimitive.content).toPath()
+                    require(target != root && target != path) { "EINVAL" }
+                    if (operation == "rename") {
+                        Files.move(path, target, StandardCopyOption.REPLACE_EXISTING)
+                    } else {
+                        require(file.isFile && file.length() <= limit) { "EFBIG" }
+                        val flags = args[3].jsonPrimitive.int
+                        require(flags and 4 == 0) { "ENOTSUP" }
+                        if (flags and 1 != 0) Files.copy(path, target, LinkOption.NOFOLLOW_LINKS)
+                        else Files.copy(path, target, LinkOption.NOFOLLOW_LINKS, StandardCopyOption.REPLACE_EXISTING)
+                    }
+                    JsonNull
+                }
+                "truncate" -> {
+                    val length = args[2].jsonPrimitive.int
+                    require(length in 0..limit && file.isFile) { "EINVAL" }
+                    RandomAccessFile(file, "rw").use { it.setLength(length.toLong()) }
+                    JsonNull
+                }
+                "rmdir", "rm" -> {
+                    if (operation == "rmdir") {
+                        check(file.isDirectory) { "ENOTDIR" }
+                        Files.delete(path)
+                    } else if (file.isDirectory) {
+                        check(args[2].jsonPrimitive.boolean) { "ERR_FS_EISDIR" }
+                        // 先检查整棵树再删除。Files.walk 默认不跟随符号链接。
+                        val paths = Files.walk(path).use { stream ->
+                            stream.iterator().asSequence().take(10_001).toList()
+                        }
+                        require(paths.size <= 10_000) { "E2BIG" }
+                        require(paths.none(Files::isSymbolicLink)) { "EACCES" }
+                        paths.asReversed().forEach(Files::delete)
+                    } else {
+                        Files.delete(path)
+                    }
+                    JsonNull
                 }
                 "mkdir" -> {
                     if (args[2].jsonPrimitive.content == "true") Files.createDirectories(path)
@@ -92,7 +168,13 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
                 else -> error("Unsupported file operation")
             }
         } catch (error: IOException) {
-            throw IllegalStateException("File operation failed: $operation", error)
+            val code = when (error) {
+                is NoSuchFileException -> "ENOENT"
+                is FileAlreadyExistsException -> "EEXIST"
+                is DirectoryNotEmptyException -> "ENOTEMPTY"
+                else -> "EIO"
+            }
+            throw IllegalStateException(code, error)
         }
     }
 }
