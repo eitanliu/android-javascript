@@ -21,6 +21,7 @@ import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -37,24 +38,102 @@ data class SocketEndpoint(val host: String, val port: Int, val transport: Transp
     }
 }
 
-/** 出站套接字和独立域名查询分别授权。默认 TLS 使用系统信任链，宿主可提供专用证书上下文。 */
+/** 仅允许回环地址。端口 0 只授权系统分配临时端口。提供服务端证书上下文时只接受 TLS。 */
+data class ListenEndpoint(
+    val port: Int,
+    val host: String = "127.0.0.1",
+    val tlsContext: SSLContext? = null,
+) {
+    init {
+        require(host == "127.0.0.1" || host == "::1")
+        require(port in 0..65535)
+    }
+}
+
+/** 出站、独立域名查询和回环监听分别授权。出站 TLS 默认使用系统信任链。 */
 class SocketAccess(
     endpoints: Set<SocketEndpoint> = emptySet(),
     lookups: Set<String> = emptySet(),
     val tlsContext: SSLContext = SSLContext.getDefault(),
+    listeners: Set<ListenEndpoint> = emptySet(),
 ) {
     private val allowed = endpoints.map { it.copy(host = it.host.lowercase()) }.toSet()
     private val names = lookups.map { it.lowercase() }.toSet()
+    private val bindings = listeners.toSet()
 
     fun allows(endpoint: SocketEndpoint): Boolean = endpoint.copy(host = endpoint.host.lowercase()) in allowed
 
     fun allowsLookup(host: String): Boolean = host.isNotBlank() && host.lowercase() in names
+
+    fun listener(host: String, port: Int, secure: Boolean): ListenEndpoint =
+        bindings.singleOrNull { it.host == host && it.port == port && (it.tlsContext != null) == secure }
+            ?: throw SecurityException("Listener endpoint denied")
 }
 
 /** 一个会话拥有一张连接表。脚本只能使用当前会话成功建立的连接。 */
 class SessionSockets(private val access: SocketAccess) : AutoCloseable {
     private val connections = mutableMapOf<Long, Closeable>()
     private var closed = false
+
+    private fun register(id: Long, connection: Closeable) {
+        synchronized(connections) {
+            check(!closed && connections.size < 16) { "No available socket slots" }
+            connections[id] = connection
+        }
+    }
+
+    private fun listen(id: Long, args: JsonArray): JsonElement {
+        val endpoint = access.listener(
+            args[1].jsonPrimitive.content,
+            args[2].jsonPrimitive.int,
+            args[3].jsonPrimitive.content == "TLS",
+        )
+        val address = InetAddress.getByName(endpoint.host)
+        val server = endpoint.tlsContext?.serverSocketFactory?.createServerSocket() ?: ServerSocket()
+        try {
+            register(id, server)
+            server.reuseAddress = true
+            server.bind(InetSocketAddress(address, endpoint.port), args[4].jsonPrimitive.int.coerceIn(1, 511))
+            return buildJsonObject {
+                put("id", id)
+                put("address", endpoint.host)
+                put("port", server.localPort)
+                put("family", "IPv${address.family}")
+            }
+        } catch (error: Throwable) {
+            synchronized(connections) { connections.remove(id) }
+            server.close()
+            throw error
+        }
+    }
+
+    private fun accept(id: Long, server: ServerSocket): JsonElement {
+        val socket = server.accept()
+        try {
+            check(socket.inetAddress.isLoopbackAddress) { "Expected a loopback peer" }
+            register(id, socket)
+            return buildJsonObject {
+                put("id", id)
+                put("address", socket.inetAddress.hostAddress)
+                put("port", socket.port)
+                put("family", "IPv${socket.inetAddress.family}")
+                put("localAddress", socket.localAddress.hostAddress)
+                put("localPort", socket.localPort)
+            }
+        } catch (error: Throwable) {
+            synchronized(connections) { connections.remove(id) }
+            socket.close()
+            throw error
+        }
+    }
+
+    private fun handshake(socket: SSLSocket): JsonElement {
+        check(!socket.useClientMode)
+        socket.soTimeout = 10_000
+        socket.startHandshake()
+        socket.soTimeout = 0
+        return JsonPrimitive(socket.session.protocol)
+    }
 
     private fun resolve(host: String, family: Int): List<InetAddress> {
         require(family == 0 || family == 4 || family == 6)
@@ -88,10 +167,7 @@ class SessionSockets(private val access: SocketAccess) : AutoCloseable {
         val peer = InetSocketAddress(address, port)
         val socket = if (transport == Transport.UDP) DatagramSocket() else Socket()
         try {
-            synchronized(connections) {
-                check(!closed && connections.size < 16) { "No available socket slots" }
-                connections[id] = socket
-            }
+            register(id, socket)
             val local: InetSocketAddress
             var protocol: String? = null
             if (socket is DatagramSocket) {
@@ -165,6 +241,7 @@ class SessionSockets(private val access: SocketAccess) : AutoCloseable {
         val method = args[0].jsonPrimitive.content
         when (method) {
             "lookup" -> lookup(args[1].jsonPrimitive.content, args[2].jsonPrimitive.int)
+            "listen" -> listen(callId, args)
             "connect" -> {
                 val endpoint = SocketEndpoint(
                     args[1].jsonPrimitive.content,
@@ -183,6 +260,8 @@ class SessionSockets(private val access: SocketAccess) : AutoCloseable {
                     "Socket closed"
                 }
                 when (method) {
+                    "accept" -> accept(callId, connection as ServerSocket)
+                    "handshake" -> handshake(connection as SSLSocket)
                     "read" -> read(connection)
                     "write" -> write(connection, args[2].jsonPrimitive.content)
                     "end" -> {

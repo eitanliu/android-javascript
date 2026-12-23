@@ -20,9 +20,9 @@
 | 异步与日志 | Promise、queueMicrotask、setTimeout、setInterval、setImmediate 及对应清除函数、console | 日志回调要求提供程序支持 console messaging，定时器由宿主调度 |
 | Web 基础对象 | self、URL、URLSearchParams、文本编解码、Base64、AbortController、Blob、File、Web Streams、crypto | 无 window 或 document。只提供部分 WebCrypto 功能 |
 | 模块 | CommonJS、ES 模块、JSON、包导出与缓存 | 只加载已导入的代码和授权的内存卷，不在设备上安装 npm 包或加载原生插件 |
-| Node.js 内置模块 | [29 个模块的能力和差异](NODE_MODULES.md) | 不提供桌面进程或服务端运行环境 |
+| Node.js 内置模块 | [29 个模块的能力和差异](NODE_MODULES.md) | 不提供桌面进程或对外网卡监听 |
 | 文件 | fs 与 fs/promises，支持宿主私有目录和会话内存卷 | 宿主目录使用异步回调和 Promise，默认只读。同步文件 API 仅限内存模式 |
-| 网络 | fetch、Headers、Request、Response、HTTP(S)、域名查询和出站套接字 | HTTP 响应在内存缓冲，不自动重定向或共享 Cookie。套接字和 DNS 需额外授权 |
+| 网络 | fetch、Headers、Request、Response、HTTP(S)、域名查询、出站套接字与回环服务 | HTTP 响应在内存缓冲，不自动重定向或共享 Cookie。出站、DNS 与回环监听独立授权 |
 | 宿主 | host 下显式注册的函数，JSON 参数和结果 | 每会话最多 256 个待处理操作，计时器也占用名额。关闭会取消协程，已发生的外部操作不会自动回滚 |
 
 ## 页面与运行环境

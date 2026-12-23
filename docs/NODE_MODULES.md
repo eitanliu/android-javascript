@@ -23,9 +23,9 @@
 | dns | lookup、resolve4、resolve6、resolve 的 A 与 AAAA 查询及 Promise 入口，验证允许与拒绝 | 按主机单独授权，使用系统地址解析，不支持自选服务器、TTL 或完整记录类型 |
 | events | EventEmitter、once、异步迭代、关闭事件、取消和错误传递 | 未覆盖所有 EventTarget 与捕获拒绝选项 |
 | fs | 真实目录的异步读写、追加、列目录、建目录、访问、状态、删除。内存模式支持同步读写、流及改写后重新加载 | 两种模式互斥。宿主目录无同步 I/O，单文件限制 1 MiB。虚拟卷随会话销毁，不回写项目 |
-| http | get、request、分次写入、响应事件、请求头、查询参数、POST 与取消 | 只支持客户端。按完整来源授权，缓冲请求与响应，不自动跳转，不共享 Cookie |
-| https | 与 HTTP 共用客户端，已验证拒绝本地不受信任证书 | 未验证公网成功请求。无服务监听或脚本自定义信任策略 |
-| net | IP 判断、授权 TCP 连接、读写、关闭和会话回收 | 仅出站，不提供监听、Unix 域套接字或底层描述符 |
+| http | get、request、分次写入、响应事件、POST 与取消。createServer 支持请求头、分块请求体、状态和响应头、HEAD | 客户端按完整来源授权，不自动跳转或共享 Cookie。服务端限回环，每条连接处理一个请求 |
+| https | 与 HTTP 共用客户端，已验证拒绝不受信任证书。createServer 已验证带服务端证书的回环请求与响应 | 证书上下文由宿主提供，不支持脚本传入密钥。未验证公网成功请求 |
+| net | IP 判断、授权 TCP 连接、Server 与 createServer、listen、address、getConnections、close 和会话回收 | 仅可监听明确授权的回环端点，不提供 Unix 域套接字或底层描述符 |
 | os | 平台、架构、系统版本、字节序、并行度及兼容常量 | 不披露真实账号、主机名、网卡和详细 CPU 信息。内存和运行时间按沙箱口径，空闲量、系统负载为占位值 |
 | path | POSIX 与 Win32 的拼接、解析、格式化、正规化、相对路径和命名空间 | 默认根目录为 /，没有平台驱动器工作目录或完整 glob 匹配 |
 | perf_hooks | mark、measure、Observer、timerify、直方图与清理 | 记录会话事件，无原生 GC、事件循环延迟或系统性能跟踪。缺少原生时钟时按毫秒采样 |
@@ -37,11 +37,17 @@
 | string_decoder | StringDecoder 分块解码，验证跨块中文字符 | 可用编码取决于兼容层的 Buffer |
 | timers | timeout、interval、immediate、参数传递及清除 | 使用数字句柄与宿主调度，无 ref 和 unref 语义 |
 | timers/promises | 延迟值、立即值、异步迭代、scheduler、AbortSignal | interval 随消费者推进，未模拟事件循环的全部调度阶段 |
-| tls | 出站连接、证书链与主机名校验、本地加密往返、错误主机名拒绝 | 仅宿主提供信任上下文，不允许脚本关闭验证，不支持服务端及完整 TLS 参数 |
+| tls | 出站连接、证书链与主机名校验、createServer、secureConnection、本地加密往返、错误主机名拒绝 | TLS 身份由宿主配置，不允许脚本关闭验证，不提供自定义 SNI 回调或客户端证书协商选项 |
 | trace_events | 多组类别启停、去重、状态与清空 | 仅管理会话内类别，不输出原生跟踪文件 |
 | url | WHATWG URL、搜索参数、旧式 parse、format、resolve、文件 URL 转换与错误码 | resolve 返回 URL 本身，不额外包裹引号。文件转换按 POSIX 路径 |
 | util | format、inspect、inherits、promisify、callbackify、types、深比较、去控制字符 | 输出格式与原生类型覆盖有限，未实现全部系统诊断接口 |
 | zlib | gzip、deflate、raw、unzip、同步及异步解压缩、空内容往返 | 未覆盖 Brotli、Zstd 及所有压缩参数 |
+
+## 回环服务边界
+
+服务创建与端口绑定分开处理。默认拒绝监听，允许的地址为 127.0.0.1 和 ::1，未传主机时选用 IPv4 回环。端口 0 仅匹配临时分配请求。明文与 TLS 授权互不替代。监听器和已连接套接字共用每会话 16 个句柄的上限。
+
+调用 close 会停止接受新连接，既有连接退出后触发关闭回调。会话销毁时同时回收监听器和客户端。HTTP 服务处理 HTTP/1.x，缓冲响应，输入与输出正文分别限制 1 MiB，头部限制 16 KiB。不支持长连接复用、协议升级或 HTTP/2。详见 [服务端测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt)。
 
 ## 验证入口
 

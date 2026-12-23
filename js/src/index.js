@@ -16,6 +16,7 @@ import { createLoader } from './modules'
 import { fileSystem, memoryFiles } from './files'
 import { createFetch, Headers, Request, Response } from './fetch'
 import { httpClient } from './http'
+import { httpServer } from './http-server'
 import { socketModules } from './sockets'
 import { execute } from './execute'
 
@@ -72,15 +73,17 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     host: Object.freeze(host),
   })
   const fs = system.memoryFileSystem ? memoryFiles(sources) : fileSystem(request)
+  const sockets = socketModules(request)
   const loader = createLoader(sources, {
     ...coreModules(constants),
     ...streamModules(buffer),
     ...diagnosticModules,
-    ...socketModules(request),
+    ...sockets,
     buffer, events, process, os, timers, crypto, zlib,
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,
-    http: httpClient('http:'), https: httpClient('https:'),
+    http: { ...httpClient('http:'), ...httpServer(sockets.net, false) },
+    https: { ...httpClient('https:'), ...httpServer(sockets.tls, true) },
     'timers/promises': timerPromises,
   }, system.memoryFileSystem)
   globalThis.require = loader.require

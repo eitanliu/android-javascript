@@ -2,12 +2,15 @@ export function connect(port) {
   let nextId = 0
   const pending = new Map()
   port.onmessage = ({ data }) => {
-    const { id, error, result } = JSON.parse(data)
+    const { id, error, code, result } = JSON.parse(data)
     const task = pending.get(id)
     if (!task) return
     pending.delete(id)
-    if (error !== undefined) task.reject(new Error(error))
-    else task.resolve(result)
+    if (error !== undefined) {
+      const failure = new Error(error)
+      if (code) failure.code = code
+      task.reject(failure)
+    } else task.resolve(result)
   }
 
   function request(method, args) {

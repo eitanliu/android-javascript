@@ -1,6 +1,7 @@
 import ipaddr from 'ipaddr.js'
 import EventEmitter from '@jspm/core/nodelibs/events'
 import { Duplex } from '@jspm/core/nodelibs/stream'
+import { createServerTypes } from './server'
 
 const isIPv4 = address => typeof address === 'string' && ipaddr.IPv4.isValidFourPartDecimal(address)
 const isIPv6 = address => typeof address === 'string' && ipaddr.IPv6.isValid(address)
@@ -74,12 +75,7 @@ export function socketModules(request) {
           close(peer.id)
           return
         }
-        this.peer = peer
-        this.remoteAddress = peer.address
-        this.remotePort = peer.port
-        this.remoteFamily = peer.family
-        this.localAddress = peer.localAddress
-        this.localPort = peer.localPort
+        this.attach(peer)
         if (this.encrypted) this.authorized = true
         this.emit('connect')
         if (this.encrypted) this.emit('secureConnect')
@@ -89,6 +85,16 @@ export function socketModules(request) {
         this.destroy(error)
       })
       return this
+    }
+
+    attach(peer) {
+      this.pendingConnection = Promise.resolve(peer)
+      this.peer = peer
+      this.remoteAddress = peer.address
+      this.remotePort = peer.port
+      this.remoteFamily = peer.family
+      this.localAddress = peer.localAddress
+      this.localPort = peer.localPort
     }
 
     address() {
@@ -108,6 +114,8 @@ export function socketModules(request) {
         const chunk = data === null ? null : Buffer.from(data, 'base64')
         this.bytesRead += chunk?.length ?? 0
         this.push(chunk)
+        // 只向客户端写入的连接也要消费 EOF，才能触发 end 和服务端的 close。
+        if (chunk === null) this.read(0)
       }, error => this.destroy(error))
     }
 
@@ -222,10 +230,11 @@ export function socketModules(request) {
   }
 
   const connect = (...args) => new Socket().connect(...args)
+  const servers = createServerTypes(call, Socket, TLSSocket)
   return {
     ...dnsModules(call),
-    net: { isIP, isIPv4, isIPv6, Socket, connect, createConnection: connect },
-    tls: { TLSSocket, connect: (...args) => new TLSSocket().connect(...args) },
+    net: { ...servers.net, isIP, isIPv4, isIPv6, Socket, connect, createConnection: connect },
+    tls: { ...servers.tls, TLSSocket, connect: (...args) => new TLSSocket().connect(...args) },
     dgram: { Socket: DatagramSocket, createSocket: (options, callback) => new DatagramSocket(options, callback) },
   }
 }

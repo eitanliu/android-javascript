@@ -56,8 +56,27 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.webview.
 
 ### 参考行为复核
 
-1. 通过临时测试适配器，将一组标准库测试中的 256 段表达式按原有 252 个用例分组，在本机隔离上下文和 Android 系统沙箱分别执行，沿用原有断言及 JSON 对象转换约定。两端均为 244 个通过、8 个差异。
-2. 其中 6 个用例依赖 net、tls、http、https 的服务端创建或监听接口，超出本轮出站客户端范围。另 2 个涉及 diagnostics_channel.hasSubscribers 和 url.resolve，实际返回 false 和不含额外引号的 URL，与本机 Node.js 一致。
+1. 通过临时测试适配器，将一组标准库测试中的 256 段表达式按原有 252 个用例分组，在本机隔离上下文和 Android 系统沙箱分别执行，沿用原有断言及 JSON 对象转换约定。首次两端均为 244 个通过、8 个差异。
+2. 补充回环服务后，使用相同输入和原始断言复测，两端均为 250 个通过、2 个差异。下表记录八项原始差异的具体判断。
 3. 从另一组测试选取路径、查询参数、断言、事件、Buffer 编码、文件 URL、流、计时器和模块别名共 16 段脚本，用 Node.js 23.11.0 生成对照输出，本机隔离上下文及 Android 系统沙箱逐段一致。这里只覆盖所选脚本，未运行整套桌面端测试。
 
 参考用例不复制进仓库，临时对照未计入项目常规通过数。常规回归使用 [共享行为用例](../js/test/contracts/) 和 Android 仪器测试。模块级限制见 [兼容清单](NODE_MODULES.md)。
+
+### 以 Node.js 实测复核八项差异
+
+使用 Node.js 23.11.0 和 24.24.0 分别运行原始表达式，仅将参考环境的内置模块前缀换成 `node:`。两版输出一致。Android API 35、WebView 159.0.8154.107 的八项输出均与 Node.js 一致。
+
+| 原始检查 | Node.js 实测 | 处理与验证 |
+| --- | --- | --- |
+| `diagnostics_channel.hasSubscribers('test')` | `false` | 未创建订阅时返回布尔值。原断言要求 `undefined`，保留现有行为并测试订阅和退订 |
+| `typeof net.Server` | `'function'` | 补充可调用及可构造的 Server，验证实例关系、空闲状态和地址 |
+| `typeof net.createServer` | `'function'` | 工厂注册 connection 回调，验证 TCP 二进制回显 |
+| `typeof net.createServer().listen === 'function'` | `true` | 实际绑定回环端口，验证权限、端口占用、重复监听、取消、等待活动连接及重新监听 |
+| `typeof tls.createServer` | `'function'` | 使用宿主提供的服务端证书上下文，验证 TLS 握手、secureConnection 回调和加密回显 |
+| `typeof http.createServer` | `'function'` | 验证分块 POST、请求头、状态码、响应体、HEAD 和超限拒绝 |
+| `typeof https.createServer` | `'function'` | 在受信任的本地 TLS 连接上验证分块 POST、请求路径、响应头和二进制数据 |
+| `url.resolve('https://example.com/a', '/b')` | `https://example.com/b` | 返回普通字符串。原断言要求 URL 前多一个双引号，保留现有行为 |
+
+[原生对照](../js/test/server.test.cjs) 和 [共享断言](../js/test/contracts/serverApi.js) 检查模块入口、类型和对象行为。[服务端仪器测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt) 在回环地址上建立实际连接，临时证书仅在测试进程中生成。未开放非回环监听。
+
+本次干净构建通过 Debug、Release 和 check。常规测试通过 33 个脚本用例、36 个运行库仪器用例和 5 个页面仪器用例。WebView 仍保留启用 JavaScript 的 Lint 提示。

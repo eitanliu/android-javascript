@@ -1,0 +1,230 @@
+import EventEmitter from './events'
+
+function error(code, message, Type = Error) {
+  return Object.assign(new Type(message), { code })
+}
+
+export function serverOptions(options, handler) {
+  if (typeof options === 'function') return [{}, options]
+  if (options != null && typeof options !== 'object') {
+    throw error('ERR_INVALID_ARG_TYPE', 'Expected server options or a listener', TypeError)
+  }
+  return [options ?? {}, handler]
+}
+
+// Node 的 Server 既可直接调用，也可作为构造器或基类。
+export function serverApi(Type) {
+  Object.defineProperty(Type, 'name', { value: 'Server', configurable: true })
+  const Server = new Proxy(Type, {
+    apply(target, receiver, args) {
+      return new target(...args)
+    },
+  })
+  Object.defineProperty(Type.prototype, 'constructor', { value: Server, configurable: true, writable: true })
+  return { Server, createServer: (...args) => new Server(...args) }
+}
+
+function listenOptions(args) {
+  const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined
+  const [first, second, third] = args
+  const options = first && typeof first === 'object' ? first : {
+    port: first,
+    host: typeof second === 'string' ? second : undefined,
+    backlog: typeof second === 'number' ? second : third,
+  }
+  if (options.path != null || options.fd != null) {
+    throw error('ERR_INVALID_ARG_VALUE', 'Only loopback TCP listeners are supported')
+  }
+  if (options.signal != null && !(options.signal instanceof AbortSignal)) {
+    throw error('ERR_INVALID_ARG_TYPE', 'Expected an AbortSignal', TypeError)
+  }
+  const port = Number(options.port ?? 0)
+  if (!Number.isInteger(port) || port < 0 || port > 65535 || typeof options.port === 'boolean') {
+    throw error('ERR_SOCKET_BAD_PORT', 'Invalid listen port', RangeError)
+  }
+  const host = !options.host || options.host === 'localhost' ? '127.0.0.1' : options.host
+  const backlog = Number.isInteger(options.backlog) && options.backlog > 0 ? options.backlog : 511
+  return { host, port, backlog, signal: options.signal, callback }
+}
+
+export function createServerTypes(call, Socket, TLSSocket) {
+  const net = serverApi(class Server extends EventEmitter {
+    #binding
+    #listener
+    #closing = false
+    #released = false
+    #connections = new Set()
+    #detach
+    #nextListen
+
+    constructor(options, listener) {
+      super()
+      const [settings, handler] = serverOptions(options, listener)
+      this.allowHalfOpen = !!settings.allowHalfOpen
+      this.pauseOnConnect = !!settings.pauseOnConnect
+      this.secure = false
+      if (handler) this.on('connection', handler)
+    }
+
+    get listening() {
+      return !!this.#listener
+    }
+
+    address() {
+      if (!this.#listener) return null
+      const { address, family, port } = this.#listener
+      return { address, family, port }
+    }
+
+    getConnections(callback) {
+      queueMicrotask(() => callback(null, this.#connections.size))
+    }
+
+    listen(...args) {
+      if (this.#closing && !this.#nextListen) {
+        listenOptions(args.slice())
+        this.#nextListen = args
+        return this
+      }
+      if (this.#binding || this.#listener || this.#closing) {
+        throw error('ERR_SERVER_ALREADY_LISTEN', 'Server is already listening')
+      }
+      const { host, port, backlog, signal, callback } = listenOptions(args)
+      if (callback) this.once('listening', callback)
+      const binding = call('listen', host, port, this.secure ? 'TLS' : 'TCP', backlog)
+      this.#binding = binding
+      const abort = () => this.close()
+      this.#detach = () => {
+        if (callback) this.off('listening', callback)
+        signal?.removeEventListener('abort', abort)
+      }
+      if (signal?.aborted) abort()
+      else signal?.addEventListener('abort', abort, { once: true })
+      binding.then(listener => {
+        this.#binding = null
+        if (this.#closing) {
+          this.#release(listener)
+          return
+        }
+        this.#listener = listener
+        this.#accept(listener)
+        this.emit('listening')
+      }, failure => {
+        this.#binding = null
+        this.#detach()
+        if (this.#closing) {
+          this.#release()
+          return
+        }
+        Object.assign(failure, { syscall: 'listen', address: host, port })
+        this.emit('error', failure)
+      })
+      return this
+    }
+
+    async #accept(listener) {
+      while (this.#listener === listener) {
+        let peer
+        try {
+          peer = await call('accept', listener.id)
+        } catch (failure) {
+          if (this.#listener === listener) {
+            this.close()
+            this.emit('error', failure)
+          }
+          return
+        }
+        if (this.#listener !== listener || this.#connections.size >= this.maxConnections) {
+          await call('close', peer.id)
+          continue
+        }
+        const socket = this.secure ? new TLSSocket(this) : new Socket(this)
+        socket.server = this
+        socket.attach(peer)
+        this.#connections.add(socket)
+        socket.once('close', () => {
+          this.#connections.delete(socket)
+          this.#drain()
+        })
+        if (this.secure) this.#handshake(socket)
+        else this.#connected(socket)
+      }
+    }
+
+    async #handshake(socket) {
+      try {
+        socket.peer.protocol = await call('handshake', socket.peer.id)
+      } catch (failure) {
+        socket.destroy()
+        this.emit('tlsClientError', failure, socket)
+        return
+      }
+      if (socket.destroyed) return
+      this.#connected(socket)
+    }
+
+    #connected(socket) {
+      this.emit('connection', socket)
+      if (this.secure) this.emit('secureConnection', socket)
+      if (!this.pauseOnConnect && !socket.destroyed) socket.read(0)
+    }
+
+    close(callback) {
+      const listener = this.#listener
+      if (callback) {
+        this.once('close', () => {
+          if (listener) callback()
+          else callback(error('ERR_SERVER_NOT_RUNNING', 'Server is not running.'))
+        })
+      }
+      if (this.#closing) {
+        this.#nextListen = undefined
+        return this
+      }
+      this.#closing = true
+      this.#listener = null
+      this.#detach?.()
+      if (!this.#binding) this.#release(listener)
+      return this
+    }
+
+    async #release(listener) {
+      try {
+        if (listener) await call('close', listener.id)
+        else await Promise.resolve()
+      } catch (failure) {
+        this.emit('error', failure)
+        return
+      }
+      this.#released = true
+      this.#drain()
+    }
+
+    #drain() {
+      if (!this.#released || this.#connections.size) return
+      this.#released = false
+      this.#closing = false
+      const next = this.#nextListen
+      this.#nextListen = undefined
+      this.emit('close')
+      if (next) this.listen(...next)
+    }
+
+    _destroyConnections() {
+      for (const socket of this.#connections) socket.destroy()
+    }
+  })
+
+  const tls = serverApi(class Server extends net.Server {
+    constructor(options, listener) {
+      const [settings, handler] = serverOptions(options, listener)
+      super(settings)
+      if (settings.key || settings.cert || settings.pfx || settings.requestCert || settings.SNICallback) {
+        throw error('ERR_INVALID_ARG_VALUE', 'TLS identity must be configured by the Android host')
+      }
+      this.secure = true
+      if (handler) this.on('secureConnection', handler)
+    }
+  })
+  return { net, tls }
+}

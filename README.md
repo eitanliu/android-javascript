@@ -78,6 +78,34 @@ val sockets = SocketAccess(
 )
 ```
 
+### 回环服务
+
+创建服务对象不会自动监听。宿主通过 `SocketAccess.listeners` 授权允许绑定的回环地址和端口，出站与域名查询权限不包含监听权限。下面的示例只允许系统在 `127.0.0.1` 分配临时端口，脚本通过 `address()` 取得实际端口。
+
+```kotlin
+val options = SessionOptions(
+    socketAccess = SocketAccess(listeners = setOf(ListenEndpoint(port = 0))),
+)
+runtime.openSession(options).use { session ->
+    val port = session.execute(
+        """
+        const server = globalThis.server = require('node:http').createServer((req, res) => {
+          res.end('hello')
+        })
+        await new Promise((resolve, reject) => {
+          server.once('error', reject)
+          server.listen(0, '127.0.0.1', resolve)
+        })
+        server.address().port
+        """.trimIndent(),
+    ).toInt()
+    // 在会话存活期间使用 port 访问服务。
+    session.execute("await new Promise(resolve => server.close(resolve))")
+}
+```
+
+接入应用需要 INTERNET 权限。端口 0 不授权任意固定端口。为 `ListenEndpoint` 传入带服务端证书的 `tlsContext` 后，该项只允许 TLS 或 HTTPS。密钥保留在宿主端。回环地址仍可能被同一设备上的其他应用访问，涉及私有数据的服务应自行验证客户端身份。
+
 ### WebView 页面
 
 ```kotlin

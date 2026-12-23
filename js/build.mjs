@@ -1,5 +1,6 @@
 import { build } from 'esbuild'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { STATUS_CODES } from 'node:http'
 
 const page = process.argv[3] === 'webview'
 const output = (process.argv[2] ?? '../build/javascript-test') + (page ? '/eitan/webview' : '/eitan/javascript')
@@ -15,6 +16,7 @@ const result = await build({
   target: 'es2020',
   define: {
     global: 'globalThis',
+    NODE_HTTP_STATUS_CODES: JSON.stringify(STATUS_CODES),
     // JavaScriptIsolate 没有 navigator，依赖内部的默认 locale 不从设备读取。
     'navigator.language': '"en-US"',
   },

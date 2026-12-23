@@ -23,6 +23,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
+import java.net.BindException
 import java.security.SecureRandom
 
 /** 收包与任务表只在同一串行调度器操作，宿主函数可并发执行。 */
@@ -83,7 +84,7 @@ class HostBridge(private val options: SessionOptions) : AutoCloseable {
                         JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
                     }
                     "fs" -> checkNotNull(options.fileAccess) { "File access denied" }.perform(args)
-                    "socket" -> checkNotNull(sockets) { "Socket access denied" }.perform(id, args)
+                    "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
                     "fetch" -> checkNotNull(options.networkAccess) { "Network access denied" }.fetch(args)
                     "call" -> {
                         val handler = options.functions[args.first().jsonPrimitive.content]
@@ -102,17 +103,23 @@ class HostBridge(private val options: SessionOptions) : AutoCloseable {
                 port?.postMessage(Message.createStringMessage(response.toString()))
             } catch (error: Exception) {
                 ensureActive()
-                reply(id, error.message ?: "Host operation failed")
+                val code = when (error) {
+                    is SecurityException -> "EACCES"
+                    is BindException -> "EADDRINUSE"
+                    else -> null
+                }
+                reply(id, error.message ?: "Host operation failed", code)
             } finally {
                 jobs.remove(id)
             }
         }
     }
 
-    private fun reply(id: Long, error: String) {
+    private fun reply(id: Long, error: String, code: String? = null) {
         val response = buildJsonObject {
             put("id", id)
             put("error", error)
+            if (code != null) put("code", code)
         }
         port?.postMessage(Message.createStringMessage(response.toString()))
     }

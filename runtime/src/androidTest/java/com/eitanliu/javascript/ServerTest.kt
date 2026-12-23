@@ -1,0 +1,296 @@
+package com.eitanliu.javascript
+
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import javax.net.ssl.SSLSocket
+
+class ServerTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val local = InetAddress.getByName("127.0.0.1")
+
+    private fun credentials(): Pair<HandshakeCertificates, HandshakeCertificates> {
+        val identity = HeldCertificate.Builder()
+            .commonName("127.0.0.1")
+            .addSubjectAlternativeName("127.0.0.1")
+            .build()
+        val server = HandshakeCertificates.Builder().heldCertificate(identity).build()
+        val client = HandshakeCertificates.Builder().addTrustedCertificate(identity.certificate).build()
+        return server to client
+    }
+
+    private fun connect(port: Int, client: HandshakeCertificates?): Socket {
+        val socket = Socket()
+        socket.soTimeout = 5000
+        socket.connect(InetSocketAddress(local, port), 3000)
+        if (client == null) return socket
+        val secure = client.sslSocketFactory().createSocket(socket, "127.0.0.1", port, true) as SSLSocket
+        secure.sslParameters = secure.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+        secure.startHandshake()
+        return secure
+    }
+
+    private suspend fun JavaScriptSession.startServer(name: String, handler: String): Int =
+        execute(
+            """
+            const api = require('node:$name')
+            const server = globalThis.server = api.createServer($handler)
+            await new Promise((resolve, reject) => {
+              server.once('error', reject)
+              server.listen(0, '127.0.0.1', resolve)
+            })
+            server.address().port
+            """.trimIndent(),
+        ).toInt()
+
+    private suspend fun JavaScriptSession.stopServer() {
+        assertEquals(
+            """[false,null]""",
+            execute(
+                """
+                await new Promise((resolve, reject) => {
+                  server.close(error => error ? reject(error) : resolve())
+                })
+                ;[server.listening, server.address()]
+                """.trimIndent(),
+            ),
+        )
+    }
+
+    // 默认、仅出站、不同主机或端口、明文与 TLS 不匹配时均拒绝监听。
+    @Test
+    fun listenPermissions() = runBlocking {
+        assertTrue(runCatching { ListenEndpoint(0, "0.0.0.0") }.isFailure)
+        val outbound = SocketAccess(endpoints = setOf(SocketEndpoint("127.0.0.1", 8080, Transport.TCP)))
+        val inbound = SocketAccess(listeners = setOf(ListenEndpoint(0)))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            for (access in listOf(null, outbound, inbound)) {
+                runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                    val result = session.execute(
+                        """
+                        async function denied(name, port, host) {
+                          const server = require(name).createServer()
+                          const code = await new Promise(resolve => {
+                            server.once('error', error => resolve(error.code))
+                            server.listen(port, host, () => server.close(() => resolve('allowed')))
+                          })
+                          return code === 'EACCES' && !server.listening && server.address() === null
+                        }
+                        await Promise.all([
+                          denied('net', 8080, '127.0.0.1'),
+                          denied('http', 0, '0.0.0.0'),
+                          denied('tls', 0, '127.0.0.1'),
+                          denied('https', 0, '127.0.0.1')
+                        ])
+                        """.trimIndent(),
+                    )
+                    assertEquals("[true,true,true,true]", result)
+                }
+            }
+        }
+    }
+
+    // TCP 与 TLS 使用真实回环连接，检查接受的套接字、二进制回显及服务关闭。
+    @Test
+    fun tcpAndTlsEcho() = runBlocking {
+        val (service, client) = credentials()
+        val access = SocketAccess(listeners = setOf(ListenEndpoint(0), ListenEndpoint(0, tlsContext = service.sslContext())))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                for (name in listOf("net", "tls")) {
+                    val secure = name == "tls"
+                    val port = session.startServer(
+                        name,
+                        """
+                        socket => {
+                          globalThis.accepted = [socket.encrypted === $secure, socket.remoteFamily, socket.localPort]
+                          socket.once('data', data => socket.end(data))
+                        }
+                        """.trimIndent(),
+                    )
+                    assertTrue(port > 0)
+                    assertEquals("true", session.evaluate("server.listening"))
+                    assertEquals("ERR_SERVER_ALREADY_LISTEN", session.execute(
+                        "try { server.listen(0) } catch (e) { return e.code }",
+                    ))
+                    connect(port, if (secure) client else null).use { peer ->
+                        val data = byteArrayOf(42, 0, -1)
+                        peer.getOutputStream().write(data)
+                        assertTrue(data.contentEquals(peer.getInputStream().readBytes()))
+                    }
+                    assertEquals("""[true,"IPv4",$port]""", session.evaluate("accepted"))
+                    session.stopServer()
+                }
+            }
+        }
+    }
+
+    // HTTP 和 HTTPS 都能读取客户端路径、请求头、二进制分块及响应状态。
+    @Test
+    fun httpAndHttpsRequests() = runBlocking {
+        val (service, client) = credentials()
+        val access = SocketAccess(listeners = setOf(ListenEndpoint(0), ListenEndpoint(0, tlsContext = service.sslContext())))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                for (name in listOf("http", "https")) {
+                    val port = session.startServer(
+                        name,
+                        """
+                        async (req, res) => {
+                          const body = await require('stream/consumers').buffer(req)
+                          res.writeHead(201, { 'X-Reply': req.headers['x-request'] })
+                          res.write(req.method + ' ' + req.url + ' ')
+                          res.end(body.toString('hex'))
+                        }
+                        """.trimIndent(),
+                    )
+                    connect(port, if (name == "https") client else null).use { peer ->
+                        val output = peer.getOutputStream()
+                        output.write("POST /echo?q=1 HTTP/1.1\r\nHost: localhost\r\nX-Request: test\r\n".toByteArray())
+                        output.write("Transfer-Encoding: chunked\r\n\r\n2\r\n".toByteArray())
+                        output.write(byteArrayOf(0, -1))
+                        output.write("\r\n1\r\n*\r\n0\r\n\r\n".toByteArray())
+                        val response = peer.getInputStream().bufferedReader().readText()
+                        assertTrue(response, response.startsWith("HTTP/1.1 201 Created\r\n"))
+                        assertTrue(response, response.contains("x-reply: test\r\n", ignoreCase = true))
+                        assertEquals("POST /echo?q=1 00ff2a", response.substringAfter("\r\n\r\n"))
+                    }
+                    session.stopServer()
+                }
+            }
+        }
+    }
+
+    // 固定端口冲突应报告地址占用，宿主关闭会话后相同端口可再次使用。
+    @Test
+    fun conflictAndRelease() = runBlocking {
+        val occupied = ServerSocket(0, 1, local)
+        val port = occupied.localPort
+        val access = SocketAccess(listeners = setOf(ListenEndpoint(port)))
+        occupied.use {
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                    assertEquals("EADDRINUSE", session.execute(
+                        """
+                        const listener = globalThis.listener = new (require('net').Server)()
+                        new Promise(resolve => {
+                          listener.once('error', error => resolve(error.code))
+                          listener.listen($port, '127.0.0.1')
+                        })
+                        """.trimIndent(),
+                    ))
+                    occupied.close()
+                    assertEquals("true", session.execute(
+                        """
+                        await new Promise(resolve => listener.listen($port, '127.0.0.1', resolve))
+                        listener.listening
+                        """.trimIndent(),
+                    ))
+                }
+            }
+        }
+        ServerSocket(port, 1, local).use { rebound ->
+            assertFalse(rebound.isClosed)
+        }
+    }
+
+    // close 停止接收但保留已连接客户端，待其退出再通知关闭；同一对象可重新监听。
+    @Test
+    fun closeDrainsAcceptedConnections() = runBlocking {
+        val access = SocketAccess(listeners = setOf(ListenEndpoint(0)))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                val port = session.startServer("net", "socket => { globalThis.peer = socket }")
+                connect(port, null).use { client ->
+                    val state = session.execute(
+                        """
+                        if (!globalThis.peer) await require('events').once(server, 'connection')
+                        globalThis.closed = false
+                        globalThis.stopped = new Promise(resolve => server.close(() => {
+                          globalThis.closed = true
+                          resolve()
+                        }))
+                        const count = await new Promise(resolve => server.getConnections((err, n) => resolve(n)))
+                        ;[server.listening, server.address(), closed, count]
+                        """.trimIndent(),
+                    )
+                    assertEquals("[false,null,false,1]", state)
+                    session.execute("peer.end('live'); void 0")
+                    assertEquals("live", client.getInputStream().bufferedReader().readText())
+                }
+                assertEquals("true", session.execute("await stopped; closed"))
+                assertEquals("IPv4", session.execute(
+                    """
+                    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+                    server.address().family
+                    """.trimIndent(),
+                ))
+                session.stopServer()
+            }
+        }
+    }
+
+    // 监听可由取消信号关闭，重新绑定同一对象时只触发当前轮的回调。
+    @Test
+    fun abortAndRelisten() = runBlocking {
+        val access = SocketAccess(listeners = setOf(ListenEndpoint(0)))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                assertEquals(
+                    """["listen","close","listen","close"]""",
+                    session.execute(
+                        """
+                        const server = require('net').createServer()
+                        const events = []
+                        const controller = new AbortController()
+                        server.on('listening', () => events.push('listen'))
+                        server.on('close', () => events.push('close'))
+                        await new Promise(resolve => server.listen({
+                          signal: controller.signal, port: 0, host: '127.0.0.1'
+                        }, resolve))
+                        controller.abort()
+                        await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+                        await new Promise(resolve => server.close(resolve))
+                        events
+                        """.trimIndent(),
+                    ),
+                )
+            }
+        }
+    }
+
+    // HTTP 头部和主体分开处理，HEAD 不返回正文且保留原始内容长度。
+    @Test
+    fun httpHeadAndInputLimits() = runBlocking {
+        val access = SocketAccess(listeners = setOf(ListenEndpoint(0)))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                val port = session.startServer(
+                    "http",
+                    """(req, res) => { res.setHeader('X-Method', req.method); res.end('你好') }""",
+                )
+                fun request(headers: String): String = connect(port, null).use { socket ->
+                    socket.getOutputStream().write((headers + "\r\n\r\n").toByteArray())
+                    socket.getInputStream().bufferedReader().readText()
+                }
+                val head = request("HEAD / HTTP/1.1\r\nHost: localhost")
+                assertTrue(head, head.contains("content-length: 6\r\n", ignoreCase = true))
+                assertEquals("", head.substringAfter("\r\n\r\n"))
+                val large = request("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048577")
+                assertTrue(large, large.startsWith("HTTP/1.1 413 "))
+                val normal = request("GET / HTTP/1.1\r\nHost: localhost")
+                assertEquals("你好", normal.substringAfter("\r\n\r\n"))
+                session.stopServer()
+            }
+        }
+    }
+}
