@@ -116,3 +116,19 @@ test('requestAndResponseBodies', async () => {
     response.bodyUsed
   `, true), 'false')
 })
+
+// 与本机 Node 对拍查询字段重复、解码失败、数量限制及自定义编解码。
+test('queryStringParity', async () => {
+  const run = await sandbox()
+  const qs = require('node:querystring')
+  for (const sample of [
+    'a=1&b=x%20y&b=2&c', 'q=a+b&c=%E0%A4%A', '__proto__=n&constructor=x',
+    'x=a=b&z=%ZZ', 'q=汉字&x=%2B', 'a=1&a=2&b=3',
+  ]) {
+    const code = "require('node:querystring').parse(" + JSON.stringify(sample) + ", null, null, {maxKeys: 3})"
+    assert.equal(await run(code), JSON.stringify(qs.parse(sample, null, null, { maxKeys: 3 })))
+  }
+  assert.equal(await run("require('querystring').unescapeBuffer('a+b', true).toString()"), 'a b')
+  assert.equal(await run("require('querystring').parse('a=%20', null, null, { decodeURIComponent: s => s }).a"), '%20')
+  assert.equal(await run("require('querystring').stringify({a: [1,2], b: 'x y'})"), 'a=1&a=2&b=x%20y')
+})

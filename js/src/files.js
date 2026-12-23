@@ -1,3 +1,20 @@
+import path from 'path-browserify'
+import { canonical } from './resolver'
+
+export function memoryFiles(sources) {
+  // 仅选择内存模式时创建虚拟卷，不调用宿主文件端口。
+  const fs = require('@jspm/core/nodelibs/fs').default
+  const paths = new Set()
+  for (const [name, source] of Object.entries(sources)) {
+    const file = canonical(name)
+    if (paths.has(file)) throw new Error('Duplicate module ' + file)
+    paths.add(file)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, source)
+  }
+  return fs
+}
+
 export function fileSystem(request) {
   const perform = (...args) => request('fs', args).promise
   const encoding = options => typeof options === 'string' ? options : options?.encoding

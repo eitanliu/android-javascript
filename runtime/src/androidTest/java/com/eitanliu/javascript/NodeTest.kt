@@ -18,6 +18,36 @@ import java.nio.file.Files
 class NodeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 内存卷中的文件与模块共享数据，写入不会落盘或进入其他会话。
+    @Test
+    fun memoryVolumeIsolation() = runBlocking {
+        val options = SessionOptions(
+            modules = mapOf("lib/a.js" to "module.exports = 40"),
+            memoryFileSystem = true,
+        )
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(options).use { session ->
+                val result = session.execute(
+                    """
+                    const fs = require('fs')
+                    const before = require('./lib/a')
+                    fs.writeFileSync('/lib/a.js', 'module.exports = 42')
+                    delete require.cache[require.resolve('./lib/a')]
+                    await fs.promises.writeFile('/tmp/value.json', '{"n":1}')
+                    const text = await require('stream/consumers').text(fs.createReadStream('/tmp/value.json'))
+                    ;[before, require('./lib/a'), JSON.parse(text).n]
+                    """.trimIndent(),
+                )
+                assertEquals("[40,42,1]", result)
+            }
+            runtime.openSession(options).use { session ->
+                assertEquals("false", session.execute("require('fs').existsSync('/tmp/value.json')"))
+                assertEquals("40", session.execute("require('./lib/a')"))
+            }
+        }
+        assertTrue(runCatching { options.copy(fileAccess = FileAccess(context.cacheDir)) }.isFailure)
+    }
+
     // 从测试 APK 导入真实 npm 包与预打包的 TypeScript 入口，在系统引擎执行。
     @Test
     fun installedNpmAndBundledEsm() = runBlocking {

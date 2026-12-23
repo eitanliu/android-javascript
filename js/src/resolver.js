@@ -59,13 +59,14 @@ function failure(code, message) {
 export function resolver(files, builtins) {
   const manifests = new Map()
   const directories = new Set()
-  for (const file of files.keys()) {
+  for (const file of files.keys?.() ?? []) {
     for (let dir = path.dirname(file); !directories.has(dir); dir = path.dirname(dir)) {
       directories.add(dir)
     }
   }
+  const isDirectory = files.directory ?? (dir => directories.has(dir))
   function metadata(dir) {
-    if (!manifests.has(dir)) {
+    if (files.directory || !manifests.has(dir)) {
       const source = files.get(path.join(dir, 'package.json'))
       manifests.set(dir, source === undefined ? {} : JSON.parse(source))
     }
@@ -82,7 +83,7 @@ export function resolver(files, builtins) {
   }
   function lookup(base) {
     const file = asFile(base)
-    if (file || !directories.has(base)) return file
+    if (file || !isDirectory(base)) return file
     const { main } = metadata(base)
     if (typeof main === 'string' && main) {
       const entry = canonical(base + '/' + main)
@@ -136,7 +137,7 @@ export function resolver(files, builtins) {
       }
       for (const base of modulePaths(dir)) {
         const root = path.join(base, pkg)
-        if (directories.has(root)) {
+        if (isDirectory(root)) {
           const { exports } = metadata(root)
           if (exports != null) return packageTarget(root, mapped(exports, subpath, mode), name)
         }

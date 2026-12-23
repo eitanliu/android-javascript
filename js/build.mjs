@@ -8,7 +8,10 @@ const result = await build({
   globalName: page ? 'scriptBody' : undefined,
   outfile: output + '/bootstrap.js',
   bundle: true,
-  platform: 'browser',
+  // 沙箱没有浏览器内建对象，选择可以独立运行的入口。
+  platform: 'neutral',
+  mainFields: ['module', 'main'],
+  format: 'iife',
   target: 'es2020',
   define: {
     global: 'globalThis',

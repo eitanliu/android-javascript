@@ -151,3 +151,22 @@ test('realNpmProject', async () => {
     duration: 7200000,
   })
 })
+
+// 内存卷只存在于当前会话。通过 fs 创建或改写模块后，可按缓存规则重新加载。
+test('memoryFiles', async t => {
+  const run = await sandbox({ 'lib/a.js': 'module.exports = 40' }, {}, { memoryFileSystem: true })
+  t.after(run.close)
+  assert.equal(await run(`
+    const fs = require('node:fs')
+    const original = require('./lib/a')
+    fs.writeFileSync('/lib/a.js', 'module.exports = 42')
+    const cached = require('./lib/a')
+    delete require.cache[require.resolve('./lib/a')]
+    await fs.promises.mkdir('/new')
+    await fs.promises.writeFile('/new/index.json', '{"value":2}')
+    ;[original, cached, require('./lib/a'), require('./new').value]
+  `, true), '[40,40,42,2]')
+  const other = await sandbox({}, {}, { memoryFileSystem: true })
+  t.after(other.close)
+  assert.equal(await other("require('fs').existsSync('/lib/a.js')"), 'false')
+})

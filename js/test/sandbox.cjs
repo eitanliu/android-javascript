@@ -4,7 +4,7 @@ const path = require('node:path')
 const { randomBytes } = require('node:crypto')
 const bootstrap = fs.readFileSync(path.join(__dirname, '../../build/javascript-test/eitan/javascript/bootstrap.js'), 'utf8')
 
-module.exports = async function sandbox(sources = {}, functions = {}) {
+module.exports = async function sandbox(sources = {}, functions = {}, system = {}) {
   const timers = new Map()
   const port = {
     postMessage(data) {
@@ -38,6 +38,10 @@ module.exports = async function sandbox(sources = {}, functions = {}) {
   }
   const context = vm.createContext({ android: { getNamedPort: async () => port } })
   vm.runInContext(bootstrap, context)
-  await context.installRuntime(sources, Object.keys(functions))
+  await context.installRuntime(sources, Object.keys(functions), system)
+  context.evaluateScript.close = () => {
+    for (const timer of timers.values()) clearTimeout(timer)
+    timers.clear()
+  }
   return context.evaluateScript
 }

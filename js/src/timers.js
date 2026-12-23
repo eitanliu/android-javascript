@@ -17,14 +17,29 @@ function wait(delay, value, { signal } = {}) {
   })
 }
 
+class Scheduler {
+  constructor(key) {
+    if (key !== Scheduler) throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
+  }
+
+  wait(delay, options) {
+    if (this !== scheduler) throw Object.assign(new TypeError('Invalid receiver'), { code: 'ERR_INVALID_THIS' })
+    return wait(delay, undefined, options)
+  }
+
+  yield() {
+    if (this !== scheduler) throw Object.assign(new TypeError('Invalid receiver'), { code: 'ERR_INVALID_THIS' })
+    return wait(0)
+  }
+}
+
+const scheduler = new Scheduler(Scheduler)
+
 export const timerPromises = {
   setTimeout: wait,
   setImmediate: (value, options) => wait(0, value, options),
   async *setInterval(delay, value, options) {
     while (true) yield await wait(delay, value, options)
   },
-  scheduler: {
-    wait: (delay, options) => wait(delay, undefined, options),
-    yield: () => wait(0),
-  },
+  scheduler,
 }

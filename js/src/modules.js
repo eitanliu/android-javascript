@@ -2,16 +2,28 @@ import path from 'path-browserify'
 import { canonical, resolver, builtinKey, modulePaths } from './resolver'
 import { compileCommonJs, executeModule } from './esm'
 
-export function createLoader(sources, builtins) {
+function moduleFiles(sources, fs) {
+  if (fs) {
+    return {
+      has: file => fs.existsSync(file) && fs.statSync(file).isFile(),
+      get: file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '') : undefined,
+      directory: dir => fs.existsSync(dir) && fs.statSync(dir).isDirectory(),
+    }
+  }
   const files = new Map()
-  const cache = Object.create(null)
-  const namespaces = new Map()
-  let main
   for (const [name, source] of Object.entries(sources)) {
     const file = canonical(name)
     if (files.has(file)) throw new Error('Duplicate module ' + file)
     files.set(file, source.replace(/^\uFEFF/, ''))
   }
+  return files
+}
+
+export function createLoader(sources, builtins, memory) {
+  const files = moduleFiles(sources, memory ? builtins.fs : null)
+  const cache = Object.create(null)
+  const namespaces = new Map()
+  let main
   const resolve = resolver(files, builtins)
 
   function context(file, namespace, chain = []) {

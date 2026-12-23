@@ -1,7 +1,7 @@
 import './web-globals'
 import { URL, URLSearchParams } from 'whatwg-url'
 import buffer from '@jspm/core/nodelibs/buffer'
-import events from '@jspm/core/nodelibs/events'
+import events from './events'
 import constants from '@jspm/core/nodelibs/constants'
 import zlib from '@jspm/core/nodelibs/zlib'
 import { cryptoModule } from './crypto'
@@ -13,7 +13,7 @@ import { diagnosticModules, performance } from './diagnostics'
 import { environment } from './environment'
 import { connect, installTimers } from './bridge'
 import { createLoader } from './modules'
-import { fileSystem } from './files'
+import { fileSystem, memoryFiles } from './files'
 import { createFetch, Headers, Request, Response } from './fetch'
 import { httpClient } from './http'
 import { socketModules } from './sockets'
@@ -52,7 +52,6 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   }
   const timers = installTimers(request)
   timers.promises = timerPromises
-  const fs = fileSystem(request)
   const { process, os } = environment(system, constants)
   Object.assign(buffer, {
     atob, btoa,
@@ -72,6 +71,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     queueMicrotask, process,
     host: Object.freeze(host),
   })
+  const fs = system.memoryFileSystem ? memoryFiles(sources) : fileSystem(request)
   const loader = createLoader(sources, {
     ...coreModules(constants),
     ...streamModules(buffer),
@@ -82,7 +82,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     fs, 'fs/promises': fs.promises,
     http: httpClient('http:'), https: httpClient('https:'),
     'timers/promises': timerPromises,
-  })
+  }, system.memoryFileSystem)
   globalThis.require = loader.require
   globalThis.evaluateScript = async (source, body = false) => {
     const result = await (body ? execute(source, loader.execute) : (0, eval)(source))

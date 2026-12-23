@@ -6,6 +6,7 @@
     "test": "npm run build && node --test test/*.test.cjs"
   },
   "dependencies": {
+    "@exodus/bytes": "1.16.0",
     "@jspm/core": "2.1.0",
     "@noble/ciphers": "2.5.0",
     "@noble/curves": "2.5.2",
@@ -13,7 +14,6 @@
     "@stablelib/constant-time": "2.0.1",
     "abort-controller": "3.0.0",
     "acorn": "8.19.2",
-    "fast-text-encoding": "1.0.6",
     "ipaddr.js": "2.5.0",
     "path-browserify": "1.0.1",
     "path-browserify-win32": "2.0.1",

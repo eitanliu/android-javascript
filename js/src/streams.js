@@ -47,6 +47,20 @@ class MemoryBlob {
   }
 }
 
+class MemoryFile extends MemoryBlob {
+  constructor(parts, name, options = {}) {
+    super(parts, options)
+    this.name = String(name)
+    this.lastModified = options.lastModified ?? Date.now()
+  }
+}
+
+function view(data) {
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+  if (data instanceof ArrayBuffer) return new Uint8Array(data)
+  throw new TypeError('Expected a buffer, typed array or ArrayBuffer')
+}
+
 async function buffer(input) {
   const chunks = []
   for await (const chunk of input) chunks.push(bytes(chunk))
@@ -71,7 +85,20 @@ const consumers = {
 
 export function streamModules(bufferModule) {
   globalThis.Blob ??= MemoryBlob
-  bufferModule.Blob = Blob
+  globalThis.File ??= MemoryFile
+  Object.assign(bufferModule, {
+    Blob, File,
+    isAscii: value => view(value).every(byte => byte < 128),
+    isUtf8(value) {
+      const data = view(value)
+      try {
+        new TextDecoder('utf-8', { fatal: true }).decode(data)
+        return true
+      } catch {
+        return false
+      }
+    },
+  })
   stream.Readable.fromWeb = (source, options) => stream.Readable.from(source, options)
   stream.Readable.toWeb = source => {
     const iterator = source[Symbol.asyncIterator]()
@@ -90,6 +117,6 @@ export function streamModules(bufferModule) {
     stream,
     'stream/promises': stream.promises ?? promises,
     'stream/consumers': consumers,
-    'stream/web': web,
+    'stream/web': { ...web, TextEncoderStream, TextDecoderStream },
   }
 }

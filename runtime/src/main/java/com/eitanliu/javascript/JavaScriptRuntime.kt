@@ -40,9 +40,11 @@ data class SessionOptions(
     val timeoutMillis: Long = 10_000,
     val heapBytes: Long = 64L * 1024 * 1024,
     val socketAccess: SocketAccess? = null,
+    val memoryFileSystem: Boolean = false,
 ) {
     init {
         require(timeoutMillis > 0 && heapBytes > 0)
+        require(!memoryFileSystem || fileAccess == null) { "Choose either in-memory files or a host directory" }
     }
 }
 
@@ -178,6 +180,7 @@ private class Session(
                 put("release", Build.VERSION.RELEASE)
                 put("parallelism", Runtime.getRuntime().availableProcessors())
                 put("heapBytes", options.heapBytes)
+                put("memoryFileSystem", options.memoryFileSystem)
             }
             check(run("$source\ninstallRuntime(JSON.parse($json), $names, $system)") == "ready") { "Bootstrap failed" }
         }
