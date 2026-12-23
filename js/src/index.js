@@ -17,8 +17,10 @@ import { createLoader } from './modules'
 import { fileSystem, memoryFiles } from './files'
 import { createFetch, Headers, Request, Response } from './fetch'
 import { httpClient } from './http'
+import { installProxy } from './proxy'
 import { httpServer } from './http-server'
 import { socketModules } from './sockets'
+import { dnsModules } from './dns'
 import { webSockets } from './websocket'
 import { execute } from './execute'
 
@@ -81,18 +83,27 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const fs = system.memoryFileSystem ? memoryFiles(sources, system.heapBytes) : fileSystem(request)
   sessionProcess(process, os, fs, request)
   const sockets = socketModules(request, system)
+  const dns = dnsModules(request, system.dnsServers)
   const webSocket = webSockets(request)
   Object.assign(globalThis, webSocket)
+  const http = Object.assign(httpClient('http:'), httpServer(sockets.net, false), webSocket)
+  const https = Object.assign(httpClient('https:'), httpServer(sockets.tls, true))
+  installProxy(http, https)
   const loader = createLoader(sources, {
     ...coreModules(constants),
     ...streamModules(buffer),
     ...diagnosticModules,
     ...sockets,
+    get dns() {
+      return dns.callbacks()
+    },
+    get 'dns/promises'() {
+      return dns.promises()
+    },
     buffer, events, process, os, timers, crypto, zlib,
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,
-    http: { ...httpClient('http:'), ...httpServer(sockets.net, false), ...webSocket },
-    https: { ...httpClient('https:'), ...httpServer(sockets.tls, true) },
+    http, https,
     'timers/promises': timerPromises,
   }, system.memoryFileSystem)
   globalThis.require = loader.require

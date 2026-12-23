@@ -35,6 +35,65 @@ class NetworkTest {
         }
     }
 
+    // 用不同回环端口检查代理请求行、目标直连、撤销和两个独立的授权边界。
+    @Test
+    fun sessionProxyRouting() = runBlocking {
+        fun receive(server: ServerSocket, marker: String) = async(Dispatchers.IO) {
+            List(2) {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val input = socket.getInputStream().bufferedReader()
+                    val first = input.readLine()
+                    input.headers()
+                    val response = "HTTP/1.1 200 OK\r\nContent-Length: ${marker.length}\r\nConnection: close\r\n\r\n$marker"
+                    socket.getOutputStream().write(response.toByteArray())
+                    first
+                }
+            }
+        }
+        server().use { target ->
+            server().use { relay ->
+                val origin = "http://127.0.0.1:${target.localPort}"
+                val proxy = "http://127.0.0.1:${relay.localPort}"
+                val direct = receive(target, "direct")
+                val forwarded = receive(relay, "proxy")
+                JavaScriptRuntime.connect(context).use { runtime ->
+                    val options = SessionOptions(networkAccess = NetworkAccess(setOf(origin), proxies = setOf(proxy)))
+                    runtime.openSession(options).use { session ->
+                        val result = session.execute(
+                            """
+                            const http = require('node:http')
+                            const call = path => new Promise((resolve, reject) => {
+                              http.get('$origin' + path, res => {
+                                require('stream/consumers').text(res).then(resolve, reject)
+                              }).on('error', reject)
+                            })
+                            const restore = http.setGlobalProxyFromEnv({ HTTP_PROXY: '$proxy' })
+                            const first = await (await fetch('$origin/api')).text()
+                            const second = await call('/request')
+                            const blocked = await fetch('$proxy/other').catch(error => error.message)
+                            restore()
+                            const third = await call('/restored')
+                            const skip = http.setGlobalProxyFromEnv({
+                              http_proxy: '$proxy', no_proxy: '127.0.0.1:${target.localPort}'
+                            })
+                            const fourth = await (await fetch('$origin/bypass')).text()
+                            skip()
+                            const deny = http.setGlobalProxyFromEnv({ HTTP_PROXY: '$origin' })
+                            const rejected = await fetch('$origin/denied').catch(error => error.code)
+                            deny()
+                            ;[first, second, third, fourth, blocked, rejected]
+                            """.trimIndent(),
+                        )
+                        assertEquals("""["proxy","proxy","direct","direct","Network origin denied","EACCES"]""", result)
+                    }
+                }
+                assertEquals(listOf("GET $origin/api HTTP/1.1", "GET $origin/request HTTP/1.1"), forwarded.await())
+                assertEquals(listOf("GET /restored HTTP/1.1", "GET /bypass HTTP/1.1"), direct.await())
+            }
+        }
+    }
+
     // 本地回显服务核对 POST 的路径、查询参数、请求头和原始字节，响应不暴露 Cookie。
     @Test
     fun postAndReadBody() = runBlocking {

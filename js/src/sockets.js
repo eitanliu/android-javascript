@@ -2,7 +2,6 @@ import EventEmitter from '@jspm/core/nodelibs/events'
 import { Duplex } from '@jspm/core/nodelibs/stream'
 import { createServerTypes } from './server'
 import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
-import { dnsModules } from './dns'
 import { checkServerIdentity, X509Certificate } from './certificates'
 
 function optionsFor(args) {
@@ -367,7 +366,6 @@ export function socketModules(request, system) {
   const connect = (...args) => new Socket().connect(...args)
   const servers = createServerTypes(call, Socket, TLSSocket)
   return {
-    ...dnsModules(request),
     net: {
       ...servers.net, ...familyDefaults, isIP, isIPv4, isIPv6, Socket, Stream: Socket,
       BlockList, SocketAddress, connect, createConnection: connect,

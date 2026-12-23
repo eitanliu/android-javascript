@@ -212,6 +212,7 @@ private class Session(
                 put("heapBytes", options.heapBytes)
                 put("priority", Process.getThreadPriority(Process.myPid()))
                 put("constants", platformConstants)
+                put("dnsServers", JsonArray(options.socketAccess?.dnsServers?.keys.orEmpty().map { JsonPrimitive(it) }))
                 val ssl = options.socketAccess?.tlsContext ?: SSLContext.getDefault()
                 put("tlsCiphers", JsonArray(ssl.supportedSSLParameters.cipherSuites.map { JsonPrimitive(it) }))
                 put("tlsProtocols", JsonArray(ssl.defaultSSLParameters.protocols.map { JsonPrimitive(it) }))

@@ -1,5 +1,6 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
 import { IncomingMessage, OutgoingMessage } from './http-server'
+import { proxyOption } from './proxy'
 
 // 请求并发在 JS 侧排队，底层连接与证书策略始终归宿主的 HTTP 客户端管理。
 class Agent extends EventEmitter {
@@ -115,7 +116,7 @@ export function httpClient(protocol) {
       this.host = url.hostname
       this.protocol = protocol
       this.aborted = false
-      this.agent = options.agent === false ? new Type() : options.agent ?? globalAgent
+      this.agent = options.agent === false ? new Type() : options.agent ?? api.globalAgent
       if (this.agent.protocol !== protocol) throw new TypeError('Incorrect agent protocol')
       for (const [name, value] of Object.entries(options.headers ?? {})) this.setHeader(name, value)
       if (callback) this.once('response', callback)
@@ -173,6 +174,7 @@ export function httpClient(protocol) {
           headers: this.getHeaders(),
           body: this.#chunks.length ? Buffer.concat(this.#chunks) : null,
           signal: this.#controller.signal,
+          [proxyOption]: this.agent.options?.proxyEnv,
         })
         const bytes = Buffer.from(await result.arrayBuffer())
         if (this.destroyed) return
@@ -199,5 +201,6 @@ export function httpClient(protocol) {
   function request(...args) {
     return new ClientRequest(...args)
   }
-  return { Agent: Type, ClientRequest, globalAgent, request, get: (...args) => request(...args).end() }
+  const api = { Agent: Type, ClientRequest, globalAgent, request, get: (...args) => request(...args).end() }
+  return api
 }

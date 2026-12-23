@@ -1,10 +1,12 @@
 package com.eitanliu.javascript
 
+import android.security.NetworkSecurityPolicy
 import android.util.Base64
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -18,14 +20,21 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
-/** 精确允许 HTTP(S) 来源。重定向不自动跟随，不共享浏览器 Cookie。 */
-class NetworkAccess(origins: Set<String>) {
+/** 目标来源和可选 HTTP 代理地址分别授权。重定向不自动跟随，不共享浏览器 Cookie。 */
+class NetworkAccess(origins: Set<String>, proxies: Set<String> = emptySet()) {
     private val allowed = origins.map { value ->
         val url = value.toHttpUrl()
         require(url.encodedPath == "/" && url.query == null && url.fragment == null)
+        origin(url)
+    }.toSet()
+    private val allowedProxies = proxies.map { value ->
+        val url = value.toHttpUrl()
+        require(url.scheme == "http" && url.encodedPath == "/" && url.query == null && url.fragment == null)
         origin(url)
     }.toSet()
 
@@ -54,7 +63,14 @@ class NetworkAccess(origins: Set<String>) {
         val payload = Base64.decode(args[3].jsonPrimitive.content, Base64.DEFAULT)
         require(payload.size <= 1024 * 1024) { "Request body too large" }
         val body = if (method in setOf("HEAD", "GET")) null else payload.toRequestBody()
-        val call = client.newCall(request.method(method, body).build())
+        val proxy = args.getOrNull(4)?.jsonPrimitive?.contentOrNull?.toHttpUrl()
+        val selected = if (proxy == null) client else {
+            if (origin(proxy) !in allowedProxies) throw SecurityException("Network proxy denied")
+            check(NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(proxy.host)) { "Cleartext proxy denied" }
+            val address = InetSocketAddress.createUnresolved(proxy.host, proxy.port)
+            client.newBuilder().proxy(Proxy(Proxy.Type.HTTP, address)).build()
+        }
+        val call = selected.newCall(request.method(method, body).build())
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {

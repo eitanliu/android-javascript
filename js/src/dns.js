@@ -1,4 +1,5 @@
 import packet from 'dns-packet'
+import ipaddr from 'ipaddr.js'
 import { isIP } from './addresses'
 
 const records = {
@@ -52,7 +53,28 @@ function dnsError(code, host) {
   return Object.assign(new Error(code + ' ' + host), { code, hostname: host })
 }
 
-export function dnsModules(request) {
+function normalizeServers(values) {
+  if (!Array.isArray(values)) throw dnsError('ERR_INVALID_ARG_TYPE', 'servers')
+  return [...new Set(values.map(value => {
+    if (typeof value !== 'string') throw dnsError('ERR_INVALID_ARG_TYPE', 'server')
+    let host = value
+    let port = 53
+    if (!isIP(value)) {
+      const parts = /^(?:\[([^\]]+)\]|([^:]+))(?::(\d+))?$/.exec(value)
+      if (!parts) throw dnsError('ERR_INVALID_IP_ADDRESS', value)
+      host = parts[1] ?? parts[2]
+      port = Number(parts[3]) || 53
+    }
+    const family = isIP(host)
+    if (!family) throw dnsError('ERR_INVALID_IP_ADDRESS', value)
+    if (port > 65535) throw dnsError('ERR_SOCKET_BAD_PORT', value)
+    const address = ipaddr.parse(host).toString()
+    if (port === 53) return address
+    return (family === 6 ? '[' + address + ']' : address) + ':' + port
+  }))]
+}
+
+export function dnsModules(request, servers) {
   let order = 'verbatim'
   const routing = {
     ...NODE_DNS_CODES,
@@ -76,17 +98,34 @@ export function dnsModules(request) {
 
   class PromiseResolver {
     #pending = new Set()
+    #servers = servers?.length ? normalizeServers(servers) : undefined
+    getServers() {
+      return this.#servers?.slice() ?? []
+    }
+    setServers(values) {
+      const next = normalizeServers(values)
+      if (this.#pending.size) throw dnsError('ERR_DNS_SET_SERVERS_FAILED', 'queries pending')
+      this.#servers = next
+    }
     cancel() {
       for (const task of this.#pending) task()
       this.#pending.clear()
     }
     async reverse(ip) {
       if (!isIP(ip)) throw dnsError('EINVAL', ip)
+      if (this.#servers) {
+        const address = ipaddr.parse(ip)
+        const host = isIP(ip) === 4 ? address.toByteArray().reverse().join('.') + '.in-addr.arpa'
+          : Buffer.from(address.toByteArray()).toString('hex').split('').reverse().join('.') + '.ip6.arpa'
+        return this.resolve(host, 'PTR')
+      }
       return [await request('socket', ['reverse', ip]).promise]
     }
     async resolve(host, type = 'A', options = {}) {
       if (!Object.hasOwn(records, type)) throw new TypeError('Invalid DNS record type')
-      const task = request('socket', ['record', host, records[type]])
+      const selected = this.#servers ?? [null]
+      if (!selected.length) throw dnsError('ESERVFAIL', host)
+      let task
       let stop
       const cancelled = new Promise((_, reject) => {
         stop = () => {
@@ -97,14 +136,19 @@ export function dnsModules(request) {
       })
       try {
         let raw
-        try {
-          raw = await Promise.race([task.promise, cancelled])
-        } catch (error) {
-          if (error.message === 'ENOTSUP' && (type === 'A' || type === 'AAAA') && !options.ttl) {
-            return (await lookup(host, { family: type === 'A' ? 4 : 6, all: true })).map(item => item.address)
+        for (const [index, server] of selected.entries()) {
+          task = request('socket', ['record', host, records[type], server])
+          try {
+            raw = await Promise.race([task.promise, cancelled])
+            break
+          } catch (error) {
+            if (server === null && error.message === 'ENOTSUP' && (type === 'A' || type === 'AAAA') && !options.ttl) {
+              return (await lookup(host, { family: type === 'A' ? 4 : 6, all: true })).map(item => item.address)
+            }
+            if (index + 1 < selected.length && ['ESERVFAIL', 'ETIMEOUT', 'ECONNREFUSED'].includes(error.message)) continue
+            if (/^E[A-Z]+$/.test(error.message)) throw dnsError(error.message, host)
+            throw error
           }
-          if (/^E[A-Z]+$/.test(error.message)) throw dnsError(error.message, host)
-          throw error
         }
         const response = packet.decode(Buffer.from(raw, 'base64'))
         const all = type === 'ANY'
@@ -120,6 +164,12 @@ export function dnsModules(request) {
 
   class Resolver {
     #async = new PromiseResolver()
+    getServers() {
+      return this.#async.getServers()
+    }
+    setServers(values) {
+      this.#async.setServers(values)
+    }
     cancel() {
       this.#async.cancel()
     }
@@ -140,21 +190,47 @@ export function dnsModules(request) {
     }
   }
 
-  const sync = new Resolver()
-  const async = new PromiseResolver()
-  const promises = { ...routing, lookup, Resolver: PromiseResolver, resolve: async.resolve.bind(async) }
-  promises.reverse = async.reverse.bind(async)
-  promises.lookupService = async (ip, port) => {
+  let selected
+  let callbacksLoaded = false
+  let promisesLoaded = false
+  let linked = false
+  const methods = ['getServers', 'resolve', 'reverse']
+  function bind(api, values) {
+    const resolver = new api.Resolver()
+    if (values) resolver.setServers(values)
+    for (const name of methods) api[name] = resolver[name].bind(resolver)
+  }
+  async function lookupService(ip, port) {
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Invalid service port')
-    const [hostname] = await promises.reverse(ip)
+    const hostname = await request('socket', ['reverse', ip]).promise
     const services = { 22: 'ssh', 25: 'smtp', 53: 'domain', 80: 'http', 443: 'https' }
     return { hostname, service: services[port] ?? String(port) }
   }
+  const promises = {
+    ...routing, lookup, lookupService, Resolver: PromiseResolver,
+    setServers(values) {
+      selected = normalizeServers(values)
+      bind(promises, selected)
+    },
+  }
+  function loadPromises() {
+    if (!promisesLoaded) bind(promises, selected)
+    promisesLoaded = true
+    return promises
+  }
   const dns = {
-    ...routing, promises, Resolver, resolve: sync.resolve.bind(sync),
-    reverse: sync.reverse.bind(sync),
+    ...routing, Resolver,
+    get promises() {
+      linked = true
+      return loadPromises()
+    },
+    setServers(values) {
+      selected = normalizeServers(values)
+      bind(dns, selected)
+      if (linked) bind(promises, selected)
+    },
     lookupService(ip, port, callback) {
-      promises.lookupService(ip, port).then(result => callback(null, result.hostname, result.service), callback)
+      lookupService(ip, port).then(result => callback(null, result.hostname, result.service), callback)
     },
     lookup(host, options, callback) {
       if (typeof options === 'function') {
@@ -176,8 +252,15 @@ export function dnsModules(request) {
     Resolver.prototype[method] = function (...args) {
       return this.method(method, args)
     }
-    dns[method] = sync[method].bind(sync)
-    promises[method] = async[method].bind(async)
+    methods.push(method)
   }
-  return { dns, 'dns/promises': promises }
+  // 两个入口首次加载时绑定当时的默认解析器，只有访问 dns.promises 才建立后续联动。
+  return {
+    callbacks() {
+      if (!callbacksLoaded) bind(dns, selected)
+      callbacksLoaded = true
+      return dns
+    },
+    promises: loadPromises,
+  }
 }

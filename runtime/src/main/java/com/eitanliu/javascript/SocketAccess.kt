@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -52,7 +53,10 @@ data class ListenEndpoint(
     }
 }
 
-/** 出站、独立域名查询和回环监听分别授权。出站 TLS 默认使用系统信任链。 */
+/**
+ * 出站、独立域名查询和回环监听分别授权。出站 TLS 默认使用系统信任链。
+ * dnsServers 按规范化的 IP 或 IP 与端口映射到宿主解析器。脚本不能自行增加地址或绕过域名授权。
+ */
 class SocketAccess(
     endpoints: Set<SocketEndpoint> = emptySet(),
     lookups: Set<String> = emptySet(),
@@ -60,7 +64,9 @@ class SocketAccess(
     listeners: Set<ListenEndpoint> = emptySet(),
     val records: DnsRecords? = null,
     datagramListeners: Set<ListenEndpoint> = emptySet(),
+    dnsServers: Map<String, DnsRecords> = emptyMap(),
 ) {
+    val dnsServers = dnsServers.toMap()
     private val allowed = endpoints.map { it.copy(host = it.host.lowercase()) }.toSet()
     private val names = lookups.map { it.lowercase() }.toSet()
     private val bindings = listeners.toSet()
@@ -327,7 +333,12 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         val method = args[0].jsonPrimitive.content
         when (method) {
             "lookup" -> lookup(args[1].jsonPrimitive.content, args[2].jsonPrimitive.int)
-            "record" -> access.queryRecord(args[1].jsonPrimitive.content, args[2].jsonPrimitive.int, context)
+            "record" -> access.queryRecord(
+                args[1].jsonPrimitive.content,
+                args[2].jsonPrimitive.int,
+                context,
+                args.getOrNull(3)?.jsonPrimitive?.contentOrNull,
+            )
             "reverse" -> {
                 val ip = args[1].jsonPrimitive.content
                 if (!access.allowsLookup(ip)) throw SecurityException("DNS lookup denied")

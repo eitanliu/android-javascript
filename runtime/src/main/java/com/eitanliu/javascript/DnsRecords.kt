@@ -17,11 +17,16 @@ fun interface DnsRecords {
     suspend fun query(name: String, type: Int): ByteArray
 }
 
-suspend fun SocketAccess.queryRecord(name: String, type: Int, context: Context?): JsonPrimitive {
+suspend fun SocketAccess.queryRecord(name: String, type: Int, context: Context?, server: String? = null): JsonPrimitive {
     if (!allowsLookup(name)) throw SecurityException("DNS lookup denied")
     require(type in setOf(1, 2, 5, 6, 12, 15, 16, 28, 33, 35, 52, 255, 257)) { "EBADQUERY" }
-    val result = if (records != null) {
-        records.query(name, type)
+    val selected = when {
+        server != null -> dnsServers[server] ?: throw SecurityException("DNS server denied")
+        dnsServers.isNotEmpty() -> throw SecurityException("DNS server required")
+        else -> records
+    }
+    val result = if (selected != null) {
+        selected.query(name, type)
     } else if (Build.VERSION.SDK_INT >= 29) {
         suspendCancellableCoroutine { continuation ->
             val cancel = CancellationSignal()

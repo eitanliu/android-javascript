@@ -8,6 +8,51 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class DnsTest {
+    // 仅在已授权的解析器间重试。未知地址和域名不得回落到系统网络。
+    @Test
+    fun namedResolversStayScoped() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val calls = mutableListOf<String>()
+        val access = SocketAccess(
+            lookups = setOf("example.test"),
+            dnsServers = mapOf(
+                "192.0.2.1" to DnsRecords { _, _ ->
+                    calls.add("primary")
+                    error("ESERVFAIL")
+                },
+                "[2001:db8::1]:5353" to DnsRecords { _, type ->
+                    calls.add("secondary")
+                    context.assets.open("audit/dns-$type.bin").use { it.readBytes() }
+                },
+            ),
+        )
+        JavaScriptRuntime.connect(context).use { runtime ->
+            val options = SessionOptions(socketAccess = access)
+            runtime.openSession(options).use { session ->
+                val result = session.execute(
+                    """
+                    const check = require('assert/strict')
+                    const dns = require('dns')
+                    const resolver = new dns.promises.Resolver()
+                    check.deepStrictEqual(await resolver.resolve4('example.test'), ['192.0.2.42'])
+                    dns.setServers(['[2001:db8::1]:5353'])
+                    check.deepStrictEqual(await dns.promises.resolve4('example.test'), ['192.0.2.42'])
+                    await check.rejects(dns.promises.resolve4('private.test'), { code: 'EACCES' })
+                    dns.setServers(['192.0.2.99'])
+                    await check.rejects(dns.promises.resolve4('example.test'), { code: 'EACCES' })
+                    check.equal(resolver.getServers().length, 2)
+                    'ok'
+                    """.trimIndent(),
+                )
+                assertEquals("ok", result)
+            }
+            runtime.openSession(options).use { session ->
+                assertEquals("192.0.2.1", session.evaluate("require('dns').getServers()[0]"))
+            }
+        }
+        assertEquals(listOf("primary", "secondary", "secondary"), calls)
+    }
+
     // 在本地使用标准 DNS 报文验证记录类型、TTL、授权拒绝和取消，避免依赖公网结果。
     @Test
     fun recordsAndCancellation() = runBlocking {
