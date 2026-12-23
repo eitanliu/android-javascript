@@ -1,7 +1,66 @@
 import path from 'path-browserify'
 import { Superblock } from '@jsonjoy.com/fs-core'
 import { utf8Stream } from './utf8-stream'
-import { StatFs, umask } from './file-metadata'
+import { statDates, StatFs, umask } from './file-metadata'
+import { attachFileStreams } from './file-streams'
+import { directoryListing } from './volumes'
+import { pathModules } from './paths'
+
+// 保留内存卷自己的目录遍历和并发检查。额外读取的子目录在原目录读完后依次交付。
+function directoryEntries(fs) {
+  const list = fs.readdirSync
+  function readdir(file, options, promise = false) {
+    if (!options?.withFileTypes && !options?.recursive) return list(file, options)
+    const base = file instanceof URL ? pathModules.url.fileURLToPath(file) : Buffer.isBuffer(file) ? file.toString() : file
+    const walk = directoryListing(base, options, promise)
+    let step = walk.next()
+    while (!step.done) step = walk.next(list(step.value, { withFileTypes: true }))
+    return step.value
+  }
+  fs.readdirSync = readdir
+  fs.promises.readdir = async (file, options) => readdir(file, options, true)
+  fs.readdir = (file, options, callback) => {
+    if (typeof options === 'function') {
+      callback = options
+      options = undefined
+    }
+    if (typeof callback !== 'function') throw Object.assign(new TypeError('Missing callback'), { code: 'ERR_INVALID_ARG_TYPE' })
+    Promise.resolve().then(() => readdir(file, options)).then(entries => callback(null, entries), callback)
+  }
+  const queues = new WeakMap()
+  const { read, readSync } = fs.Dir.prototype
+  const modes = [0, 0o100000, 0o040000, 0o120000, 0o010000, 0o140000, 0o020000, 0o060000]
+  function queue(dir) {
+    if (!queues.has(dir)) queues.set(dir, [])
+    return queues.get(dir)
+  }
+  function next(dir, value) {
+    return value ?? queues.get(dir)?.shift() ?? null
+  }
+  Object.assign(fs.Dir.prototype, {
+    processReadResult(folder, items) {
+      const entries = queue(this)
+      for (let i = 0; i < items.length; i += 2) {
+        const name = items[i]
+        const mode = modes[items[i + 1]] || fs.lstatSync(path.join(String(folder), String(name))).mode
+        entries.push(Object.assign(new fs.Dirent(), { name, mode, parentPath: folder, path: folder }))
+      }
+    },
+    readSyncRecursive(entry) {
+      const folder = path.join(String(entry.parentPath), String(entry.name))
+      const entries = queue(this)
+      for (const item of fs.readdirSync(folder, { withFileTypes: true })) entries.push(item)
+    },
+    readSync() {
+      return next(this, readSync.call(this))
+    },
+    read(callback) {
+      if (arguments.length === 0) return read.call(this).then(value => next(this, value))
+      if (typeof callback !== 'function') return read.call(this, callback)
+      return read.call(this, (error, value) => error ? callback(error) : callback(null, next(this, value)))
+    },
+  })
+}
 
 export function memoryVolume(heapBytes = 64 * 1024 * 1024) {
   const { Volume, createFsFromVolume } = require('memfs')
@@ -16,9 +75,14 @@ export function memoryVolume(heapBytes = 64 * 1024 * 1024) {
   const store = new MemoryStore({ process: {
     cwd: () => cwd, env: process.env, platform: process.platform, emitWarning: process.emitWarning.bind(process),
   } })
-  const fs = createFsFromVolume(new Volume(store))
-  fs.createReadStream = (...args) => new fs.ReadStream(...args)
-  fs.createWriteStream = (...args) => new fs.WriteStream(...args)
+  const volume = new Volume(store)
+  const fs = createFsFromVolume(volume)
+  const { FileHandle } = fs.promises
+  attachFileStreams(fs, FileHandle, fd => new FileHandle(volume, fd))
+  volume.ReadStream = fs.ReadStream
+  volume.WriteStream = fs.WriteStream
+  statDates(fs.Stats)
+  directoryEntries(fs)
   store.fromNestedJSON({
     '/dev': { stdin: '', stdout: '', stderr: '' },
     '/usr/bin': {},

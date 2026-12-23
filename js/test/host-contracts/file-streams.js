@@ -75,4 +75,31 @@ manualDir.readSyncRecursive(first)
 assert.equal(manualDir.readSync().name, 'item.txt')
 assert.equal(manualDir.readSync(), null)
 manualDir.closeSync()
+await io.mkdir('dir/early')
+await io.writeFile('dir/early/first', '1')
+await io.mkdir('dir/sub/inner')
+await io.writeFile('dir/sub/inner/child', '2')
+const order = ['early', 'sub', 'early/first', 'sub/inner', 'sub/item.txt', 'sub/inner/child']
+const options = { recursive: true }
+assert.deepStrictEqual(fs.readdirSync('dir', options), order)
+const callbackOrder = await new Promise((resolve, reject) => {
+  fs.readdir('dir', options, (error, entries) => error ? reject(error) : resolve(entries))
+})
+assert.deepStrictEqual(callbackOrder, order)
+assert.deepStrictEqual(await io.readdir('dir', options),
+  ['early', 'sub', 'sub/inner', 'sub/item.txt', 'sub/inner/child', 'early/first'])
+const dotted = fs.readdirSync('./dir', { withFileTypes: true, recursive: true })
+assert.equal(dotted[0].parentPath, './dir')
+assert.equal(dotted.at(-1).parentPath, 'dir/sub/inner')
+const stats = fs.statSync(file)
+for (const key of ['atime', 'mtime', 'birthtime', 'ctime']) {
+  assert.ok(stats[key] instanceof Date)
+  assert.equal(stats[key], stats[key])
+  assert.equal(stats[key].getTime(), Math.round(stats[key + 'Ms']))
+}
+for (const Class of [fs.ReadStream, fs.FileReadStream, fs.WriteStream, fs.FileWriteStream]) {
+  assert.equal(typeof Class.toWeb, 'function')
+  assert.equal(typeof Class.fromWeb, 'function')
+  assert.equal(typeof Class.prototype.close, 'function')
+}
 'ok'

@@ -23,7 +23,7 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                 files.sorted().flatMap { name ->
                     val modes = when {
                         name.startsWith("parity-memory") -> listOf(true)
-                        name.startsWith("parity-") || name in setOf("bound-socket.js", "process-query.js", "udp-sync.js") ->
+                        name.startsWith("parity-") || name in setOf("bound-socket.js", "process-query.js", "udp-sync.js", "file-streams.js") ->
                             listOf(false, true)
                         else -> listOf(false)
                     }
@@ -41,7 +41,7 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
         val reserved = script == "host-contracts/bound-socket.js"
         val process = script == "host-contracts/process-query.js"
         val datagram = script == "host-contracts/udp-sync.js"
-        val root = if (!reserved && !process && !datagram && script.startsWith("host-contracts/")) {
+        val root = if (!memory && !reserved && !process && !datagram && script.startsWith("host-contracts/")) {
             Files.createTempDirectory(context.cacheDir.toPath(), "contract").toFile()
         } else null
         try {

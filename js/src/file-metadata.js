@@ -1,3 +1,20 @@
+// 日期在首次访问时缓存到实例，后续赋值只影响该份统计结果。
+export function statDates(Stats) {
+  for (const key of ['atime', 'mtime', 'ctime', 'birthtime']) {
+    Object.defineProperty(Stats.prototype, key, {
+      enumerable: true, configurable: true,
+      get() {
+        const value = new Date(Math.round(Number(this[key + 'Ms'])))
+        this[key] = value
+        return value
+      },
+      set(value) {
+        Object.defineProperty(this, key, { configurable: true, enumerable: true, writable: true, value })
+      },
+    })
+  }
+}
+
 export class StatFs {
   constructor(values, bigint) {
     for (const [name, value] of Object.entries(values)) this[name] = bigint ? BigInt(value) : Number(value)

@@ -1,10 +1,10 @@
 import path from 'path-browserify'
 import { canonical } from './resolver'
-import { commonFiles } from './volumes'
+import { commonFiles, directoryListing } from './volumes'
 import { memoryVolume } from './memory-volume'
 import { pathModules } from './paths'
 import { fileHandles } from './file-handles'
-import { creationMode, fileMode, ownership, StatFs, timestamp } from './file-metadata'
+import { creationMode, fileMode, ownership, statDates, StatFs, timestamp } from './file-metadata'
 import { fileWatches } from './file-watch'
 import { utf8Stream } from './utf8-stream'
 import { hostOperation } from './host-sync'
@@ -85,19 +85,9 @@ class Stats extends Dirent {
       }
     }
   }
-  get atime() {
-    return new Date(Math.round(Number(this.atimeMs)))
-  }
-  get ctime() {
-    return new Date(Math.round(Number(this.ctimeMs)))
-  }
-  get birthtime() {
-    return new Date(Math.round(Number(this.birthtimeMs)))
-  }
-  get mtime() {
-    return new Date(Math.round(Number(this.mtimeMs)))
-  }
 }
+
+statDates(Stats)
 
 export function fileSystem(request) {
   let cwd = '/'
@@ -173,27 +163,15 @@ export function fileSystem(request) {
     },
     writeFile: write('writeFile'),
     appendFile: write('appendFile'),
-    async readdir(file, options) {
-      const format = encoding(options) ?? 'utf8'
-      const encode = value => format === 'buffer' ? Buffer.from(value)
-        : format === 'utf8' ? value : Buffer.from(value).toString(format)
-      const base = rawPath(file)
-      const types = !!options?.withFileTypes
-      if (!options?.recursive && !types) return (await perform('readdir', file, false)).map(encode)
-      const items = []
-      const pending = ['']
-      for (let i = 0; i < pending.length; i++) {
-        const relative = pending[i]
-        const folder = relative ? path.join(base, relative) : base
-        const rows = await perform('readdir', folder, true)
-        for (const row of rows) {
-          const entry = new Dirent(encode(row.name), direntType(row), folder)
-          const location = path.join(relative, row.name)
-          items.push(types ? entry : encode(location))
-          if (options?.recursive && entry.isDirectory()) pending.push(location)
-        }
+    async readdir(file, options, promise = true) {
+      const walk = directoryListing(rawPath(file), options, promise)
+      let step = walk.next()
+      while (!step.done) {
+        const types = !!(options?.withFileTypes || options?.recursive)
+        const rows = await perform('readdir', step.value, types)
+        step = walk.next(rows.map(row => types ? new Dirent(row.name, direntType(row), step.value) : { name: row }))
       }
-      return items
+      return step.value
     },
     async mkdir(path, options) {
       const mode = typeof options === 'number' || typeof options === 'string' ? options : options?.mode
@@ -308,7 +286,8 @@ export function fileSystem(request) {
       const callback = args.pop()
       if (typeof callback !== 'function') throw new TypeError('Missing callback')
       if (name === 'chown' || name === 'lchown') ownership(args[1], args[2])
-      fn(...args).then(value => callback(null, value), error => callback(error))
+      const task = name === 'readdir' ? fn(args[0], args[1], false) : fn(...args)
+      task.then(value => callback(null, value), error => callback(error))
     }
   }
   promises.mkdtempDisposable = async prefix => {

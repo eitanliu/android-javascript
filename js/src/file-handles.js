@@ -1,7 +1,7 @@
 import { EventEmitter } from '@jspm/core/nodelibs/events'
 import { creationMode, fileMode, ownership, timestamp } from './file-metadata'
 import { hostSyncFiles } from './host-sync'
-import { attachHostStreams } from './file-streams'
+import { attachFileStreams } from './file-streams'
 
 function byteView(value) {
   if (!ArrayBuffer.isView(value)) {
@@ -216,6 +216,6 @@ export function fileHandles(fs, request, filename, ready) {
       callback(new FileHandle(fd)[method](...args), fn, field, method.endsWith('v') ? 'buffers' : 'buffer')
     }
   }
-  attachHostStreams(fs, FileHandle)
+  attachFileStreams(fs, FileHandle)
   return hostSyncFiles(fs, fd => new FileHandle(fd))
 }

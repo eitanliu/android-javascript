@@ -6,6 +6,14 @@ const sandbox = require('./sandbox.cjs')
 
 const folder = path.join(__dirname, 'contracts')
 const exits = path.join(__dirname, 'process-exit')
+// 同一组文件流和递归目录断言在内存卷直接执行，不能触发宿主文件端口。
+test('fileStreamsInMemory', async t => {
+  const run = await sandbox({}, {}, { memoryFileSystem: true })
+  t.after(run.close)
+  const script = fs.readFileSync(path.join(__dirname, 'host-contracts/file-streams.js'), 'utf8')
+  assert.equal(await run(script, true), 'ok')
+})
+
 for (const file of fs.readdirSync(exits).filter(name => name.endsWith('.js'))) {
   for (const memoryFileSystem of [false, true]) {
     // 退出码和会话终止不能由脚本的 catch 改写。

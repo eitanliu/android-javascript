@@ -9,7 +9,7 @@ function position(name, value) {
 }
 
 // 路径流异步打开一次，读取和写入使用同一会话句柄。显式关闭要等当前 I/O 完成。
-export function attachHostStreams(fs, FileHandle) {
+export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new FileHandle(fd)) {
   function stream(Base, writing) {
     return class extends Base {
       #opening
@@ -45,7 +45,7 @@ export function attachHostStreams(fs, FileHandle) {
         this.fd = null
         if (fd == null) this.path = file
         else if (fd instanceof FileHandle) this.#attach(fd)
-        else if (Number.isInteger(fd) && fd >= 0) this.#attach(new FileHandle(fd))
+        else if (Number.isInteger(fd) && fd >= 0) this.#attach(fromDescriptor(fd))
         else throw Object.assign(new TypeError('Invalid fd'), { code: 'ERR_INVALID_ARG_TYPE' })
       }
 
