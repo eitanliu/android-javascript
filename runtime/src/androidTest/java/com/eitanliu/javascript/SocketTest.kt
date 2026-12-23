@@ -19,12 +19,99 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
 class SocketTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val local = InetAddress.getByName("127.0.0.1")
+
+    // 同步风格 UDP 返回时地址已经就绪，首次发送可以立即收到回包。连接授权不包含组播权限。
+    @Test
+    fun synchronousDatagramAuthorization() = runBlocking {
+        DatagramSocket(0, local).use { server ->
+            server.soTimeout = 5000
+            val echo = async(Dispatchers.IO) {
+                val packet = DatagramPacket(ByteArray(20), 20)
+                server.receive(packet)
+                server.send(packet)
+            }
+            val access = SocketAccess(
+                endpoints = setOf(SocketEndpoint("127.0.0.1", server.localPort, Transport.UDP)),
+                datagramListeners = setOf(ListenEndpoint(0)),
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                    val result = session.execute(
+                        """
+                        const dgram = require('dgram')
+                        const channel = dgram.createSocket('udp4')
+                        const denied = []
+                        try { channel.connectSync(1, '127.0.0.1') } catch (e) { denied.push(e.code) }
+                        channel.connectSync(${server.localPort}, '127.0.0.1')
+                        const received = require('events').once(channel, 'message')
+                        channel.send('first')
+                        const [bytes, peer] = await received
+                        channel.close()
+                        const bound = dgram.createSocket('udp4')
+                        bound.bindSync({address: '127.0.0.1'})
+                        try { bound.addMembership('239.255.42.17', '127.0.0.1') } catch (e) { denied.push(e.code) }
+                        try { bound.addMembership('239.255.42.17', '192.0.2.1') } catch (e) { denied.push(e.code) }
+                        bound.close()
+                        ;[...denied, bytes.toString(), peer.port]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""["EACCES","EACCES","EACCES","first",${server.localPort}]""", result)
+                }
+            }
+            echo.await()
+        }
+    }
+
+    // 连接重置需要让实际对端收到复位错误，不能仅把脚本流标记为关闭。
+    @Test
+    fun resetAndDestroyResetsPeer() = runBlocking {
+        ServerSocket(0, 1, local).use { server ->
+            server.soTimeout = 5000
+            val reset = async(Dispatchers.IO) {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    try {
+                        socket.getInputStream().read()
+                        false
+                    } catch (_: SocketException) {
+                        true
+                    }
+                }
+            }
+            val access = SocketAccess(setOf(SocketEndpoint("127.0.0.1", server.localPort, Transport.TCP)))
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                    val result = session.execute(
+                        """
+                        const socket = require('net').connect(${server.localPort}, '127.0.0.1')
+                        const closed = require('events').once(socket, 'close')
+                        await require('events').once(socket, 'connect')
+                        const check = require('assert/strict')
+                        check.equal(socket.remotePort, ${server.localPort})
+                        check.equal(socket.remoteAddress, '127.0.0.1')
+                        check.equal(socket.localFamily, 'IPv4')
+                        check.ok(socket.localPort > 0)
+                        check.ok(process.getActiveResourcesInfo().includes('TCPSocketWrap'))
+                        socket.unref()
+                        check.equal(process.getActiveResourcesInfo().includes('TCPSocketWrap'), false)
+                        socket.ref().resetAndDestroy()
+                        await closed
+                        'ok'
+                        """.trimIndent(),
+                    )
+                    assertEquals("ok", result)
+                }
+            }
+            assertTrue(reset.await())
+        }
+    }
 
     // 客户端接管预留地址后保留实际源端口，目标仍需单独授权。
     @Test

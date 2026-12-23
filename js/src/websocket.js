@@ -42,6 +42,10 @@ class MessageEvent extends Event {
   get ports() {
     return this.#options.ports ?? []
   }
+  initMessageEvent(type, bubbles = false, cancelable = false, data = null, origin = '', lastEventId = '', source = null, ports = []) {
+    if (!arguments.length) throw new TypeError('Expected an event type')
+    return new MessageEvent(type, { bubbles, cancelable, data, origin, lastEventId, source, ports })
+  }
 }
 
 function invalid(name, code, message) {

@@ -9,7 +9,7 @@ import { coreModules } from './core'
 import stringDecoder from '@jspm/core/nodelibs/string_decoder'
 import { streamModules } from './streams'
 import { timerPromises } from './timers'
-import { beginTurn, endTurn, diagnosticModules, performance } from './diagnostics'
+import { beginTurn, endTurn, diagnosticModules, milestone, performance } from './diagnostics'
 import { environment } from './environment'
 import { structuredClone } from './transfer'
 import { hasExited, sessionProcess, uncaught } from './session-process'
@@ -51,6 +51,7 @@ function atob(value) {
 }
 
 globalThis.installRuntime = async (sources, functions, system = {}) => {
+  milestone('environment')
   delete globalThis.installRuntime
   const request = connect(await android.getNamedPort('runtime'))
   const host = Object.create(null)
@@ -90,8 +91,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const dns = dnsModules(request, system.dnsServers)
   const webSocket = webSockets(request)
   Object.assign(globalThis, webSocket)
-  const http = Object.assign(httpClient('http:'), httpServer(sockets.net, false), webSocket)
-  const https = Object.assign(httpClient('https:'), httpServer(sockets.tls, true))
+  const http = Object.assign(httpClient('http:', request), httpServer(sockets.net, false), webSocket)
+  const https = Object.assign(httpClient('https:', request), httpServer(sockets.tls, true))
   installProxy(http, https)
   const loader = createLoader(sources, {
     ...coreModules(constants),
@@ -112,6 +113,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   }, system.memoryFileSystem, system.resources)
   globalThis.require = loader.require
   globalThis.evaluateScript = async (source, body = false) => {
+    milestone('loopStart')
     beginTurn()
     try {
       const plan = loader.prepare(source)
@@ -125,5 +127,6 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     // 退出由宿主销毁 isolate，并把退出码交给调用方。即使脚本捕获了异常也不再交付求值结果。
     return new Promise(() => {})
   }
+  milestone('bootstrapComplete')
   return 'ready'
 }

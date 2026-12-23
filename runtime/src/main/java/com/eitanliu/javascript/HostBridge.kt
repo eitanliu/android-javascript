@@ -114,6 +114,10 @@ class HostBridge(
                     "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
                     "fetch" -> checkNotNull(options.networkAccess) { "Network access denied" }.fetch(args)
+                    "authorizeHttp" -> {
+                        checkNotNull(options.networkAccess) { "Network access denied" }.authorize(args)
+                        null
+                    }
                     "call" -> {
                         val handler = options.functions[args.first().jsonPrimitive.content]
                             ?: error("Host function not registered")

@@ -6,6 +6,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.nio.file.Files
 
 @RunWith(Parameterized::class)
@@ -21,7 +23,8 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                 files.sorted().flatMap { name ->
                     val modes = when {
                         name.startsWith("parity-memory") -> listOf(true)
-                        name.startsWith("parity-") || name in setOf("bound-socket.js", "process-query.js") -> listOf(false, true)
+                        name.startsWith("parity-") || name in setOf("bound-socket.js", "process-query.js", "udp-sync.js") ->
+                            listOf(false, true)
                         else -> listOf(false)
                     }
                     modes.map { arrayOf<Any>("$folder/$name", it) }
@@ -37,7 +40,8 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
         val source = context.assets.open(script).bufferedReader().use { it.readText() }
         val reserved = script == "host-contracts/bound-socket.js"
         val process = script == "host-contracts/process-query.js"
-        val root = if (!reserved && !process && script.startsWith("host-contracts/")) {
+        val datagram = script == "host-contracts/udp-sync.js"
+        val root = if (!reserved && !process && !datagram && script.startsWith("host-contracts/")) {
             Files.createTempDirectory(context.cacheDir.toPath(), "contract").toFile()
         } else null
         try {
@@ -47,7 +51,15 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                     fileAccess = root?.let {
                         FileAccess(it, writable = true, links = true, changeMode = true, changeOwner = true)
                     },
-                    socketAccess = if (reserved) SocketAccess(boundSockets = List(4) { ListenEndpoint(0) }) else null,
+                    socketAccess = when {
+                        reserved -> SocketAccess(boundSockets = List(4) { ListenEndpoint(0) })
+                        datagram -> SocketAccess(
+                            endpoints = setOf(SocketEndpoint("127.0.0.1", 7, Transport.UDP)),
+                            datagramListeners = setOf(ListenEndpoint(0)),
+                            multicastGroups = setOf(InetAddress.getByName("239.255.42.17") as Inet4Address),
+                        )
+                        else -> null
+                    },
                     processAccess = ProcessAccess(identity = process, resources = process),
                 )
                 runtime.openSession(options).use { session ->

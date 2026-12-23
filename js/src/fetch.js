@@ -3,6 +3,7 @@ import { proxyFor } from './proxy'
 import { tlsPolicy } from './tls-context'
 
 export const transportOptions = Symbol('transportOptions')
+export const socketOptions = Symbol('socketOptions')
 
 export class Headers {
   #entries = new Map()
@@ -140,6 +141,7 @@ export function createFetch(request) {
     const policy = req.url.startsWith('https:') ? init?.[transportOptions] ?? tlsPolicy() : null
     const task = request('fetch', [
       req.url, req.method, Object.fromEntries(req.headers), req.consume().toString('base64'), proxyFor(req.url, init), policy,
+      init?.[socketOptions] ?? {},
     ])
     let abort
     const cancelled = new Promise((_, reject) => {

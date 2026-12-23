@@ -4,6 +4,8 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import androidx.annotation.Keep
+import java.net.Inet4Address
+import java.nio.ByteBuffer
 import java.nio.file.Path
 
 /** 只读进程统计及文件描述符操作。描述符由调用方在当前调用期间持有。 */
@@ -17,6 +19,8 @@ object RuntimePlatform {
     private external fun nativeGroups(): IntArray
     private external fun nativePathFlags(): Int
     private external fun nativeType(fd: Int): Long
+    private external fun nativeReset(fd: Int)
+    private external fun nativeMembership(fd: Int, group: Int, specific: Boolean, join: Boolean): Int
     private external fun nativeLinkTimes(fd: Int, accessed: Long, modified: Long): Int
 
     fun usage(thread: Boolean) = nativeUsage(thread).also { check(it.size == 16) }
@@ -35,6 +39,17 @@ object RuntimePlatform {
     fun filesystemType(file: ParcelFileDescriptor): Long {
         require(file.fd >= 0)
         return nativeType(file.fd)
+    }
+
+    fun resetSocket(file: ParcelFileDescriptor) {
+        require(file.fd >= 0)
+        nativeReset(file.fd)
+    }
+
+    fun membership(file: ParcelFileDescriptor, group: Inet4Address, specific: Boolean, join: Boolean) {
+        require(file.fd >= 0 && group.isMulticastAddress)
+        val error = nativeMembership(file.fd, ByteBuffer.wrap(group.address).int, specific, join)
+        check(error == 0) { OsConstants.errnoName(error) ?: "EIO" }
     }
 
     fun linkTimes(file: ParcelFileDescriptor, accessed: Long, modified: Long) {

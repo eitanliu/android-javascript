@@ -2,6 +2,7 @@ import path from 'path-browserify'
 import { installSourceMaps } from './source-maps'
 import { alternateCall, operationTarget } from './host-sync'
 import { installSignals } from './signals'
+import { milestone } from './diagnostics'
 
 function invalid(name, code = 'ERR_INVALID_ARG_TYPE') {
   throw Object.assign(new TypeError('Invalid ' + name), { code })
@@ -158,6 +159,7 @@ export function sessionProcess(process, os, fs, request) {
   function stop(value, signal, trace) {
     if (!exited) {
       exited = true
+      milestone('loopExit')
       request.exit(value, signal, trace)
     }
     throw new Error('Session exited')

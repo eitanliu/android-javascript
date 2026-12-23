@@ -23,11 +23,11 @@ function isValidHeaderValue(value) {
   return value !== undefined && !/[^\t\x20-\x7e\x80-\xff]/.test(value)
 }
 
-function validateHeaderName(name) {
+export function validateHeaderName(name) {
   if (!isValidHeaderName(name)) throw Object.assign(new TypeError('Invalid HTTP header name'), { code: 'ERR_INVALID_HTTP_TOKEN' })
 }
 
-function validateHeaderValue(name, value) {
+export function validateHeaderValue(name, value) {
   if (!isValidHeaderValue(value)) {
     const code = value === undefined ? 'ERR_HTTP_INVALID_HEADER_VALUE' : 'ERR_INVALID_CHAR'
     throw Object.assign(new TypeError('Invalid value for header ' + name), { code })
@@ -115,6 +115,7 @@ function distinct(raw) {
 
 export class OutgoingMessage extends Writable {
   _fields = new Map()
+  _trailers = []
   #names = new Map()
   #sent = false
   #socket = null
@@ -186,6 +187,44 @@ export class OutgoingMessage extends Writable {
     this._fields.delete(name.toLowerCase())
     this.#names.delete(name.toLowerCase())
   }
+
+  addTrailers(headers) {
+    const fields = Array.isArray(headers) ? headers : Object.entries(headers)
+    const result = []
+    for (const [key, value] of fields) {
+      validateHeaderName(key)
+      if (['content-length', 'transfer-encoding', 'host', 'connection', 'proxy-authorization'].includes(key.toLowerCase())) {
+        throw Object.assign(new Error('Invalid trailer field'), { code: 'ERR_HTTP_TRAILER_INVALID' })
+      }
+      for (const part of Array.isArray(value) ? value : [value]) {
+        validateHeaderValue(key, part)
+        result.push(key, String(part))
+      }
+    }
+    this._trailers = result
+  }
+
+  flushHeaders() {
+    if (typeof this._implicitHeader !== 'function') {
+      throw Object.assign(new Error('Missing header implementation'), { code: 'ERR_METHOD_NOT_IMPLEMENTED' })
+    }
+    this._implicitHeader()
+  }
+}
+
+export function chunkFrame(data) {
+  return Buffer.concat([Buffer.from(data.length.toString(16) + '\r\n'), data, Buffer.from('\r\n')])
+}
+
+export function trailerFrame(fields) {
+  const lines = ['0']
+  for (let i = 0; i < fields.length; i += 2) {
+    checkHeader(fields[i], fields[i + 1])
+    lines.push(fields[i] + ': ' + fields[i + 1])
+  }
+  const bytes = Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1')
+  if (bytes.length > maxHeaders) throw new RangeError('Trailers too large')
+  return bytes
 }
 
 class ServerResponse extends OutgoingMessage {
@@ -193,6 +232,10 @@ class ServerResponse extends OutgoingMessage {
   #size = 0
   #code = 200
   #message
+  #flushed = false
+  #chunked = false
+  #noBody = false
+  #expected
 
   constructor(request) {
     super()
@@ -253,23 +296,52 @@ class ServerResponse extends OutgoingMessage {
   _write(chunk, encoding, done) {
     if (this.#size + chunk.length > maxBody) return done(new RangeError('Response too large'))
     if (!this.headersSent) this.writeHead(this.statusCode)
-    this.#chunks.push(Buffer.from(chunk))
     this.#size += chunk.length
+    if (this.#flushed) {
+      if (this.#size > this.#expected) return done(new Error('Response exceeds Content-Length'))
+      if (!chunk.length || this.#noBody) return done()
+      this.socket.write(this.#chunked ? chunkFrame(chunk) : chunk, done)
+      return
+    }
+    this.#chunks.push(Buffer.from(chunk))
     done()
   }
 
-  _final(done) {
+  _implicitHeader() {
+    if (this.#flushed) return
+    this.#writeHeaders(true)
+    if (!this.#noBody) {
+      for (const part of this.#chunks) {
+        if (part.length) this.socket.write(this.#chunked ? chunkFrame(part) : part)
+      }
+    }
+    this.#chunks = []
+  }
+
+  #writeHeaders(early) {
     if (!this.headersSent) this.writeHead(this.statusCode)
     const status = this.statusCode
     const message = this.statusMessage ?? STATUS_CODES[status] ?? 'unknown'
     checkHeader('status', message)
     const head = this.req.method === 'HEAD'
     const empty = status < 200 || status === 204 || status === 304
-    // 每条连接处理一个请求，按实际字节数封装响应，避免用户提供的长度与输出不一致。
+    this.#noBody = head || empty
+    // 提前发头时只有长度已知或分块两种形式。始终避免同时传输两种长度声明。
     this._fields.set('connection', 'close')
     this._fields.delete('transfer-encoding')
     if (empty) this._fields.delete('content-length')
-    else if (!head || !this.hasHeader('content-length')) this._fields.set('content-length', this.#size)
+    else if (early && !head) {
+      if (this.hasHeader('content-length')) {
+        const header = String(this.getHeader('content-length'))
+        if (!/^\d+$/.test(header) || Number(header) > maxBody || this.#size > Number(header)) {
+          throw new RangeError('Invalid response length')
+        }
+        this.#expected = Number(header)
+      } else {
+        this.#chunked = true
+        this._fields.set('transfer-encoding', 'chunked')
+      }
+    } else if (!head || !this.hasHeader('content-length')) this._fields.set('content-length', this.#size)
     if (this.sendDate && !this.hasHeader('date')) this._fields.set('date', new Date().toUTCString())
     const lines = ['HTTP/1.1 ' + status + ' ' + message]
     for (const [name, value] of this._fields) {
@@ -279,13 +351,31 @@ class ServerResponse extends OutgoingMessage {
       }
     }
     const header = Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1')
-    if (header.length > maxHeaders) return done(new RangeError('Response headers too large'))
+    if (header.length > maxHeaders) throw new RangeError('Response headers too large')
     this.socket.write(header)
-    const body = head || empty ? undefined : Buffer.concat(this.#chunks)
-    this.socket.end(body, error => {
+    this.#flushed = true
+  }
+
+  _final(done) {
+    try {
+      if (this._trailers.length) this._implicitHeader()
+      const buffered = !this.#flushed
+      if (buffered) this.#writeHeaders(false)
+      if (this.#expected !== undefined && this.#expected !== this.#size) {
+        throw Object.assign(new Error('Response length mismatch'), { code: 'ERR_HTTP_CONTENT_LENGTH_MISMATCH' })
+      }
+      if (this._trailers.length && !this.#chunked) {
+        throw Object.assign(new Error('Trailers require chunked encoding'), { code: 'ERR_HTTP_TRAILER_INVALID' })
+      }
+      const body = this.#chunked ? trailerFrame(this._trailers)
+        : buffered && !this.#noBody ? Buffer.concat(this.#chunks) : undefined
+      this.socket.end(body, error => {
+        done(error)
+        this.socket.destroy()
+      })
+    } catch (error) {
       done(error)
-      this.socket.destroy()
-    })
+    }
   }
 }
 

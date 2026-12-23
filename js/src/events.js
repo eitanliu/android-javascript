@@ -89,11 +89,21 @@ class EventEmitterAsyncResource extends EventEmitter {
 Object.defineProperty(EventEmitter, 'EventEmitterAsyncResource', {
   configurable: true, enumerable: true, get: () => EventEmitterAsyncResource,
 })
+let captureDefault = false
+Object.defineProperty(EventEmitter, 'captureRejections', {
+  enumerable: true,
+  get: () => captureDefault,
+  set(value) {
+    if (typeof value !== 'boolean') {
+      throw Object.assign(new TypeError('Expected a boolean'), { code: 'ERR_INVALID_ARG_TYPE' })
+    }
+    captureDefault = value
+  },
+})
 
 Object.assign(EventEmitter, {
   EventEmitter,
   usingDomains: false,
-  captureRejections: false,
   captureRejectionSymbol: rejection,
   errorMonitor: monitor,
   kMaxEventTargetListeners: Symbol('events.maxListeners'),

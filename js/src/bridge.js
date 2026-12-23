@@ -1,5 +1,6 @@
 import { uncaught } from './session-process'
 import { beginTurn, endTurn } from './diagnostics'
+import { ResourceReference } from './resources'
 
 export function connect(port) {
   let nextId = 0
@@ -28,7 +29,8 @@ export function connect(port) {
       if (data.length > 4 * 1024 * 1024) throw new RangeError('Message too large')
       port.postMessage(data)
       Promise.resolve().then(endTurn)
-      pending.set(id, { resolve, reject, method })
+      const tracked = method !== 'socket' || !['read', 'accept'].includes(args[0])
+      pending.set(id, { resolve, reject, method, tracked })
     })
     function cancel() {
       if (pending.delete(id)) port.postMessage(JSON.stringify({ id, method: 'cancel' }))
@@ -39,10 +41,13 @@ export function connect(port) {
     terminated = true
     port.postMessage(JSON.stringify({ id: ++nextId, method: 'exit', args: [code, signal, trace] }))
   }
-  request.resources = () => Array.from(pending.values(), task => ({
+  const names = {
     delay: 'Timeout', fs: 'FSReqCallback', watch: 'FSEventWrap', file: 'FSReqCallback',
     fetch: 'HTTPRequest', socket: 'Socket', random: 'RandomBytesRequest',
-  })[task.method] ?? 'HostFunction')
+  }
+  request.resources = () => ResourceReference.names().concat(
+    [...pending.values()].filter(task => task.tracked).map(task => names[task.method] ?? 'HostFunction'),
+  )
   return request
 }
 

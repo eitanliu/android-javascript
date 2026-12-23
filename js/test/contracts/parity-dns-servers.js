@@ -17,6 +17,11 @@ try {
   assert.equal(dns.getServers()[0], '192.0.2.1')
   assert.deepStrictEqual(separate.getServers(), original)
   const resolver = new promises.Resolver()
+  assert.equal(resolver.setLocalAddress('127.0.0.1', '::1'), undefined)
+  assert.equal(separate.setLocalAddress('::1', '127.0.0.1'), undefined)
+  assert.throws(() => resolver.setLocalAddress('127.0.0.1', '192.0.2.4'), { code: 'ERR_INVALID_ARG_VALUE' })
+  assert.throws(() => separate.setLocalAddress(42), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.throws(() => separate.setLocalAddress('invalid'), { code: 'ERR_INVALID_ARG_VALUE' })
   resolver.setServers(['[::1]:53', '192.0.2.3:0'])
   const list = resolver.getServers()
   list.length = 0

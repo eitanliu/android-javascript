@@ -22,6 +22,59 @@ import javax.net.ssl.SSLSocket
 class NetworkTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 显式指定套接字时，代理建连与 HTTP 请求使用各自授权，双方尾部字段实际经过网络。
+    @Test
+    fun explicitAgentSocketAndTrailers() = runBlocking {
+        server().use { server ->
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val lines = async(Dispatchers.IO) {
+                server.accept().use { peer ->
+                    peer.soTimeout = 5000
+                    val input = peer.getInputStream().bufferedReader()
+                    val line = input.readLine()
+                    val headers = input.headers()
+                    val chunks = List(5) { input.readLine() }
+                    val response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-Ack\r\n" +
+                        "Set-Cookie: private=1\r\nConnection: close\r\n\r\n2\r\nok\r\n0\r\nX-Ack: yes\r\n\r\n"
+                    peer.getOutputStream().write(response.toByteArray())
+                    assertEquals("chunked", headers["transfer-encoding"])
+                    assertEquals(listOf("4", "test", "0", "X-Result: sent", ""), chunks)
+                    line
+                }
+            }
+            val target = SocketEndpoint("127.0.0.1", server.localPort, Transport.TCP)
+            val options = SessionOptions(
+                socketAccess = SocketAccess(setOf(target)),
+                networkAccess = NetworkAccess(setOf(origin)),
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val result = session.execute(
+                        """
+                        const http = require('http')
+                        const agent = new http.Agent()
+                        const target = { host: '127.0.0.1', port: ${server.localPort} }
+                        const request = http.request('$origin/initial', { agent, method: 'POST' })
+                        request.path = '/changed?a=1'
+                        request.setNoDelay(true)
+                        request.setSocketKeepAlive(true)
+                        const received = require('events').once(request, 'response')
+                        agent.createSocket(request, target, (error, socket) => request.onSocket(socket, error))
+                        request.setHeader('Trailer', 'X-Result')
+                        request.addTrailers({ 'X-Result': 'sent' })
+                        request.end('test')
+                        const [res] = await received
+                        const text = await require('stream/consumers').text(res)
+                        ;[res.statusCode, text, res.trailers['x-ack'], Object.hasOwn(res.headers, 'set-cookie')]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""[200,"ok","yes",false]""", result)
+                }
+            }
+            assertEquals("POST /changed?a=1 HTTP/1.1", lines.await())
+        }
+    }
+
     private fun server(): ServerSocket =
         ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).apply {
             soTimeout = 5000

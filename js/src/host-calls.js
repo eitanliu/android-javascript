@@ -4,6 +4,11 @@ import { usageQueries } from './process-info'
 
 const functions = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
 const processCalls = new Set(['chdir', 'loadEnvFile'])
+const datagramCalls = new Set([
+  'bindSync', 'connectSync', 'addMembership', 'dropMembership',
+  'addSourceSpecificMembership', 'dropSourceSpecificMembership',
+])
+export const datagramPattern = /\b(?:bindSync|connectSync|(?:add|drop)(?:SourceSpecific)?Membership)\b/
 
 function property(node) {
   const key = node.property ?? node.key
@@ -14,11 +19,14 @@ function property(node) {
 
 function moduleName(name) {
   if (name === 'fs' || name === 'node:fs') return 'fs'
+  if (name === 'dgram' || name === 'node:dgram') return 'dgram'
   if (name === 'process' || name === 'node:process') return 'process'
 }
 
 function member(kind, key) {
   if (kind === 'global' && key === 'process') return 'process'
+  if (kind === 'dgram' && (key === 'createSocket' || key === 'Socket')) return 'udpFactory'
+  if (kind === 'udp' && datagramCalls.has(key)) return 'hostMethod'
   if (kind === 'process' && key === 'getBuiltinModule') return 'require'
   if (kind === 'process' && usageQueries.has(key)) return 'usage'
   if (kind === 'process' && key === 'report') return 'report'
@@ -30,12 +38,12 @@ function member(kind, key) {
   if (kind === 'fs' && fileNames.has(key)) return 'operation'
   if (kind === 'directory' && (key === 'remove' || key === 'dispose')) return 'operation'
   if (kind === 'operation' && key === 'native') return 'operation'
-  if ((kind === 'fs' || kind === 'process') && key === 'default') return kind
+  if (['fs', 'process', 'dgram'].includes(kind) && key === 'default') return kind
 }
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
 export function prepareCalls(source, depends, module = false, memory = false) {
-  if (!/Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream|availableMemory|cpuUsage|threadCpuUsage|resourceUsage)\b|\brequire\s*\(/.test(source)) return
+  if (!/Sync\b|Membership\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream|availableMemory|cpuUsage|threadCpuUsage|resourceUsage)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
     program = parse(source, {
@@ -123,6 +131,7 @@ export function prepareCalls(source, depends, module = false, memory = false) {
     if (node.type === 'MemberExpression') return member(kind(node.object, depth + 1), property(node))
     if (node.type === 'ChainExpression' || node.type === 'AwaitExpression') return kind(node.expression ?? node.argument, depth + 1)
     if (node.type === 'ImportExpression') return moduleName(node.source.value)
+    if (node.type === 'NewExpression' && kind(node.callee, depth + 1) === 'udpFactory') return 'udp'
     if (node.type === 'NewExpression' && kind(node.callee, depth + 1) === 'logClass') {
       const options = node.arguments[0]
       if (options?.type === 'ObjectExpression' && options.properties.some(item =>
@@ -130,6 +139,7 @@ export function prepareCalls(source, depends, module = false, memory = false) {
     }
     if (node.type === 'CallExpression') {
       const callee = kind(node.callee, depth + 1)
+      if (callee === 'udpFactory') return 'udp'
       if (callee === 'require') return moduleName(node.arguments[0]?.value)
       if (callee === 'temporary') return 'directory'
     }
@@ -157,6 +167,11 @@ export function prepareCalls(source, depends, module = false, memory = false) {
       continue
     }
     const name = node.arguments[0]?.value
+    if (callee === 'hostMethod' && node.callee.type === 'MemberExpression') {
+      call.receiver = node.callee.object
+      owner.active = true
+      continue
+    }
     if (callee === 'usage' || (!memory && (callee === 'operation' || callee === 'temporary')) ||
         (callee === 'require' && typeof name === 'string' && depends?.(name))) {
       call.operation = true
@@ -195,9 +210,13 @@ export function prepareCalls(source, depends, module = false, memory = false) {
     const existing = edits.get(index) ?? ''
     edits.set(index, before ? text + existing : existing + text)
   }
-  for (const { node, owner, operation, wait } of calls) {
-    if (!owner.callable || (!operation && !wait)) continue
+  for (const { node, owner, operation, wait, receiver } of calls) {
+    if (!owner.callable || (!operation && !wait && !receiver)) continue
     insert(node.start, '(await ')
+    if (receiver) {
+      insert(receiver.start, name + '.receiver(')
+      insert(receiver.end, ')')
+    }
     if (operation) {
       const construct = node.type === 'NewExpression'
       insert(node.callee.start, (construct ? '(' : '') + name + '(')

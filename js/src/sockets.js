@@ -4,6 +4,17 @@ import { consumeSocket, createServerTypes } from './server'
 import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
 import { checkServerIdentity, X509Certificate } from './certificates'
 import { tlsContext, tlsPolicy } from './tls-context'
+import { ResourceReference } from './resources'
+import { hostMethod } from './host-sync'
+
+const destinations = new WeakMap()
+
+export function matchesDestination(socket, url, policy) {
+  const target = destinations.get(socket)
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  return target?.host === host && target.port === Number(url.port || (policy ? 443 : 80)) &&
+    target.policy === JSON.stringify(policy)
+}
 
 function optionsFor(args) {
   const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined
@@ -20,20 +31,19 @@ export function socketModules(request, system) {
 
   class Socket extends Duplex {
     #bound
+    #resource = new ResourceReference('TCPSocketWrap')
+    #read = 0
+    #written = 0
+    #reset = false
     constructor(options = {}) {
       super({ allowHalfOpen: options.allowHalfOpen ?? false, autoDestroy: true })
       this.connecting = false
-      this.bytesRead = 0
-      this.bytesWritten = 0
       this.encrypted = false
       this.options = new Map()
       this.timeout = 0
       if (options.handle != null) {
         this.#bound = consumeSocket(options.handle)
-        const { address, port, family } = this.#bound.address
-        this.localAddress = address
-        this.localFamily = family
-        this.localPort = port
+        this.#resource.start()
       }
     }
 
@@ -46,6 +56,7 @@ export function socketModules(request, system) {
         throw new Error('TLS requires the authorized hostname and certificate verification')
       }
       const policy = this.encrypted ? tlsPolicy(options) : undefined
+      destinations.set(this, { host: host.toLowerCase(), port: Number(port), policy: JSON.stringify(policy) })
       if (callback) this.once(this.encrypted ? 'secureConnect' : 'connect', callback)
       this.connecting = true
       if (options.timeout !== undefined) this.setTimeout(options.timeout)
@@ -79,16 +90,51 @@ export function socketModules(request, system) {
     attach(peer) {
       this.pendingConnection = Promise.resolve(peer)
       this.peer = peer
-      this.remoteAddress = peer.address
-      this.remotePort = peer.port
-      this.remoteFamily = peer.family
-      this.localAddress = peer.localAddress
-      this.localPort = peer.localPort
-      this.localFamily = peer.family
+      this.#resource.start()
       this.touch()
       for (const [key, value] of this.options) this.option(key, value)
     }
 
+    get bytesRead() {
+      return this.#read
+    }
+    get bytesWritten() {
+      return this.#written + (this.destroyed ? 0 : this.writableLength)
+    }
+    get remoteAddress() {
+      return this.peer?.address
+    }
+    get remotePort() {
+      return this.peer?.port
+    }
+    get remoteFamily() {
+      return this.peer?.family
+    }
+    get localAddress() {
+      return this.#bound?.address.address ?? this.peer?.localAddress
+    }
+    get localPort() {
+      return this.#bound?.address.port ?? this.peer?.localPort
+    }
+    get localFamily() {
+      return this.#bound?.address.family ?? this.peer?.family
+    }
+    ref() {
+      this.#resource.ref()
+      return this
+    }
+    unref() {
+      this.#resource.unref()
+      return this
+    }
+    resetAndDestroy() {
+      if (this.connecting) this.once('connect', () => this.resetAndDestroy())
+      else if (this.peer) {
+        this.#reset = true
+        this.destroy()
+      } else this.destroy(Object.assign(new Error('Socket is closed'), { code: 'ERR_SOCKET_CLOSED' }))
+      return this
+    }
     get bufferSize() {
       return this.peer && !this.destroyed ? this.writableLength : undefined
     }
@@ -155,7 +201,7 @@ export function socketModules(request, system) {
         if (this.destroyed) return
         this.touch()
         const chunk = data === null ? null : Buffer.from(data, 'base64')
-        this.bytesRead += chunk?.length ?? 0
+        this.#read += chunk?.length ?? 0
         this.push(chunk)
         // 只向客户端写入的连接也要消费 EOF，才能触发 end 和服务端的 close。
         if (chunk === null) this.read(0)
@@ -164,7 +210,7 @@ export function socketModules(request, system) {
 
     _write(chunk, encoding, done) {
       this.operation('write', Buffer.from(chunk).toString('base64')).then(size => {
-        this.bytesWritten += size
+        this.#written += size
         this.touch()
         done()
       }, done)
@@ -176,9 +222,11 @@ export function socketModules(request, system) {
 
     _destroy(error, done) {
       clearTimeout(this.idleTimer)
+      this.#resource.stop()
       const reference = this.peer ?? this.#bound
       this.#bound = undefined
-      if (reference) close(reference.id).then(() => done(error))
+      if (reference && this.#reset) call('reset', reference.id).then(() => done(error), done)
+      else if (reference) close(reference.id).then(() => done(error))
       else done(error)
     }
   }
@@ -215,13 +263,24 @@ export function socketModules(request, system) {
   }
 
   class DatagramSocket extends EventEmitter {
+    #resource = new ResourceReference('UDPWrap')
     constructor(options, callback) {
       super()
       this.type = typeof options === 'string' ? options : options.type
       this.queued = 0
       this.queuedBytes = 0
       if (!['udp4', 'udp6'].includes(this.type)) throw new TypeError('Expected udp4 or udp6')
+      this.#resource.start()
       if (callback) this.on('message', callback)
+    }
+
+    ref() {
+      this.#resource.ref()
+      return this
+    }
+    unref() {
+      this.#resource.unref()
+      return this
     }
 
     bind(port = 0, host, callback) {
@@ -342,6 +401,34 @@ export function socketModules(request, system) {
     setBroadcast(enabled) {
       return this.setOption('broadcast', !!enabled)
     }
+    setTTL(value) {
+      return this.#ttl('ttl', value, 1)
+    }
+    setMulticastTTL(value) {
+      return this.#ttl('multicastTTL', value, 0)
+    }
+    #ttl(key, value, minimum) {
+      if (typeof value !== 'number') throw Object.assign(new TypeError('Expected a number'), { code: 'ERR_INVALID_ARG_TYPE' })
+      if (!this.peer) throw Object.assign(new Error('Socket is not bound'), { code: 'EBADF' })
+      if (!Number.isFinite(value) || Math.trunc(value) < minimum || Math.trunc(value) > 255) {
+        throw Object.assign(new Error('Invalid TTL'), { code: 'EINVAL' })
+      }
+      this.setOption(key, Math.trunc(value))
+      return value
+    }
+    setMulticastLoopback(enabled) {
+      if (!this.peer) throw Object.assign(new Error('Socket is not bound'), { code: 'EBADF' })
+      this.setOption('multicastLoopback', !!enabled)
+      return enabled
+    }
+    setMulticastInterface(address) {
+      if (typeof address !== 'string') throw Object.assign(new TypeError('Invalid interface'), { code: 'ERR_INVALID_ARG_TYPE' })
+      if (!this.peer) throw Object.assign(new Error('Socket is not bound'), { code: 'EBADF' })
+      if (address !== (this.type === 'udp4' ? '127.0.0.1' : '::1')) {
+        throw Object.assign(new Error('Only a loopback interface is allowed'), { code: 'EACCES' })
+      }
+      this.setOption('multicastInterface', address)
+    }
     setRecvBufferSize(size) {
       this.setOption('recvBufferSize', size)
     }
@@ -374,9 +461,78 @@ export function socketModules(request, system) {
     close(callback) {
       if (callback) this.once('close', callback)
       this.closed = true
+      this.#resource.stop()
       const cleanup = this.peer ? close(this.peer.id) : Promise.resolve()
       cleanup.then(() => this.emit('close'))
       return this
+    }
+  }
+
+  async function datagramReady(socket, port, address, bind) {
+    const family = socket.type === 'udp4' ? 4 : 6
+    const host = address || (family === 4 ? '127.0.0.1' : '::1')
+    if (socket.closed) throw Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' })
+    if (socket.pending) {
+      const code = bind ? 'ERR_SOCKET_ALREADY_BOUND' : 'ERR_SOCKET_DGRAM_IS_CONNECTED'
+      throw Object.assign(new Error('Socket already in use'), { code })
+    }
+    if (typeof address !== 'string' && address != null) {
+      throw Object.assign(new TypeError('Expected a numeric address'), { code: 'ERR_INVALID_ARG_TYPE' })
+    }
+    if (isIP(host) !== family) throw Object.assign(new TypeError('Invalid address'), { code: 'ERR_INVALID_ARG_VALUE' })
+    if (!['number', 'string'].includes(typeof port) || !String(port).trim() ||
+        !Number.isInteger(+port) || +port < (bind ? 0 : 1) || +port > 65535) {
+      throw Object.assign(new RangeError('Invalid port'), { code: 'ERR_SOCKET_BAD_PORT' })
+    }
+    socket.pending = bind ? call('bindDatagram', host, +port, family) : call('connect', host, +port, 'UDP', family)
+    try {
+      const peer = await socket.pending
+      if (socket.closed) {
+        await close(peer.id)
+        throw Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' })
+      }
+      socket.peer = peer
+      socket.bound = bind
+      setImmediate(() => {
+        if (socket.closed || socket.peer !== peer) return
+        socket.emit('listening')
+        if (!bind) socket.emit('connect')
+        socket.receive(peer)
+      })
+      if (bind) return socket.address()
+    } catch (error) {
+      socket.pending = undefined
+      throw error
+    }
+  }
+
+  DatagramSocket.prototype.bindSync = hostMethod('bindSync', function (options = {}) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw Object.assign(new TypeError('Expected bind options'), { code: 'ERR_INVALID_ARG_TYPE' })
+    }
+    if (options.fd != null) throw Object.assign(new Error('Raw descriptors are not supported'), { code: 'EACCES' })
+    return datagramReady(this, options.port ?? 0, options.address, true)
+  })
+  DatagramSocket.prototype.connectSync = hostMethod('connectSync', function (port, address) {
+    return datagramReady(this, port, address, false)
+  })
+  for (const action of ['add', 'drop']) {
+    for (const specific of [false, true]) {
+      const name = action + (specific ? 'SourceSpecificMembership' : 'Membership')
+      DatagramSocket.prototype[name] = hostMethod(name, async function (...args) {
+        const source = specific ? args.shift() : '127.0.0.1'
+        const [group, local = '127.0.0.1'] = args
+        if (source !== '127.0.0.1' || local !== '127.0.0.1') {
+          throw Object.assign(new Error('Only loopback multicast is allowed'), { code: 'EACCES' })
+        }
+        if (!this.peer || this.closed) throw Object.assign(new Error('Socket not bound'), { code: 'EBADF' })
+        try {
+          await call('membership', this.peer.id, group, specific, action === 'add')
+        } catch (error) {
+          if (/^E[A-Z]+$/.test(error.message)) error.code = error.message
+          throw error
+        }
+      })
     }
   }
 

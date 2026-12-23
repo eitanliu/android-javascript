@@ -1,5 +1,5 @@
 import { diagnostics } from './channels'
-import { Event, EventTarget } from 'event-target-shim'
+import { Event, EventTarget, defineEventAttribute } from 'event-target-shim'
 import { createHistogram, importHistogram } from './histogram'
 
 const tracers = new Set()
@@ -44,6 +44,10 @@ function now() {
 // 将脚本交还给宿主到下一次端口消息或求值开始的时间作为空闲时间。
 let idleTime = 0
 let idleStart
+const milestones = { nodeStart: -1, v8Start: -1, environment: -1, bootstrapComplete: -1, loopStart: -1, loopExit: -1 }
+export function milestone(name) {
+  if (milestones[name] < 0) milestones[name] = now()
+}
 export function beginTurn() {
   if (idleStart == null) return
   idleTime += now() - idleStart
@@ -66,30 +70,93 @@ function eventLoopUtilization(first, second) {
 
 const observers = new Set()
 let entries = []
-class PerformanceEntry {
-  constructor(name, type, start, duration, detail = null) {
-    this.name = String(name)
-    this.entryType = type
-    this.startTime = start
-    this.duration = duration
-    this.detail = detail
-  }
+const permission = Symbol()
+function fail(code, message) {
+  throw Object.assign(new TypeError(message), { code })
+}
 
+class PerformanceEntry {
+  #name
+  #type
+  #start
+  #duration
+  constructor(token, name, type, start, duration) {
+    if (token !== permission) fail('ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor')
+    this.#name = String(name)
+    this.#type = type
+    this.#start = start
+    this.#duration = duration
+  }
+  get name() {
+    return this.#name
+  }
+  get entryType() {
+    return this.#type
+  }
+  get startTime() {
+    return this.#start
+  }
+  get duration() {
+    return this.#duration
+  }
   toJSON() {
-    return { ...this }
+    const { name, entryType, startTime, duration } = this
+    return 'detail' in this ? { name, entryType, startTime, duration, detail: this.detail } : { name, entryType, startTime, duration }
   }
 }
 
 class PerformanceMark extends PerformanceEntry {
+  #detail
   constructor(name, options = {}) {
-    super(name, 'mark', options.startTime ?? now(), 0, options.detail)
+    if (!arguments.length) fail('ERR_MISSING_ARGS', 'Missing mark name')
+    if (Object.hasOwn(milestones, name)) fail('ERR_INVALID_ARG_VALUE', 'Reserved mark name')
+    const start = options.startTime ?? now()
+    if (typeof start !== 'number' || start < 0 || !Number.isFinite(start)) {
+      fail('ERR_PERFORMANCE_INVALID_TIMESTAMP', 'Invalid start time')
+    }
+    super(permission, name, 'mark', start, 0)
+    this.#detail = structuredClone(options.detail ?? null)
+  }
+  get detail() {
+    return this.#detail
   }
 }
 
 class PerformanceMeasure extends PerformanceEntry {
-  constructor(name, start, end, detail) {
-    super(name, 'measure', start, end - start, detail)
+  #detail
+  constructor(token, name, start, end, detail) {
+    super(token, name, 'measure', start, end - start)
+    this.#detail = structuredClone(detail ?? null)
   }
+  get detail() {
+    return this.#detail
+  }
+}
+
+class PerformanceNodeTiming extends PerformanceEntry {
+  constructor() {
+    super(permission, 'node', 'node', 0, 0)
+  }
+  get duration() {
+    return now()
+  }
+  get idleTime() {
+    return eventLoopUtilization().idle
+  }
+  toJSON() {
+    return { ...super.toJSON(), ...milestones, idleTime: this.idleTime }
+  }
+}
+
+const nodeTiming = new PerformanceNodeTiming()
+for (const key of Object.keys(milestones)) {
+  Object.defineProperty(nodeTiming, key, { enumerable: true, get: () => milestones[key] })
+}
+for (const [Type, keys] of [
+  [PerformanceEntry, ['name', 'entryType', 'startTime', 'duration']],
+  [PerformanceMark, ['detail']], [PerformanceMeasure, ['detail']],
+]) {
+  for (const key of keys) Object.defineProperty(Type.prototype, key, { enumerable: true })
 }
 
 class PerformanceObserverEntryList extends EventTarget {
@@ -111,8 +178,11 @@ class PerformanceObserverEntryList extends EventTarget {
   }
 }
 
+const supportedTypes = Object.freeze(['mark', 'measure', 'function', 'resource'])
 class PerformanceObserver {
-  static supportedEntryTypes = ['mark', 'measure', 'function', 'resource']
+  static get supportedEntryTypes() {
+    return supportedTypes
+  }
 
   constructor(callback) {
     this.callback = callback
@@ -154,8 +224,9 @@ function publish(entry) {
 
 function timestamp(value) {
   if (typeof value === 'number') return value
+  if (Object.hasOwn(milestones, value)) return milestones[value]
   const mark = entries.findLast(item => item.entryType === 'mark' && item.name === value)
-  if (!mark) throw new Error('Unknown mark: ' + value)
+  if (!mark) throw Object.assign(new SyntaxError('Unknown mark: ' + value), { code: 12 })
   return mark.startTime
 }
 
@@ -227,7 +298,9 @@ function timerify(fn, { histogram } = {}) {
     const finish = () => {
       const duration = now() - start
       histogram?.record(Math.max(1, Math.round(duration * 1e6)))
-      publish(new PerformanceEntry(fn.name, 'function', start, duration, args))
+      const entry = new PerformanceEntry(permission, fn.name, 'function', start, duration)
+      Object.defineProperty(entry, 'detail', { value: args })
+      publish(entry)
     }
     let result
     try {
@@ -243,8 +316,9 @@ function timerify(fn, { histogram } = {}) {
 }
 
 class PerformanceResourceTiming extends PerformanceEntry {
-  constructor(info, url, initiatorType, cacheMode, body, status, deliveryType) {
-    super(url, 'resource', info.startTime, info.endTime - info.startTime)
+  constructor(token, info, url, initiatorType, cacheMode, body, status, deliveryType) {
+    if (token !== permission) fail('ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor')
+    super(token, url, 'resource', info.startTime, info.endTime - info.startTime)
     const connection = info.finalConnectionTimingInfo
     const encoded = info.encodedBodySize ?? body?.encodedBodySize ?? 0
     resourceDetails.set(this, {
@@ -299,6 +373,9 @@ for (const field of [
 
 class Performance extends PerformanceObserverEntryList {
   #limit = 250
+  get nodeTiming() {
+    return nodeTiming
+  }
   get timeOrigin() {
     return origin
   }
@@ -309,18 +386,23 @@ class Performance extends PerformanceObserverEntryList {
     return timerify(fn, options)
   }
   mark(name, options) {
+    if (!arguments.length) fail('ERR_MISSING_ARGS', 'Missing mark name')
     return publish(new PerformanceMark(name, options))
   }
   measure(name, start = 0, end = now()) {
     let detail
     if (start && typeof start === 'object') {
       const options = start
+      if (options.start != null && options.end != null && options.duration != null ||
+          (arguments.length > 2 && arguments[2] !== undefined && Object.keys(options).length)) {
+        fail('ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS', 'Invalid measure options')
+      }
       detail = options.detail
       end = timestamp(options.end ?? end)
-      start = timestamp(options.start ?? (options.duration == null ? 0 : end - options.duration))
-      if (options.duration != null) end = start + options.duration
+      start = timestamp(options.start ?? (options.duration == null || options.end == null ? 0 : end - options.duration))
+      if (options.duration != null && options.start != null) end = start + options.duration
     }
-    return publish(new PerformanceMeasure(name, timestamp(start), timestamp(end), detail))
+    return publish(new PerformanceMeasure(permission, name, timestamp(start), timestamp(end), detail))
   }
   clearMarks(name) {
     clear('mark', name)
@@ -336,20 +418,20 @@ class Performance extends PerformanceObserverEntryList {
     this.#limit = size
   }
   markResourceTiming(info, url, type, global, mode, body, status, delivery) {
-    const entry = new PerformanceResourceTiming(info, url, type, mode, body, status, delivery)
+    const entry = new PerformanceResourceTiming(permission, info, url, type, mode, body, status, delivery)
     if (this.getEntriesByType('resource').length < this.#limit) publish(entry)
     else queueMicrotask(() => {
       const event = new Event('resourcetimingbufferfull')
       this.dispatchEvent(event)
-      this.onresourcetimingbufferfull?.(event)
     })
     return entry
   }
   toJSON() {
-    return { timeOrigin: origin }
+    return { nodeTiming, timeOrigin: origin, eventLoopUtilization: eventLoopUtilization() }
   }
 }
 
+defineEventAttribute(Performance.prototype, 'resourcetimingbufferfull')
 export const performance = new Performance(() => entries)
 Object.defineProperty(Performance.prototype, 'eventLoopUtilization', {
   configurable: true, writable: true, value: eventLoopUtilization,

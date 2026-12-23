@@ -1,6 +1,7 @@
 // 默认模式的同步调用只能由编译后的调用点进入。未转换的代码在发起 I/O 前失败。
 const entry = Object.freeze({})
 const operations = new WeakSet()
+const methods = new WeakSet()
 const alternates = new WeakMap()
 
 export function hostOperation(name, task) {
@@ -26,6 +27,28 @@ export function operationTarget(fn) {
 export function alternateCall(fn, implementation) {
   alternates.set(fn, implementation)
 }
+
+export function hostMethod(name, task) {
+  const method = {
+    [name](token, ...args) {
+      if (token !== entry) {
+        throw Object.assign(new Error(name + ' requires a supported script call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
+      }
+      return Reflect.apply(task, this, args)
+    },
+  }[name]
+  methods.add(method)
+  return method
+}
+
+// 成员调用保留原有接收者并只求值一次，例如 createSocket(...).bindSync(...)。
+operationTarget.receiver = value => new Proxy(Object.create(null), {
+  get(_, key) {
+    const method = value[key]
+    if (methods.has(method)) return method.bind(value, entry)
+    return typeof method === 'function' ? method.bind(value) : method
+  },
+})
 
 const paths = [
   'access', 'appendFile', 'chmod', 'chown', 'copyFile', 'cp', 'lchmod', 'lchown', 'link', 'lstat',

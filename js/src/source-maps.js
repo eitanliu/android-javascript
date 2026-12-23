@@ -24,10 +24,13 @@ function lookup(site) {
 
 function format(error, sites) {
   const header = Error.prototype.toString.call(error)
-  return [header, ...sites.map(site => '    at ' + lookup(site))].join('\n')
+  return [header, ...sites.map(site => '    at ' + (enabled ? lookup(site) : String(site)))].join('\n')
 }
 
 export function installSourceMaps(process) {
+  if (Error.prepareStackTrace == null) {
+    Object.defineProperty(Error, 'prepareStackTrace', { value: format, configurable: true, writable: true })
+  }
   Object.defineProperty(process, 'sourceMapsEnabled', {
     enumerable: true, configurable: true, get: () => enabled,
   })
@@ -37,7 +40,6 @@ export function installSourceMaps(process) {
     }
     enabled = value
     if (value && Error.prepareStackTrace == null) Error.prepareStackTrace = format
-    if (!value && Error.prepareStackTrace === format) delete Error.prepareStackTrace
   }
 }
 

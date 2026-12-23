@@ -1,10 +1,12 @@
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
 #include <unistd.h>
@@ -78,6 +80,38 @@ Java_com_eitanliu_javascript_RuntimePlatform_nativePathFlags(JNIEnv *env, jobjec
     (void) env;
     (void) self;
     return O_PATH | O_NOFOLLOW | O_CLOEXEC;
+}
+
+JNIEXPORT void JNICALL
+Java_com_eitanliu_javascript_RuntimePlatform_nativeReset(JNIEnv *env, jobject self, jint fd) {
+    (void) self;
+    const struct linger reset = { .l_onoff = 1, .l_linger = 0 };
+    if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)) != 0) {
+        fail(env, "Unable to configure TCP reset");
+    }
+}
+
+// 仅接受 IPv4 组播地址。接口与可选来源都固定在回环设备。
+JNIEXPORT jint JNICALL
+Java_com_eitanliu_javascript_RuntimePlatform_nativeMembership(JNIEnv *env, jobject self, jint fd,
+                                                            jint group, jboolean specific, jboolean join) {
+    (void) env;
+    (void) self;
+    if (fd < 0 || !IN_MULTICAST((uint32_t) group)) return EINVAL;
+    struct ip_mreq_source request = {
+        .imr_multiaddr.s_addr = htonl((uint32_t) group),
+        .imr_interface.s_addr = htonl(INADDR_LOOPBACK),
+        .imr_sourceaddr.s_addr = htonl(INADDR_LOOPBACK),
+    };
+    if (specific) {
+        const int opt = join ? IP_ADD_SOURCE_MEMBERSHIP : IP_DROP_SOURCE_MEMBERSHIP;
+        if (setsockopt(fd, IPPROTO_IP, opt, &request, sizeof(request)) != 0) return errno;
+    } else {
+        struct ip_mreq address = { request.imr_multiaddr, request.imr_interface };
+        const int opt = join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP;
+        if (setsockopt(fd, IPPROTO_IP, opt, &address, sizeof(address)) != 0) return errno;
+    }
+    return 0;
 }
 
 JNIEXPORT jlong JNICALL

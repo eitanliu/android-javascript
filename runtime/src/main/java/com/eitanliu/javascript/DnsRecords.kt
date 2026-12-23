@@ -17,10 +17,20 @@ fun interface DnsRecords {
     suspend fun query(name: String, type: Int): ByteArray
 }
 
-suspend fun SocketAccess.queryRecord(name: String, type: Int, context: Context?, server: String? = null): JsonPrimitive {
+/** 按规范化来源 IP 和可选的 DNS 服务器地址选择宿主解析器。 */
+data class DnsRoute(val localAddress: String, val server: String? = null)
+
+suspend fun SocketAccess.queryRecord(
+    name: String,
+    type: Int,
+    context: Context?,
+    server: String? = null,
+    localAddress: String? = null,
+): JsonPrimitive {
     if (!allowsLookup(name)) throw SecurityException("DNS lookup denied")
     require(type in setOf(1, 2, 5, 6, 12, 15, 16, 28, 33, 35, 52, 255, 257)) { "EBADQUERY" }
     val selected = when {
+        localAddress != null -> dnsRoutes[DnsRoute(localAddress, server)] ?: throw SecurityException("DNS route denied")
         server != null -> dnsServers[server] ?: throw SecurityException("DNS server denied")
         dnsServers.isNotEmpty() -> throw SecurityException("DNS server required")
         else -> records

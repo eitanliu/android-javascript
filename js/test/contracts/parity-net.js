@@ -41,11 +41,28 @@ assert.equal(await new Promise((resolve, reject) => {
 }), 6)
 const socket = new net.Socket()
 assert.equal(socket.pending, true)
+assert.equal(socket.bytesRead, 0)
+assert.equal(socket.bytesWritten, 0)
+for (const name of ['localAddress', 'localPort', 'localFamily', 'remoteAddress', 'remotePort', 'remoteFamily']) {
+  assert.equal(socket[name], undefined)
+  assert.equal(typeof Object.getOwnPropertyDescriptor(net.Socket.prototype, name).get, 'function')
+}
+assert.equal(socket.unref().ref(), socket)
+for (const name of ['net', 'tls', 'http', 'https']) {
+  const server = require(name).createServer()
+  assert.equal(server.unref().ref(), server)
+}
+const closed = new net.Socket()
+const failure = require('events').once(closed, 'error')
+assert.equal(closed.resetAndDestroy(), closed)
+assert.equal((await failure)[0].code, 'ERR_SOCKET_CLOSED')
 socket.setNoDelay(true).setKeepAlive(true)
 assert.equal(socket.bufferSize, undefined)
 assert.equal(socket.setTimeout(0), socket)
 socket.destroy()
 const udp = require('node:dgram').createSocket('udp4')
+assert.equal(udp.unref(), udp)
+assert.equal(udp.ref(), udp)
 assert.equal(udp.getSendQueueCount(), 0)
 assert.equal(udp.getSendQueueSize(), 0)
 await new Promise(resolve => udp.close(resolve))

@@ -31,4 +31,31 @@ response.appendHeader('x-value', 'b')
 assert.deepStrictEqual(response.getHeader('X-VALUE'), ['a', 'b'])
 response.removeHeader('x-value')
 assert.equal(response.hasHeader('x-value'), false)
+const message = new http.MessageEvent('before', { data: 'old' })
+const updated = message.initMessageEvent('after', true, true, 'new', 'test', 'id', null, [])
+assert.equal(message.type, 'before')
+assert.equal(updated.type, 'after')
+assert.equal(updated.data, 'new')
+assert.equal(updated.origin, 'test')
+assert.equal(updated.lastEventId, 'id')
+const outgoing = new http.OutgoingMessage()
+assert.equal(outgoing.addTrailers({ 'X-Test': 'ok' }), undefined)
+assert.throws(() => outgoing.addTrailers({ 'bad name': 'x' }), { code: 'ERR_INVALID_HTTP_TOKEN' })
+assert.throws(() => outgoing.addTrailers({ 'X-Test': 'bad\n' }), { code: 'ERR_INVALID_CHAR' })
+assert.throws(() => outgoing.flushHeaders(), { code: 'ERR_METHOD_NOT_IMPLEMENTED' })
+for (const api of [http, https]) {
+  const agent = new api.Agent({ keepAlive: true, keepAliveMsecs: 3000 })
+  const options = { host: '127.0.0.1', port: 8080 }
+  const fake = new (require('node:net').Socket)()
+  assert.equal(agent.keepSocketAlive(fake), true)
+  const request = {}
+  agent.reuseSocket(fake, request)
+  assert.equal(request.reusedSocket, true)
+  const name = agent.getName(options)
+  agent.sockets[name] = [fake]
+  agent.removeSocket(fake, options)
+  assert.equal(agent.sockets[name], undefined)
+  agent.destroy()
+  fake.destroy()
+}
 'ok'

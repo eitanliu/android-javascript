@@ -274,6 +274,40 @@ class ServerTest {
         }
     }
 
+    // 只有客户端已经读到提前发出的响应头后，脚本才能继续写入分块正文与尾部字段。
+    @Test
+    fun flushHeadersAndTrailers() = runBlocking {
+        val access = SocketAccess(listeners = setOf(ListenEndpoint(0)))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                val port = session.startServer(
+                    "http",
+                    """
+                    async (req, res) => {
+                      res.setHeader('Trailer', 'X-Count')
+                      res.flushHeaders()
+                      await new Promise(resolve => { globalThis.resumeBody = resolve })
+                      res.write('abc')
+                      res.addTrailers({ 'X-Count': '4' })
+                      res.end('d')
+                    }
+                    """.trimIndent(),
+                )
+                connect(port, null).use { peer ->
+                    peer.getOutputStream().write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".toByteArray())
+                    val input = peer.getInputStream().bufferedReader()
+                    assertEquals("HTTP/1.1 200 OK", input.readLine())
+                    val headers = generateSequence { input.readLine()?.takeUnless { it.isEmpty() } }.toList()
+                    assertTrue(headers.any { it.equals("transfer-encoding: chunked", ignoreCase = true) })
+                    assertFalse(headers.any { it.startsWith("content-length:", ignoreCase = true) })
+                    session.evaluate("resumeBody()")
+                    assertEquals("3\r\nabc\r\n1\r\nd\r\n0\r\nX-Count: 4\r\n\r\n", input.readText())
+                }
+                session.stopServer()
+            }
+        }
+    }
+
     // HTTP 头部和主体分开处理，HEAD 不返回正文且保留原始内容长度。
     @Test
     fun httpHeadAndInputLimits() = runBlocking {

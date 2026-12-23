@@ -1,6 +1,7 @@
 import EventEmitter from './events'
 import { serverPolicy } from './tls-context'
 import { isIP } from './addresses'
+import { ResourceReference } from './resources'
 
 const reserved = new WeakMap()
 
@@ -119,6 +120,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
     #closing = false
     #released = false
     #connections = new Set()
+    #resource = new ResourceReference('TCPServerWrap')
     #detach
     #nextListen
 
@@ -133,6 +135,16 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
 
     get listening() {
       return !!this.#listener
+    }
+
+    ref() {
+      this.#resource.ref()
+      return this
+    }
+
+    unref() {
+      this.#resource.unref()
+      return this
     }
 
     address() {
@@ -173,6 +185,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
           return
         }
         this.#listener = listener
+        this.#resource.start()
         this.#accept(listener)
         this.emit('listening')
       }, failure => {
@@ -249,6 +262,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       }
       this.#closing = true
       this.#listener = null
+      this.#resource.stop()
       this.#detach?.()
       if (!this.#binding) this.#release(listener)
       return this

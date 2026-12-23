@@ -8,6 +8,40 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class DnsTest {
+    // 验证双栈解析器按服务器地址族选取来源，只接受明确授权的组合。
+    @Test
+    fun sourceAddressSelectsAuthorizedResolver() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val calls = AtomicInteger()
+        val access = SocketAccess(
+            lookups = setOf("example.test"),
+            dnsRoutes = mapOf(
+                DnsRoute("::1", "[2001:db8::10]:5353") to DnsRecords { _, type ->
+                    calls.incrementAndGet()
+                    context.assets.open("audit/dns-$type.bin").use { it.readBytes() }
+                },
+            ),
+        )
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                val result = session.execute(
+                    """
+                    const dns = require('dns/promises')
+                    const r = new dns.Resolver()
+                    r.setLocalAddress('127.0.0.1', '::1')
+                    r.setServers(['[2001:db8::10]:5353'])
+                    const first = await r.resolve4('example.test')
+                    r.setLocalAddress('127.0.0.1', '2001:db8::20')
+                    const error = await r.resolve4('example.test').catch(e => e.code)
+                    ;[first[0], error]
+                    """.trimIndent(),
+                )
+                assertEquals("""["192.0.2.42","EACCES"]""", result)
+                assertEquals(1, calls.get())
+            }
+        }
+    }
+
     // 仅在已授权的解析器间重试。未知地址和域名不得回落到系统网络。
     @Test
     fun namedResolversStayScoped() = runBlocking {

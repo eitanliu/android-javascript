@@ -1,5 +1,15 @@
 const assert = require('node:assert/strict')
 const events = require('node:events')
+assert.throws(() => { events.captureRejections = 42 }, { code: 'ERR_INVALID_ARG_TYPE' })
+const previousCapture = events.captureRejections
+events.captureRejections = true
+const inherited = new events.EventEmitter()
+events.captureRejections = previousCapture
+const delivered = new Promise(resolve => inherited.once('error', error => resolve(error.message)))
+inherited.on('run', async () => { throw Error('captured') })
+inherited.emit('run')
+assert.equal(await delivered, 'captured')
+assert.equal(assert.AssertionError.prepareStackTrace, Error.prepareStackTrace)
 const source = new events.EventEmitter({ captureRejections: true })
 events.setMaxListeners(4, source)
 assert.equal(events.getMaxListeners(source), 4)

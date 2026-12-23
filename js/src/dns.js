@@ -99,6 +99,17 @@ export function dnsModules(request, servers) {
   class PromiseResolver {
     #pending = new Set()
     #servers = servers?.length ? normalizeServers(servers) : undefined
+    #local = new Map()
+    setLocalAddress(first, second) {
+      const addresses = new Map()
+      for (const value of second === undefined ? [first] : [first, second]) {
+        if (typeof value !== 'string') throw dnsError('ERR_INVALID_ARG_TYPE', 'address')
+        const family = isIP(value)
+        if (!family || addresses.has(family)) throw dnsError('ERR_INVALID_ARG_VALUE', value)
+        addresses.set(family, ipaddr.parse(value).toString())
+      }
+      this.#local = addresses
+    }
     getServers() {
       return this.#servers?.slice() ?? []
     }
@@ -113,7 +124,7 @@ export function dnsModules(request, servers) {
     }
     async reverse(ip) {
       if (!isIP(ip)) throw dnsError('EINVAL', ip)
-      if (this.#servers) {
+      if (this.#servers || this.#local.size) {
         const address = ipaddr.parse(ip)
         const host = isIP(ip) === 4 ? address.toByteArray().reverse().join('.') + '.in-addr.arpa'
           : Buffer.from(address.toByteArray()).toString('hex').split('').reverse().join('.') + '.ip6.arpa'
@@ -137,12 +148,14 @@ export function dnsModules(request, servers) {
       try {
         let raw
         for (const [index, server] of selected.entries()) {
-          task = request('socket', ['record', host, records[type], server])
+          const family = server ? server.includes('::') || server.startsWith('[') || isIP(server) === 6 ? 6 : 4 : 0
+          const source = family ? this.#local.get(family) : this.#local.values().next().value
+          task = request('socket', ['record', host, records[type], server, source])
           try {
             raw = await Promise.race([task.promise, cancelled])
             break
           } catch (error) {
-            if (server === null && error.message === 'ENOTSUP' && (type === 'A' || type === 'AAAA') && !options.ttl) {
+            if (!source && server === null && error.message === 'ENOTSUP' && (type === 'A' || type === 'AAAA') && !options.ttl) {
               return (await lookup(host, { family: type === 'A' ? 4 : 6, all: true })).map(item => item.address)
             }
             if (index + 1 < selected.length && ['ESERVFAIL', 'ETIMEOUT', 'ECONNREFUSED'].includes(error.message)) continue
@@ -164,6 +177,9 @@ export function dnsModules(request, servers) {
 
   class Resolver {
     #async = new PromiseResolver()
+    setLocalAddress(first, second) {
+      this.#async.setLocalAddress(first, second)
+    }
     getServers() {
       return this.#async.getServers()
     }

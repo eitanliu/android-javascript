@@ -1,7 +1,10 @@
 package com.eitanliu.javascript
 
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import android.security.NetworkSecurityPolicy
+import android.system.Os
+import android.system.OsConstants
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -25,6 +28,8 @@ import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.MulticastSocket
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import javax.net.ssl.SSLContext
@@ -58,7 +63,9 @@ data class ListenEndpoint(
 /**
  * 出站、独立域名查询和回环监听分别授权。出站 TLS 默认使用系统信任链。
  * dnsServers 按规范化的 IP 或 IP 与端口映射到宿主解析器。脚本不能自行增加地址或绕过域名授权。
+ * dnsRoutes 仅在脚本选择来源 IP 时使用。未授权的来源与服务器组合会被拒绝。
  * boundSockets 为每个会话预留指定的明文回环 TCP 地址，失败时会话初始化失败。未领取的端口随会话关闭。
+ * multicastGroups 仅授权已绑定 IPv4 回环套接字在回环接口管理列出的组。不授予组播发送或外部网卡权限。
  */
 class SocketAccess(
     endpoints: Set<SocketEndpoint> = emptySet(),
@@ -69,8 +76,16 @@ class SocketAccess(
     datagramListeners: Set<ListenEndpoint> = emptySet(),
     dnsServers: Map<String, DnsRecords> = emptyMap(),
     boundSockets: List<ListenEndpoint> = emptyList(),
+    dnsRoutes: Map<DnsRoute, DnsRecords> = emptyMap(),
+    multicastGroups: Set<Inet4Address> = emptySet(),
 ) {
+    private val groups = multicastGroups.associateBy { address ->
+        require(address.isMulticastAddress) { "Expected a multicast address" }
+        address.hostAddress
+    }
+    fun multicastGroup(name: String) = groups[name] ?: throw SecurityException("Multicast group denied")
     val dnsServers = dnsServers.toMap()
+    val dnsRoutes = dnsRoutes.toMap()
     val boundSockets = boundSockets.toList().also { entries ->
         require(entries.size < 16 && entries.none { it.tlsContext != null }) { "Expected at most 15 loopback TCP reservations" }
     }
@@ -188,7 +203,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         val endpoint = access.datagramListener(args[1].jsonPrimitive.content, args[2].jsonPrimitive.int)
         val local = InetAddress.getByName(endpoint.host)
         require(local.family == args[3].jsonPrimitive.int) { "EINVAL" }
-        val socket = DatagramSocket(null)
+        val socket = MulticastSocket(null).apply { reuseAddress = false }
         try {
             register(id, socket)
             socket.bind(InetSocketAddress(local, endpoint.port))
@@ -218,6 +233,31 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         require(bytes.size <= 65507) { "EMSGSIZE" }
         socket.send(DatagramPacket(bytes, bytes.size, target, endpoint.port))
         return JsonPrimitive(bytes.size)
+    }
+
+    private fun datagramOption(socket: DatagramSocket, name: String, value: JsonPrimitive) {
+        val ipv6 = socket.localAddress.family == 6
+        if (name == "multicastInterface") {
+            val address = value.content
+            require(address == if (ipv6) "::1" else "127.0.0.1") { "EACCES" }
+            val target = NetworkInterface.getByInetAddress(InetAddress.getByName(address))
+            require(target != null && target.isLoopback) { "EACCES" }
+            (socket as MulticastSocket).networkInterface = target
+            return
+        }
+        val key = when (name) {
+            "ttl" -> if (ipv6) OsConstants.IPV6_UNICAST_HOPS else OsConstants.IP_TTL
+            "multicastTTL" -> if (ipv6) OsConstants.IPV6_MULTICAST_HOPS else OsConstants.IP_MULTICAST_TTL
+            "multicastLoopback" -> if (ipv6) OsConstants.IPV6_MULTICAST_LOOP else OsConstants.IP_MULTICAST_LOOP
+            else -> error("ENOTSUP")
+        }
+        val level = if (ipv6) OsConstants.IPPROTO_IPV6 else OsConstants.IPPROTO_IP
+        val number = if (name == "multicastLoopback") {
+            if (value.boolean) 1 else 0
+        } else value.int.also { require(it in 0..255) }
+        ParcelFileDescriptor.fromDatagramSocket(socket).use { file ->
+            Os.setsockoptInt(file.fileDescriptor, level, key, number)
+        }
     }
 
     private fun handshake(socket: SSLSocket, policy: TlsPolicy): JsonElement {
@@ -253,7 +293,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         get() = if (this is Inet4Address) 4 else 6
 
     private fun lookup(host: String, family: Int): JsonArray {
-        check(access.allowsLookup(host)) { "DNS lookup denied" }
+        if (!access.allowsLookup(host)) throw SecurityException("DNS lookup denied")
         return JsonArray(resolve(host, family).map {
             buildJsonObject {
                 put("address", it.hostAddress)
@@ -263,7 +303,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
     }
 
     private fun connect(id: Long, endpoint: SocketEndpoint, family: Int, timeout: Int, settings: JsonObject?): JsonElement {
-        check(access.allows(endpoint)) { "Socket endpoint denied" }
+        if (!access.allows(endpoint)) throw SecurityException("Socket endpoint denied")
         val (host, _, transport) = endpoint
         if (transport != Transport.TLS) {
             check(NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(host)) { "Cleartext denied" }
@@ -291,7 +331,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
     ): JsonElement {
         val (host, port, transport) = endpoint
         val peer = InetSocketAddress(address, port)
-        val socket = if (transport == Transport.UDP) DatagramSocket() else Socket()
+        val socket = if (transport == Transport.UDP) MulticastSocket(null).apply { reuseAddress = false } else Socket()
         try {
             register(id, socket)
             val local: InetSocketAddress
@@ -390,6 +430,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                 args[2].jsonPrimitive.int,
                 context,
                 args.getOrNull(3)?.jsonPrimitive?.contentOrNull,
+                args.getOrNull(4)?.jsonPrimitive?.contentOrNull,
             )
             "reverse" -> {
                 val ip = args[1].jsonPrimitive.content
@@ -421,11 +462,35 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                 connection?.close()
                 JsonNull
             }
+            "reset" -> {
+                val id = args[1].jsonPrimitive.long
+                val connection = synchronized(connections) {
+                    val target = connections[id]
+                    require(target is Socket || target is BoundTcp && target.isConnected) { "ERR_INVALID_HANDLE_TYPE" }
+                    connections.remove(id)
+                }
+                when (connection) {
+                    is Socket -> connection.use { it.setSoLinger(true, 0) }
+                    is BoundTcp -> connection.reset()
+                }
+                JsonNull
+            }
             else -> {
                 val connection = checkNotNull(synchronized(connections) { connections[args[1].jsonPrimitive.long] }) {
                     "Socket closed"
                 }
                 when (method) {
+                    "membership" -> {
+                        val socket = connection as DatagramSocket
+                        val group = access.multicastGroup(args[2].jsonPrimitive.content)
+                        if (socket.isConnected || socket.localAddress.hostAddress != "127.0.0.1") {
+                            throw SecurityException("Only bound IPv4 loopback sockets can join groups")
+                        }
+                        ParcelFileDescriptor.fromDatagramSocket(socket).use { file ->
+                            RuntimePlatform.membership(file, group, args[3].jsonPrimitive.boolean, args[4].jsonPrimitive.boolean)
+                        }
+                        JsonNull
+                    }
                     "adopt" -> {
                         val socket = connection as BoundTcp
                         socket.listen(args[2].jsonPrimitive.int)
@@ -455,6 +520,8 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                             "recvBufferSize" -> (connection as DatagramSocket).receiveBufferSize = value.int
                             "sendBufferSize" -> (connection as DatagramSocket).sendBufferSize = value.int
                             "broadcast" -> (connection as DatagramSocket).broadcast = value.boolean
+                            "ttl", "multicastTTL", "multicastLoopback", "multicastInterface" ->
+                                datagramOption(connection as DatagramSocket, name, value)
                             else -> error("ENOTSUP")
                         }
                         JsonNull

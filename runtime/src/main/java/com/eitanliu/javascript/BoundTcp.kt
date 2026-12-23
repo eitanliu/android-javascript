@@ -1,5 +1,6 @@
 package com.eitanliu.javascript
 
+import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -21,6 +22,9 @@ class BoundTcp private constructor(private val descriptor: FileDescriptor, conne
     private val connected = AtomicBoolean(connected)
     private val listening = AtomicBoolean()
     private val closed = AtomicBoolean()
+
+    val isConnected: Boolean
+        get() = connected.get()
 
     companion object {
         fun bind(endpoint: ListenEndpoint): BoundTcp {
@@ -101,6 +105,16 @@ class BoundTcp private constructor(private val descriptor: FileDescriptor, conne
     fun end() {
         check(connected.get())
         Os.shutdown(descriptor, OsConstants.SHUT_WR)
+    }
+
+    fun reset() {
+        check(connected.get())
+        if (!closed.compareAndSet(false, true)) return
+        try {
+            ParcelFileDescriptor.dup(descriptor).use { RuntimePlatform.resetSocket(it) }
+        } finally {
+            Os.close(descriptor)
+        }
     }
 
     override fun close() {

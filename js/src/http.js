@@ -1,8 +1,9 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
 import { IncomingMessage, OutgoingMessage } from './http-server'
 import { proxyOption } from './proxy'
-import { transportOptions } from './fetch'
+import { socketOptions, transportOptions } from './fetch'
 import { tlsPolicy } from './tls-context'
+import { exchangeHttp } from './http-socket'
 
 // 请求并发在 JS 侧排队，底层连接与证书策略始终归宿主的 HTTP 客户端管理。
 class Agent extends EventEmitter {
@@ -16,6 +17,9 @@ class Agent extends EventEmitter {
     this.protocol = 'http:'
     this.defaultPort = 80
     this.keepAlive = !!options.keepAlive
+    this.keepAliveMsecs = options.keepAliveMsecs ?? 1000
+    this.sockets = Object.create(null)
+    this.freeSockets = Object.create(null)
     this.maxSockets = options.maxSockets ?? Infinity
     this.maxTotalSockets = options.maxTotalSockets ?? Infinity
     this.maxFreeSockets = options.maxFreeSockets ?? 256
@@ -35,7 +39,53 @@ class Agent extends EventEmitter {
   }
 
   get totalSocketCount() {
-    return this.#active.size
+    return this.#active.size + Object.values(this.sockets).reduce((n, group) => n + group.length, 0)
+  }
+
+  createConnection(options, callback) {
+    const protocol = this.protocol === 'https:' ? 'tls' : 'net'
+    return globalThis.require('node:' + protocol).connect(options, callback)
+  }
+
+  createSocket(request, options, callback) {
+    const settings = { ...options, ...this.options }
+    const key = this.getName(settings)
+    let completed = false
+    const created = (error, socket) => {
+      if (completed) return
+      completed = true
+      if (error) return callback(error)
+      const group = this.sockets[key] ??= []
+      group.push(socket)
+      socket.once('close', () => this.removeSocket(socket, settings))
+      callback(null, socket)
+    }
+    const socket = this.createConnection(settings, created)
+    if (socket) created(null, socket)
+  }
+
+  removeSocket(socket, options) {
+    const key = this.getName(options)
+    for (const registry of [this.sockets, this.freeSockets]) {
+      const group = registry[key]
+      if (!group) continue
+      const index = group.indexOf(socket)
+      if (index >= 0) group.splice(index, 1)
+      if (!group.length) delete registry[key]
+    }
+  }
+
+  keepSocketAlive(socket) {
+    socket.setKeepAlive(true, this.keepAliveMsecs)
+    socket.unref()
+    const timeout = this.options.timeout ?? 0
+    if (socket.timeout !== timeout) socket.setTimeout(timeout)
+    return true
+  }
+
+  reuseSocket(socket, request) {
+    request.reusedSocket = true
+    socket.ref()
   }
 
   addRequest(request, options) {
@@ -61,6 +111,9 @@ class Agent extends EventEmitter {
 
   destroy() {
     for (const item of [...this.#queue.splice(0), ...this.#active]) item.request.destroy()
+    for (const registry of [this.sockets, this.freeSockets]) {
+      for (const group of Object.values(registry)) for (const socket of [...group]) socket.destroy()
+    }
   }
 }
 
@@ -94,7 +147,7 @@ function parseOptions(protocol, input, options) {
   return { url, options }
 }
 
-export function httpClient(protocol) {
+export function httpClient(protocol, hostRequest) {
   const Type = protocol === 'https:' ? SecureAgent : Agent
   const globalAgent = new Type({ keepAlive: true })
   class ClientRequest extends OutgoingMessage {
@@ -104,6 +157,9 @@ export function httpClient(protocol) {
     #timeout
     #url
     #tls
+    #path
+    #started = false
+    #options = {}
 
     constructor(input, options, callback) {
       super({ autoDestroy: false })
@@ -119,10 +175,23 @@ export function httpClient(protocol) {
       this.host = url.hostname
       this.protocol = protocol
       this.aborted = false
+      this.reusedSocket = false
       this.agent = options.agent === false ? new Type() : options.agent ?? api.globalAgent
       if (this.agent.protocol !== protocol) throw new TypeError('Incorrect agent protocol')
       if (protocol === 'https:') this.#tls = tlsPolicy({ ...this.agent.options, ...options })
       for (const [name, value] of Object.entries(options.headers ?? {})) this.setHeader(name, value)
+      if (typeof options.createConnection === 'function') {
+        let received = false
+        const attach = (error, peer) => {
+          if (received) return
+          received = true
+          this.onSocket(peer, error)
+        }
+        const peer = options.createConnection({
+          ...options, host: this.host, port: Number(url.port || this.agent.defaultPort), path: undefined,
+        }, attach)
+        if (peer) attach(null, peer)
+      }
       if (callback) this.once('response', callback)
       if (options.timeout) this.setTimeout(options.timeout)
       if (options.signal) {
@@ -131,6 +200,46 @@ export function httpClient(protocol) {
         else options.signal.addEventListener('abort', abort, { once: true })
         this.once('close', () => options.signal.removeEventListener('abort', abort))
       }
+    }
+
+    get path() {
+      return this.#path
+    }
+    set path(value) {
+      if (/[^\x21-\xff]/.test(value)) {
+        throw Object.assign(new TypeError('Invalid request path'), { code: 'ERR_UNESCAPED_CHARACTERS' })
+      }
+      this.#path = String(value)
+      const query = this.#path.indexOf('?')
+      this.#url.pathname = query < 0 ? this.#path : this.#path.slice(0, query)
+      this.#url.search = query < 0 ? '' : this.#path.slice(query)
+    }
+    onSocket(socket, error) {
+      if (error) {
+        queueMicrotask(() => this.destroy(error))
+        return
+      }
+      this.socket = socket
+      socket.once('error', failure => this.destroy(failure))
+      queueMicrotask(() => {
+        if (this.destroyed) return socket.destroy()
+        if (this.#options.noDelay != null) socket.setNoDelay(this.#options.noDelay)
+        if (this.#options.keepAlive != null) socket.setKeepAlive(this.#options.keepAlive, this.#options.initialDelay)
+        this.emit('socket', socket)
+      })
+    }
+    setNoDelay(value = true) {
+      this.#options.noDelay = !!value
+      this.socket?.setNoDelay(value)
+    }
+    setSocketKeepAlive(value = false, initialDelay = 0) {
+      this.#options.keepAlive = !!value
+      this.#options.initialDelay = initialDelay
+      this.socket?.setKeepAlive(value, initialDelay)
+    }
+    _implicitHeader() {
+      this.headersSent = true
+      if (this.method === 'GET' || this.method === 'HEAD') this.#dispatch()
     }
 
     setTimeout(delay, listener) {
@@ -154,6 +263,7 @@ export function httpClient(protocol) {
     _destroy(error, done) {
       clearTimeout(this.#timeout)
       this.#controller.abort()
+      this.socket?.destroy()
       done(error)
     }
 
@@ -165,34 +275,50 @@ export function httpClient(protocol) {
       done()
     }
 
-    _final(done) {
+    #dispatch() {
+      if (this.#started) return
+      this.#started = true
       this.headersSent = true
       this.agent.addRequest(this, { host: this.host, port: this.#url.port || this.agent.defaultPort })
+    }
+    _final(done) {
+      this.#dispatch()
       done()
+    }
+
+    async #send() {
+      const body = this.#chunks.length ? Buffer.concat(this.#chunks) : null
+      if (this.socket) return exchangeHttp(hostRequest, this, this.#url, body, this.#tls)
+      if (this._trailers.length) {
+        throw Object.assign(new Error('Request trailers require an explicit socket'), { code: 'ERR_HTTP_TRAILER_INVALID' })
+      }
+      const result = await fetch(this.#url, {
+        method: this.method,
+        headers: this.getHeaders(),
+        body,
+        signal: this.#controller.signal,
+        [proxyOption]: this.agent.options?.proxyEnv,
+        [transportOptions]: this.#tls,
+        [socketOptions]: this.#options,
+      })
+      const bytes = Buffer.from(await result.arrayBuffer())
+      const response = new IncomingMessage(null)
+      response.headers = Object.fromEntries(result.headers)
+      response.rawHeaders = Object.entries(response.headers).flat()
+      response.statusCode = result.status
+      response.statusMessage = result.statusText
+      response.complete = true
+      response.push(bytes)
+      response.push(null)
+      return response
     }
 
     async _dispatch() {
       try {
-        const result = await fetch(this.#url, {
-          method: this.method,
-          headers: this.getHeaders(),
-          body: this.#chunks.length ? Buffer.concat(this.#chunks) : null,
-          signal: this.#controller.signal,
-          [proxyOption]: this.agent.options?.proxyEnv,
-          [transportOptions]: this.#tls,
-        })
-        const bytes = Buffer.from(await result.arrayBuffer())
+        const response = await this.#send()
         if (this.destroyed) return
-        const response = new IncomingMessage(null)
-        response.headers = Object.fromEntries(result.headers)
-        response.rawHeaders = Object.entries(response.headers).flat()
-        response.statusCode = result.status
-        response.statusMessage = result.statusText
-        response.complete = true
         response.req = this
         this.res = response
-        response.push(bytes)
-        response.push(null)
         response.once('close', () => this.destroy())
         if (!this.emit('response', response)) response.resume()
       } catch (error) {

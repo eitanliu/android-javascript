@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -14,6 +15,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -51,14 +53,22 @@ class NetworkAccess(origins: Set<String>, proxies: Set<String> = emptySet()) {
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    suspend fun fetch(args: JsonArray): JsonElement {
+    fun authorize(args: JsonArray): HttpUrl {
         val url = args[0].jsonPrimitive.content.toHttpUrl()
-        check(origin(url) in allowed) { "Network origin denied" }
+        if (origin(url) !in allowed) throw SecurityException("Network origin denied")
         val method = args[1].jsonPrimitive.content
         require(method in setOf("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"))
+        for (key in args[2].jsonObject.keys) {
+            require(key.lowercase() !in setOf("host", "connection", "content-length", "transfer-encoding", "proxy-authorization"))
+        }
+        return url
+    }
+
+    suspend fun fetch(args: JsonArray): JsonElement {
+        val url = authorize(args)
+        val method = args[1].jsonPrimitive.content
         val request = Request.Builder().url(url)
         for ((key, value) in args[2].jsonObject) {
-            require(key.lowercase() !in setOf("host", "connection", "content-length", "transfer-encoding", "proxy-authorization"))
             request.header(key, value.jsonPrimitive.content)
         }
         val payload = Base64.decode(args[3].jsonPrimitive.content, Base64.DEFAULT)
@@ -73,6 +83,17 @@ class NetworkAccess(origins: Set<String>, proxies: Set<String> = emptySet()) {
             builder.proxy(Proxy(Proxy.Type.HTTP, address))
         }
         if (url.isHttps) TlsPolicy(args.getOrNull(5) as? JsonObject).configure(client, builder)
+        val settings = args.getOrNull(6) as? JsonObject
+        if (!settings.isNullOrEmpty()) {
+            // 单次请求的套接字配置不能留给连接池中的下一个用户。
+            builder.connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            builder.addNetworkInterceptor { chain ->
+                val socket = checkNotNull(chain.connection()).socket()
+                settings["noDelay"]?.let { socket.tcpNoDelay = it.jsonPrimitive.boolean }
+                settings["keepAlive"]?.let { socket.keepAlive = it.jsonPrimitive.boolean }
+                chain.proceed(chain.request())
+            }
+        }
         val call = builder.build().newCall(request.method(method, body).build())
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
