@@ -2,12 +2,14 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const snapshot = require('./snapshot.cjs')
+const supplement = require('./supplement.cjs')
 const histograms = require('./histograms.cjs')
 const exchange = require('./key-exchange.cjs')
 const remaining = require('./remaining.cjs')
 const assert = require('node:assert/strict')
 const { importHistogram } = require('node:perf_hooks')
 const native = snapshot(require)
+const extra = supplement(require, Object.keys(native))
 const folder = path.resolve(__dirname, '../../../build/node-audit')
 
 function differences(actual) {
@@ -38,14 +40,32 @@ async function read(mode) {
       'cat', 'files/node-api-' + mode + '.json'], { encoding: 'utf8' })
     return JSON.parse(value)
   }
-  const run = await require('../sandbox.cjs')({}, {}, { memoryFileSystem: mode === 'memory' })
+  const run = await require('../sandbox.cjs')({}, {}, { memoryFileSystem: mode.startsWith('memory') })
   try {
+    if (mode.endsWith('-extra')) {
+      return JSON.parse(await run('(' + supplement + ')(require,' + JSON.stringify(Object.keys(native)) + ')'))
+    }
     if (mode === 'key-exchange') return JSON.parse(await run('(' + exchange + ')(require,' + JSON.stringify(exchange(require)) + ')'))
     const script = mode === 'histograms' ? histograms : snapshot
     return JSON.parse(await run('(' + script + ')(require)'))
   } finally {
     run.close()
   }
+}
+
+function extraDifferences(current) {
+  const result = {}
+  for (const [group, baseline] of Object.entries(extra)) {
+    const keys = Object.keys(baseline).sort()
+    const table = current[group]
+    result[group] = {
+      total: keys.length,
+      missing: keys.filter(key => !Object.hasOwn(table, key)),
+      types: keys.filter(key => Object.hasOwn(table, key) && baseline[key] !== table[key])
+        .map(key => key + ' (' + baseline[key] + ' → ' + table[key] + ')'),
+    }
+  }
+  return result
 }
 
 async function report() {
@@ -57,11 +77,14 @@ async function report() {
   const memorySnapshot = await read('memory')
   const normal = differences(hostSnapshot)
   const memory = differences(memorySnapshot)
+  const hostExtra = extraDifferences(await read('host-extra'))
+  const memoryExtra = extraDifferences(await read('memory-extra'))
   const scope = process.argv[2] ? 'android' : 'vm'
   fs.mkdirSync(folder, { recursive: true })
   const report = {
     version: process.version, platform: process.platform, device: info,
     modules: normal, memoryFs: memory.fs, memoryProcess: memory.process,
+    supplement: { host: hostExtra, memory: memoryExtra },
   }
   if (info) {
     const review = remaining(hostSnapshot, memorySnapshot)
@@ -117,6 +140,17 @@ async function report() {
       for (const [text, groups] of related) {
         const qualifier = groups.length === 1 && groups[0] === '顶层' ? '' : '（' + groups.join('、') + '）'
         lines.push('- ' + title + qualifier + ' ' + text)
+      }
+    }
+  }
+  lines.push('', '## 补充扫描', '',
+    '单独对比 29 个模块中普通函数的自有属性，以及 19 个指定命名空间的直接成员和 WebCrypto 方法。此表不并入上面的顶层与构造器基线。数值和行为另行验证。')
+  for (const [mode, entries] of [['默认', hostExtra], ['内存卷', memoryExtra]]) {
+    for (const [name, group] of [['普通函数属性', entries.functions], ['命名空间成员', entries.namespaces]]) {
+      lines.push('', '### ' + mode + '模式的' + name, '',
+        '共 ' + group.total + ' 个名称，缺少 ' + group.missing.length + ' 个，描述符差异 ' + group.types.length + ' 个。')
+      for (const [field, items] of [['缺少', group.missing], ['描述符差异', group.types]]) {
+        if (items.length) lines.push('', '- ' + field + ' ' + items.map(item => '`' + item + '`').join('、'))
       }
     }
   }

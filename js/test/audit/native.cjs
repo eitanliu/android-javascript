@@ -66,7 +66,14 @@ for (const name of fs.readdirSync(host).filter(file => file.endsWith('.js'))) {
     const dir = fs.mkdtempSync(path.join(output, 'host-'))
     try {
       process.chdir(dir)
-      await new AsyncFunction('require', source)(require)
+      if (name === 'report-signal.js') {
+        // 测试运行器会自行安装报告信号，单独启动普通 Node 进程核对默认状态和事件。
+        const setup = "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url)\n"
+        const result = spawnSync(process.execPath, ['--input-type=module', '-e', setup + source], {
+          encoding: 'utf8', timeout: 5000,
+        })
+        assert.equal(result.status, 0, result.error?.message ?? result.stderr)
+      } else await new AsyncFunction('require', source)(require)
     } finally {
       process.chdir(output)
       fs.rmSync(dir, { recursive: true, force: true })

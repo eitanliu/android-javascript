@@ -105,14 +105,19 @@ function diagnostics(process, os, fs, request, resources) {
     if (!api.excludeEnv) result.environmentVariables = { ...process.env }
     return result
   }
-  function output(file, error, usage) {
+  function output(file, error, usage, signal) {
     if (file && typeof file === 'object') {
       error = file
       file = undefined
     }
     if (file !== undefined && typeof file !== 'string') invalid('file')
     const name = file || api.filename || 'report.' + Date.now() + '.' + (++number) + '.json'
-    const data = JSON.stringify(report(error, name, usage), null, api.compact ? 0 : 2) + '\n'
+    const record = report(error, name, usage)
+    if (signal) {
+      record.header.event = signal
+      record.header.trigger = 'Signal'
+    }
+    const data = JSON.stringify(record, null, api.compact ? 0 : 2) + '\n'
     const destination = name === 'stdout' || name === 'stderr' ? null : api.directory ? path.join(api.directory, name) : name
     if (destination == null) process[name].write(data)
     return { name, destination, data }
@@ -126,10 +131,41 @@ function diagnostics(process, os, fs, request, resources) {
     },
   }
   if (resources) alternateCall(api.getReport, async error => report(error, null, await counters()))
-  alternateCall(api.writeReport, async (file, error) => {
-    const { name, destination, data } = output(file, error, await counters())
+  async function writeReport(file, error, signal) {
+    const { name, destination, data } = output(file, error, await counters(), signal)
     if (destination != null) await operationTarget(fs.writeFileSync)(destination, data)
     return name
+  }
+  alternateCall(api.writeReport, (file, error) => writeReport(file, error))
+  let signal = 'SIGUSR2'
+  let enabled = false
+  function onSignal() {
+    writeReport(undefined, { stack: '' }, signal).catch(error => console.error(String(error)))
+  }
+  Object.defineProperties(api, {
+    signal: {
+      enumerable: true, configurable: true,
+      get: () => signal,
+      set(value) {
+        if (typeof value !== 'string') invalid('signal')
+        if (!Object.hasOwn(os.constants.signals, value)) invalid('signal', 'ERR_UNKNOWN_SIGNAL')
+        if (signal === value) return
+        if (enabled) process.off(signal, onSignal)
+        signal = value
+        if (enabled) process.on(signal, onSignal)
+      },
+    },
+    reportOnSignal: {
+      enumerable: true, configurable: true,
+      get: () => enabled,
+      set(value) {
+        if (typeof value !== 'boolean') invalid('reportOnSignal')
+        if (enabled === value) return
+        enabled = value
+        if (enabled) process.on(signal, onSignal)
+        else process.off(signal, onSignal)
+      },
+    },
   })
   for (const [name, initial] of Object.entries({
     directory: '', filename: '', compact: false, excludeNetwork: false, excludeEnv: false, reportOnUncaughtException: false,

@@ -25,7 +25,7 @@ import { socketModules } from './sockets'
 import { dnsModules } from './dns'
 import { webSockets } from './websocket'
 import { execute } from './execute'
-import { accessors } from './properties'
+import { accessors, lazy } from './properties'
 import { MessageChannel, MessagePort } from './message-channel'
 
 function queueMicrotask(callback) {
@@ -72,6 +72,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   })
   globalThis.Buffer = buffer.Buffer
   const crypto = await cryptoModule(request)
+  accessors(crypto.webcrypto, ['subtle'])
   accessors(crypto, ['webcrypto', 'subtle', 'getRandomValues'], { configurable: false })
   accessors(crypto, ['prng', 'pseudoRandomBytes', 'rng'], { enumerable: false, writable: true })
   Object.defineProperty(crypto, 'fips', { get: crypto.getFips, set: crypto.setFips })
@@ -89,6 +90,9 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     host: Object.freeze(host),
   })
   const fs = system.memoryFileSystem ? memoryFiles(sources, system.heapBytes) : fileSystem(request)
+  for (const [name, value] of Object.entries(constants)) {
+    if (/^(?:O_|S_I|UV_FS_|UV_DIRENT_)/.test(name)) fs.constants[name] ??= value
+  }
   for (const resolve of [fs.realpath, fs.realpathSync]) resolve.native ??= resolve.bind(fs)
   accessors(fs, ['F_OK', 'R_OK', 'W_OK', 'X_OK'], { enumerable: false, configurable: false })
   accessors(fs, ['promises', 'Utf8Stream'])
@@ -98,6 +102,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const sockets = socketModules(request, system)
   accessors(sockets.net, ['BlockList', 'SocketAddress'])
   constants.defaultCoreCipherList = sockets.tls.DEFAULT_CIPHERS
+  crypto.constants.defaultCoreCipherList = constants.defaultCoreCipherList
+  crypto.constants.defaultCipherList = constants.defaultCoreCipherList
   const dns = dnsModules(request, system.dnsServers)
   const webSocket = webSockets(request)
   Object.assign(globalThis, webSocket)
@@ -125,6 +131,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     http, https,
     'timers/promises': timerPromises,
   }, system.memoryFileSystem, system.resources)
+  lazy(crypto.constants, 'defaultCipherList', () => constants.defaultCoreCipherList, true)
   globalThis.require = loader.require
   globalThis.evaluateScript = async (source, body = false) => {
     milestone('loopStart')

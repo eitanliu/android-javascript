@@ -18,6 +18,7 @@ await cp('test/contracts', join(process.argv[2], 'contracts'), { recursive: true
 await cp('test/host-contracts', join(process.argv[2], 'host-contracts'), { recursive: true })
 await cp('test/process-exit', join(process.argv[2], 'process-exit'), { recursive: true })
 await cp('test/audit/snapshot.cjs', join(process.argv[2], 'audit/snapshot.cjs'))
+await cp('test/audit/supplement.cjs', join(process.argv[2], 'audit/supplement.cjs'))
 await cp('test/audit/histograms.cjs', join(process.argv[2], 'audit/histograms.cjs'))
 await cp('test/audit/key-exchange.cjs', join(process.argv[2], 'audit/key-exchange.cjs'))
 await cp('test/audit/rsa.cjs', join(process.argv[2], 'audit/rsa.cjs'))

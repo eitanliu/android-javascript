@@ -18,8 +18,12 @@ class Agent extends EventEmitter {
     this.defaultPort = 80
     this.keepAlive = !!options.keepAlive
     this.keepAliveMsecs = options.keepAliveMsecs ?? 1000
+    const buffer = options.agentKeepAliveTimeoutBuffer
+    this.agentKeepAliveTimeoutBuffer = typeof buffer === 'number' && buffer >= 0 ? buffer : 1000
     this.sockets = Object.create(null)
     this.freeSockets = Object.create(null)
+    this.requests = Object.create(null)
+    this.totalSocketCount = 0
     this.maxSockets = options.maxSockets ?? Infinity
     this.maxTotalSockets = options.maxTotalSockets ?? Infinity
     this.maxFreeSockets = options.maxFreeSockets ?? 256
@@ -32,14 +36,10 @@ class Agent extends EventEmitter {
       (localAddress ?? '') + (family ? ':' + family : '') + (socketPath ? ':' + socketPath : '')
   }
 
-  get requests() {
-    const pending = Object.create(null)
-    for (const item of this.#queue) (pending[item.key] ??= []).push(item.request)
-    return pending
-  }
-
-  get totalSocketCount() {
-    return this.#active.size + Object.values(this.sockets).reduce((n, group) => n + group.length, 0)
+  #updateCount() {
+    const active = new Set([...this.#active].map(item => item.request.socket ?? item.request))
+    for (const group of Object.values(this.sockets)) for (const socket of group) active.add(socket)
+    this.totalSocketCount = active.size
   }
 
   createConnection(options, callback) {
@@ -57,6 +57,7 @@ class Agent extends EventEmitter {
       if (error) return callback(error)
       const group = this.sockets[key] ??= []
       group.push(socket)
+      this.#updateCount()
       socket.once('close', () => this.removeSocket(socket, settings))
       callback(null, socket)
     }
@@ -73,14 +74,22 @@ class Agent extends EventEmitter {
       if (index >= 0) group.splice(index, 1)
       if (!group.length) delete registry[key]
     }
+    this.#updateCount()
   }
 
   keepSocketAlive(socket) {
     socket.setKeepAlive(true, this.keepAliveMsecs)
     socket.unref()
-    const timeout = this.options.timeout ?? 0
+    let timeout = this.options.timeout ?? 0
+    const hint = /^timeout=(\d+)/.exec(socket._httpMessage?.res?.headers?.['keep-alive'] ?? '')
+    let reusable = true
+    if (hint) {
+      const expires = Number(hint[1]) * 1000 - this.agentKeepAliveTimeoutBuffer
+      if (expires <= 0) reusable = false
+      else timeout = Math.min(timeout, expires)
+    }
     if (socket.timeout !== timeout) socket.setTimeout(timeout)
-    return true
+    return reusable
   }
 
   reuseSocket(socket, request) {
@@ -91,6 +100,8 @@ class Agent extends EventEmitter {
   addRequest(request, options) {
     const item = { key: this.getName(options), request }
     this.#queue.push(item)
+    const pending = this.requests[item.key] ??= []
+    pending.push(request)
     this.#drain()
   }
 
@@ -100,10 +111,15 @@ class Agent extends EventEmitter {
       const active = [...this.#active].filter(other => other.key === item.key).length
       if (active >= this.maxSockets) continue
       this.#queue.splice(this.#queue.indexOf(item), 1)
+      const pending = this.requests[item.key]
+      pending.shift()
+      if (!pending.length) delete this.requests[item.key]
       if (item.request.destroyed) continue
       this.#active.add(item)
+      this.#updateCount()
       item.request._dispatch().finally(() => {
         this.#active.delete(item)
+        this.#updateCount()
         this.#drain()
       })
     }
@@ -111,6 +127,7 @@ class Agent extends EventEmitter {
 
   destroy() {
     for (const item of [...this.#queue.splice(0), ...this.#active]) item.request.destroy()
+    for (const key of Object.keys(this.requests)) delete this.requests[key]
     for (const registry of [this.sockets, this.freeSockets]) {
       for (const group of Object.values(registry)) for (const socket of [...group]) socket.destroy()
     }

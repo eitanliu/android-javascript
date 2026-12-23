@@ -338,5 +338,14 @@ export async function compression(wasmCodecs) {
     ])
     for (const name of ['brotliCompress', 'brotliDecompress', 'zstdCompress']) register(name)
   }
-  return zlib
+  const codes = {}
+  for (const name of ['Z_OK', 'Z_STREAM_END', 'Z_NEED_DICT', 'Z_ERRNO', 'Z_STREAM_ERROR', 'Z_DATA_ERROR',
+    'Z_MEM_ERROR', 'Z_BUF_ERROR', 'Z_VERSION_ERROR']) {
+    const code = zlib.constants[name]
+    codes[name] = code
+    codes[code] = name
+  }
+  const fields = Object.getOwnPropertyDescriptors(zlib)
+  fields.codes.value = Object.freeze(codes)
+  return Object.create(Object.getPrototypeOf(zlib), fields)
 }

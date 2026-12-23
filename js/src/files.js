@@ -1,5 +1,4 @@
 import path from 'path-browserify'
-import platformConstants from '@jspm/core/nodelibs/constants'
 import { canonical } from './resolver'
 import { commonFiles } from './volumes'
 import { memoryVolume } from './memory-volume'
@@ -303,9 +302,6 @@ export function fileSystem(request) {
     exists(file, callback) {
       promises.access(file).then(() => callback(true), () => callback(false))
     },
-  }
-  for (const [name, value] of Object.entries(platformConstants)) {
-    if (/^(?:O_|S_I|UV_FS_|UV_DIRENT_)/.test(name)) constants[name] = value
   }
   for (const [name, fn] of Object.entries(promises)) {
     fs[name] = (...args) => {

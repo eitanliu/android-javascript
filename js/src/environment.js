@@ -2,7 +2,7 @@ import EventEmitter from '@jspm/core/nodelibs/events'
 import { Writable, Readable } from '@jspm/core/nodelibs/stream'
 import { performance } from './diagnostics'
 import { umask } from './file-metadata'
-import { lazy } from './properties'
+import { accessors, lazy } from './properties'
 import { processConfiguration } from './signals'
 
 function output(write) {
@@ -33,7 +33,11 @@ export function environment({ arch = 'unknown', release = '', parallelism = 1, h
     // 仅表示隔离环境，不伪造 Node 版本、宿主进程 ID 或设备用户信息。
     ppid: 0, version: '', versions: {}, exitCode: undefined,
     release: { name: 'android-javascript' },
-    features: { inspector: false, debug: false, uv: false, require_module: false, typescript: false },
+    features: {
+      inspector: false, debug: false, uv: false, ipv6: true,
+      tls: true, tls_alpn: false, tls_sni: true, tls_ocsp: false, openssl_is_boringssl: false,
+      cached_builtins: false, require_module: false, quic: false, typescript: false,
+    },
     constrainedMemory: () => heapBytes,
     ref(value) {
       const ref = value?.[Symbol.for('nodejs.ref')] ?? value?.ref
@@ -59,6 +63,7 @@ export function environment({ arch = 'unknown', release = '', parallelism = 1, h
     },
   })
   Object.defineProperty(process, 'pid', { value: sessionId, enumerable: true })
+  accessors(process.features, ['cached_builtins', 'require_module', 'quic', 'typescript'])
   lazy(process, 'stdout', () => output(text => console.log(text)))
   lazy(process, 'stderr', () => output(text => console.error(text)))
   lazy(process, 'stdin', () => Readable.from([]))
@@ -87,7 +92,10 @@ export function environment({ arch = 'unknown', release = '', parallelism = 1, h
     totalmem: () => heapBytes,
     freemem: () => 0,
     uptime,
-    constants: { signals: group('SIG'), errno: group('E'), priority: group('PRIORITY_') },
+    constants: {
+      UV_UDP_REUSEADDR: constants.UV_UDP_REUSEADDR, dlopen: group('RTLD_'),
+      signals: group('SIG'), errno: group('E'), priority: group('PRIORITY_'),
+    },
   }
   for (const query of [os.homedir, os.hostname, os.uptime]) query.withoutStackTrace = query.bind(os)
   return { process, os }

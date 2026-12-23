@@ -102,18 +102,22 @@ class NodeApiTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val manifest = File(context.filesDir, "node-api-info.json")
         if (manifest.exists()) check(manifest.delete())
-        val source = context.assets.open("audit/snapshot.cjs").bufferedReader().use { it.readText() }
+        val scripts = listOf("snapshot.cjs", "supplement.cjs").associateWith { name ->
+            context.assets.open("audit/$name").bufferedReader().use { it.readText() }
+        }
         JavaScriptRuntime.connect(context).use { runtime ->
             for (mode in listOf("host", "memory")) {
                 val options = SessionOptions(
-                    modules = mapOf("snapshot.cjs" to source),
+                    modules = scripts,
                     memoryFileSystem = mode == "memory",
                 )
                 runtime.openSession(options).use { session ->
-                    val result = session.execute("require('./snapshot.cjs')(require)")
+                    val result = session.execute("globalThis.snapshot = require('./snapshot.cjs')(require)")
                     val modules = Json.parseToJsonElement(result).jsonObject
                     assertEquals(29, modules.size)
                     File(context.filesDir, "node-api-$mode.json").writeText(result)
+                    val extra = session.execute("require('./supplement.cjs')(require, Object.keys(snapshot))")
+                    File(context.filesDir, "node-api-$mode-extra.json").writeText(extra)
                 }
             }
         }
