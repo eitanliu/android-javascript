@@ -1,4 +1,4 @@
-import stream, { promises } from '@jspm/core/nodelibs/stream'
+import { Stream as stream } from '@jspm/core/nodelibs/stream'
 import * as web from 'web-streams-polyfill'
 import { installBuffer } from './binary'
 
@@ -117,6 +117,39 @@ export function streamModules(bufferModule) {
   globalThis.Blob ??= MemoryBlob
   globalThis.File ??= MemoryFile
   installBuffer(bufferModule)
+  stream.setDefaultHighWaterMark(false, 64 * 1024)
+  stream.duplexPair = (options = {}) => {
+    function side() {
+      return new stream.Duplex({
+        ...options,
+        read() {
+          const resume = this.resumePeer
+          this.resumePeer = null
+          resume?.()
+        },
+        write(data, encoding, done) {
+          if (this.other.destroyed) return done(new Error('Peer closed'))
+          if (this.other.push(data)) done()
+          else this.other.resumePeer = done
+        },
+        final(done) {
+          this.other.push(null)
+          done()
+        },
+        destroy(error, done) {
+          this.resumePeer?.(error ?? new Error('Peer closed'))
+          this.resumePeer = null
+          if (this.other && !this.other.destroyed && !this.writableFinished) this.other.destroy(error)
+          done(error)
+        },
+      })
+    }
+    const first = side()
+    const second = side()
+    first.other = second
+    second.other = first
+    return [first, second]
+  }
   Object.assign(bufferModule, {
     Blob, File,
     isAscii: value => view(value).every(byte => byte < 128),
@@ -146,7 +179,7 @@ export function streamModules(bufferModule) {
   }
   return {
     stream,
-    'stream/promises': stream.promises ?? promises,
+    'stream/promises': stream.promises,
     'stream/consumers': consumers,
     'stream/web': { ...web, TextEncoderStream, TextDecoderStream },
   }

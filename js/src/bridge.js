@@ -54,8 +54,50 @@ export function installTimers(request) {
     return id
   }
   function clear(id) {
+    if (id instanceof Timeout) {
+      id.close()
+      return
+    }
+    if (typeof id === 'string') id = Number(id)
     timers.get(id)?.cancel()
     timers.delete(id)
+  }
+  class Timeout {
+    #referenced = true
+    constructor(repeat, fn, delay, args) {
+      if (typeof fn !== 'function') throw new TypeError('Expected a callback')
+      this.start = () => schedule(repeat, () => fn.apply(this, args), delay)
+      this.id = this.start()
+    }
+    ref() {
+      this.#referenced = true
+      return this
+    }
+    unref() {
+      this.#referenced = false
+      return this
+    }
+    hasRef() {
+      return this.#referenced
+    }
+    refresh() {
+      if (!this.cleared) {
+        clear(this.id)
+        this.id = this.start()
+      }
+      return this
+    }
+    close() {
+      clear(this.id)
+      this.cleared = true
+      return this
+    }
+    [Symbol.toPrimitive]() {
+      return this.id
+    }
+    [Symbol.dispose]() {
+      this.close()
+    }
   }
   const timersApi = {
     setTimeout: schedule.bind(null, false),
@@ -66,5 +108,10 @@ export function installTimers(request) {
     clearImmediate: clear,
   }
   Object.assign(globalThis, timersApi)
-  return timersApi
+  return {
+    ...timersApi,
+    setTimeout: (fn, delay, ...args) => new Timeout(false, fn, delay, args),
+    setInterval: (fn, delay, ...args) => new Timeout(true, fn, delay, args),
+    setImmediate: (fn, ...args) => new Timeout(false, fn, 0, args),
+  }
 }

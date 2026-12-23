@@ -1,4 +1,4 @@
-import diagnostics from '@jspm/core/nodelibs/diagnostics_channel'
+import { diagnostics } from './channels'
 
 const tracers = new Set()
 class Tracing {
@@ -67,16 +67,26 @@ class PerformanceMeasure extends PerformanceEntry {
   }
 }
 
-function list(get) {
-  return {
-    getEntries: () => get().slice().sort((a, b) => a.startTime - b.startTime),
-    getEntriesByName: (name, type) => get().filter(item => item.name === name && (!type || item.entryType === type)),
-    getEntriesByType: type => get().filter(item => item.entryType === type),
+class PerformanceObserverEntryList {
+  constructor(get) {
+    this.get = get
+  }
+
+  getEntries() {
+    return this.get().slice().sort((a, b) => a.startTime - b.startTime)
+  }
+
+  getEntriesByName(name, type) {
+    return this.getEntries().filter(item => item.name === name && (!type || item.entryType === type))
+  }
+
+  getEntriesByType(type) {
+    return this.getEntries().filter(item => item.entryType === type)
   }
 }
 
 class PerformanceObserver {
-  static supportedEntryTypes = ['mark', 'measure', 'function']
+  static supportedEntryTypes = ['mark', 'measure', 'function', 'resource']
 
   constructor(callback) {
     this.callback = callback
@@ -95,7 +105,7 @@ class PerformanceObserver {
     if (this.records.length === 1) {
       queueMicrotask(() => {
         const batch = this.takeRecords()
-        if (batch.length) this.callback(list(() => batch), this)
+        if (batch.length) this.callback(new PerformanceObserverEntryList(() => batch), this)
       })
     }
   }
@@ -129,6 +139,7 @@ function clear(type, name) {
 
 function createHistogram() {
   let values = []
+  let last = now()
   return {
     record(value) {
       if (typeof value === 'bigint') value = Number(value)
@@ -137,12 +148,18 @@ function createHistogram() {
     },
     reset() {
       values = []
+      last = now()
+    },
+    recordDelta() {
+      const current = now()
+      this.record(Math.max(1, Math.round((current - last) * 1e6)))
+      last = current
     },
     get count() {
       return values.length
     },
     get min() {
-      return values.reduce((a, b) => Math.min(a, b), Infinity)
+      return values.reduce((a, b) => Math.min(a, b), Number(2n ** 63n - 1n))
     },
     get max() {
       return values.reduce((a, b) => Math.max(a, b), 0)
@@ -150,11 +167,85 @@ function createHistogram() {
     get mean() {
       return values.reduce((a, b) => a + b, 0) / values.length
     },
+    get stddev() {
+      const mean = this.mean
+      return Math.sqrt(values.reduce((sum, n) => sum + (n - mean) ** 2, 0) / values.length)
+    },
+    get countBigInt() {
+      return BigInt(this.count)
+    },
+    get minBigInt() {
+      return this.count ? BigInt(this.min) : 2n ** 63n - 1n
+    },
+    get maxBigInt() {
+      return BigInt(this.max)
+    },
+    percentileBigInt(percent) {
+      return BigInt(this.percentile(percent))
+    },
     percentile(percent) {
       if (!(percent > 0 && percent <= 100)) throw new RangeError('Invalid percentile')
       return [...values].sort((a, b) => a - b)[Math.ceil(percent * values.length / 100) - 1] ?? 0
     },
   }
+}
+
+function createSlidingWindowHistogram({ chunks, recordsPerChunk, chunkDuration }) {
+  const byTime = chunkDuration !== undefined
+  if ((recordsPerChunk !== undefined) === byTime ||
+      ![chunks, recordsPerChunk ?? chunkDuration].every(n => Number.isSafeInteger(n) && n > 0)) {
+    throw new RangeError('Invalid histogram window')
+  }
+  const buckets = new Map()
+  let index = 0
+  const start = now()
+  function rotate() {
+    const id = byTime ? Math.floor((now() - start) / chunkDuration) : Math.floor(Math.max(index - 1, 0) / recordsPerChunk)
+    for (const key of buckets.keys()) if (key <= id - chunks) buckets.delete(key)
+    return id
+  }
+  return {
+    record(n) {
+      if (!Number.isSafeInteger(Number(n)) || n <= 0) throw new RangeError('Invalid record')
+      index++
+      const id = rotate()
+      if (!buckets.has(id)) buckets.set(id, [])
+      buckets.get(id).push(n)
+    },
+    snapshot() {
+      rotate()
+      const histogram = createHistogram()
+      for (const bucket of buckets.values()) for (const n of bucket) histogram.record(n)
+      return histogram
+    },
+    reset() {
+      buckets.clear()
+      index = 0
+    },
+  }
+}
+
+function monitorEventLoopDelay({ resolution = 10 } = {}) {
+  if (!Number.isInteger(resolution) || resolution <= 0) throw new RangeError('Invalid resolution')
+  const histogram = createHistogram()
+  let id
+  histogram.enable = () => {
+    if (id !== undefined) return false
+    let last = now()
+    id = setInterval(() => {
+      const current = now()
+      histogram.record(Math.max(1, Math.round((current - last) * 1e6)))
+      last = current
+    }, resolution)
+    return true
+  }
+  histogram.disable = () => {
+    if (id === undefined) return false
+    clearInterval(id)
+    id = undefined
+    return true
+  }
+  return histogram
 }
 
 function timerify(fn, { histogram } = {}) {
@@ -178,10 +269,33 @@ function timerify(fn, { histogram } = {}) {
   }
 }
 
-export const performance = {
-  ...list(() => entries),
-  now, timeOrigin: origin, timerify,
-  mark: (name, options) => publish(new PerformanceMark(name, options)),
+class PerformanceResourceTiming extends PerformanceEntry {
+  constructor(info, url, initiatorType, cacheMode, body, status, deliveryType) {
+    super(url, 'resource', info.startTime, info.endTime - info.startTime)
+    this.initiatorType = initiatorType
+    this.responseEnd = info.endTime
+    this.encodedBodySize = body?.encodedBodySize ?? info.encodedBodySize ?? 0
+    this.decodedBodySize = body?.decodedBodySize ?? info.decodedBodySize ?? 0
+    this.transferSize = cacheMode === 'local' ? 0 : this.encodedBodySize + 300
+    this.responseStatus = status
+    this.deliveryType = deliveryType ?? ''
+  }
+}
+
+class Performance extends PerformanceObserverEntryList {
+  #limit = 250
+  get timeOrigin() {
+    return origin
+  }
+  now() {
+    return now()
+  }
+  timerify(fn, options) {
+    return timerify(fn, options)
+  }
+  mark(name, options) {
+    return publish(new PerformanceMark(name, options))
+  }
   measure(name, start = 0, end = now()) {
     let detail
     if (start && typeof start === 'object') {
@@ -192,21 +306,39 @@ export const performance = {
       if (options.duration != null) end = start + options.duration
     }
     return publish(new PerformanceMeasure(name, timestamp(start), timestamp(end), detail))
-  },
-  clearMarks: name => clear('mark', name),
-  clearMeasures: name => clear('measure', name),
+  }
+  clearMarks(name) {
+    clear('mark', name)
+  }
+  clearMeasures(name) {
+    clear('measure', name)
+  }
+  clearResourceTimings(name) {
+    clear('resource', name)
+  }
+  setResourceTimingBufferSize(size) {
+    if (!Number.isInteger(size) || size < 0) throw new RangeError('Invalid resource buffer size')
+    this.#limit = size
+  }
+  markResourceTiming(info, url, type, global, mode, body, status, delivery) {
+    const entry = new PerformanceResourceTiming(info, url, type, mode, body, status, delivery)
+    if (this.getEntriesByType('resource').length < this.#limit) publish(entry)
+    else this.onresourcetimingbufferfull?.()
+    return entry
+  }
+  toJSON() {
+    return { timeOrigin: origin }
+  }
 }
 
+export const performance = new Performance(() => entries)
+
 export const diagnosticModules = {
-  diagnostics_channel: {
-    ...diagnostics,
-    subscribe: (name, listener) => diagnostics.channel(name).subscribe(listener),
-    unsubscribe: (name, listener) => diagnostics.channel(name).unsubscribe(listener),
-    hasSubscribers: name => !!diagnostics.channel(name).hasSubscribers,
-  },
+  diagnostics_channel: diagnostics,
   trace_events: traceEvents,
   perf_hooks: {
-    performance, timerify, createHistogram, PerformanceObserver, PerformanceMark,
+    performance, timerify, createHistogram, createSlidingWindowHistogram, monitorEventLoopDelay,
+    Performance, PerformanceObserverEntryList, PerformanceResourceTiming, PerformanceObserver, PerformanceMark,
     PerformanceEntry, PerformanceMeasure, constants: { NODE_PERFORMANCE_GC_MAJOR: 4, NODE_PERFORMANCE_GC_MINOR: 1 },
   },
 }

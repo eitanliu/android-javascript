@@ -1,4 +1,47 @@
-import EventEmitter from '@jspm/core/nodelibs/events'
+import Base from '@jspm/core/nodelibs/events'
+
+const capture = Symbol('captureRejections')
+const rejection = Symbol.for('nodejs.rejection')
+const monitor = Symbol('events.errorMonitor')
+const limits = new WeakMap()
+const EventEmitter = new Proxy(Base, {
+  construct(target, args, type) {
+    const emitter = Reflect.construct(target, args, type)
+    emitter[capture] = args[0]?.captureRejections ?? EventEmitter.captureRejections
+    return emitter
+  },
+})
+
+Object.assign(EventEmitter, {
+  EventEmitter,
+  usingDomains: false,
+  captureRejections: false,
+  captureRejectionSymbol: rejection,
+  errorMonitor: monitor,
+  kMaxEventTargetListeners: Symbol('events.maxListeners'),
+  kMaxEventTargetListenersWarned: Symbol('events.warned'),
+  getEventListeners(emitter, name) {
+    return emitter.listeners(name)
+  },
+  getMaxListeners(emitter) {
+    return emitter.getMaxListeners?.() ?? limits.get(emitter) ?? EventEmitter.defaultMaxListeners
+  },
+  setMaxListeners(value = EventEmitter.defaultMaxListeners, ...targets) {
+    if (typeof value !== 'number' || !(value >= 0)) throw new RangeError('Invalid maximum listener count')
+    if (!targets.length) EventEmitter.defaultMaxListeners = value
+    for (const target of targets) {
+      if (typeof target.setMaxListeners === 'function') target.setMaxListeners(value)
+      else if (target.addEventListener) limits.set(target, value)
+      else throw new TypeError('Expected an event emitter or target')
+    }
+  },
+  addAbortListener(signal, listener) {
+    if (typeof listener !== 'function') throw new TypeError('Expected a listener')
+    if (signal.aborted) queueMicrotask(listener)
+    else signal.addEventListener('abort', listener, { once: true })
+    return { [Symbol.dispose]() { signal.removeEventListener('abort', listener) } }
+  },
+})
 
 function abortError(signal) {
   return Object.assign(new Error('The operation was aborted'), {
@@ -7,13 +50,29 @@ function abortError(signal) {
 }
 
 const emit = EventEmitter.prototype.emit
+const count = EventEmitter.prototype.listenerCount
+EventEmitter.prototype.listenerCount = function (name, listener) {
+  if (!listener) return count.call(this, name)
+  return this.listeners(name).filter(fn => fn === listener).length
+}
 EventEmitter.prototype.emit = function (name, ...args) {
+  if (name === 'error' && this.listenerCount(monitor)) emit.call(this, monitor, ...args)
   if (name === 'error' && !this.listenerCount(name) && !(args[0] instanceof Error)) {
     throw Object.assign(new Error('Unhandled error. (' + String(args[0]) + ')'), {
       code: 'ERR_UNHANDLED_ERROR', context: args[0],
     })
   }
-  return emit.call(this, name, ...args)
+  if (!this[capture] || name === 'error') return emit.call(this, name, ...args)
+  const callbacks = this.rawListeners(name)
+  for (const callback of callbacks) {
+    const value = callback.apply(this, args)
+    if (typeof value?.then !== 'function') continue
+    Promise.resolve(value).catch(error => {
+      if (this[rejection]) this[rejection](error, name, ...args)
+      else this.emit('error', error)
+    })
+  }
+  return callbacks.length > 0
 }
 
 // 监听在调用时建立，确保调用方首次 next 之前到达的事件也不丢失。
