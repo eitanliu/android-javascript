@@ -1,6 +1,6 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
 import { Duplex } from '@jspm/core/nodelibs/stream'
-import { createServerTypes } from './server'
+import { consumeSocket, createServerTypes } from './server'
 import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
 import { checkServerIdentity, X509Certificate } from './certificates'
 import { tlsContext, tlsPolicy } from './tls-context'
@@ -19,6 +19,7 @@ export function socketModules(request, system) {
   const familyDefaults = familyOptions()
 
   class Socket extends Duplex {
+    #bound
     constructor(options = {}) {
       super({ allowHalfOpen: options.allowHalfOpen ?? false, autoDestroy: true })
       this.connecting = false
@@ -27,6 +28,13 @@ export function socketModules(request, system) {
       this.encrypted = false
       this.options = new Map()
       this.timeout = 0
+      if (options.handle != null) {
+        this.#bound = consumeSocket(options.handle)
+        const { address, port, family } = this.#bound.address
+        this.localAddress = address
+        this.localFamily = family
+        this.localPort = port
+      }
     }
 
     connect(...args) {
@@ -45,14 +53,17 @@ export function socketModules(request, system) {
       if (options.keepAlive !== undefined) this.setKeepAlive(options.keepAlive)
       const automatic = options.autoSelectFamily ?? familyDefaults.getDefaultAutoSelectFamily()
       const timeout = options.autoSelectFamilyAttemptTimeout ?? familyDefaults.getDefaultAutoSelectFamilyAttemptTimeout()
-      this.pendingConnection = call('connect', host, Number(port), this.encrypted ? 'TLS' : 'TCP', family,
-        automatic && !family ? timeout : 0, policy)
+      this.pendingConnection = this.#bound
+        ? call('connectBound', this.#bound.id, host, Number(port), family)
+        : call('connect', host, Number(port), this.encrypted ? 'TLS' : 'TCP', family,
+          automatic && !family ? timeout : 0, policy)
       this.pendingConnection.then(peer => {
         this.connecting = false
         if (this.destroyed) {
           close(peer.id)
           return
         }
+        this.#bound = undefined
         this.attach(peer)
         if (this.encrypted) this.authorized = true
         this.emit('connect')
@@ -82,7 +93,7 @@ export function socketModules(request, system) {
       return this.peer && !this.destroyed ? this.writableLength : undefined
     }
     get pending() {
-      return this.connecting || !this.peer
+      return this.connecting || (!this.peer && !this.#bound)
     }
     get readyState() {
       if (this.connecting) return 'opening'
@@ -128,6 +139,7 @@ export function socketModules(request, system) {
     }
 
     address() {
+      if (this.#bound) return this.#bound.address
       return this.peer && { address: this.localAddress, port: this.localPort, family: this.remoteFamily }
     }
 
@@ -164,13 +176,16 @@ export function socketModules(request, system) {
 
     _destroy(error, done) {
       clearTimeout(this.idleTimer)
-      if (this.peer) close(this.peer.id).then(() => done(error))
+      const reference = this.peer ?? this.#bound
+      this.#bound = undefined
+      if (reference) close(reference.id).then(() => done(error))
       else done(error)
     }
   }
 
   class TLSSocket extends Socket {
     constructor(options) {
+      if (options?.handle) throw Object.assign(new Error('A TCP reservation cannot provide TLS'), { code: 'ENOTSUP' })
       super(options)
       this.encrypted = true
       this.authorized = false
@@ -365,7 +380,7 @@ export function socketModules(request, system) {
     }
   }
 
-  const connect = (...args) => new Socket().connect(...args)
+  const connect = (...args) => new Socket(typeof args[0] === 'object' ? args[0] : {}).connect(...args)
   const servers = createServerTypes(call, Socket, TLSSocket, system.boundSockets)
   return {
     net: {

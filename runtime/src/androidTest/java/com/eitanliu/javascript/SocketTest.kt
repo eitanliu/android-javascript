@@ -26,6 +26,49 @@ class SocketTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val local = InetAddress.getByName("127.0.0.1")
 
+    // 客户端接管预留地址后保留实际源端口，目标仍需单独授权。
+    @Test
+    fun reservedClientRequiresAuthorizedDestination() = runBlocking {
+        ServerSocket(0, 1, local).use { server ->
+            server.soTimeout = 5000
+            val accepted = async(Dispatchers.IO) {
+                server.accept().use { peer ->
+                    peer.soTimeout = 5000
+                    peer.getOutputStream().write(peer.getInputStream().read() + 1)
+                    peer.port
+                }
+            }
+            val access = SocketAccess(
+                endpoints = setOf(SocketEndpoint("127.0.0.1", server.localPort, Transport.TCP)),
+                boundSockets = List(2) { ListenEndpoint(0) },
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                    val result = session.execute(
+                        """
+                        const net = require('net')
+                        const events = require('events')
+                        const options = { host: '127.0.0.1' }
+                        const local = new net.BoundSocket(options)
+                        const port = local.address().port
+                        const socket = new net.Socket({ handle: local })
+                        socket.connect(${server.localPort}, '127.0.0.1')
+                        await events.once(socket, 'connect')
+                        socket.write(Buffer.of(41))
+                        const [data] = await events.once(socket, 'data')
+                        socket.destroy()
+                        const handle = new net.BoundSocket(options)
+                        const denied = net.connect({ ...options, handle, port: 1 })
+                        const [error] = await events.once(denied, 'error')
+                        ;[port, data[0], error.code]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""[${accepted.await()},42,"EACCES"]""", result)
+                }
+            }
+        }
+    }
+
     // 预留地址在接管前不监听，接管后可双向通信。未接管的地址在会话关闭后可重用。
     @Test
     fun reservedTcpSocketOwnership() = runBlocking {

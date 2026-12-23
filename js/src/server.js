@@ -4,6 +4,18 @@ import { isIP } from './addresses'
 
 const reserved = new WeakMap()
 
+function getSocket(object) {
+  const state = reserved.get(object)
+  if (!state) throw error('ERR_SOCKET_HANDLE_ADOPTED', 'Bound socket already consumed')
+  return state
+}
+
+export function consumeSocket(object) {
+  const state = getSocket(object)
+  reserved.set(object, null)
+  return state
+}
+
 function error(code, message, Type = Error) {
   return Object.assign(new Type(message), { code })
 }
@@ -31,9 +43,11 @@ export function serverApi(Type) {
 function listenOptions(args) {
   const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined
   const [first, second, third] = args
-  if (reserved.has(first)) {
-    const { address, port } = first.address()
-    return { host: address, port, backlog: 511, callback, bound: first }
+  const bound = reserved.has(first) ? first : first?.handle
+  if (bound != null) {
+    if (!reserved.has(bound)) throw error('ERR_INVALID_ARG_VALUE', 'Expected a BoundSocket')
+    const { address, port } = getSocket(bound).address
+    return { host: address, port, backlog: first.backlog ?? 511, callback, bound }
   }
   const options = first && typeof first === 'object' ? first : {
     port: first,
@@ -56,11 +70,6 @@ function listenOptions(args) {
 }
 
 export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
-  function getSocket(object) {
-    const state = reserved.get(object)
-    if (!state) throw error('ERR_SOCKET_HANDLE_ADOPTED', 'Bound socket already consumed')
-    return state
-  }
   class BoundSocket {
     constructor(options = {}) {
       if (!options || typeof options !== 'object' || Array.isArray(options)) {
@@ -90,8 +99,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       return false
     }
     close() {
-      const { id } = getSocket(this)
-      reserved.set(this, null)
+      const { id } = consumeSocket(this)
       call('close', id).catch(() => {})
     }
     [Symbol.dispose]() {
@@ -99,8 +107,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
     }
   }
   function adopt(socket, backlog) {
-    const { id } = getSocket(socket)
-    reserved.set(socket, null)
+    const { id } = consumeSocket(socket)
     return call('adopt', id, backlog).catch(failure => {
       call('close', id).catch(() => {})
       throw failure

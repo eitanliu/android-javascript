@@ -46,7 +46,7 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                     fileAccess = root?.let {
                         FileAccess(it, writable = true, links = true, changeMode = true, changeOwner = true)
                     },
-                    socketAccess = if (reserved) SocketAccess(boundSockets = List(2) { ListenEndpoint(0) }) else null,
+                    socketAccess = if (reserved) SocketAccess(boundSockets = List(4) { ListenEndpoint(0) }) else null,
                 )
                 runtime.openSession(options).use { session ->
                     assertEquals(script, "ok", session.execute(source))

@@ -431,6 +431,15 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                         socket.listen(args[2].jsonPrimitive.int)
                         socket.details(args[1].jsonPrimitive.long)
                     }
+                    "connectBound" -> {
+                        val host = args[2].jsonPrimitive.content
+                        val port = args[3].jsonPrimitive.int
+                        if (!access.allows(SocketEndpoint(host, port, Transport.TCP))) throw SecurityException("Socket endpoint denied")
+                        check(NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(host)) { "Cleartext denied" }
+                        val socket = connection as BoundTcp
+                        socket.connect(resolve(host, args[4].jsonPrimitive.int), port)
+                        socket.details(args[1].jsonPrimitive.long)
+                    }
                     "accept" -> accept(callId, connection)
                     "handshake" -> handshake(connection as SSLSocket, TlsPolicy(args.getOrNull(2) as? JsonObject))
                     "read" -> read(connection)

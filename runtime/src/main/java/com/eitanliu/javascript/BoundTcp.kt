@@ -16,7 +16,9 @@ import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** 预留时只绑定回环地址。脚本接管后才监听，系统描述符不离开宿主。 */
-class BoundTcp private constructor(private val descriptor: FileDescriptor, private val connected: Boolean) : Closeable {
+class BoundTcp private constructor(private val descriptor: FileDescriptor, connected: Boolean) : Closeable {
+    private val adopted = AtomicBoolean(connected)
+    private val connected = AtomicBoolean(connected)
     private val listening = AtomicBoolean()
     private val closed = AtomicBoolean()
 
@@ -39,19 +41,30 @@ class BoundTcp private constructor(private val descriptor: FileDescriptor, priva
 
     fun details(id: Long) = buildJsonObject {
         val local = Os.getsockname(descriptor) as InetSocketAddress
-        val remote = if (connected) Os.getpeername(descriptor) as InetSocketAddress else local
+        val remote = if (connected.get()) Os.getpeername(descriptor) as InetSocketAddress else local
         check(remote.address.isLoopbackAddress)
         put("id", id)
-        put("address", remote.address.hostAddress)
+        put("address", if (remote.address is Inet4Address) remote.address.hostAddress else "::1")
         put("port", remote.port)
         put("family", if (remote.address is Inet4Address) "IPv4" else "IPv6")
-        put("localAddress", local.address.hostAddress)
+        put("localAddress", if (local.address is Inet4Address) local.address.hostAddress else "::1")
         put("localPort", local.port)
     }
 
     fun listen(backlog: Int) {
-        check(!connected && listening.compareAndSet(false, true)) { "ERR_SOCKET_HANDLE_ADOPTED" }
+        check(adopted.compareAndSet(false, true)) { "ERR_SOCKET_HANDLE_ADOPTED" }
         Os.listen(descriptor, backlog.coerceIn(1, 511))
+        listening.set(true)
+    }
+
+    fun connect(addresses: List<InetAddress>, port: Int) {
+        check(adopted.compareAndSet(false, true)) { "ERR_SOCKET_HANDLE_ADOPTED" }
+        val local = Os.getsockname(descriptor) as InetSocketAddress
+        val address = addresses.firstOrNull {
+            it.isLoopbackAddress && it.address.size == local.address.address.size
+        } ?: throw SecurityException("Expected a loopback peer of the same family")
+        Os.connect(descriptor, address, port)
+        connected.set(true)
     }
 
     fun accept(): BoundTcp {
@@ -60,13 +73,13 @@ class BoundTcp private constructor(private val descriptor: FileDescriptor, priva
     }
 
     fun read(bytes: ByteArray): Int {
-        check(connected)
+        check(connected.get())
         val size = Os.read(descriptor, bytes, 0, bytes.size)
         return if (size == 0) -1 else size
     }
 
     fun write(bytes: ByteArray) {
-        check(connected)
+        check(connected.get())
         var offset = 0
         while (offset < bytes.size) {
             val count = Os.write(descriptor, bytes, offset, bytes.size - offset)
@@ -76,7 +89,7 @@ class BoundTcp private constructor(private val descriptor: FileDescriptor, priva
     }
 
     fun option(name: String, value: JsonPrimitive) {
-        check(connected)
+        check(connected.get())
         when (name) {
             "noDelay" -> Os.setsockoptInt(descriptor, OsConstants.IPPROTO_TCP, OsConstants.TCP_NODELAY, if (value.boolean) 1 else 0)
             "keepAlive" -> Os.setsockoptInt(descriptor, OsConstants.SOL_SOCKET, OsConstants.SO_KEEPALIVE, if (value.boolean) 1 else 0)
@@ -86,14 +99,14 @@ class BoundTcp private constructor(private val descriptor: FileDescriptor, priva
     }
 
     fun end() {
-        check(connected)
+        check(connected.get())
         Os.shutdown(descriptor, OsConstants.SHUT_WR)
     }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         try {
-            if (connected || listening.get()) Os.shutdown(descriptor, OsConstants.SHUT_RDWR)
+            if (connected.get() || listening.get()) Os.shutdown(descriptor, OsConstants.SHUT_RDWR)
         } catch (_: ErrnoException) {
             // 未连接或对端已关闭的描述符仍须释放。
         } finally {
