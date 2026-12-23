@@ -33,6 +33,7 @@ class HostBridge(private val options: SessionOptions, app: Context? = null) : Au
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val jobs = mutableMapOf<Long, Job>()
     private val random = SecureRandom()
+    private val handles = options.fileAccess?.Handles()
     private val sockets = options.socketAccess?.let { SessionSockets(it, app) }
     private val webSockets = options.webSocketAccess?.let(::SessionWebSockets)
     private var port: MessagePort? = null
@@ -86,6 +87,7 @@ class HostBridge(private val options: SessionOptions, app: Context? = null) : Au
                         JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
                     }
                     "fs" -> checkNotNull(options.fileAccess) { "File access denied" }.perform(args)
+                    "file" -> checkNotNull(handles) { "File access denied" }.perform(args)
                     "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
                     "fetch" -> checkNotNull(options.networkAccess) { "Network access denied" }.fetch(args)
@@ -130,6 +132,7 @@ class HostBridge(private val options: SessionOptions, app: Context? = null) : Au
     @Synchronized
     override fun close() {
         scope.cancel()
+        handles?.close()
         sockets?.close()
         webSockets?.close()
         port?.close()

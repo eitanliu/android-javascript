@@ -1,6 +1,7 @@
 import path from 'path-browserify'
 import { Readable, Writable } from '@jspm/core/nodelibs/stream'
 import events from './events'
+import { utf8Stream } from './utf8-stream'
 
 function failure(code, target) {
   return Object.assign(new Error(code + ': ' + target), { code, path: target })
@@ -101,6 +102,7 @@ export function commonFiles(fs) {
 
 export function extendVolume(fs) {
   commonFiles(fs)
+  fs.Utf8Stream = utf8Stream(fs)
   fs.opendirSync = (folder, options) => new Dir(folder, fs.readdirSync(folder, { ...options, withFileTypes: true }))
   fs.globSync = (pattern, options = {}) => {
     const accept = matches(pattern, options)

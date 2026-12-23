@@ -2,6 +2,7 @@ import path from 'path-browserify'
 import { canonical } from './resolver'
 import { commonFiles, extendVolume, attachHostStreams } from './volumes'
 import { pathModules } from './paths'
+import { fileHandles } from './file-handles'
 
 export function memoryFiles(sources) {
   // 仅选择内存模式时创建虚拟卷，不调用宿主文件端口。
@@ -33,6 +34,12 @@ class Dirent {
 }
 
 class Stats extends Dirent {
+  get atime() {
+    return new Date(this.atimeMs)
+  }
+  get birthtime() {
+    return new Date(this.birthtimeMs)
+  }
   get mtime() {
     return new Date(this.mtimeMs)
   }
@@ -95,6 +102,11 @@ export function fileSystem(request) {
     async truncate(file, length = 0) {
       await perform('truncate', file, length)
     },
+    async utimes(file, atime, mtime) {
+      const times = [atime, mtime].map(time => time instanceof Date ? time.getTime() : Math.trunc(Number(time) * 1000))
+      if (!times.every(Number.isSafeInteger)) throw new RangeError('Invalid time')
+      await perform('utimes', file, ...times)
+    },
     async rmdir(file) {
       await perform('rmdir', file)
     },
@@ -108,6 +120,31 @@ export function fileSystem(request) {
     async mkdtemp(prefix, options) {
       const value = await perform('mkdtemp', prefix)
       return encoding(options) === 'buffer' ? Buffer.from(value) : value
+    },
+    async cp(src, dest, options = {}) {
+      const from = filename(src)
+      const to = filename(dest)
+      if (from.split('/').includes('..') || to.split('/').includes('..')) throw new Error('Outside authorized directory')
+      if (path.resolve(to) === path.resolve(from) || path.resolve(to).startsWith(path.resolve(from) + '/')) {
+        throw new Error('Cannot copy into the source')
+      }
+      if (options.filter && !await options.filter(src, dest)) return
+      const stat = await promises.stat(from)
+      if (stat.isDirectory()) {
+        if (!options.recursive || path.resolve(from) === '/') throw new Error('Cannot copy directory')
+        await promises.mkdir(to, { recursive: true })
+        for (const entry of await promises.readdir(from)) {
+          await promises.cp(path.join(from, entry), path.join(to, entry), options)
+        }
+      } else {
+        const parent = path.dirname(to)
+        if (parent !== '.' && parent !== '/') await promises.mkdir(parent, { recursive: true })
+        try {
+          await promises.copyFile(from, to, options.force === false ? 1 : options.mode)
+        } catch (error) {
+          if (error.code !== 'EEXIST' || options.force !== false || options.errorOnExist) throw error
+        }
+      }
     },
   }
   promises.lstat = promises.stat
@@ -125,5 +162,10 @@ export function fileSystem(request) {
       fn(...args).then(value => callback(null, value), error => callback(error))
     }
   }
-  return attachHostStreams(commonFiles(fs))
+  promises.mkdtempDisposable = async prefix => {
+    const folder = await promises.mkdtemp(prefix)
+    const remove = () => promises.rm(folder, { recursive: true, force: true })
+    return { path: folder, remove, [Symbol.asyncDispose]: remove }
+  }
+  return fileHandles(attachHostStreams(commonFiles(fs)), request, filename)
 }

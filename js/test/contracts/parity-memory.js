@@ -31,6 +31,12 @@ try {
   for await (const item of await fs.promises.opendir(dest)) names.push(item.name)
   assert.deepStrictEqual(names, ['a.txt'])
   assert.equal(await (await fs.openAsBlob(path.join(dest, 'a.txt'))).text(), 'abcd')
+  const file = path.join(parent.path, 'output.log')
+  const log = new fs.Utf8Stream({ fd: file, sync: true, minLength: 32 })
+  log.write('你好')
+  log.flushSync()
+  assert.equal(fs.readFileSync(file, 'utf8'), '你好')
+  log.end()
   await fs.promises.rm(dest, { recursive: true })
   assert.equal(fs.existsSync(dest), false)
 } finally {

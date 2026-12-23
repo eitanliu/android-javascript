@@ -1,0 +1,145 @@
+import { EventEmitter } from '@jspm/core/nodelibs/events'
+
+function byteView(value) {
+  if (!ArrayBuffer.isView(value)) throw new TypeError('Expected an ArrayBuffer view')
+  return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+}
+
+function range(value, offset = 0, length = value.byteLength - offset) {
+  if (![offset, length].every(n => Number.isSafeInteger(n) && n >= 0) || offset + length > value.byteLength) {
+    throw new RangeError('Buffer bounds exceeded')
+  }
+  return byteView(value).subarray(offset, offset + length)
+}
+
+function callback(task, fn, field, name) {
+  if (typeof fn !== 'function') throw new TypeError('Expected a callback')
+  task.then(value => field ? fn(null, value[field], value[name]) : fn(null, value), fn)
+}
+
+export function fileHandles(fs, request, filename) {
+  async function call(op, fd, ...args) {
+    try {
+      return await request('file', [op, fd, ...args]).promise
+    } catch (error) {
+      error.syscall = op
+      if (/^E[A-Z0-9_]+$/.test(error.message)) error.code = error.message
+      else if (/denied|Outside|Symbolic/.test(error.message)) error.code = 'EACCES'
+      throw error
+    }
+  }
+
+  class FileHandle extends EventEmitter {
+    #id
+    constructor(id) {
+      super()
+      this.#id = id
+    }
+    get fd() {
+      return this.#id
+    }
+    async close() {
+      if (this.#id < 0) return
+      await call('close', this.#id)
+      this.#id = -1
+      this.emit('close')
+    }
+    async [Symbol.asyncDispose]() {
+      await this.close()
+    }
+    async read(buffer = Buffer.alloc(16384), offset, length, position) {
+      if (!ArrayBuffer.isView(buffer)) {
+        const options = buffer
+        buffer = options.buffer ?? Buffer.alloc(16384)
+        offset = options
+      }
+      if (typeof offset === 'object') ({ offset, length, position } = offset)
+      const target = range(buffer, offset, length)
+      const data = Buffer.from(await call('read', this.fd, target.length, position ?? -1), 'base64')
+      target.set(data)
+      return { bytesRead: data.length, buffer }
+    }
+    async write(buffer, offset, length, position) {
+      let raw
+      if (typeof buffer === 'string') {
+        raw = Buffer.from(buffer, typeof length === 'string' ? length : 'utf8')
+        position = offset
+      } else {
+        if (typeof offset === 'object') ({ offset, length, position } = offset)
+        raw = Buffer.from(range(buffer, offset, length))
+      }
+      if (raw.length > 1024 * 1024) throw new RangeError('File too large')
+      const bytesWritten = await call('write', this.fd, raw.toString('base64'), position ?? -1)
+      return { bytesWritten, buffer }
+    }
+    async readv(buffers, position) {
+      const total = buffers.reduce((n, b) => n + b.byteLength, 0)
+      if (total > 1024 * 1024) throw new RangeError('Read too large')
+      const { bytesRead, buffer } = await this.read(Buffer.alloc(total), 0, total, position)
+      let cursor = 0
+      for (const target of buffers) {
+        if (cursor >= bytesRead) break
+        byteView(target).set(buffer.subarray(cursor, Math.min(cursor + target.byteLength, bytesRead)))
+        cursor += target.byteLength
+      }
+      return { bytesRead, buffers }
+    }
+    async writev(buffers, position) {
+      const data = Buffer.concat(buffers.map(value => Buffer.from(byteView(value))))
+      const { bytesWritten } = await this.write(data, 0, data.length, position)
+      return { bytesWritten, buffers }
+    }
+    async readFile(options) {
+      const size = (await this.stat()).size
+      if (size > 1024 * 1024) throw new RangeError('File too large')
+      const { buffer, bytesRead } = await this.read(Buffer.alloc(size))
+      const data = buffer.subarray(0, bytesRead)
+      const encoding = typeof options === 'string' ? options : options?.encoding
+      return encoding ? data.toString(encoding) : data
+    }
+    async writeFile(data, options) {
+      const encoding = typeof options === 'string' ? options : options?.encoding
+      const raw = Buffer.from(data, encoding)
+      let offset = 0
+      while (offset < raw.length) {
+        const { bytesWritten } = await this.write(raw, offset)
+        if (!bytesWritten) throw new Error('No write progress')
+        offset += bytesWritten
+      }
+    }
+    async stat() {
+      return new fs.Stats(await call('stat', this.fd))
+    }
+    async truncate(length = 0) {
+      await call('truncate', this.fd, length)
+    }
+    async sync() {
+      await call('sync', this.fd)
+    }
+    async datasync() {
+      await call('datasync', this.fd)
+    }
+  }
+
+  fs.promises.open = async (file, flags = 'r') => new FileHandle(await call('open', filename(file), flags))
+  fs.open = (file, ...args) => {
+    const fn = args.pop()
+    callback(fs.promises.open(file, args[0]).then(handle => handle.fd), fn)
+  }
+  for (const [name, method] of Object.entries({
+    close: 'close', fstat: 'stat', fsync: 'sync', fdatasync: 'datasync', ftruncate: 'truncate',
+  })) {
+    fs[name] = (fd, ...args) => {
+      const fn = args.pop()
+      callback(new FileHandle(fd)[method](...args), fn)
+    }
+  }
+  for (const method of ['read', 'readv', 'write', 'writev']) {
+    fs[method] = (fd, ...args) => {
+      const fn = args.pop()
+      const field = method.startsWith('read') ? 'bytesRead' : 'bytesWritten'
+      callback(new FileHandle(fd)[method](...args), fn, field, method.endsWith('v') ? 'buffers' : 'buffer')
+    }
+  }
+  return fs
+}

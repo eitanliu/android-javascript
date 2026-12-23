@@ -17,18 +17,26 @@ import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.channels.NonReadableChannelException
+import java.nio.channels.NonWritableChannelException
 import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
+import java.nio.file.OpenOption
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributeView
+import java.nio.file.attribute.FileTime
 
 /** 仅授权宿主独占的应用私有目录。写入和删除需要单独开启。 */
 class FileAccess(directory: File, private val writable: Boolean = false) {
     private val root = directory.canonicalFile.toPath()
     private val lock = Mutex()
+    private val limit = 1024 * 1024
 
     init {
         require(directory.isDirectory && root.parent != null)
@@ -57,7 +65,6 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
         val operation = args[0].jsonPrimitive.content
         val file = resolve(args[1].jsonPrimitive.content)
         val path = file.toPath()
-        val limit = 1024 * 1024
         if (operation !in setOf("readFile", "readdir", "stat", "access", "realpath")) {
             check(writable && path != root) { "Read-only directory" }
         }
@@ -110,9 +117,20 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
                         put("directory", file.isDirectory)
                         put("size", file.length())
                         put("mtimeMs", file.lastModified())
+                        val view = Files.getFileAttributeView(path, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
+                        val attributes = view.readAttributes()
+                        put("atimeMs", attributes.lastAccessTime().toMillis())
+                        put("birthtimeMs", attributes.creationTime().toMillis())
                     }
                 }
                 "realpath" -> JsonPrimitive("/" + root.relativize(path))
+                "utimes" -> {
+                    val accessed = FileTime.fromMillis(args[2].jsonPrimitive.content.toLong())
+                    val modified = FileTime.fromMillis(args[3].jsonPrimitive.content.toLong())
+                    val view = Files.getFileAttributeView(path, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
+                    view.setTimes(modified, accessed, null)
+                    JsonNull
+                }
                 "mkdtemp" -> {
                     val created = Files.createTempDirectory(path.parent, file.name)
                     JsonPrimitive("/" + root.relativize(created))
@@ -168,13 +186,117 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
                 else -> error("Unsupported file operation")
             }
         } catch (error: IOException) {
-            val code = when (error) {
-                is NoSuchFileException -> "ENOENT"
-                is FileAlreadyExistsException -> "EEXIST"
-                is DirectoryNotEmptyException -> "ENOTEMPTY"
-                else -> "EIO"
+            throw fileError(error)
+        }
+    }
+
+    private fun fileError(error: IOException): IllegalStateException {
+        val code = when (error) {
+            is NoSuchFileException -> "ENOENT"
+            is FileAlreadyExistsException -> "EEXIST"
+            is DirectoryNotEmptyException -> "ENOTEMPTY"
+            else -> "EIO"
+        }
+        return IllegalStateException(code, error)
+    }
+
+    private data class OpenFile(val channel: FileChannel, val append: Boolean)
+
+    /** 文件编号仅对当前会话有效，宿主操作与普通路径操作共享同一把锁。 */
+    inner class Handles : AutoCloseable {
+        private val files = mutableMapOf<Int, OpenFile>()
+        private var nextId = 3
+        private var closed = false
+
+        private fun open(name: String, flags: String): JsonPrimitive {
+            val file = resolve(name)
+            require(flags in setOf("r", "r+", "w", "w+", "wx", "wx+", "a", "a+", "ax", "ax+")) { "EINVAL" }
+            if (flags != "r" && !writable) throw SecurityException("EACCES")
+            require(!file.isDirectory) { "EISDIR" }
+            require(!file.exists() || file.isFile) { "EINVAL" }
+            val options = mutableSetOf<OpenOption>(LinkOption.NOFOLLOW_LINKS)
+            if (flags.startsWith('r') || '+' in flags) options.add(StandardOpenOption.READ)
+            if (flags != "r") options.add(StandardOpenOption.WRITE)
+            if (!flags.startsWith('r')) {
+                options.add(if ('x' in flags) StandardOpenOption.CREATE_NEW else StandardOpenOption.CREATE)
             }
-            throw IllegalStateException(code, error)
+            if (flags.startsWith('w')) options.add(StandardOpenOption.TRUNCATE_EXISTING)
+            return synchronized(files) {
+                check(!closed) { "EBADF" }
+                check(files.size < 32) { "EMFILE" }
+                val id = nextId++
+                files[id] = OpenFile(FileChannel.open(file.toPath(), options), flags.startsWith('a'))
+                JsonPrimitive(id)
+            }
+        }
+
+        suspend fun perform(args: JsonArray): JsonElement = withContext(Dispatchers.IO) {
+            lock.withLock {
+                try {
+                    val method = args[0].jsonPrimitive.content
+                    if (method == "open") return@withLock open(args[1].jsonPrimitive.content, args[2].jsonPrimitive.content)
+                    val id = args[1].jsonPrimitive.int
+                    val handle = synchronized(files) {
+                        if (method == "close") files.remove(id) else files[id]
+                    } ?: error("EBADF")
+                    val channel = handle.channel
+                    when (method) {
+                        "close" -> channel.close()
+                        "stat" -> return@withLock buildJsonObject {
+                            put("size", channel.size())
+                            put("directory", false)
+                        }
+                        "sync", "datasync" -> channel.force(method == "sync")
+                        "truncate" -> {
+                            val size = args[2].jsonPrimitive.int
+                            require(size in 0..limit) { "EINVAL" }
+                            if (size > channel.size()) channel.write(ByteBuffer.wrap(byteArrayOf(0)), size - 1L)
+                            else channel.truncate(size.toLong())
+                        }
+                        "read" -> {
+                            val length = args[2].jsonPrimitive.int
+                            val position = args[3].jsonPrimitive.int
+                            require(length in 0..limit && position >= -1 && channel.size() <= limit) { "EFBIG" }
+                            val data = ByteBuffer.allocate(length)
+                            if (position == -1) channel.read(data) else channel.read(data, position.toLong())
+                            return@withLock JsonPrimitive(Base64.encodeToString(data.array(), 0, data.position(), Base64.NO_WRAP))
+                        }
+                        "write" -> {
+                            val data = ByteBuffer.wrap(Base64.decode(args[2].jsonPrimitive.content, Base64.DEFAULT))
+                            val position = args[3].jsonPrimitive.int
+                            require(position >= -1) { "EINVAL" }
+                            if (handle.append) channel.position(channel.size())
+                            val sequential = handle.append || position == -1
+                            val start = if (sequential) channel.position() else position.toLong()
+                            require(start + data.remaining() <= limit) { "EFBIG" }
+                            val size = if (sequential) channel.write(data) else channel.write(data, start)
+                            return@withLock JsonPrimitive(size)
+                        }
+                        else -> error("ENOTSUP")
+                    }
+                    JsonNull
+                } catch (error: IOException) {
+                    throw fileError(error)
+                } catch (_: NonReadableChannelException) {
+                    error("EBADF")
+                } catch (_: NonWritableChannelException) {
+                    error("EBADF")
+                }
+            }
+        }
+
+        override fun close() {
+            val active = synchronized(files) {
+                closed = true
+                files.values.toList().also { files.clear() }
+            }
+            for (handle in active) {
+                try {
+                    handle.channel.close()
+                } catch (_: IOException) {
+                    // 继续释放同一会话中的其他句柄。
+                }
+            }
         }
     }
 }
