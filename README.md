@@ -4,7 +4,7 @@
 
 [实施计划](docs/plans/ROADMAP.md) · [工程结构](docs/ARCHITECTURE.md) · [Gecko WebView 与内核切换](docs/GECKO.md) · [Node.js 模块兼容清单](docs/NODE_MODULES.md) · [测试规范](docs/TESTING.md)
 
-构建使用 Gradle 9.9.4、AGP 9.5.3、Kotlin 2.5.0、Android SDK 37.1、Node.js 24 和 npm。Gradle 守护进程按工程配置使用 JDK 25，Android 编译目标为 Java 17。根目录执行 `./gradlew :app:assembleDebug`，JavaScript 依赖按锁文件安装。
+构建使用 Gradle 9.9.4、AGP 9.5.3、Kotlin 2.5.0、Android SDK 37.1、NDK 30.0.16248370、CMake 4.4.5、Node.js 24 和 npm。Gradle 守护进程按工程配置使用 JDK 25，Android 编译目标为 Java 17。根目录执行 `./gradlew :app:assembleDebug`，JavaScript 依赖按锁文件安装。接口对照使用 Node.js 24.24.0。
 
 ## 接入
 
@@ -69,7 +69,22 @@ node js/bundle.mjs /path/to/project/src/main.ts /path/to/output/main.cjs
 
 运行期文件与网络均默认关闭。文件目录应为宿主独占的私有目录，绝对路径以授权目录为根，拒绝上级路径和符号链接。单次文件读写和 HTTP 请求体、响应体上限各为 1 MiB。网络按协议、主机、端口匹配，不跟随重定向。OkHttp 的 Android 依赖会合并 INTERNET 权限，脚本仍需显式授予 NetworkAccess 并遵守 Android 网络安全策略。离线应用可参考示例清单移除该权限。
 
-需要同步文件 API 时，使用 `SessionOptions(modules = NodeProject.load(projectDir), memoryFileSystem = true)`。虚拟目录由项目内容初始化，写入只保留在当前会话，不能与宿主目录授权并用。
+使用 `FileAccess` 时，可识别的同步调用会在脚本执行前自动转换。下例每次读取宿主授权目录中的真实文件，脚本可直接使用返回值或捕获读取错误。
+
+```kotlin
+runtime.openSession(SessionOptions(fileAccess = FileAccess(dataDir))).use { session ->
+    val text = session.execute(
+        """
+        const fs = require('node:fs')
+        fs.readFileSync('settings.json', 'utf8')
+        """.trimIndent(),
+    )
+}
+```
+
+消息端口等待期间，其他事件仍可执行。动态生成的代码、无法追踪的别名和要求即时返回的同步回调可能无法转换，详见[同步调用条件与逐项限制](docs/NODE_API_144.md)。要在会话内直接同步读写，可使用 `SessionOptions(modules = NodeProject.load(projectDir), memoryFileSystem = true)`。虚拟目录由项目内容初始化，写入只保留在当前会话，不能与宿主目录授权并用。
+
+默认不向脚本提供宿主应用的身份和资源计数。通过 `SessionOptions(processAccess = ProcessAccess(identity = true))` 开放应用用户、组和补充组，或单独启用 `ProcessAccess(resources = true)` 读取应用进程、主线程和 Java 堆统计。两项授权均不允许修改系统身份或调度优先级。数据归属与缺失接口见[成员复核](docs/NODE_MEMBER_REVIEW.md)。
 
 使用 `execute` 可直接导入模块。以下示例要求项目已装入相应 npm 包。
 

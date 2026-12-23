@@ -68,7 +68,9 @@ class NodeTest {
             val modules = NodeProject.load(root)
             JavaScriptRuntime.connect(context).use { runtime ->
                 runtime.openSession(SessionOptions(modules = modules)).use { session ->
+                    assertEquals("undefined", session.evaluate("typeof process.mainModule"))
                     val result = Json.parseToJsonElement(session.runModule()).jsonObject
+                    assertEquals("undefined", session.evaluate("typeof process.mainModule"))
                     assertEquals("1970-01-02", result.getValue("time").jsonPrimitive.content)
                     assertEquals("42", result.getValue("sum").jsonPrimitive.content)
                     assertEquals("true", result.getValue("match").jsonPrimitive.content)
@@ -103,7 +105,12 @@ class NodeTest {
             assertTrue(runCatching { NodeProject.load(root, maxBytes = 2) }.isFailure)
             JavaScriptRuntime.connect(context).use { runtime ->
                 runtime.openSession(SessionOptions(modules = modules)).use { session ->
+                    assertEquals("undefined", session.evaluate("typeof process.mainModule"))
                     assertEquals("42", session.runModule())
+                    assertEquals(
+                        "true",
+                        session.evaluate("process.mainModule === require.main && require.main.loaded && require.main.id === '.'"),
+                    )
                     assertEquals("File access denied", session.evaluate("require('fs/promises').readFile('app.js').catch(e => e.message)"))
                     assertEquals("Network access denied", session.evaluate("fetch('https://example.org').catch(e => e.message)"))
                 }

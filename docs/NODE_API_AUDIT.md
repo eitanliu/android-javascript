@@ -2,9 +2,11 @@
 
 基线为 Node.js v24.24.0（darwin），对照端为 Android API 35、系统 WebView 159.0.8154.107 提供的 JavaScriptEngine。
 
-29 个模块共 991 个顶层名称，默认模式未导出 71 个，内存卷模式未导出 25 个。两种模式独立统计，不将结果合并为覆盖率。
+29 个模块共 991 个顶层名称，默认模式未导出 12 个，内存卷模式未导出 12 个。两种模式独立统计，不将结果合并为覆盖率。
 
-初始默认模式的 144 项和内存卷的 86 项见[逐项复核](NODE_API_144.md)，其中列出了新增导出的限制和仍然缺少的原因。
+初始默认模式的 144 项和内存卷的 86 项见[顶层复核](NODE_API_144.md)。成员路径、函数附加属性、子命名空间及平台差异的原因见[成员复核](NODE_MEMBER_REVIEW.md)。
+
+默认模式剩余 13 个成员缺项、1 个描述符差异和 68 个数值差异。内存卷模式分别为 13、1、68 个。补充扫描另列在文末。
 
 统计字符串属性名，排除下划线开头的内部名称、函数自身元数据和 Symbol。顶层按自有属性比较，成员包含构造器、原型链、部分子命名空间和解码器实例。成员按完整路径计数，同一个继承方法可出现多次。部分实例字段在构造后才存在，不能据此断言调用一定失败。
 
@@ -12,45 +14,44 @@
 
 | 模块 | 顶层数 | 缺少 | 缺少的成员 | 描述符差异 | 数值差异 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| assert | 22 | 0 | 1 | 0 | 0 |
-| buffer | 14 | 0 | 0 | 1 | 1 |
+| assert | 22 | 0 | 0 | 0 | 0 |
+| buffer | 14 | 0 | 0 | 0 | 1 |
 | console | 25 | 0 | 0 | 0 | 0 |
 | constants | 235 | 2 | 0 | 0 | 67 |
-| crypto | 77 | 1 | 22 | 12 | 0 |
-| dgram | 2 | 0 | 12 | 1 | 0 |
+| crypto | 77 | 1 | 0 | 0 | 0 |
+| dgram | 2 | 0 | 0 | 0 | 0 |
 | diagnostics_channel | 6 | 0 | 0 | 0 | 0 |
-| dns | 50 | 0 | 1 | 0 | 0 |
-| events | 17 | 0 | 0 | 3 | 0 |
-| fs | 107 | 44 | 29 | 14 | 0 |
-| http | 22 | 0 | 18 | 21 | 0 |
-| https | 6 | 0 | 11 | 2 | 0 |
-| net | 16 | 0 | 24 | 6 | 0 |
+| dns | 50 | 0 | 0 | 0 | 0 |
+| events | 17 | 0 | 0 | 0 | 0 |
+| fs | 107 | 0 | 0 | 0 | 0 |
+| http | 22 | 0 | 0 | 0 | 0 |
+| https | 6 | 0 | 2 | 0 | 0 |
+| net | 16 | 0 | 0 | 0 | 0 |
 | os | 23 | 1 | 0 | 0 | 0 |
 | path | 16 | 0 | 0 | 0 | 0 |
-| perf_hooks | 15 | 0 | 22 | 1 | 0 |
-| process | 67 | 22 | 0 | 6 | 0 |
+| perf_hooks | 15 | 0 | 0 | 0 | 0 |
+| process | 67 | 8 | 0 | 1 | 0 |
 | querystring | 7 | 0 | 0 | 0 | 0 |
-| stream | 20 | 0 | 0 | 6 | 0 |
+| stream | 20 | 0 | 0 | 0 | 0 |
 | stream/consumers | 6 | 0 | 0 | 0 | 0 |
 | stream/promises | 2 | 0 | 0 | 0 | 0 |
-| string_decoder | 1 | 0 | 0 | 3 | 0 |
-| timers | 7 | 0 | 0 | 1 | 0 |
+| string_decoder | 1 | 0 | 0 | 0 | 0 |
+| timers | 7 | 0 | 0 | 0 | 0 |
 | timers/promises | 4 | 0 | 0 | 0 | 0 |
-| tls | 19 | 0 | 32 | 2 | 0 |
+| tls | 19 | 0 | 11 | 0 | 0 |
 | trace_events | 2 | 0 | 0 | 0 | 0 |
 | url | 14 | 0 | 0 | 0 | 0 |
-| util | 35 | 1 | 0 | 9 | 0 |
-| zlib | 154 | 0 | 6 | 11 | 0 |
-| fs (memory) | 107 | 0 | 178 | 6 | 0 |
-| process (memory) | 67 | 20 | 0 | 6 | 0 |
+| util | 35 | 0 | 0 | 0 | 0 |
+| zlib | 154 | 0 | 0 | 0 | 0 |
+| fs (memory) | 107 | 0 | 0 | 0 | 0 |
+| process (memory) | 67 | 8 | 0 | 1 | 0 |
 
 ## assert
 
-- 缺少的成员（AssertionError） `prepareStackTrace`
+本次扫描范围内未见名称或描述符差异。
 
 ## buffer
 
-- 描述符差异 `INSPECT_MAX_BYTES (getter → number:50)`
 - 数值差异 `kMaxLength (9007199254740991 → 2147483647)`
 
 ## console
@@ -65,18 +66,10 @@
 ## crypto
 
 - 缺少的顶层名称 `setEngine`
-- 缺少的成员（Cipheriv.prototype） `final`、`getAuthTag`、`setAAD`、`setAutoPadding`、`update`
-- 缺少的成员（Decipheriv.prototype） `final`、`setAAD`、`setAuthTag`、`setAutoPadding`、`update`
-- 缺少的成员（KeyObject） `from`
-- 缺少的成员（KeyObject.prototype） `toCryptoKey`、`type`
-- 缺少的成员（X509Certificate.prototype） `checkIssued`、`checkPrivateKey`、`infoAccess`、`issuerCertificate`、`keyUsage`、`publicKey`、`signatureAlgorithm`、`signatureAlgorithmOid`、`verify`
-- 描述符差异（Cipheriv、Decipheriv、Hash、Hmac、Sign、Verify） `captureRejections (getter → boolean)`
-- 描述符差异 `getRandomValues (getter → function)`、`prng (getter → function)`、`pseudoRandomBytes (getter → function)`、`rng (getter → function)`、`subtle (getter → object)`、`webcrypto (getter → object)`
 
 ## dgram
 
-- 缺少的成员（Socket.prototype） `addMembership`、`addSourceSpecificMembership`、`bindSync`、`connectSync`、`dropMembership`、`dropSourceSpecificMembership`、`ref`、`setMulticastInterface`、`setMulticastLoopback`、`setMulticastTTL`、`setTTL`、`unref`
-- 描述符差异（Socket） `captureRejections (getter → boolean)`
+本次扫描范围内未见名称或描述符差异。
 
 ## diagnostics_channel
 
@@ -84,47 +77,27 @@
 
 ## dns
 
-- 缺少的成员（Resolver.prototype） `setLocalAddress`
+本次扫描范围内未见名称或描述符差异。
 
 ## events
 
-- 描述符差异（EventEmitter、EventEmitterAsyncResource、顶层） `captureRejections (getter → boolean)`
+本次扫描范围内未见名称或描述符差异。
 
 ## fs
 
-- 缺少的顶层名称 `accessSync`、`appendFileSync`、`chmodSync`、`chownSync`、`closeSync`、`copyFileSync`、`cpSync`、`existsSync`、`fchmodSync`、`fchownSync`、`fdatasyncSync`、`fstatSync`、`fsyncSync`、`ftruncateSync`、`futimesSync`、`globSync`、`lchmodSync`、`lchownSync`、`linkSync`、`lstatSync`、`lutimesSync`、`mkdirSync`、`mkdtempDisposableSync`、`mkdtempSync`、`openSync`、`opendirSync`、`readFileSync`、`readSync`、`readdirSync`、`readlinkSync`、`readvSync`、`realpathSync`、`renameSync`、`rmSync`、`rmdirSync`、`statSync`、`statfsSync`、`symlinkSync`、`truncateSync`、`unlinkSync`、`utimesSync`、`writeFileSync`、`writeSync`、`writevSync`
-- 缺少的成员（Dir.prototype） `path`、`processReadResult`、`readSyncRecursive`
-- 缺少的成员（Dirent.prototype、Stats.prototype） `isBlockDevice`、`isCharacterDevice`、`isFIFO`、`isSocket`
-- 缺少的成员（FileReadStream.prototype、ReadStream.prototype） `autoClose`、`close`、`open`、`pending`
-- 缺少的成员（FileWriteStream.prototype、WriteStream.prototype） `autoClose`、`close`、`destroySoon`、`open`、`pending`
-- 描述符差异 `F_OK (getter → number)`、`FileReadStream (getter → function)`、`FileWriteStream (getter → function)`、`R_OK (getter → number)`、`ReadStream (getter → function)`、`Utf8Stream (getter → function)`、`W_OK (getter → number)`、`WriteStream (getter → function)`、`X_OK (getter → number)`、`promises (getter → object)`
-- 描述符差异（FileReadStream、FileWriteStream、ReadStream、WriteStream） `captureRejections (getter → boolean)`
+本次扫描范围内未见名称或描述符差异。
 
 ## http
 
-- 缺少的成员（Agent.prototype） `createConnection`、`createSocket`、`keepSocketAlive`、`removeSocket`、`reuseSocket`
-- 缺少的成员（ClientRequest.prototype） `onSocket`、`path`、`setNoDelay`、`setSocketKeepAlive`、`addTrailers`、`flushHeaders`
-- 缺少的成员（MessageEvent.prototype） `initMessageEvent`
-- 缺少的成员（OutgoingMessage.prototype、ServerResponse.prototype） `addTrailers`、`flushHeaders`
-- 缺少的成员（Server.prototype） `ref`、`unref`
-- 描述符差异（Agent、ClientRequest、IncomingMessage、OutgoingMessage、Server、ServerResponse） `captureRejections (getter → boolean)`
-- 描述符差异 `CloseEvent (getter → function)`、`MessageEvent (getter → function)`、`WebSocket (getter → function)`、`globalAgent (getter → object)`、`maxHeaderSize (getter → number:16384)`
-- 描述符差异（CloseEvent、MessageEvent） `AT_TARGET (number → getter)`、`BUBBLING_PHASE (number → getter)`、`CAPTURING_PHASE (number → getter)`、`NONE (number → getter)`
-- 描述符差异（ServerResponse.prototype） `statusCode (number → getter)`、`statusMessage (undefined → getter)`
+本次扫描范围内未见名称或描述符差异。
 
 ## https
 
-- 缺少的成员（Agent.prototype） `createConnection`、`keepSocketAlive`、`createSocket`、`removeSocket`、`reuseSocket`
-- 缺少的成员（Server.prototype） `addContext`、`getTicketKeys`、`setSecureContext`、`setTicketKeys`、`ref`、`unref`
-- 描述符差异（Agent、Server） `captureRejections (getter → boolean)`
+- 缺少的成员（Server.prototype） `getTicketKeys`、`setTicketKeys`
 
 ## net
 
-- 缺少的成员（Server.prototype） `ref`、`unref`
-- 缺少的成员（Socket.prototype、Stream.prototype） `bytesRead`、`bytesWritten`、`localAddress`、`localFamily`、`localPort`、`ref`、`remoteAddress`、`remoteFamily`、`remotePort`、`resetAndDestroy`、`unref`
-- 描述符差异 `BlockList (getter → function)`、`SocketAddress (getter → function)`
-- 描述符差异（BlockList） `PRIVATE_RANGES (object → getter)`
-- 描述符差异（Server、Socket、Stream） `captureRejections (getter → boolean)`
+本次扫描范围内未见名称或描述符差异。
 
 ## os
 
@@ -136,16 +109,12 @@
 
 ## perf_hooks
 
-- 缺少的成员（Performance.prototype、performance） `nodeTiming`、`onresourcetimingbufferfull`
-- 缺少的成员（PerformanceEntry.prototype） `duration`、`entryType`、`name`、`startTime`
-- 缺少的成员（PerformanceMark.prototype、PerformanceMeasure.prototype） `detail`、`duration`、`entryType`、`name`、`startTime`
-- 缺少的成员（PerformanceResourceTiming.prototype） `duration`、`name`、`startTime`、`entryType`
-- 描述符差异（PerformanceObserver） `supportedEntryTypes (getter → object)`
+本次扫描范围内未见名称或描述符差异。
 
 ## process
 
-- 缺少的顶层名称 `abort`、`availableMemory`、`chdir`、`cpuUsage`、`debugPort`、`dlopen`、`execve`、`getegid`、`geteuid`、`getgid`、`getgroups`、`getuid`、`initgroups`、`kill`、`loadEnvFile`、`resourceUsage`、`setegid`、`seteuid`、`setgid`、`setgroups`、`setuid`、`threadCpuUsage`
-- 描述符差异 `allowedNodeEnvironmentFlags (getter → object)`、`mainModule (object → getter)`、`moduleLoadList (object → getter)`、`stderr (getter → object)`、`stdin (getter → object)`、`stdout (getter → object)`
+- 缺少的顶层名称 `dlopen`、`execve`、`initgroups`、`setegid`、`seteuid`、`setgid`、`setgroups`、`setuid`
+- 描述符差异 `mainModule (object → undefined)`
 
 ## querystring
 
@@ -153,7 +122,7 @@
 
 ## stream
 
-- 描述符差异（Duplex、PassThrough、Readable、Stream、Transform、Writable） `captureRejections (getter → boolean)`
+本次扫描范围内未见名称或描述符差异。
 
 ## stream/consumers
 
@@ -165,11 +134,11 @@
 
 ## string_decoder
 
-- 描述符差异（StringDecoder.prototype） `lastChar (getter → object)`、`lastNeed (getter → number)`、`lastTotal (getter → number)`
+本次扫描范围内未见名称或描述符差异。
 
 ## timers
 
-- 描述符差异 `promises (getter → object)`
+本次扫描范围内未见名称或描述符差异。
 
 ## timers/promises
 
@@ -177,9 +146,8 @@
 
 ## tls
 
-- 缺少的成员（Server.prototype） `addContext`、`getTicketKeys`、`setSecureContext`、`setTicketKeys`、`ref`、`unref`
-- 缺少的成员（TLSSocket.prototype） `disableRenegotiation`、`enableTrace`、`exportKeyingMaterial`、`getEphemeralKeyInfo`、`getFinished`、`getPeerFinished`、`getSession`、`getSharedSigalgs`、`getTLSTicket`、`isSessionReused`、`renegotiate`、`setKeyCert`、`setMaxSendFragment`、`setServername`、`setSession`、`bytesRead`、`bytesWritten`、`localAddress`、`localFamily`、`localPort`、`ref`、`remoteAddress`、`remoteFamily`、`remotePort`、`resetAndDestroy`、`unref`
-- 描述符差异（Server、TLSSocket） `captureRejections (getter → boolean)`
+- 缺少的成员（Server.prototype） `getTicketKeys`、`setTicketKeys`
+- 缺少的成员（TLSSocket.prototype） `enableTrace`、`getEphemeralKeyInfo`、`getFinished`、`getPeerFinished`、`getSession`、`getTLSTicket`、`renegotiate`、`setKeyCert`、`setSession`
 
 ## trace_events
 
@@ -191,27 +159,41 @@
 
 ## util
 
-- 缺少的顶层名称 `setTraceSigInt`
-- 描述符差异（TextDecoder.prototype） `encoding (getter → string)`、`fatal (getter → boolean)`、`ignoreBOM (getter → boolean)`
-- 描述符差异（TextEncoder.prototype） `encoding (getter → string)`
-- 描述符差异 `aborted (getter → function)`、`debounce (getter → function)`、`throttle (getter → function)`、`transferableAbortController (getter → function)`、`transferableAbortSignal (getter → function)`
+本次扫描范围内未见名称或描述符差异。
 
 ## zlib
 
-- 缺少的成员（BrotliCompress.prototype、BrotliDecompress.prototype） `params`、`flush`
-- 缺少的成员（ZstdCompress.prototype、ZstdDecompress.prototype） `flush`
-- 描述符差异（BrotliCompress、BrotliDecompress、Deflate、DeflateRaw、Gunzip、Gzip、Inflate、InflateRaw、Unzip、ZstdCompress、ZstdDecompress） `captureRejections (getter → boolean)`
+本次扫描范围内未见名称或描述符差异。
 
 ## fs (memory)
 
-- 缺少的成员（Dir.prototype） `processReadResult`、`readSyncRecursive`
-- 缺少的成员（FileReadStream、ReadStream） `ReadableState`、`from`、`fromWeb`、`toWeb`、`wrap`、`Duplex`、`PassThrough`、`Readable`、`Stream`、`Transform`、`Writable`、`addAbortSignal`、`compose`、`destroy`、`duplexPair`、`finished`、`getDefaultHighWaterMark`、`isDestroyed`、`isDisturbed`、`isErrored`、`isReadable`、`isWritable`、`pipeline`、`promises`、`setDefaultHighWaterMark`、`EventEmitter`、`EventEmitterAsyncResource`、`addAbortListener`、`captureRejectionSymbol`、`captureRejections`、`defaultMaxListeners`、`errorMonitor`、`getEventListeners`、`getMaxListeners`、`init`、`kMaxEventTargetListeners`、`kMaxEventTargetListenersWarned`、`listenerCount`、`on`、`once`、`setMaxListeners`、`usingDomains`
-- 缺少的成员（FileReadStream.prototype、FileWriteStream.prototype、ReadStream.prototype、WriteStream.prototype） `autoClose`、`pending`
-- 缺少的成员（FileWriteStream、WriteStream） `WritableState`、`fromWeb`、`toWeb`、`Duplex`、`PassThrough`、`Readable`、`Stream`、`Transform`、`Writable`、`addAbortSignal`、`compose`、`destroy`、`duplexPair`、`finished`、`getDefaultHighWaterMark`、`isDestroyed`、`isDisturbed`、`isErrored`、`isReadable`、`isWritable`、`pipeline`、`promises`、`setDefaultHighWaterMark`、`EventEmitter`、`EventEmitterAsyncResource`、`addAbortListener`、`captureRejectionSymbol`、`captureRejections`、`defaultMaxListeners`、`errorMonitor`、`getEventListeners`、`getMaxListeners`、`init`、`kMaxEventTargetListeners`、`kMaxEventTargetListenersWarned`、`listenerCount`、`on`、`once`、`setMaxListeners`、`usingDomains`
-- 缺少的成员（Stats.prototype） `atime`、`birthtime`、`ctime`、`mtime`
-- 描述符差异 `F_OK (getter → number)`、`R_OK (getter → number)`、`Utf8Stream (getter → function)`、`W_OK (getter → number)`、`X_OK (getter → number)`、`promises (getter → object)`
+本次扫描范围内未见名称或描述符差异。
 
 ## process (memory)
 
-- 缺少的顶层名称 `abort`、`availableMemory`、`cpuUsage`、`debugPort`、`dlopen`、`execve`、`getegid`、`geteuid`、`getgid`、`getgroups`、`getuid`、`initgroups`、`kill`、`resourceUsage`、`setegid`、`seteuid`、`setgid`、`setgroups`、`setuid`、`threadCpuUsage`
-- 描述符差异 `allowedNodeEnvironmentFlags (getter → object)`、`mainModule (object → getter)`、`moduleLoadList (object → getter)`、`stderr (getter → object)`、`stdin (getter → object)`、`stdout (getter → object)`
+- 缺少的顶层名称 `dlopen`、`execve`、`initgroups`、`setegid`、`seteuid`、`setgid`、`setgroups`、`setuid`
+- 描述符差异 `mainModule (object → undefined)`
+
+## 补充扫描
+
+单独对比 29 个模块中普通函数的自有属性，以及 19 个指定命名空间的直接成员和 WebCrypto 方法。此表不并入上面的顶层与构造器基线。数值和行为另行验证。
+
+### 默认模式的普通函数属性
+
+共 58 个名称，缺少 0 个，描述符差异 0 个。
+
+### 默认模式的命名空间成员
+
+共 517 个名称，缺少 6 个，描述符差异 0 个。
+
+- 缺少 `crypto.constants.OPENSSL_VERSION_NUMBER`、`os.constants.signals.SIGINFO`、`process.release.headersUrl`、`process.release.lts`、`process.release.sourceUrl`、`process.report.reportOnFatalError`
+
+### 内存卷模式的普通函数属性
+
+共 58 个名称，缺少 0 个，描述符差异 0 个。
+
+### 内存卷模式的命名空间成员
+
+共 517 个名称，缺少 6 个，描述符差异 0 个。
+
+- 缺少 `crypto.constants.OPENSSL_VERSION_NUMBER`、`os.constants.signals.SIGINFO`、`process.release.headersUrl`、`process.release.lts`、`process.release.sourceUrl`、`process.report.reportOnFatalError`

@@ -124,6 +124,34 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.webview.
 | 互操作 | 4 个直方图向量、3 种 ML-KEM 规格双向复核。RSA 使用本机临时密钥和 Android 测试进程生成的 PKCS#12 验证。只检查接口、格式与功能互通，不构成密码实现认证 |
 | 参考回归 | 同一批 252 个用例、256 段表达式在本机和设备各通过 248 个，保留前述 4 个原始断言差异。另选 16 段脚本与 Node.js 24.24.0 逐项一致 |
 
+## 2026-12-24 默认模式与受限接口复核
+
+原生对照使用 macOS 上的 Node.js 24.24.0。Android 端使用 API 35 的 arm64 完整 AVD 和系统 WebView 159.0.8154.107。apksim 的系统沙箱绑定限制仍适用。本轮没有在物理设备、其他 ABI 或较低 API 级别上执行脚本。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 顶层名称 | 两种模式各有 979/991 个名称。上轮默认模式缺少的 71 项新增 59 个受限实现，内存卷原先缺少的 25 项新增 13 个受限实现。两种模式各缺 12 项。上轮 69 个受限项均有[逐项说明](NODE_API_144.md) |
+| 成员和属性 | 默认模式成员缺项从 178 降至 13，内存卷从 327 降至 13。两种模式各剩 1 个描述符差异和 68 个数值差异。脚本内联执行和 ESM 入口的 mainModule 为 undefined，CommonJS 启动后指向 require.main |
+| 补充清点 | 58 个普通函数属性均已导出，19 个指定命名空间的 517 个成员中 6 个仍缺少。226 条[成员复核](NODE_MEMBER_REVIEW.md)记录与两份快照逐条核对，包含 178 条原始路径、9 条函数属性和 39 条命名空间路径 |
+| 原生与本机 | 64 组原生对照通过，包含 40 组通用或内存卷脚本、11 组宿主脚本、10 个独立退出脚本、1 组有符号退出码和 2 个 TLS 版本。打包脚本在本机隔离上下文通过 137 项。macOS 注册目录监听后留出订阅时间，Android 验证注册后立即写入 |
+| Android | 运行库 169 项、页面库 5 项通过。覆盖实际 npm 包、预打包入口、权限拒绝、会话关闭和页面隔离。临时重放测试没有计入正式套件 |
+| 构建 | 根工程 `./gradlew check assembleRelease`、示例 Debug、两个库的测试 APK 及示例测试调用方编译通过。运行库 lint 无问题，页面库 1 个、示例 1 个、Gecko 组件 5 个、提供程序 2 个警告，均无错误。运行库 Release AAR 和测试 APK 包含四种 ABI，ELF 加载段按 16 KiB 对齐 |
+| 文件 | 44 个同步方法在默认模式通过可识别调用访问实时授权目录，在内存卷直接执行。另测跨次求值、模块导出、同步异常、动态回调拒绝、旧句柄同名重建、归属与时间、目录顺序、流式读写、按行和自备缓冲区读取。硬链接仍按设备拒绝结果返回 |
+| 进程 | 身份和计数分别授权，核对宿主真实用户与组、应用主线程和进程 CPU 时间、常驻集与 Java 堆。用会话信号验证报告和退出，原生信号用例在专用子进程运行，未向 Android 系统进程发送信号 |
+| 网络 | 仅使用受控来源及回环。验证 DNS 来源路由、UDP 绑定与组播、预留地址、HTTP 异步建连及分块响应。TLS 1.2、1.3 两端核对应用协议与导出结果，5 次独立握手验证 HTTPS 会话缓存和禁用行为 |
+| 数据互通 | 81 个摘要名称与输出、73 个可用的 HMAC 名称、118 张随 Node 分发的公开根证书、4 个直方图和 3 种 ML-KEM 规格通过对照。Node.js 与 Android 双向核对封装密文、AES-KW 包装的 JWK 及还原后的摘要。ML-KEM 的 WebCrypto 接口在该 Node 版本仍属实验性功能 |
+
+### 参考行为重放
+
+保留原断言和输入。两端各执行 252 个用例中的 256 段表达式，均通过 248 个用例。另选 16 段脚本，本机隔离上下文和 Android 端均与原生输出逐项一致。原断言中以下 4 项仍然失败，按 Node.js 24.24.0 实际行为判定均已对齐。
+
+| 情形 | 原断言要求 | 原生 Node.js 与 Android 当前结果 |
+| --- | --- | --- |
+| crypto.getHashes().length | 5 | 81，含别名 |
+| diagnostics_channel.hasSubscribers，未订阅 | undefined | false |
+| url.resolve，根路径跳转 | URL 前有双引号 | 直接返回 https://example.com/b |
+| util.format，仅传入 `100%%` | `100%` | `100%%` |
+
 ### 重跑接口清点
 
 选定一台具有可用系统沙箱的设备并设置 ANDROID_SERIAL。以下命令从工程根目录执行，复现本轮原生密钥、证书和直方图接口请使用 Node.js 24.24.0。先核对设备和安装签名，测试 APK 与示例包相互独立。
@@ -136,4 +164,4 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.test/and
 npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 ```
 
-确认仪器测试输出成功后读取 `build/node-audit/android.md` 和 `build/node-audit/android.json`。设备清点还会用原生 Node.js 导入设备回传的直方图与密文，校验逐项说明的名称、模式、状态和汇总数，输出 `build/node-audit/remaining.json`。不传序列号时只清点本机隔离上下文，结果写入 vm.md 和 vm.json。清点不会把缺失项改写为已通过的断言，也不采集环境变量、密钥或用户数据。
+确认仪器测试输出成功后读取 `build/node-audit/android.md` 和 `build/node-audit/android.json`。设备清点还会用原生 Node.js 导入设备回传的直方图与测试密文，校验逐项说明的名称、模式、前后状态和汇总数，并检查是否有未记录的新缺项。顶层和成员结果分别写入 `build/node-audit/remaining.json` 与 `build/node-audit/members.json`。不传序列号时只清点本机隔离上下文，结果写入 vm.md 和 vm.json。清点不采集环境变量、用户密钥或用户文件。
