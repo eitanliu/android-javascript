@@ -19,22 +19,31 @@ export function httpClient(protocol) {
     if (url.protocol !== protocol) throw new TypeError('Incorrect protocol')
     if (options.port) url.port = options.port
     if (options.path) {
-      const [pathname, query] = options.path.split('?')
-      url.pathname = pathname
-      url.search = query ?? ''
+      const query = options.path.indexOf('?')
+      url.pathname = query < 0 ? options.path : options.path.slice(0, query)
+      url.search = query < 0 ? '' : options.path.slice(query)
     }
     const req = new EventEmitter()
     const headers = new Headers(options.headers)
     const controller = new AbortController()
     const chunks = []
+    let length = 0
     let ended = false
     if (callback) req.once('response', callback)
     req.setHeader = (name, value) => headers.set(name, value)
     req.getHeader = name => headers.get(name)
     req.destroy = req.abort = () => controller.abort()
-    req.write = (chunk, encoding) => {
+    req.write = (chunk, encoding, callback) => {
       if (ended) throw new Error('Write after end')
-      chunks.push(Buffer.from(chunk, encoding))
+      if (typeof encoding === 'function') {
+        callback = encoding
+        encoding = undefined
+      }
+      const bytes = Buffer.from(chunk, encoding)
+      if (length + bytes.length > 1024 * 1024) throw new RangeError('Request body too large')
+      length += bytes.length
+      chunks.push(bytes)
+      if (callback) queueMicrotask(callback)
       return true
     }
     req.end = (chunk, encoding, done) => {
@@ -46,7 +55,7 @@ export function httpClient(protocol) {
       fetch(url, {
         method: options.method,
         headers,
-        body: Buffer.concat(chunks),
+        body: chunks.length ? Buffer.concat(chunks) : null,
         signal: controller.signal,
       }).then(async result => {
         const bytes = Buffer.from(await result.arrayBuffer())

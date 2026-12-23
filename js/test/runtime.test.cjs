@@ -89,3 +89,30 @@ test('implicitReturn', async () => {
   assert.equal(await run('calls'), '1')
   await assert.rejects(run('const n = ;', true), /Unexpected token/)
 })
+
+// 克隆请求和响应保留独立的字节快照，已消费的请求体不能重复发送。
+test('requestAndResponseBodies', async () => {
+  const run = await sandbox()
+  assert.equal(await run(`
+    const bytes = new Uint8Array([1, 2, 3, 4])
+    const req = new Request('https://example.org', { method: 'POST', body: bytes.subarray(1, 3) })
+    const copy = req.clone()
+    bytes.fill(0)
+    const moved = new Request(req)
+    const result = new Response(await moved.arrayBuffer())
+    const again = result.clone()
+    ;[req.bodyUsed, copy.bodyUsed, ...new Uint8Array(await copy.arrayBuffer()),
+      ...new Uint8Array(await again.arrayBuffer()), result.bodyUsed]
+  `, true), '[true,false,2,3,2,3,false]')
+  await assert.rejects(run(`
+    const req = new Request('https://example.org', { method: 'POST', body: 'hello' })
+    await req.text()
+    fetch(req)
+  `, true), /already used/)
+  await assert.rejects(run("new Request('https://example.org', {body: ''})"), /cannot include a body/)
+  assert.equal(await run(`
+    const response = new Response(null)
+    await response.text()
+    response.bodyUsed
+  `, true), 'false')
+})

@@ -29,3 +29,31 @@ dependencies {
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
 }
+
+abstract class NpmTestAssets : Exec() {
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    override fun exec() {
+        commandLine("node", "test/android-assets.mjs", outputDirectory.get().asFile)
+        super.exec()
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val assets = variant.androidTest?.sources?.assets ?: return@onVariants
+    val js = rootProject.layout.projectDirectory.dir("js")
+    val variantName = variant.name.replaceFirstChar { it.uppercase() }
+    val fixtures = tasks.register<NpmTestAssets>("prepare${variantName}NpmTestAssets") {
+        dependsOn(":installJavaScript")
+        workingDir(js)
+        inputs.files(
+            js.file("package-lock.json"),
+            js.file("bundle.mjs"),
+            js.file("test/android-assets.mjs"),
+            js.file("test/entry.ts"),
+        )
+    }
+    assets.addGeneratedSourceDirectory(fixtures, NpmTestAssets::outputDirectory)
+}

@@ -60,12 +60,16 @@ class Body {
     if (typeof body === 'string' && !this.headers.has('content-type')) {
       this.headers.set('content-type', 'text/plain;charset=UTF-8')
     }
-    this.bytes = ArrayBuffer.isView(body)
-      ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
-      : Buffer.from(body ?? '')
+    this.bytes = null
+    if (body != null) {
+      if (ArrayBuffer.isView(body)) body = new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+      else if (body instanceof ArrayBuffer) body = new Uint8Array(body)
+      this.bytes = Buffer.from(body)
+    }
   }
 
   consume() {
+    if (this.bytes === null) return Buffer.alloc(0)
     if (this.bodyUsed) throw new TypeError('Body already used')
     this.bodyUsed = true
     return this.bytes
@@ -92,14 +96,15 @@ export class Request extends Body {
     this.url = new URL(source.url ?? String(input)).href
     this.method = String(init.method ?? source.method ?? 'GET').toUpperCase()
     this.signal = init.signal ?? source.signal ?? new AbortController().signal
-    if (['GET', 'HEAD'].includes(this.method) && this.bytes.length) {
+    if (['GET', 'HEAD'].includes(this.method) && this.bytes !== null) {
       throw new TypeError('GET and HEAD cannot include a body')
     }
+    if (init.body == null && source.bytes != null) source.consume()
   }
 
   clone() {
     if (this.bodyUsed) throw new TypeError('Body already used')
-    return new Request(this)
+    return new Request(this, { body: this.bytes })
   }
 }
 
@@ -124,7 +129,7 @@ export function createFetch(request) {
     const signal = req.signal
     const aborted = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
     if (signal.aborted) throw aborted
-    if (req.bytes.length > 1024 * 1024) throw new RangeError('Request body too large')
+    if (req.bytes?.length > 1024 * 1024) throw new RangeError('Request body too large')
     const task = request('fetch', [req.url, req.method, Object.fromEntries(req.headers), req.consume().toString('base64')])
     let abort
     const cancelled = new Promise((_, reject) => {
@@ -136,7 +141,8 @@ export function createFetch(request) {
     })
     try {
       const result = await Promise.race([task.promise, cancelled])
-      return new Response(Buffer.from(result.body, 'base64'), result)
+      const empty = req.method === 'HEAD' || [204, 205, 304].includes(result.status)
+      return new Response(empty ? null : Buffer.from(result.body, 'base64'), result)
     } finally {
       signal.removeEventListener('abort', abort)
     }

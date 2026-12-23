@@ -1,0 +1,153 @@
+package com.eitanliu.javascript
+
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.BufferedReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketException
+
+class NetworkTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    private fun server(): ServerSocket =
+        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).apply {
+            soTimeout = 5000
+        }
+
+    private fun BufferedReader.headers(): Map<String, String> = buildMap {
+        while (true) {
+            val line = checkNotNull(readLine())
+            if (line.isEmpty()) break
+            put(line.substringBefore(':').lowercase(), line.substringAfter(':').trim())
+        }
+    }
+
+    // 本地回显服务核对 POST 的路径、查询参数、请求头和原始字节，响应不暴露 Cookie。
+    @Test
+    fun postAndReadBody() = runBlocking {
+        server().use { server ->
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val received = async(Dispatchers.IO) {
+                List(2) {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        val input = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                        val line = input.readLine()
+                        val headers = input.headers()
+                        val body = ByteArray(headers.getValue("content-length").toInt()) {
+                            input.read().also { check(it >= 0) }.toByte()
+                        }
+                        val response = "HTTP/1.1 201 Created\r\nContent-Length: ${body.size}\r\n" +
+                            "X-Reply: ok\r\nSet-Cookie: private=1\r\nConnection: close\r\n\r\n"
+                        socket.getOutputStream().apply {
+                            write(response.toByteArray())
+                            write(body)
+                        }
+                        Triple(line, headers["x-request"], body.decodeToString())
+                    }
+                }
+            }
+            JavaScriptRuntime.connect(context).use { runtime ->
+                val options = SessionOptions(networkAccess = NetworkAccess(setOf(origin)))
+                runtime.openSession(options).use { session ->
+                    val fetch = session.execute(
+                        """
+                        const request = new Request('$origin/fetch', {
+                          method: 'POST',
+                          headers: { 'X-Request': 'fetch' },
+                          body: '你好'
+                        })
+                        const response = await fetch(request)
+                        const copy = response.clone()
+                        ;[request.bodyUsed, response.status, response.headers.get('X-Reply'),
+                          response.headers.has('set-cookie'), await response.text(), await copy.text()]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""[true,201,"ok",false,"你好","你好"]""", fetch)
+                    val node = session.execute(
+                        """
+                        new Promise((resolve, reject) => {
+                          const req = require('node:http').request({
+                            hostname: '127.0.0.1',
+                            port: ${server.localPort},
+                            method: 'POST',
+                            path: '/node?param=a?b'
+                          }, res => {
+                            const chunks = []
+                            res.on('data', bytes => chunks.push(bytes))
+                            res.on('end', () => resolve(Buffer.concat(chunks).toString()))
+                          })
+                          req.on('error', reject)
+                          req.setHeader('X-Request', 'node')
+                          req.write('hello ', () => req.end('world'))
+                        })
+                        """.trimIndent(),
+                    )
+                    assertEquals("hello world", node)
+                }
+            }
+            assertEquals(
+                listOf(
+                    Triple("POST /fetch HTTP/1.1", "fetch", "你好"),
+                    Triple("POST /node?param=a?b HTTP/1.1", "node", "hello world"),
+                ),
+                received.await(),
+            )
+        }
+    }
+
+    // 等服务端收到完整请求后中断，验证实际连接断开且原会话仍可执行脚本。
+    @Test
+    fun abortInFlight() = runBlocking {
+        server().use { server ->
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val accepted = CompletableDeferred<Unit>()
+            val disconnected = async(Dispatchers.IO) {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val input = socket.getInputStream().bufferedReader()
+                    assertEquals("GET /wait HTTP/1.1", input.readLine())
+                    input.headers()
+                    accepted.complete(Unit)
+                    try {
+                        input.read() == -1
+                    } catch (_: SocketException) {
+                        true
+                    }
+                }
+            }
+            val options = SessionOptions(
+                networkAccess = NetworkAccess(setOf(origin)),
+                functions = mapOf("accepted" to {
+                    accepted.await()
+                    JsonNull
+                }),
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val result = session.execute(
+                        """
+                        const controller = new AbortController()
+                        const response = fetch('$origin/wait', {signal: controller.signal})
+                        await host.accepted()
+                        controller.abort()
+                        response.catch(error => error.name)
+                        """.trimIndent(),
+                    )
+                    assertEquals("AbortError", result)
+                    assertTrue(withTimeout(5000) { disconnected.await() })
+                    assertEquals("42", session.execute("await Promise.resolve(42)"))
+                }
+            }
+        }
+    }
+}

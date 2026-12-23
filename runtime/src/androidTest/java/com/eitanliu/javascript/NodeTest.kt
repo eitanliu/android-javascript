@@ -15,6 +15,33 @@ import java.nio.file.Files
 class NodeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 从测试 APK 导入真实 npm 包与预打包的 TypeScript 入口，在系统引擎执行。
+    @Test
+    fun installedNpmAndBundledEsm() = runBlocking {
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "npm").toFile()
+        try {
+            for (name in listOf("node_modules/ms/package.json", "node_modules/ms/index.js", "entry.cjs")) {
+                val file = File(root, name)
+                file.parentFile?.mkdirs()
+                context.assets.open("npm-fixture/$name").use { source ->
+                    file.outputStream().use { target -> source.copyTo(target) }
+                }
+            }
+            val modules = NodeProject.load(root)
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(modules = modules)).use { session ->
+                    assertEquals("7200000", session.execute("require('ms')('2h')"))
+                    assertEquals("60000", session.execute("require('./entry.cjs').default"))
+                    assertEquals("true", session.execute("require('ms') === require('ms')"))
+                    assertTrue(runCatching { session.execute("require('missing-package')") }.isFailure)
+                    assertEquals("1m", session.execute("require('ms')(60000)"))
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     // 导入项目只加载模块，文件访问单独授权，并拦截上级目录和符号链接。
     @Test
     fun filePermissionsAndProjectEntry() = runBlocking {
@@ -54,6 +81,22 @@ class NodeTest {
                         """.trimIndent(),
                     )
                     assertEquals("""[8,"e4bda0e5a5bd00ff",[]]""", result)
+                    val boundary = session.execute(
+                        """
+                        const fs = require('node:fs')
+                        const data = Buffer.alloc(1024 * 1024, 42)
+                        await new Promise((resolve, reject) => {
+                          fs.writeFile('boundary', data, err => err ? reject(err) : resolve())
+                        })
+                        const bytes = await new Promise((resolve, reject) => {
+                          fs.readFile('boundary', (err, value) => err ? reject(err) : resolve(value))
+                        })
+                        await fs.promises.access('boundary')
+                        const error = await fs.promises.appendFile('boundary', 'x').catch(e => e.message)
+                        ;[bytes.length, bytes[0], bytes[bytes.length - 1], error]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""[1048576,42,42,"File too large"]""", boundary)
                     File(root, "large").writeBytes(ByteArray(1024 * 1024 + 1))
                     assertTrue(runCatching { session.execute("require('fs/promises').readFile('large')") }.isFailure)
                     assertTrue(runCatching { session.execute("require('fs/promises').appendFile('large','x')") }.isFailure)
