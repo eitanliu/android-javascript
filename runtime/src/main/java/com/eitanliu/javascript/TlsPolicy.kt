@@ -92,7 +92,15 @@ class TlsPolicy(settings: JsonObject?) {
                 } else {
                     val now = SystemClock.elapsedRealtime()
                     while (starts.isNotEmpty() && now - starts.first() >= window) starts.removeFirst()
-                    if (disabled || starts.size >= limit) runCatching { socket.close() } else starts.addLast(now)
+                    if (disabled || starts.size >= limit) {
+                        try {
+                            socket.close()
+                        } catch (_: IOException) {
+                            // 连接已进入关闭流程，不再接受后续握手。
+                        }
+                    } else {
+                        starts.addLast(now)
+                    }
                 }
             }
         }

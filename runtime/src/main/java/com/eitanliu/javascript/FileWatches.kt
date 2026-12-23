@@ -147,6 +147,12 @@ class FileWatches(
             closed = true
             active.values.toList().also { active.clear() }
         }
-        for (watch in watches) runCatching { watch.close() }
+        for (watch in watches) {
+            try {
+                watch.close()
+            } catch (_: IOException) {
+                // 继续关闭会话内其余监听。
+            }
+        }
     }
 }

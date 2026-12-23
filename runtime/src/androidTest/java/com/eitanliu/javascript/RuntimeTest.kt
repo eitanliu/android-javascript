@@ -25,7 +25,10 @@ class RuntimeTest {
             runtime.openSession().use { survivor ->
                 val other = survivor.evaluate("process.pid")
                 val trace = CompletableDeferred<String>()
-                val options = SessionOptions(onConsole = { trace.complete(it) })
+                val options = SessionOptions(onConsole = {
+                    trace.complete(it)
+                    error("Console receiver failed")
+                })
                 runtime.openSession(options).use { session ->
                     assertEquals("ESRCH", session.execute("try { process.kill($other, 0) } catch (e) { return e.code }"))
                     val error = runCatching {
@@ -34,6 +37,9 @@ class RuntimeTest {
                     assertEquals("SIGINT", error.signal)
                     assertEquals(130, error.exitCode)
                     assertTrue(withTimeout(1000) { trace.await() }.contains("KEYBOARD_INTERRUPT"))
+                    val repeated = runCatching { session.evaluate("1") }.exceptionOrNull() as JavaScriptExitException
+                    assertEquals(error.signal, repeated.signal)
+                    assertEquals(error.exitCode, repeated.exitCode)
                 }
                 runtime.openSession().use { session ->
                     val error = runCatching {
@@ -43,6 +49,24 @@ class RuntimeTest {
                     assertEquals(134, error.exitCode)
                 }
                 assertEquals("42", survivor.evaluate("40 + 2"))
+            }
+        }
+    }
+
+    // 保留脚本退出事件可见的有符号整数。操作系统子进程状态只保留低八位。
+    @Test
+    fun signedExitCodeSurvivesSessionClosure() = runBlocking {
+        JavaScriptRuntime.connect(context).use { runtime ->
+            for ((source, expected) in mapOf("-1" to -1, "987" to 987, "4294967295" to -1)) {
+                runtime.openSession().use { session ->
+                    val outcome = runCatching {
+                        session.execute("process.exit($source)")
+                    }.exceptionOrNull() as JavaScriptExitException
+                    assertEquals(expected, outcome.exitCode)
+                    assertEquals(null, outcome.signal)
+                    val repeated = runCatching { session.evaluate("1") }.exceptionOrNull() as JavaScriptExitException
+                    assertEquals(expected, repeated.exitCode)
+                }
             }
         }
     }

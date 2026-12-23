@@ -15,6 +15,16 @@ fs.mkdirSync(output, { recursive: true })
 process.chdir(output)
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const exits = path.join(__dirname, '../process-exit')
+// 区分脚本退出事件的有符号整数和系统进程的低八位状态。
+test('signedExitCode', () => {
+  for (const [value, expected] of [[-1, -1], [987, 987], [4294967295, -1]]) {
+    const source = "process.on('exit', code => console.log(code)); process.exit(" + value + ")"
+    const result = spawnSync(process.execPath, ['-e', source], { encoding: 'utf8', timeout: 5000 })
+    assert.equal(result.stdout.trim(), String(expected))
+    assert.equal(result.status, expected & 255)
+  }
+})
+
 for (const version of ['TLSv1.2', 'TLSv1.3']) {
   // 仅使用本次运行生成的测试证书，分别对照客户端和服务端的应用协议数据。
   test('tls-export ' + version, { timeout: 10000 }, async t => {

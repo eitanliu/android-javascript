@@ -85,7 +85,11 @@ class HostBridge(
             exitSignal = args.getOrNull(1)?.jsonPrimitive?.contentOrNull
             val trace = args.getOrNull(2)?.jsonPrimitive?.contentOrNull
             if (exitSignal == "SIGINT" && trace != null) {
-                runCatching { options.onConsole(trace.take(16_384)) }
+                try {
+                    options.onConsole(trace.take(16_384))
+                } catch (_: Exception) {
+                    // 日志接收方失败时仍保留脚本的终止信号和退出码。
+                }
             }
             onExit(args.first().jsonPrimitive.int)
             return

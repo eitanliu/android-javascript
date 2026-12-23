@@ -35,7 +35,7 @@ typealias HostFunction = suspend (JsonArray) -> JsonElement
 class SandboxConnectionException(cause: Throwable? = null) :
     IllegalStateException("Cannot connect to the system JavaScript sandbox", cause)
 
-/** 脚本显式退出，只销毁当前会话。信号退出时 signal 为信号名称，exitCode 为 128 加信号编号。 */
+/** 脚本显式退出时保留有符号整数退出码。信号退出时 signal 为信号名称，exitCode 为 128 加信号编号。只销毁当前会话。 */
 class JavaScriptExitException(val exitCode: Int, val signal: String? = null) :
     IllegalStateException("JavaScript session exited with code $exitCode")
 
@@ -169,9 +169,12 @@ private class Session(
     private val id = ids.incrementAndGet()
     private val closed = AtomicBoolean()
     private val lock = Mutex()
-    private val exitCode = AtomicReference<Int?>()
-    private val bridge = HostBridge(options, app) { code ->
-        exitCode.compareAndSet(null, code)
+    private class ExitStatus(val code: Int, val signal: String?)
+    private val exit = AtomicReference<ExitStatus?>()
+    private val bridge = HostBridge(options, app, ::recordExit)
+
+    private fun recordExit(code: Int) {
+        exit.compareAndSet(null, ExitStatus(code, bridge.exitSignal))
         close()
     }
 
@@ -245,7 +248,7 @@ private class Session(
     override suspend fun execute(body: String): String = run("evaluateScript(${JsonPrimitive(body)}, true)")
 
     private suspend fun run(code: String): String = lock.withLock {
-        exitCode.get()?.let { throw JavaScriptExitException(it, bridge.exitSignal) }
+        exit.get()?.let { throw JavaScriptExitException(it.code, it.signal) }
         check(!closed.get()) { "Session closed" }
         try {
             withTimeout(options.timeoutMillis) {
@@ -255,7 +258,7 @@ private class Session(
             close()
             throw cancelled
         } catch (failure: Exception) {
-            exitCode.get()?.let { throw JavaScriptExitException(it, bridge.exitSignal) }
+            exit.get()?.let { throw JavaScriptExitException(it.code, it.signal) }
             throw failure
         }
     }
