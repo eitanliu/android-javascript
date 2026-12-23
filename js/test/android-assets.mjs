@@ -24,7 +24,7 @@ await cp('test/audit/key-exchange.cjs', join(process.argv[2], 'audit/key-exchang
 await cp('test/audit/rsa.cjs', join(process.argv[2], 'audit/rsa.cjs'))
 await cp('test/audit/tls-export.cjs', join(process.argv[2], 'audit/tls-export.cjs'))
 await writeFile(join(process.argv[2], 'audit/request.json'), JSON.stringify(signedRequest()))
-const fixtures = exchange(createRequire(import.meta.url))
+const fixtures = await exchange(createRequire(import.meta.url))
 await writeFile(join(process.argv[2], 'audit/key-exchange.json'), JSON.stringify(fixtures))
 const vectors = Object.fromEntries(getHashes().map(name => {
   const hash = createHash(name).update('Node.js 中文用例').digest('hex')

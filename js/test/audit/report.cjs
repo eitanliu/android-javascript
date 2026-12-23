@@ -45,7 +45,10 @@ async function read(mode) {
     if (mode.endsWith('-extra')) {
       return JSON.parse(await run('(' + supplement + ')(require,' + JSON.stringify(Object.keys(native)) + ')'))
     }
-    if (mode === 'key-exchange') return JSON.parse(await run('(' + exchange + ')(require,' + JSON.stringify(exchange(require)) + ')'))
+    if (mode === 'key-exchange') {
+      const input = await exchange(require)
+      return JSON.parse(await run('(' + exchange + ')(require,' + JSON.stringify(input) + ')'))
+    }
     const script = mode === 'histograms' ? histograms : snapshot
     return JSON.parse(await run('(' + script + ')(require)'))
   } finally {
@@ -72,7 +75,7 @@ async function report() {
   const info = process.argv[2] ? await read('info') : null
   const unpack = data => importHistogram(Buffer.from(data, 'base64')).toJSON()
   assert.deepEqual((await read('histograms')).map(unpack), histograms(require).map(unpack))
-  exchange(require, await read('key-exchange'))
+  await exchange(require, await read('key-exchange'))
   const hostSnapshot = await read('host')
   const memorySnapshot = await read('memory')
   const normal = differences(hostSnapshot)
