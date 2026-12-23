@@ -1,12 +1,13 @@
 import path from 'path-browserify'
 import { canonical } from './resolver'
-import { commonFiles, extendVolume, attachHostStreams } from './volumes'
+import { commonFiles, attachHostStreams } from './volumes'
+import { memoryVolume } from './memory-volume'
 import { pathModules } from './paths'
 import { fileHandles } from './file-handles'
 
-export function memoryFiles(sources) {
+export function memoryFiles(sources, heapBytes) {
   // 仅选择内存模式时创建虚拟卷，不调用宿主文件端口。
-  const fs = require('@jspm/core/nodelibs/fs').default
+  const fs = memoryVolume(heapBytes)
   const paths = new Set()
   for (const [name, source] of Object.entries(sources)) {
     const file = canonical(name)
@@ -15,7 +16,7 @@ export function memoryFiles(sources) {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, source)
   }
-  return extendVolume(fs)
+  return fs
 }
 
 class Dirent {

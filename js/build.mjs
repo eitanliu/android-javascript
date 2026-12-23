@@ -25,7 +25,14 @@ const result = await build({
   platform: 'neutral',
   mainFields: ['module', 'main'],
   format: 'iife',
-  alias: { buffer: '@jspm/core/nodelibs/buffer' },
+  alias: {
+    buffer: '@jspm/core/nodelibs/buffer',
+    'node:buffer': '@jspm/core/nodelibs/buffer',
+    'node:events': '@jspm/core/nodelibs/events',
+    'node:path': 'path-browserify',
+    'node:stream': '@jspm/core/nodelibs/stream',
+    'node:url': 'whatwg-url',
+  },
   target: 'es2020',
   define: {
     global: 'globalThis',
@@ -55,11 +62,16 @@ for (const input of Object.keys(result.metafile.inputs)) {
 }
 const notices = []
 for (const dir of [...packages].sort()) {
-  const { name, version } = JSON.parse(await readFile(dir + '/package.json', 'utf8'))
+  const { name, version, license: identifier } = JSON.parse(await readFile(dir + '/package.json', 'utf8'))
   const license = (await readdir(dir)).find(file => /^licen[sc]e\b/i.test(file))
   if (name === '@bokuweb/zstd-wasm') {
     notices.push(name + '@' + version + '\n' + await readFile('licenses/zstd-wasm.txt', 'utf8'))
     notices.push(await readFile('licenses/zstd.txt', 'utf8'))
+    continue
+  }
+  // 此包在 README 声明版权和许可，发布包遗漏了许可正文。随同作者的文件库附上完整正文。
+  if (!license && name === 'glob-to-regex.js' && identifier === 'Apache-2.0') {
+    notices.push(name + '@' + version + ' © streamich\n' + await readFile('node_modules/memfs/LICENSE', 'utf8'))
     continue
   }
   if (!license) throw new Error('Missing license for ' + name)

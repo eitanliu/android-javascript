@@ -76,7 +76,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     queueMicrotask, process,
     host: Object.freeze(host),
   })
-  const fs = system.memoryFileSystem ? memoryFiles(sources) : fileSystem(request)
+  const fs = system.memoryFileSystem ? memoryFiles(sources, system.heapBytes) : fileSystem(request)
   const sockets = socketModules(request, system)
   const webSocket = webSockets(request)
   Object.assign(globalThis, webSocket)

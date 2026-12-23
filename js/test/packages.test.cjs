@@ -172,3 +172,23 @@ test('memoryFiles', async t => {
   t.after(other.close)
   assert.equal(await other("require('fs').existsSync('/lib/a.js')"), 'false')
 })
+
+// 虚拟卷按数据块和独立 inode 计数，硬链接共享占用，最后一个链接删除后归还空间。
+test('memoryVolumeAccounting', async t => {
+  const run = await sandbox({}, {}, { memoryFileSystem: true, heapBytes: 64 * 1024 * 1024 })
+  t.after(run.close)
+  assert.equal(await run(`
+    const fs = require('fs')
+    const initial = fs.statfsSync('/')
+    fs.writeFileSync('/data', Buffer.alloc(initial.bsize + 1))
+    fs.linkSync('/data', '/second')
+    const used = await fs.promises.statfs('/second')
+    fs.unlinkSync('/data')
+    fs.truncateSync('/second', 1)
+    const short = fs.statfsSync('/')
+    fs.unlinkSync('/second')
+    const final = fs.statfsSync('/')
+    ;[initial.blocks * initial.frsize, initial.bfree - used.bfree, initial.ffree - used.ffree,
+      initial.bfree - short.bfree, initial.bfree - final.bfree, initial.ffree - final.ffree]
+  `, true), '[67108864,2,1,1,0,0]')
+})

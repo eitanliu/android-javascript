@@ -10,6 +10,7 @@
   "dependencies": {
     "@bokuweb/zstd-wasm": "0.0.28",
     "@exodus/bytes": "1.16.0",
+    "@jsonjoy.com/fs-core": "4.80.1",
     "@jspm/core": "2.1.0",
     "@noble/ciphers": "2.5.0",
     "@noble/curves": "2.5.2",
@@ -27,6 +28,7 @@
     "fzstd": "0.1.1",
     "http-parser-js": "0.5.10",
     "ipaddr.js": "2.5.0",
+    "memfs": "4.80.1",
     "path-browserify": "1.0.1",
     "path-browserify-win32": "2.0.1",
     "picomatch": "4.0.7",
