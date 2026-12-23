@@ -2,6 +2,7 @@ package com.eitanliu.javascript
 
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -105,6 +106,60 @@ class RuntimeTest {
                     stopped.await()
                     assertTrue(waiting.await().isFailure)
                 }
+            }
+        }
+    }
+
+    // 取消排队中的求值不应销毁正在使用的会话，也不应执行被取消的脚本。
+    @Test
+    fun cancelQueuedEvaluation() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val options = SessionOptions(functions = mapOf("pause" to {
+            started.complete(Unit)
+            release.await()
+            JsonPrimitive(40)
+        }))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(options).use { session ->
+                val first = async { session.execute("globalThis.value = await host.pause()") }
+                withTimeout(3000) { started.await() }
+                val queued = async(start = CoroutineStart.UNDISPATCHED) {
+                    session.execute("globalThis.value = 0")
+                }
+                queued.cancelAndJoin()
+                release.complete(Unit)
+                assertEquals("40", first.await())
+                assertEquals("42", session.execute("value + 2"))
+            }
+        }
+    }
+
+    // 系统引擎中验证微任务顺序、计时器清除、编码和未授权函数。
+    @Test
+    fun webGlobalsAndTimerCleanup() = runBlocking {
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession().use { session ->
+                val result = session.execute(
+                    """
+                    const trace = []
+                    const token = setTimeout(() => trace.push('cancelled'), 0)
+                    clearTimeout(token)
+                    const micro = queueMicrotask(() => trace.push('micro'))
+                    await new Promise(resolve => {
+                      const interval = setInterval(value => {
+                        trace.push(value)
+                        clearInterval(interval)
+                        resolve()
+                      }, 1, 'tick')
+                    })
+                    await require('timers/promises').setTimeout(10)
+                    trace.push(typeof micro, typeof host.unregistered, btoa(atob('AP8')))
+                    trace.push(new TextDecoder().decode(new TextEncoder().encode('中文')))
+                    trace
+                    """.trimIndent(),
+                )
+                assertEquals("""["micro","tick","undefined","undefined","AP8=","中文"]""", result)
             }
         }
     }

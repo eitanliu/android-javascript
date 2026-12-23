@@ -13,6 +13,30 @@ import { createFetch, Headers, Request, Response } from './fetch'
 import { httpClient } from './http'
 import { execute } from './execute'
 
+function queueMicrotask(callback) {
+  if (typeof callback !== 'function') throw new TypeError('Expected a function')
+  Promise.resolve().then(() => {
+    callback()
+  }).catch(error => console.error(String(error)))
+}
+
+function invalidCharacter() {
+  throw Object.assign(new Error('Invalid character'), { name: 'InvalidCharacterError' })
+}
+
+function btoa(value) {
+  const text = String(value)
+  if (/[^\x00-\xff]/.test(text)) invalidCharacter()
+  return buffer.Buffer.from(text, 'latin1').toString('base64')
+}
+
+function atob(value) {
+  let text = String(value).replace(/[\t\n\f\r ]/g, '')
+  if (text.length % 4 === 0) text = text.replace(/={1,2}$/, '')
+  if (text.length % 4 === 1 || /[^a-zA-Z0-9+/]/.test(text)) invalidCharacter()
+  return buffer.Buffer.from(text, 'base64').toString('latin1')
+}
+
 globalThis.installRuntime = async (sources, functions) => {
   delete globalThis.installRuntime
   const request = connect(await android.getNamedPort('runtime'))
@@ -22,12 +46,14 @@ globalThis.installRuntime = async (sources, functions) => {
   }
   const timers = installTimers(request)
   const fs = fileSystem(request)
-  const queueMicrotask = callback => Promise.resolve().then(callback).catch(error => console.error(String(error)))
   const process = {
     env: Object.create(null),
     platform: 'android',
     cwd: () => '/',
-    nextTick: (fn, ...args) => queueMicrotask(() => fn(...args)),
+    nextTick(fn, ...args) {
+      if (typeof fn !== 'function') throw new TypeError('Expected a function')
+      queueMicrotask(() => fn(...args))
+    },
   }
   Object.assign(globalThis, {
     global: globalThis,
@@ -35,8 +61,7 @@ globalThis.installRuntime = async (sources, functions) => {
     URL, URLSearchParams, AbortController, AbortSignal,
     Headers, Request, Response, fetch: createFetch(request),
     Buffer: buffer.Buffer,
-    btoa: text => buffer.Buffer.from(text, 'latin1').toString('base64'),
-    atob: value => buffer.Buffer.from(value, 'base64').toString('latin1'),
+    btoa, atob,
     queueMicrotask, process,
     host: Object.freeze(host),
     require: createLoader(sources, {

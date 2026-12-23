@@ -12,6 +12,30 @@ test('isolatedValues', async () => {
   await assert.rejects(run('Promise.reject(new Error("bad"))'), /bad/)
 })
 
+// 微任务注册同步返回 undefined，回调不接收 Promise 的默认参数。
+test('microtaskRegistration', async () => {
+  const run = await sandbox()
+  assert.equal(await run(`
+    const values = []
+    const result = queueMicrotask((...args) => values.push(args.length))
+    const tick = process.nextTick(value => values.push(value), 42)
+    await Promise.resolve()
+    ;[typeof result, typeof tick, ...values]
+  `, true), '["undefined","undefined",0,42]')
+  await assert.rejects(run('queueMicrotask(null)'), /Expected a function/)
+  await assert.rejects(run('process.nextTick(42)'), /Expected a function/)
+})
+
+// Web Base64 接口接受可省略的填充，拒绝非字节字符和损坏的输入。
+test('base64Validation', async () => {
+  const run = await sandbox()
+  assert.equal(await run("btoa(String.fromCharCode(0, 255))"), 'AP8=')
+  assert.equal(await run("atob(' A P 8 ').charCodeAt(1)"), '255')
+  for (const code of ["btoa('中文')", "atob('X')", "atob('A=BC')", "atob('!invalid%')"]) {
+    await assert.rejects(run(code), { name: 'InvalidCharacterError' })
+  }
+})
+
 // 验证异步函数体、定时器清除、微任务与宿主调用。
 test('asyncTasks', async () => {
   const run = await sandbox({}, {
