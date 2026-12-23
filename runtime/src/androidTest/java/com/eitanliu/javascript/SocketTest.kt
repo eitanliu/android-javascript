@@ -21,6 +21,48 @@ class SocketTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val local = InetAddress.getByName("127.0.0.1")
 
+    // UDP 回环监听与出站目标独立授权，客户端来源端口可回传，未授权端口拒绝发送。
+    @Test
+    fun boundUdpRequiresBothPermissions() = runBlocking {
+        DatagramSocket(0, local).use { client ->
+            client.soTimeout = 4000
+            val access = SocketAccess(
+                datagramListeners = setOf(ListenEndpoint(0)),
+                endpoints = setOf(SocketEndpoint("127.0.0.1", client.localPort, Transport.UDP)),
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                    val port = session.execute(
+                        """
+                        const udp = globalThis.udp = require('dgram').createSocket('udp4')
+                        globalThis.response = new Promise((resolve, reject) => {
+                          udp.once('message', (data, sender) => {
+                            udp.send(data, sender.port, sender.address, (error, n) => error ? reject(error) : resolve(n))
+                          })
+                        })
+                        await new Promise((resolve, reject) => {
+                          udp.once('error', reject)
+                          udp.bind(0, '127.0.0.1', resolve)
+                        })
+                        udp.address().port
+                        """.trimIndent(),
+                    ).toInt()
+                    val bytes = "hello".toByteArray()
+                    client.send(DatagramPacket(bytes, bytes.size, local, port))
+                    assertEquals("5", session.execute("await response"))
+                    val reply = DatagramPacket(ByteArray(10), 10)
+                    client.receive(reply)
+                    assertEquals(port, reply.port)
+                    assertEquals("hello", String(reply.data, 0, reply.length))
+                    assertEquals("EACCES", session.execute(
+                        "new Promise(resolve => udp.send('x', 1, '127.0.0.1', e => resolve(e.code)))",
+                    ))
+                    assertEquals("undefined", session.execute("new Promise(resolve => udp.close(resolve))"))
+                }
+            }
+        }
+    }
+
     // 只允许指定名字的查询和指定端口的 TCP，拒绝复用授权改连 TLS。
     @Test
     fun authorizedTcpAndDns() = runBlocking {

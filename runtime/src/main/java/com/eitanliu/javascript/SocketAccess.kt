@@ -59,10 +59,14 @@ class SocketAccess(
     val tlsContext: SSLContext = SSLContext.getDefault(),
     listeners: Set<ListenEndpoint> = emptySet(),
     val records: DnsRecords? = null,
+    datagramListeners: Set<ListenEndpoint> = emptySet(),
 ) {
     private val allowed = endpoints.map { it.copy(host = it.host.lowercase()) }.toSet()
     private val names = lookups.map { it.lowercase() }.toSet()
     private val bindings = listeners.toSet()
+    private val datagrams = datagramListeners.toSet().also { entries ->
+        require(entries.none { it.tlsContext != null }) { "UDP listeners cannot use a TLS context" }
+    }
 
     fun allows(endpoint: SocketEndpoint): Boolean = endpoint.copy(host = endpoint.host.lowercase()) in allowed
 
@@ -71,6 +75,10 @@ class SocketAccess(
     fun listener(host: String, port: Int, secure: Boolean): ListenEndpoint =
         bindings.singleOrNull { it.host == host && it.port == port && (it.tlsContext != null) == secure }
             ?: throw SecurityException("Listener endpoint denied")
+
+    fun datagramListener(host: String, port: Int): ListenEndpoint =
+        datagrams.singleOrNull { it.host == host && it.port == port }
+            ?: throw SecurityException("UDP listener denied")
 }
 
 /** 一个会话拥有一张连接表。脚本只能使用当前会话成功建立的连接。 */
@@ -128,6 +136,42 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
             socket.close()
             throw error
         }
+    }
+
+    private fun bindDatagram(id: Long, args: JsonArray): JsonElement {
+        val endpoint = access.datagramListener(args[1].jsonPrimitive.content, args[2].jsonPrimitive.int)
+        val local = InetAddress.getByName(endpoint.host)
+        require(local.family == args[3].jsonPrimitive.int) { "EINVAL" }
+        val socket = DatagramSocket(null)
+        try {
+            register(id, socket)
+            socket.bind(InetSocketAddress(local, endpoint.port))
+            return buildJsonObject {
+                put("id", id)
+                put("localAddress", endpoint.host)
+                put("localPort", socket.localPort)
+                put("family", "IPv${local.family}")
+                put("recvBufferSize", socket.receiveBufferSize)
+                put("sendBufferSize", socket.sendBufferSize)
+            }
+        } catch (error: Throwable) {
+            synchronized(connections) { connections.remove(id) }
+            socket.close()
+            throw error
+        }
+    }
+
+    private fun sendDatagram(socket: DatagramSocket, args: JsonArray): JsonPrimitive {
+        val endpoint = SocketEndpoint(args[2].jsonPrimitive.content, args[3].jsonPrimitive.int, Transport.UDP)
+        if (!access.allows(endpoint)) throw SecurityException("Socket endpoint denied")
+        check(!socket.isConnected && socket.localAddress.isLoopbackAddress)
+        val target = resolve(endpoint.host, socket.localAddress.family).first()
+        check(target.isLoopbackAddress) { "Not a loopback address" }
+        check(NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(endpoint.host)) { "Cleartext denied" }
+        val bytes = Base64.decode(args[4].jsonPrimitive.content, Base64.DEFAULT)
+        require(bytes.size <= 65507) { "EMSGSIZE" }
+        socket.send(DatagramPacket(bytes, bytes.size, target, endpoint.port))
+        return JsonPrimitive(bytes.size)
     }
 
     private fun handshake(socket: SSLSocket): JsonElement {
@@ -247,6 +291,15 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
             is DatagramSocket -> {
                 val packet = DatagramPacket(bytes, bytes.size)
                 connection.receive(packet)
+                if (!connection.isConnected) {
+                    check(packet.address.isLoopbackAddress)
+                    return buildJsonObject {
+                        put("address", packet.address.hostAddress)
+                        put("port", packet.port)
+                        put("family", "IPv${packet.address.family}")
+                        put("data", Base64.encodeToString(bytes, 0, packet.length, Base64.NO_WRAP))
+                    }
+                }
                 packet.length
             }
             is Socket -> connection.getInputStream().read(bytes)
@@ -285,6 +338,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                 JsonPrimitive(host)
             }
             "listen" -> listen(callId, args)
+            "bindDatagram" -> bindDatagram(callId, args)
             "connect" -> {
                 val endpoint = SocketEndpoint(
                     args[1].jsonPrimitive.content,
@@ -306,6 +360,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                     "accept" -> accept(callId, connection as ServerSocket)
                     "handshake" -> handshake(connection as SSLSocket)
                     "read" -> read(connection)
+                    "sendDatagram" -> sendDatagram(connection as DatagramSocket, args)
                     "write" -> write(connection, args[2].jsonPrimitive.content)
                     "option" -> {
                         val value = args[3].jsonPrimitive

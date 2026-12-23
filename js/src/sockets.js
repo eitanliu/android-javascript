@@ -208,6 +208,42 @@ export function socketModules(request, system) {
       if (callback) this.on('message', callback)
     }
 
+    bind(port = 0, host, callback) {
+      if (this.pending || this.closed) throw new Error('Socket already used')
+      if (typeof port === 'function') {
+        callback = port
+        port = 0
+      }
+      if (typeof host === 'function') {
+        callback = host
+        host = undefined
+      }
+      if (typeof port === 'object') {
+        host = port.address
+        port = port.port ?? 0
+      }
+      const family = this.type === 'udp4' ? 4 : 6
+      if (!host || host === 'localhost') host = family === 4 ? '127.0.0.1' : '::1'
+      if (callback) this.once('listening', callback)
+      this.bound = true
+      this.pending = call('bindDatagram', host, Number(port), family)
+      this.pending.then(peer => {
+        if (this.closed) {
+          close(peer.id)
+          return
+        }
+        this.peer = peer
+        this.emit('listening')
+        this.receive(peer)
+      }, error => {
+        this.bound = false
+        this.pending = undefined
+        if (callback) this.off('listening', callback)
+        this.emit('error', error)
+      })
+      return this
+    }
+
     connect(port, host, callback) {
       if (typeof host === 'function') {
         callback = host
@@ -234,8 +270,9 @@ export function socketModules(request, system) {
         try {
           const data = await call('read', peer.id)
           if (this.closed || this.peer !== peer) return
-          const message = Buffer.from(data, 'base64')
-          this.emit('message', message, { ...this.remoteAddress(), size: message.length })
+          const message = Buffer.from(this.bound ? data.data : data, 'base64')
+          const { address, family, port } = this.bound ? data : this.remoteAddress()
+          this.emit('message', message, { address, family, port, size: message.length })
         } catch (error) {
           if (!this.closed && this.peer === peer) this.emit('error', error)
           return
@@ -251,11 +288,16 @@ export function socketModules(request, system) {
         message = message.subarray(offset, offset + length)
       }
       if (!this.pending) this.connect(...args)
-      else if (args.length) throw new Error('Cannot change a connected UDP destination')
+      else if (!this.bound && args.length) throw new Error('Cannot change a connected UDP destination')
+      if (this.bound && !args.length) throw new TypeError('Expected a destination port')
       this.queued++
       this.queuedBytes += message.length
       this.pending.then(peer => {
         if (this.closed) throw new Error('Socket closed')
+        if (this.bound) {
+          const destination = args[1] ?? (this.type === 'udp4' ? '127.0.0.1' : '::1')
+          return call('sendDatagram', peer.id, destination, Number(args[0]), message.toString('base64'))
+        }
         return call('write', peer.id, message.toString('base64'))
       }).finally(() => {
         this.queued--
@@ -297,7 +339,7 @@ export function socketModules(request, system) {
       return this.peer.sendBufferSize
     }
     disconnect() {
-      if (!this.peer) throw new Error('Socket not connected')
+      if (!this.peer || this.bound) throw new Error('Socket not connected')
       close(this.peer.id)
       this.pending = this.peer = null
     }
@@ -308,7 +350,7 @@ export function socketModules(request, system) {
     }
 
     remoteAddress() {
-      if (!this.peer) throw new Error('Socket not connected')
+      if (!this.peer || this.bound) throw new Error('Socket not connected')
       const { address, port, family } = this.peer
       return { address, port, family }
     }

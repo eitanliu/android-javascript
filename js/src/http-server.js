@@ -5,6 +5,15 @@ import { serverApi, serverOptions } from './server'
 const STATUS_CODES = NODE_HTTP_STATUS_CODES
 const maxBody = 1024 * 1024
 const maxHeaders = 16 * 1024
+const idle = []
+let maxIdle = 1000
+
+function setMaxIdleHTTPParsers(limit) {
+  if (typeof limit !== 'number') throw Object.assign(new TypeError('Expected a number'), { code: 'ERR_INVALID_ARG_TYPE' })
+  if (!Number.isSafeInteger(limit) || limit < 1) throw Object.assign(new RangeError('Invalid parser count'), { code: 'ERR_OUT_OF_RANGE' })
+  maxIdle = limit
+  if (idle.length > limit) idle.length = limit
+}
 
 function isValidHeaderName(name) {
   return typeof name === 'string' && /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)
@@ -175,9 +184,21 @@ class ServerResponse extends OutgoingMessage {
 }
 
 function handleConnection(server, socket) {
-  const parser = new HTTPParser(HTTPParser.REQUEST)
+  const parser = idle.pop() ?? new HTTPParser(HTTPParser.REQUEST)
   const timeout = setTimeout(() => socket.destroy(), server.requestTimeout)
-  socket.once('close', () => clearTimeout(timeout))
+  socket.once('close', () => {
+    clearTimeout(timeout)
+    done = true
+    if (idle.length >= maxIdle || parser.hadError) return
+    // 不在池中保留上个请求的对象、缓冲区或回调。
+    delete parser.consumeLine
+    delete parser[HTTPParser.kOnHeadersComplete]
+    delete parser[HTTPParser.kOnBody]
+    delete parser[HTTPParser.kOnMessageComplete]
+    parser.chunk = null
+    parser.initialize(HTTPParser.REQUEST)
+    idle.push(parser)
+  })
   socket.on('error', error => server.emit('clientError', error, socket))
   let request
   let bytes = 0
@@ -255,5 +276,6 @@ export function httpServer(base, secure) {
   return {
     ...api, IncomingMessage, ServerResponse, OutgoingMessage, STATUS_CODES, METHODS: HTTPParser.methods.slice(),
     isValidHeaderName, isValidHeaderValue, validateHeaderName, validateHeaderValue, maxHeaderSize: maxHeaders,
+    setMaxIdleHTTPParsers,
   }
 }
