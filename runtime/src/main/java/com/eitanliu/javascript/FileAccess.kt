@@ -1,5 +1,8 @@
 package com.eitanliu.javascript
 
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -21,37 +24,126 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.channels.NonReadableChannelException
 import java.nio.channels.NonWritableChannelException
+import java.nio.file.AccessDeniedException
 import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.OpenOption
+import java.nio.file.Path
+import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributeView
+import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.FileTime
+import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.PosixFilePermissions
 
-/** 仅授权宿主独占的应用私有目录。写入和删除需要单独开启。 */
-class FileAccess(directory: File, private val writable: Boolean = false) {
+/**
+ * 仅授权宿主独占的应用私有目录。写入和删除需要开启 writable。
+ * links 允许管理目录内的硬链接与安全相对链接，读写始终不跟随符号链接。
+ * changeMode 允许修改所有者权限，不能授予组或其他用户权限。
+ */
+class FileAccess(
+    directory: File,
+    private val writable: Boolean = false,
+    private val links: Boolean = false,
+    private val changeMode: Boolean = false,
+) {
     private val root = directory.canonicalFile.toPath()
     private val lock = Mutex()
     private val limit = 1024 * 1024
+    private val opened = mutableSetOf<OpenFile>()
 
     init {
         require(directory.isDirectory && root.parent != null)
     }
 
-    private fun resolve(name: String): File {
+    fun watches() = FileWatches(lock) { name -> resolve(name).toPath() }
+
+    private fun resolve(name: String, allowLastLink: Boolean = false): File {
         require(name.isNotEmpty() && '\u0000' !in name)
         var current = root
-        for (part in name.split('/')) {
-            if (part.isEmpty() || part == ".") continue
+        val parts = name.split('/').filterNot { it.isEmpty() || it == "." }
+        for ((index, part) in parts.withIndex()) {
             require(part != "..") { "Outside authorized directory" }
             current = current.resolve(part)
-            require(!Files.isSymbolicLink(current)) { "Symbolic links are not allowed" }
+            if (!links || !allowLastLink || index < parts.lastIndex) {
+                require(!Files.isSymbolicLink(current)) { "Symbolic links are not allowed" }
+            }
         }
         return current.toFile()
+    }
+
+    private fun relativeTarget(target: String): Path {
+        val path = Paths.get(target)
+        require(target.isNotEmpty() && !path.isAbsolute && ".." !in target.split('/')) { "EACCES" }
+        return path
+    }
+
+    private fun ownerPermissions(mode: Int) = buildSet {
+        if (mode and OsConstants.S_IRUSR != 0) add(PosixFilePermission.OWNER_READ)
+        if (mode and OsConstants.S_IWUSR != 0) add(PosixFilePermission.OWNER_WRITE)
+        if (mode and OsConstants.S_IXUSR != 0) add(PosixFilePermission.OWNER_EXECUTE)
+    }
+
+    private fun creationMode(value: JsonElement?, directory: Boolean = false): FileAttribute<Set<PosixFilePermission>> {
+        val default = if (directory) OsConstants.S_IRWXU else OsConstants.S_IRUSR or OsConstants.S_IWUSR
+        return PosixFilePermissions.asFileAttribute(ownerPermissions(value?.jsonPrimitive?.int ?: default))
+    }
+
+    private fun chmod(path: Path, mode: Int) {
+        check(writable && changeMode && mode and OsConstants.S_IRWXU == mode) { "EACCES" }
+        require(!Files.isSymbolicLink(path)) { "ENOTSUP" }
+        Files.setPosixFilePermissions(path, ownerPermissions(mode))
+    }
+
+    private fun attributes(path: Path) =
+        Files.getFileAttributeView(path, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
+
+    private fun times(path: Path, args: JsonArray) {
+        check(writable) { "EACCES" }
+        require(!Files.isSymbolicLink(path)) { "ENOTSUP" }
+        val accessed = FileTime.fromMillis(args[2].jsonPrimitive.content.toLong())
+        val modified = FileTime.fromMillis(args[3].jsonPrimitive.content.toLong())
+        attributes(path).setTimes(modified, accessed, null)
+    }
+
+    private fun stat(path: Path) = buildJsonObject {
+        val attributes = attributes(path).readAttributes()
+        val details = Os.lstat(path.toString())
+        put("directory", attributes.isDirectory)
+        put("link", attributes.isSymbolicLink)
+        put("mode", details.st_mode)
+        put("ino", details.st_ino)
+        put("nlink", details.st_nlink)
+        put("size", attributes.size())
+        put("mtimeMs", attributes.lastModifiedTime().toMillis())
+        put("ctimeMs", details.st_ctime * 1000)
+        put("atimeMs", attributes.lastAccessTime().toMillis())
+        put("birthtimeMs", attributes.creationTime().toMillis())
+    }
+
+    private fun statfs(path: Path) = buildJsonObject {
+        val stats = Os.statvfs(path.toString())
+        // statvfs 不提供文件系统类型。仅识别系统报告的类型，不能用挂载 ID 代替。
+        val type = runCatching { Files.getFileStore(path).type() }.getOrNull()
+        put("type", when (type) {
+            "ext2", "ext3", "ext4" -> 0xef53
+            "f2fs" -> 0xf2f52010L
+            "tmpfs" -> 0x01021994
+            "fuse" -> 0x65735546
+            else -> 0L
+        })
+        put("bsize", stats.f_bsize.toString())
+        put("frsize", stats.f_frsize.toString())
+        put("blocks", stats.f_blocks.toString())
+        put("bfree", stats.f_bfree.toString())
+        put("bavail", stats.f_bavail.toString())
+        put("files", stats.f_files.toString())
+        put("ffree", stats.f_ffree.toString())
     }
 
     suspend fun perform(args: JsonArray): JsonElement = withContext(Dispatchers.IO) {
@@ -63,12 +155,18 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
 
     private fun performLocked(args: JsonArray): JsonElement {
         val operation = args[0].jsonPrimitive.content
-        val file = resolve(args[1].jsonPrimitive.content)
+        val file = resolve(
+            args[1].jsonPrimitive.content,
+            operation in setOf("lstat", "readlink", "lchmod", "lutimes", "unlink"),
+        )
         val path = file.toPath()
-        if (operation !in setOf("readFile", "readdir", "stat", "access", "realpath")) {
+        if (operation in setOf("link", "symlink", "readlink")) check(links) { "EACCES" }
+        if (operation !in setOf("readFile", "readdir", "stat", "lstat", "statfs", "access", "realpath", "readlink")) {
             check(writable && path != root) { "Read-only directory" }
         }
-        if (!file.exists() && operation !in setOf("writeFile", "appendFile", "mkdir", "mkdtemp")) {
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS) &&
+            operation !in setOf("writeFile", "appendFile", "mkdir", "mkdtemp", "symlink")
+        ) {
             if (operation == "rm" && args[3].jsonPrimitive.boolean) return JsonNull
             error("ENOENT")
         }
@@ -85,7 +183,11 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
                     val append = operation == "appendFile"
                     require(data.size <= limit && (!append || file.length() + data.size <= limit)) { "File too large" }
                     val mode = if (append) StandardOpenOption.APPEND else StandardOpenOption.TRUNCATE_EXISTING
-                    Files.write(path, data, StandardOpenOption.CREATE, StandardOpenOption.WRITE, mode, LinkOption.NOFOLLOW_LINKS)
+                    val flags = setOf(StandardOpenOption.CREATE, StandardOpenOption.WRITE, mode, LinkOption.NOFOLLOW_LINKS)
+                    FileChannel.open(path, flags, creationMode(args.getOrNull(3))).use { channel ->
+                        val buffer = ByteBuffer.wrap(data)
+                        while (buffer.hasRemaining()) channel.write(buffer)
+                    }
                     JsonNull
                 }
                 "readdir" -> {
@@ -105,30 +207,37 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
                         }
                     })
                 }
-                "stat", "access" -> {
-                    if (operation == "access") {
-                        val mode = args[2].jsonPrimitive.int
-                        require(mode in 0..7) { "EINVAL" }
-                        if (mode and 4 != 0) check(file.canRead()) { "EACCES" }
-                        if (mode and 2 != 0) check(writable && file.canWrite()) { "EACCES" }
-                        if (mode and 1 != 0) check(file.canExecute()) { "EACCES" }
-                    }
-                    buildJsonObject {
-                        put("directory", file.isDirectory)
-                        put("size", file.length())
-                        put("mtimeMs", file.lastModified())
-                        val view = Files.getFileAttributeView(path, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
-                        val attributes = view.readAttributes()
-                        put("atimeMs", attributes.lastAccessTime().toMillis())
-                        put("birthtimeMs", attributes.creationTime().toMillis())
-                    }
+                "stat", "lstat" -> stat(path)
+                "statfs" -> statfs(path)
+                "access" -> {
+                    val mode = args[2].jsonPrimitive.int
+                    require(mode in 0..7) { "EINVAL" }
+                    if (mode and 4 != 0) check(file.canRead()) { "EACCES" }
+                    if (mode and 2 != 0) check(writable && file.canWrite()) { "EACCES" }
+                    if (mode and 1 != 0) check(file.canExecute()) { "EACCES" }
+                    JsonNull
+                }
+                "link" -> {
+                    val target = resolve(args[2].jsonPrimitive.content).toPath()
+                    require(target != root && file.isFile && file.length() <= limit) { "EACCES" }
+                    Files.createLink(target, path)
+                    JsonNull
+                }
+                "symlink" -> {
+                    Files.createSymbolicLink(path, relativeTarget(args[2].jsonPrimitive.content))
+                    JsonNull
+                }
+                "readlink" -> {
+                    require(Files.isSymbolicLink(path)) { "EINVAL" }
+                    JsonPrimitive(relativeTarget(Files.readSymbolicLink(path).toString()).toString())
+                }
+                "chmod", "lchmod" -> {
+                    chmod(path, args[2].jsonPrimitive.int)
+                    JsonNull
                 }
                 "realpath" -> JsonPrimitive("/" + root.relativize(path))
-                "utimes" -> {
-                    val accessed = FileTime.fromMillis(args[2].jsonPrimitive.content.toLong())
-                    val modified = FileTime.fromMillis(args[3].jsonPrimitive.content.toLong())
-                    val view = Files.getFileAttributeView(path, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
-                    view.setTimes(modified, accessed, null)
+                "utimes", "lutimes" -> {
+                    times(path, args)
                     JsonNull
                 }
                 "mkdtemp" -> {
@@ -140,6 +249,11 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
                     require(target != root && target != path) { "EINVAL" }
                     if (operation == "rename") {
                         Files.move(path, target, StandardCopyOption.REPLACE_EXISTING)
+                        synchronized(opened) {
+                            for (handle in opened) {
+                                if (handle.path.startsWith(path)) handle.path = target.resolve(path.relativize(handle.path))
+                            }
+                        }
                     } else {
                         require(file.isFile && file.length() <= limit) { "EFBIG" }
                         val flags = args[3].jsonPrimitive.int
@@ -174,12 +288,13 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
                     JsonNull
                 }
                 "mkdir" -> {
-                    if (args[2].jsonPrimitive.content == "true") Files.createDirectories(path)
-                    else Files.createDirectory(path)
+                    val mode = creationMode(args.getOrNull(3), directory = true)
+                    if (args[2].jsonPrimitive.boolean) Files.createDirectories(path, mode)
+                    else Files.createDirectory(path, mode)
                     JsonNull
                 }
                 "unlink" -> {
-                    require(file.isFile) { "Not a regular file" }
+                    require(Files.isSymbolicLink(path) || file.isFile) { "Not a regular file" }
                     Files.delete(path)
                     JsonNull
                 }
@@ -187,11 +302,14 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
             }
         } catch (error: IOException) {
             throw fileError(error)
+        } catch (error: ErrnoException) {
+            error(OsConstants.errnoName(error.errno) ?: "EIO")
         }
     }
 
     private fun fileError(error: IOException): IllegalStateException {
         val code = when (error) {
+            is AccessDeniedException -> "EACCES"
             is NoSuchFileException -> "ENOENT"
             is FileAlreadyExistsException -> "EEXIST"
             is DirectoryNotEmptyException -> "ENOTEMPTY"
@@ -200,7 +318,19 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
         return IllegalStateException(code, error)
     }
 
-    private data class OpenFile(val channel: FileChannel, val append: Boolean)
+    private class OpenFile(val channel: FileChannel, val append: Boolean, var path: Path, val key: Any?)
+
+    // FileChannel 没有公开原始描述符。按路径更新元数据前核对文件身份，防止重建同名文件后改错对象。
+    private fun currentPath(handle: OpenFile): Path {
+        val path = resolve(root.relativize(handle.path).toString()).toPath()
+        check(handle.key != null && Files.exists(path) && attributes(path).readAttributes().fileKey() == handle.key) { "ESTALE" }
+        return path
+    }
+
+    private fun release(handle: OpenFile) {
+        synchronized(opened) { opened.remove(handle) }
+        handle.channel.close()
+    }
 
     /** 文件编号仅对当前会话有效，宿主操作与普通路径操作共享同一把锁。 */
     inner class Handles : AutoCloseable {
@@ -208,7 +338,7 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
         private var nextId = 3
         private var closed = false
 
-        private fun open(name: String, flags: String): JsonPrimitive {
+        private fun open(name: String, flags: String, mode: JsonElement?): JsonPrimitive {
             val file = resolve(name)
             require(flags in setOf("r", "r+", "w", "w+", "wx", "wx+", "a", "a+", "ax", "ax+")) { "EINVAL" }
             if (flags != "r" && !writable) throw SecurityException("EACCES")
@@ -225,7 +355,16 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
                 check(!closed) { "EBADF" }
                 check(files.size < 32) { "EMFILE" }
                 val id = nextId++
-                files[id] = OpenFile(FileChannel.open(file.toPath(), options), flags.startsWith('a'))
+                val path = file.toPath()
+                val channel = FileChannel.open(path, options, creationMode(mode))
+                try {
+                    val handle = OpenFile(channel, flags.startsWith('a'), path, attributes(path).readAttributes().fileKey())
+                    files[id] = handle
+                    synchronized(opened) { opened.add(handle) }
+                } catch (failure: Exception) {
+                    channel.close()
+                    throw failure
+                }
                 JsonPrimitive(id)
             }
         }
@@ -234,17 +373,25 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
             lock.withLock {
                 try {
                     val method = args[0].jsonPrimitive.content
-                    if (method == "open") return@withLock open(args[1].jsonPrimitive.content, args[2].jsonPrimitive.content)
+                    if (method == "open") {
+                        return@withLock open(args[1].jsonPrimitive.content, args[2].jsonPrimitive.content, args.getOrNull(3))
+                    }
                     val id = args[1].jsonPrimitive.int
                     val handle = synchronized(files) {
                         if (method == "close") files.remove(id) else files[id]
                     } ?: error("EBADF")
                     val channel = handle.channel
                     when (method) {
-                        "close" -> channel.close()
-                        "stat" -> return@withLock buildJsonObject {
-                            put("size", channel.size())
-                            put("directory", false)
+                        "close" -> release(handle)
+                        "chmod" -> chmod(currentPath(handle), args[2].jsonPrimitive.int)
+                        "utimes" -> times(currentPath(handle), args)
+                        "stat" -> {
+                            val path = runCatching { currentPath(handle) }.getOrNull()
+                            if (path != null) return@withLock stat(path)
+                            return@withLock buildJsonObject {
+                                put("size", channel.size())
+                                put("directory", false)
+                            }
                         }
                         "sync", "datasync" -> channel.force(method == "sync")
                         "truncate" -> {
@@ -292,7 +439,7 @@ class FileAccess(directory: File, private val writable: Boolean = false) {
             }
             for (handle in active) {
                 try {
-                    handle.channel.close()
+                    release(handle)
                 } catch (_: IOException) {
                     // 继续释放同一会话中的其他句柄。
                 }

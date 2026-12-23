@@ -50,6 +50,7 @@ androidComponents.onVariants { variant ->
         dependsOn(":installJavaScript")
         workingDir(js)
         inputs.dir(js.dir("test/contracts"))
+        inputs.dir(js.dir("test/host-contracts"))
         inputs.files(
             js.file("package-lock.json"),
             js.file("bundle.mjs"),

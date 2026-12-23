@@ -1,37 +1,12 @@
 import path from 'path-browserify'
 import { utf8Stream } from './utf8-stream'
-
-export class StatFs {
-  constructor(values, bigint) {
-    for (const [name, value] of Object.entries(values)) this[name] = bigint ? BigInt(value) : Number(value)
-  }
-}
-
-function maskPermissions() {
-  let mask = 0o022
-  return value => {
-    const previous = mask
-    if (value === undefined) return previous
-    if (typeof value === 'string') {
-      if (!/^[0-7]+$/.test(value)) throw Object.assign(new TypeError('Invalid octal mask'), { code: 'ERR_INVALID_ARG_VALUE' })
-      value = Number.parseInt(value, 8)
-    }
-    if (typeof value !== 'number') throw Object.assign(new TypeError('Invalid mask'), { code: 'ERR_INVALID_ARG_TYPE' })
-    if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
-      throw Object.assign(new RangeError('Mask out of range'), { code: 'ERR_OUT_OF_RANGE' })
-    }
-    mask = value
-    return previous
-  }
-}
+import { StatFs, umask } from './file-metadata'
 
 export function memoryVolume(heapBytes = 64 * 1024 * 1024) {
   const { Superblock } = require('@jsonjoy.com/fs-core')
   const { Volume, createFsFromVolume } = require('memfs')
   let cwd = '/'
-  const umask = maskPermissions()
   process.cwd = () => cwd
-  process.umask = umask
   class MemoryStore extends Superblock {
     createNode(mode) {
       return super.createNode(mode & ~(umask() & 0o777))

@@ -6,9 +6,147 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 
 class HostFilesTest {
+    // 注册前后立即取消都要释放监听，关闭会话不能让遗留等待阻塞下一个会话。
+    @Test
+    fun watchesStopAndStayInsideRoot() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "watch").toFile()
+        try {
+            JavaScriptRuntime.connect(context).use { runtime ->
+                val options = SessionOptions(fileAccess = FileAccess(root))
+                runtime.openSession(options).use { session ->
+                    val result = session.execute(
+                        """
+                        const fs = require('fs')
+                        const { once } = require('events')
+                        const wait = require('timers/promises').setTimeout
+                        const denied = await once(fs.watch('../outside'), 'error')
+                        const missing = await once(fs.watch('missing'), 'error')
+                        const start = fs.watch('.')
+                        start.close()
+                        const controller = new AbortController()
+                        const active = fs.watch('.', { signal: controller.signal })
+                        const stopped = once(active, 'close')
+                        await wait(50)
+                        controller.abort()
+                        await stopped
+                        for (let i = 0; i < 100 && process.getActiveResourcesInfo().includes('FSEventWrap'); i++) await wait(10)
+                        ;[denied[0].code, missing[0].code, process.getActiveResourcesInfo().includes('FSEventWrap')]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""["EACCES","ENOENT",false]""", result)
+                    session.execute("require('fs').watch('.'); await require('timers/promises').setTimeout(40)")
+                }
+                runtime.openSession(options).use { session ->
+                    assertEquals("[]", session.evaluate("process.getActiveResourcesInfo()"))
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    // 系统策略可能禁止应用创建硬链接，桥接结果应与同一目录的系统调用一致。
+    @Test
+    fun hardLinksFollowDevicePolicy() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "hardlink").toFile()
+        val file = File(root, "file").also { it.writeText("same") }
+        try {
+            val expected = try {
+                val probe = Files.createLink(root.toPath().resolve("probe"), file.toPath())
+                Files.delete(probe)
+                "same"
+            } catch (_: AccessDeniedException) {
+                "EACCES"
+            }
+            JavaScriptRuntime.connect(context).use { runtime ->
+                val access = FileAccess(root, writable = true, links = true)
+                runtime.openSession(SessionOptions(fileAccess = access)).use { session ->
+                    val result = session.execute(
+                        """
+                        const fs = require('fs')
+                        const code = await new Promise(resolve => fs.link('file', 'copy', err => resolve(err?.code)))
+                        code ?? await fs.promises.readFile('copy', 'utf8')
+                        """.trimIndent(),
+                    )
+                    assertEquals(expected, result)
+                    val copy = root.toPath().resolve("copy")
+                    assertEquals(expected == "same", Files.exists(copy) && Files.isSameFile(copy, file.toPath()))
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    // 普通写权限不包含链接和改权。显式授权后仍拒绝外部目标及已被替换的旧文件。
+    @Test
+    fun metadataAndLinkBoundaries() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "links").toFile()
+        val outside = root.toPath().resolve("outside")
+        try {
+            Files.createSymbolicLink(outside, context.cacheDir.toPath())
+            File(root, "item").writeText("original")
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(fileAccess = FileAccess(root, writable = true))).use { session ->
+                    val denied = session.execute(
+                        """
+                        const fs = require('fs/promises')
+                        const code = error => error.code
+                        await Promise.all([
+                          fs.chmod('item', 0o400).catch(code),
+                          fs.link('item', 'hard').catch(code),
+                          fs.symlink('item', 'sym').catch(code),
+                          fs.statfs('outside').catch(code)
+                        ])
+                        """.trimIndent(),
+                    )
+                    assertEquals("""["EACCES","EACCES","EACCES","EACCES"]""", denied)
+                }
+                val access = FileAccess(root, writable = true, links = true, changeMode = true)
+                runtime.openSession(SessionOptions(fileAccess = access)).use { session ->
+                    val result = session.execute(
+                        """
+                        const fs = require('fs/promises')
+                        const code = error => error.code
+                        const file = await fs.open('item', 'r+')
+                        await fs.unlink('item')
+                        await fs.writeFile('item', 'new')
+                        await fs.symlink('item', 'sym')
+                        const errors = await Promise.all([
+                          fs.chmod('item', 0o777).catch(code),
+                          fs.symlink('../escape', 'relative').catch(code),
+                          fs.symlink('/escape', 'absolute').catch(code),
+                          fs.link('item', 'outside/link').catch(code),
+                          fs.readlink('outside').catch(code),
+                          fs.readFile('sym').catch(code),
+                          fs.lutimes('sym', 1, 2).catch(code),
+                          file.utimes(3, 4).catch(code),
+                          file.chmod(0o400).catch(code)
+                        ])
+                        await file.close()
+                        await fs.unlink('sym')
+                        ;[...errors, await fs.readFile('item', 'utf8'), (await fs.stat('item')).mtimeMs > 4000]
+                        """.trimIndent(),
+                    )
+                    assertEquals(
+                        """["EACCES","EACCES","EACCES","EACCES","EACCES","EACCES","ENOTSUP","ESTALE","ESTALE","new",true]""",
+                        result,
+                    )
+                }
+            }
+        } finally {
+            Files.deleteIfExists(outside)
+            root.deleteRecursively()
+        }
+    }
+
     // 句柄按会话隔离；验证定位读写、跨缓冲读写、只读权限和关闭后失效。
     @Test
     fun fileHandlesAreScoped() = runBlocking {

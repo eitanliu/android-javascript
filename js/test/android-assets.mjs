@@ -13,6 +13,7 @@ await writeFile(join(root, 'project.json'), JSON.stringify(modules))
 await writeFile(join(root, 'NOTICE.txt'), notices.join('\n\n'))
 execFileSync(process.execPath, ['bundle.mjs', 'test/entry.ts', join(root, 'entry.cjs')])
 await cp('test/contracts', join(process.argv[2], 'contracts'), { recursive: true })
+await cp('test/host-contracts', join(process.argv[2], 'host-contracts'), { recursive: true })
 await cp('test/audit/snapshot.cjs', join(process.argv[2], 'audit/snapshot.cjs'))
 const available = new Set(getHashes())
 const vectors = Object.fromEntries(digestNames.filter(name => available.has(name)).map(name =>

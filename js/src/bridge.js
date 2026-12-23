@@ -28,7 +28,8 @@ export function connect(port) {
     return { promise, cancel }
   }
   request.resources = () => Array.from(pending.values(), task => ({
-    delay: 'Timeout', fs: 'FSReqCallback', fetch: 'HTTPRequest', socket: 'Socket', random: 'RandomBytesRequest',
+    delay: 'Timeout', fs: 'FSReqCallback', watch: 'FSEventWrap', file: 'FSReqCallback',
+    fetch: 'HTTPRequest', socket: 'Socket', random: 'RandomBytesRequest',
   })[task.method] ?? 'HostFunction')
   return request
 }

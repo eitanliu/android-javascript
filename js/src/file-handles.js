@@ -1,4 +1,5 @@
 import { EventEmitter } from '@jspm/core/nodelibs/events'
+import { creationMode, fileMode, timestamp } from './file-metadata'
 
 function byteView(value) {
   if (!ArrayBuffer.isView(value)) throw new TypeError('Expected an ArrayBuffer view')
@@ -17,14 +18,17 @@ function callback(task, fn, field, name) {
   task.then(value => field ? fn(null, value[field], value[name]) : fn(null, value), fn)
 }
 
-export function fileHandles(fs, request, filename) {
+export function fileHandles(fs, request, filename, ready) {
   async function call(op, fd, ...args) {
     try {
+      await ready()
       return await request('file', [op, fd, ...args]).promise
     } catch (error) {
       error.syscall = op
-      if (/^E[A-Z0-9_]+$/.test(error.message)) error.code = error.message
-      else if (/denied|Outside|Symbolic/.test(error.message)) error.code = 'EACCES'
+      if (/^E[A-Z0-9_]+$/.test(error.message)) {
+        error.code = error.message
+        error.message += ': ' + op
+      } else if (/denied|Outside|Symbolic/.test(error.message)) error.code = 'EACCES'
       throw error
     }
   }
@@ -107,8 +111,14 @@ export function fileHandles(fs, request, filename) {
         offset += bytesWritten
       }
     }
-    async stat() {
-      return new fs.Stats(await call('stat', this.fd))
+    async stat(options) {
+      return new fs.Stats(await call('stat', this.fd), options)
+    }
+    async chmod(mode) {
+      await call('chmod', this.fd, fileMode(mode))
+    }
+    async utimes(atime, mtime) {
+      await call('utimes', this.fd, timestamp(atime), timestamp(mtime))
     }
     async truncate(length = 0) {
       await call('truncate', this.fd, length)
@@ -121,13 +131,15 @@ export function fileHandles(fs, request, filename) {
     }
   }
 
-  fs.promises.open = async (file, flags = 'r') => new FileHandle(await call('open', filename(file), flags))
+  fs.promises.open = async (file, flags = 'r', mode) =>
+    new FileHandle(await call('open', filename(file), flags, creationMode(mode)))
   fs.open = (file, ...args) => {
     const fn = args.pop()
-    callback(fs.promises.open(file, args[0]).then(handle => handle.fd), fn)
+    callback(fs.promises.open(file, ...args).then(handle => handle.fd), fn)
   }
   for (const [name, method] of Object.entries({
     close: 'close', fstat: 'stat', fsync: 'sync', fdatasync: 'datasync', ftruncate: 'truncate',
+    fchmod: 'chmod', futimes: 'utimes',
   })) {
     fs[name] = (fd, ...args) => {
       const fn = args.pop()

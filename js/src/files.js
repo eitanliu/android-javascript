@@ -4,6 +4,9 @@ import { commonFiles, attachHostStreams } from './volumes'
 import { memoryVolume } from './memory-volume'
 import { pathModules } from './paths'
 import { fileHandles } from './file-handles'
+import { creationMode, fileMode, StatFs, timestamp } from './file-metadata'
+import { fileWatches } from './file-watch'
+import { utf8Stream } from './utf8-stream'
 
 export function memoryFiles(sources, heapBytes) {
   // 仅选择内存模式时创建虚拟卷，不调用宿主文件端口。
@@ -27,7 +30,7 @@ class Dirent {
     return this.directory
   }
   isFile() {
-    return !this.directory && !this.link
+    return !this.directory && !this.link && this.mode !== 0 && this.mode !== 0n
   }
   isSymbolicLink() {
     return !!this.link
@@ -35,14 +38,28 @@ class Dirent {
 }
 
 class Stats extends Dirent {
+  constructor(data, options) {
+    super(data)
+    if (options?.bigint) {
+      for (const key of Object.keys(data)) {
+        if (typeof data[key] === 'number') this[key] = BigInt(data[key])
+      }
+      for (const key of ['atime', 'mtime', 'ctime', 'birthtime']) {
+        if (this[key + 'Ms'] != null) this[key + 'Ns'] = this[key + 'Ms'] * 1000000n
+      }
+    }
+  }
   get atime() {
-    return new Date(this.atimeMs)
+    return new Date(Number(this.atimeMs))
+  }
+  get ctime() {
+    return new Date(Number(this.ctimeMs))
   }
   get birthtime() {
-    return new Date(this.birthtimeMs)
+    return new Date(Number(this.birthtimeMs))
   }
   get mtime() {
-    return new Date(this.mtimeMs)
+    return new Date(Number(this.mtimeMs))
   }
 }
 
@@ -53,13 +70,18 @@ export function fileSystem(request) {
     if (typeof value !== 'string') throw new TypeError('Expected a path, Buffer or file URL')
     return value
   }
+  const watches = fileWatches(request, filename)
   const perform = async (op, file, ...args) => {
     try {
+      if (op !== 'stat') await watches.ready()
       return await request('fs', [op, filename(file), ...args]).promise
     } catch (error) {
       error.syscall = op
       error.path = filename(file)
-      if (/^E[A-Z]+$/.test(error.message)) error.code = error.message
+      if (/^E[A-Z0-9_]+$/.test(error.message)) {
+        error.code = error.message
+        error.message += ": " + op + " '" + error.path + "'"
+      }
       if (/denied|Read-only|Outside|Symbolic links/.test(error.message)) error.code = 'EACCES'
       throw error
     }
@@ -68,7 +90,7 @@ export function fileSystem(request) {
   const write = method => async (path, value, options) => {
     const bytes = Buffer.from(value, encoding(options))
     if (bytes.length > 1024 * 1024) throw new RangeError('File too large')
-    await perform(method, path, bytes.toString('base64'))
+    await perform(method, path, bytes.toString('base64'), creationMode(options?.mode))
   }
   const promises = {
     async readFile(path, options) {
@@ -83,7 +105,8 @@ export function fileSystem(request) {
       return encoding(options) === 'buffer' ? data.map(value => Buffer.from(value)) : data
     },
     async mkdir(path, options) {
-      await perform('mkdir', path, !!options?.recursive)
+      const mode = typeof options === 'number' || typeof options === 'string' ? options : options?.mode
+      await perform('mkdir', path, !!options?.recursive, creationMode(mode ?? 0o777))
     },
     async unlink(path) {
       await perform('unlink', path)
@@ -91,8 +114,33 @@ export function fileSystem(request) {
     async access(path, mode = 0) {
       await perform('access', path, mode)
     },
-    async stat(path) {
-      return new Stats(await perform('stat', path))
+    async stat(path, options) {
+      return new Stats(await perform('stat', path), options)
+    },
+    async lstat(path, options) {
+      return new Stats(await perform('lstat', path), options)
+    },
+    async statfs(path, options) {
+      return new StatFs(await perform('statfs', path), options?.bigint)
+    },
+    async link(src, dest) {
+      await perform('link', src, filename(dest))
+    },
+    async symlink(target, path, type) {
+      if (type != null && !['dir', 'file', 'junction'].includes(type)) {
+        throw Object.assign(new TypeError('Invalid link type'), { code: 'ERR_INVALID_ARG_VALUE' })
+      }
+      await perform('symlink', path, filename(target))
+    },
+    async readlink(path, options) {
+      const data = Buffer.from(await perform('readlink', path))
+      return encoding(options) === 'buffer' ? data : data.toString(encoding(options) || 'utf8')
+    },
+    async chmod(path, mode) {
+      await perform('chmod', path, fileMode(mode))
+    },
+    async lchmod(path, mode) {
+      await perform('lchmod', path, fileMode(mode))
     },
     async copyFile(src, dest, mode = 0) {
       await perform('copyFile', src, filename(dest), mode)
@@ -104,9 +152,10 @@ export function fileSystem(request) {
       await perform('truncate', file, length)
     },
     async utimes(file, atime, mtime) {
-      const times = [atime, mtime].map(time => time instanceof Date ? time.getTime() : Math.trunc(Number(time) * 1000))
-      if (!times.every(Number.isSafeInteger)) throw new RangeError('Invalid time')
-      await perform('utimes', file, ...times)
+      await perform('utimes', file, timestamp(atime), timestamp(mtime))
+    },
+    async lutimes(file, atime, mtime) {
+      await perform('lutimes', file, timestamp(atime), timestamp(mtime))
     },
     async rmdir(file) {
       await perform('rmdir', file)
@@ -148,7 +197,6 @@ export function fileSystem(request) {
       }
     },
   }
-  promises.lstat = promises.stat
   const constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1, COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4 }
   const fs = {
     ...constants, constants, Dirent, Stats, promises,
@@ -168,5 +216,7 @@ export function fileSystem(request) {
     const remove = () => promises.rm(folder, { recursive: true, force: true })
     return { path: folder, remove, [Symbol.asyncDispose]: remove }
   }
-  return fileHandles(attachHostStreams(commonFiles(fs)), request, filename)
+  watches.attach(fs)
+  fs.Utf8Stream = utf8Stream(fs)
+  return fileHandles(attachHostStreams(commonFiles(fs)), request, filename, watches.ready)
 }

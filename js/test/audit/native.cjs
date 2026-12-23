@@ -15,3 +15,19 @@ for (const name of fs.readdirSync(folder).filter(file => file.startsWith('parity
     await new AsyncFunction('require', source)(require)
   })
 }
+
+const host = path.join(__dirname, '../host-contracts')
+for (const name of fs.readdirSync(host).filter(file => file.endsWith('.js'))) {
+  // 原生文件用例和 Android 仪器测试各使用独占的空目录。
+  test(name, async () => {
+    const source = fs.readFileSync(path.join(host, name), 'utf8')
+    const dir = fs.mkdtempSync(path.join(output, 'host-'))
+    try {
+      process.chdir(dir)
+      await new AsyncFunction('require', source)(require)
+    } finally {
+      process.chdir(output)
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}

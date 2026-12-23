@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
+import java.nio.file.Files
 
 @RunWith(Parameterized::class)
 class CompatibilityTest(private val script: String) {
@@ -14,9 +15,11 @@ class CompatibilityTest(private val script: String) {
         @Parameterized.Parameters(name = "{0}")
         fun scripts(): List<String> {
             val assets = InstrumentationRegistry.getInstrumentation().targetContext.assets
-            val files = assets.list("contracts").orEmpty().filter { it.endsWith(".js") }
-            check(files.isNotEmpty()) { "Missing compatibility tests" }
-            return files.sorted()
+            return listOf("contracts", "host-contracts").flatMap { folder ->
+                val files = assets.list(folder).orEmpty().filter { it.endsWith(".js") }
+                check(files.isNotEmpty()) { "Missing compatibility tests in $folder" }
+                files.sorted().map { "$folder/$it" }
+            }
         }
     }
 
@@ -24,12 +27,22 @@ class CompatibilityTest(private val script: String) {
     @Test
     fun executeContract() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val source = context.assets.open("contracts/$script").bufferedReader().use { it.readText() }
-        JavaScriptRuntime.connect(context).use { runtime ->
-            val options = SessionOptions(memoryFileSystem = script.startsWith("parity-memory"))
-            runtime.openSession(options).use { session ->
-                assertEquals(script, "ok", session.execute(source))
+        val source = context.assets.open(script).bufferedReader().use { it.readText() }
+        val root = if (script.startsWith("host-contracts/")) {
+            Files.createTempDirectory(context.cacheDir.toPath(), "contract").toFile()
+        } else null
+        try {
+            JavaScriptRuntime.connect(context).use { runtime ->
+                val options = SessionOptions(
+                    memoryFileSystem = script.startsWith("contracts/parity-memory"),
+                    fileAccess = root?.let { FileAccess(it, writable = true, links = true, changeMode = true) },
+                )
+                runtime.openSession(options).use { session ->
+                    assertEquals(script, "ok", session.execute(source))
+                }
             }
+        } finally {
+            root?.deleteRecursively()
         }
     }
 }

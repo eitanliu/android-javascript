@@ -1,6 +1,7 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
 import { Writable, Readable } from '@jspm/core/nodelibs/stream'
 import { performance } from './diagnostics'
+import { umask } from './file-metadata'
 
 function output(write) {
   return new Writable({
@@ -49,7 +50,7 @@ export function environment({ arch = 'unknown', release = '', parallelism = 1, h
       if (typeof fn !== 'function') throw new TypeError('Expected a function')
       queueMicrotask(() => fn(...args))
     },
-    hrtime, uptime,
+    hrtime, uptime, umask,
     memoryUsage: () => ({ heapTotal: heapBytes }),
     stdout: output(text => console.log(text)),
     stderr: output(text => console.error(text)),
