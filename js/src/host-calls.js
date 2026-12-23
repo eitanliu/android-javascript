@@ -1,5 +1,6 @@
 import { parse } from 'acorn'
 import { fileNames } from './host-sync'
+import { usageQueries } from './process-info'
 
 const functions = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
 const processCalls = new Set(['chdir', 'loadEnvFile'])
@@ -19,6 +20,7 @@ function moduleName(name) {
 function member(kind, key) {
   if (kind === 'global' && key === 'process') return 'process'
   if (kind === 'process' && key === 'getBuiltinModule') return 'require'
+  if (kind === 'process' && usageQueries.has(key)) return 'usage'
   if (kind === 'process' && key === 'report') return 'report'
   if (kind === 'report' && key === 'writeReport') return 'operation'
   if (kind === 'process' && processCalls.has(key)) return 'operation'
@@ -32,8 +34,8 @@ function member(kind, key) {
 }
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
-export function prepareCalls(source, depends, module = false) {
-  if (!/Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b|\brequire\s*\(/.test(source)) return
+export function prepareCalls(source, depends, module = false, memory = false) {
+  if (!/Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream|availableMemory|cpuUsage|threadCpuUsage|resourceUsage)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
     program = parse(source, {
@@ -41,7 +43,7 @@ export function prepareCalls(source, depends, module = false) {
       allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true,
     })
   } catch (error) {
-    if (!module && /\b(?:import|export)\b/.test(source)) return prepareCalls(source, depends, true)
+    if (!module && /\b(?:import|export)\b/.test(source)) return prepareCalls(source, depends, true, memory)
     throw error
   }
   const scopes = new WeakMap()
@@ -144,7 +146,7 @@ export function prepareCalls(source, depends, module = false) {
     const { node, owner } = call
     const callee = kind(node.callee)
     if (node.type === 'NewExpression') {
-      if (kind(node) === 'log') {
+      if (!memory && kind(node) === 'log') {
         call.operation = true
         owner.active = true
       }
@@ -155,7 +157,7 @@ export function prepareCalls(source, depends, module = false) {
       continue
     }
     const name = node.arguments[0]?.value
-    if (callee === 'operation' || callee === 'temporary' ||
+    if (callee === 'usage' || (!memory && (callee === 'operation' || callee === 'temporary')) ||
         (callee === 'require' && typeof name === 'string' && depends?.(name))) {
       call.operation = true
       owner.active = true

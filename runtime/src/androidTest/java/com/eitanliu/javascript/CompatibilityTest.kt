@@ -21,7 +21,7 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                 files.sorted().flatMap { name ->
                     val modes = when {
                         name.startsWith("parity-memory") -> listOf(true)
-                        name.startsWith("parity-") || name == "bound-socket.js" -> listOf(false, true)
+                        name.startsWith("parity-") || name in setOf("bound-socket.js", "process-query.js") -> listOf(false, true)
                         else -> listOf(false)
                     }
                     modes.map { arrayOf<Any>("$folder/$name", it) }
@@ -36,7 +36,8 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val source = context.assets.open(script).bufferedReader().use { it.readText() }
         val reserved = script == "host-contracts/bound-socket.js"
-        val root = if (!reserved && script.startsWith("host-contracts/")) {
+        val process = script == "host-contracts/process-query.js"
+        val root = if (!reserved && !process && script.startsWith("host-contracts/")) {
             Files.createTempDirectory(context.cacheDir.toPath(), "contract").toFile()
         } else null
         try {
@@ -47,6 +48,7 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                         FileAccess(it, writable = true, links = true, changeMode = true, changeOwner = true)
                     },
                     socketAccess = if (reserved) SocketAccess(boundSockets = List(4) { ListenEndpoint(0) }) else null,
+                    processAccess = ProcessAccess(identity = process, resources = process),
                 )
                 runtime.openSession(options).use { session ->
                     assertEquals(script, "ok", session.execute(source))

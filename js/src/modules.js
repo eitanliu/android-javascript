@@ -23,17 +23,18 @@ function moduleFiles(sources, fs) {
   return files
 }
 
-export function createLoader(sources, builtins, memory) {
+export function createLoader(sources, builtins, memory, resources = false) {
   const files = moduleFiles(sources, memory ? builtins.fs : null)
   const cache = Object.create(null)
   const namespaces = new Map()
   let main
   const resolve = resolver(files, builtins)
   const plans = new Map()
-  const hasHostCalls = !memory && Object.values(sources).some(text => /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
+  const hasHostCalls = resources || !memory && Object.values(sources).some(text =>
+    /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
 
   function prepare(source, directory = '/', module = false) {
-    if (memory) return
+    if (memory && !resources) return
     function depends(specifier) {
       if (!hasHostCalls || Object.hasOwn(builtins, builtinKey(specifier))) return false
       try {
@@ -43,12 +44,13 @@ export function createLoader(sources, builtins, memory) {
         return false
       }
     }
-    const compiled = prepareCalls(source, depends, module)
+    const compiled = prepareCalls(source, depends, module, memory)
     if (compiled) return { ...compiled, target: operationTarget }
   }
   function plan(file) {
     if (!hasHostCalls || file.endsWith('.json') || file.startsWith('node:')) return
-    if (plans.has(file)) return plans.get(file)
+    if (plans.has(file) && !memory) return plans.get(file)
+    if (plans.get(file) === null) return
     plans.set(file, null)
     try {
       const compiled = prepare(files.get(file), path.dirname(file), resolve.isModule(file))

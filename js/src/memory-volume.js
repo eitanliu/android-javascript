@@ -1,9 +1,9 @@
 import path from 'path-browserify'
+import { Superblock } from '@jsonjoy.com/fs-core'
 import { utf8Stream } from './utf8-stream'
 import { StatFs, umask } from './file-metadata'
 
 export function memoryVolume(heapBytes = 64 * 1024 * 1024) {
-  const { Superblock } = require('@jsonjoy.com/fs-core')
   const { Volume, createFsFromVolume } = require('memfs')
   let cwd = '/'
   process.cwd = () => cwd
@@ -12,7 +12,10 @@ export function memoryVolume(heapBytes = 64 * 1024 * 1024) {
       return super.createNode(mode & ~(umask() & 0o777))
     }
   }
-  const store = new MemoryStore({ process })
+  // 内存卷使用独立的文件身份，不能继承宿主应用获准查询的用户或组。
+  const store = new MemoryStore({ process: {
+    cwd: () => cwd, env: process.env, platform: process.platform, emitWarning: process.emitWarning.bind(process),
+  } })
   const fs = createFsFromVolume(new Volume(store))
   store.fromNestedJSON({
     '/dev': { stdin: '', stdout: '', stderr: '' },

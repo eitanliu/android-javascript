@@ -1,6 +1,6 @@
 import path from 'path-browserify'
 import { canonical } from './resolver'
-import { commonFiles, attachHostStreams } from './volumes'
+import { commonFiles } from './volumes'
 import { memoryVolume } from './memory-volume'
 import { pathModules } from './paths'
 import { fileHandles } from './file-handles'
@@ -23,24 +23,52 @@ export function memoryFiles(sources, heapBytes) {
   return fs
 }
 
+const modeTypes = new Map([
+  [0o100000, 1], [0o040000, 2], [0o120000, 3], [0o010000, 4],
+  [0o140000, 5], [0o020000, 6], [0o060000, 7],
+])
+
+function direntType(data) {
+  if (data.mode !== undefined) return modeTypes.get(Number(data.mode) & 0o170000) ?? 0
+  return data.directory ? 2 : data.link ? 3 : 1
+}
+
 class Dirent {
-  constructor(data) {
-    Object.assign(this, data)
+  #type
+  constructor(name, type, parentPath) {
+    this.#type = type
+    if (name !== undefined) {
+      this.name = name
+      this.parentPath = parentPath
+    }
   }
   isDirectory() {
-    return this.directory
+    return this.#type === 2
   }
   isFile() {
-    return !this.directory && !this.link && this.mode !== 0 && this.mode !== 0n
+    return this.#type === 1
   }
   isSymbolicLink() {
-    return !!this.link
+    return this.#type === 3
+  }
+  isFIFO() {
+    return this.#type === 4
+  }
+  isSocket() {
+    return this.#type === 5
+  }
+  isCharacterDevice() {
+    return this.#type === 6
+  }
+  isBlockDevice() {
+    return this.#type === 7
   }
 }
 
 class Stats extends Dirent {
-  constructor(data, options) {
-    super(data)
+  constructor(data = {}, options) {
+    super(undefined, direntType(data))
+    Object.assign(this, data)
     if (options?.bigint) {
       for (const key of Object.keys(data)) {
         if (typeof data[key] === 'number') this[key] = BigInt(data[key])
@@ -131,9 +159,26 @@ export function fileSystem(request) {
     writeFile: write('writeFile'),
     appendFile: write('appendFile'),
     async readdir(file, options) {
-      const data = await perform('readdir', file, !!options?.withFileTypes)
-      if (options?.withFileTypes) return data.map(entry => new Dirent(entry))
-      return encoding(options) === 'buffer' ? data.map(value => Buffer.from(value)) : data
+      const format = encoding(options) ?? 'utf8'
+      const encode = value => format === 'buffer' ? Buffer.from(value)
+        : format === 'utf8' ? value : Buffer.from(value).toString(format)
+      const base = rawPath(file)
+      const types = !!options?.withFileTypes
+      if (!options?.recursive && !types) return (await perform('readdir', file, false)).map(encode)
+      const items = []
+      const pending = ['']
+      for (let i = 0; i < pending.length; i++) {
+        const relative = pending[i]
+        const folder = relative ? path.join(base, relative) : base
+        const rows = await perform('readdir', folder, true)
+        for (const row of rows) {
+          const entry = new Dirent(encode(row.name), direntType(row), folder)
+          const location = path.join(relative, row.name)
+          items.push(types ? entry : encode(location))
+          if (options?.recursive && entry.isDirectory()) pending.push(location)
+        }
+      }
+      return items
     },
     async mkdir(path, options) {
       const mode = typeof options === 'number' || typeof options === 'string' ? options : options?.mode
@@ -270,5 +315,5 @@ export function fileSystem(request) {
     }
   })
   fs.Utf8Stream = utf8Stream(fs, true)
-  return fileHandles(attachHostStreams(commonFiles(fs)), request, filename, watches.ready)
+  return fileHandles(commonFiles(fs), request, filename, watches.ready)
 }

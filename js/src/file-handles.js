@@ -1,6 +1,7 @@
 import { EventEmitter } from '@jspm/core/nodelibs/events'
 import { creationMode, fileMode, ownership, timestamp } from './file-metadata'
 import { hostSyncFiles } from './host-sync'
+import { attachHostStreams } from './file-streams'
 
 function byteView(value) {
   if (!ArrayBuffer.isView(value)) throw new TypeError('Expected an ArrayBuffer view')
@@ -36,6 +37,7 @@ export function fileHandles(fs, request, filename, ready) {
 
   class FileHandle extends EventEmitter {
     #id
+    #closing
     constructor(id) {
       super()
       this.#id = id
@@ -43,14 +45,24 @@ export function fileHandles(fs, request, filename, ready) {
     get fd() {
       return this.#id
     }
-    async close() {
-      if (this.#id < 0) return
-      await call('close', this.#id)
-      this.#id = -1
-      this.emit('close')
+    close() {
+      this.#closing ??= call('close', this.#id).then(() => {
+        this.#id = -1
+        this.emit('close')
+      })
+      return this.#closing
     }
     async [Symbol.asyncDispose]() {
       await this.close()
+    }
+    createReadStream(options) {
+      return fs.createReadStream(null, { ...options, fd: this })
+    }
+    createWriteStream(options) {
+      return fs.createWriteStream(null, { ...options, fd: this })
+    }
+    appendFile(data, options) {
+      return this.writeFile(data, options)
     }
     async read(buffer = Buffer.alloc(16384), offset, length, position) {
       if (!ArrayBuffer.isView(buffer)) {
@@ -158,5 +170,6 @@ export function fileHandles(fs, request, filename, ready) {
       callback(new FileHandle(fd)[method](...args), fn, field, method.endsWith('v') ? 'buffers' : 'buffer')
     }
   }
+  attachHostStreams(fs, FileHandle)
   return hostSyncFiles(fs, fd => new FileHandle(fd))
 }

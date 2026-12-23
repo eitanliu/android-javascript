@@ -124,10 +124,16 @@ class FileAccess(
 
     private fun times(path: Path, args: JsonArray) {
         check(writable) { "EACCES" }
-        require(!Files.isSymbolicLink(path)) { "ENOTSUP" }
         val accessed = FileTime.fromMillis(args[2].jsonPrimitive.content.toLong())
         val modified = FileTime.fromMillis(args[3].jsonPrimitive.content.toLong())
-        attributes(path).setTimes(modified, accessed, null)
+        if (Files.isSymbolicLink(path)) {
+            check(links && args[0].jsonPrimitive.content == "lutimes") { "EACCES" }
+            RuntimePlatform.descriptor(path).use { file ->
+                RuntimePlatform.linkTimes(file, accessed.toMillis(), modified.toMillis())
+            }
+        } else {
+            attributes(path).setTimes(modified, accessed, null)
+        }
     }
 
     private fun stat(path: Path) = buildJsonObject {
@@ -146,16 +152,10 @@ class FileAccess(
     }
 
     private fun statfs(path: Path) = buildJsonObject {
-        val stats = Os.statvfs(path.toString())
-        // statvfs 不提供文件系统类型。仅识别系统报告的类型，不能用挂载 ID 代替。
-        val type = runCatching { Files.getFileStore(path).type() }.getOrNull()
-        put("type", when (type) {
-            "ext2", "ext3", "ext4" -> 0xef53
-            "f2fs" -> 0xf2f52010L
-            "tmpfs" -> 0x01021994
-            "fuse" -> 0x65735546
-            else -> 0L
-        })
+        val stats = RuntimePlatform.descriptor(path).use { file ->
+            put("type", RuntimePlatform.filesystemType(file))
+            Os.fstatvfs(file.fileDescriptor)
+        }
         put("bsize", stats.f_bsize.toString())
         put("frsize", stats.f_frsize.toString())
         put("blocks", stats.f_blocks.toString())
@@ -221,9 +221,7 @@ class FileAccess(
                             val child = path.resolve(name)
                             buildJsonObject {
                                 put("name", name)
-                                put("parentPath", "/" + root.relativize(path))
-                                put("directory", Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS))
-                                put("link", Files.isSymbolicLink(child))
+                                put("mode", Os.lstat(child.toString()).st_mode)
                             }
                         } else {
                             JsonPrimitive(name)

@@ -1,0 +1,72 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const { once } = require('node:events')
+const { finished } = require('node:stream/promises')
+const { buffer } = require('node:stream/consumers')
+const io = fs.promises
+await io.mkdir('dir/sub', { recursive: true })
+const file = 'dir/sub/item.txt'
+const bytes = Buffer.alloc(150000, 97)
+const writer = fs.createWriteStream(file, { flush: true, highWaterMark: 1024 })
+assert.equal(writer.pending, true)
+assert.equal(writer.autoClose, true)
+const states = []
+writer.once('open', fd => states.push(['open', fd === writer.fd]))
+writer.once('ready', () => states.push(['ready', writer.pending]))
+writer.once('finish', () => states.push(['finish', writer.bytesWritten]))
+const closed = once(writer, 'close')
+assert.equal(writer.write(bytes), false)
+writer.destroySoon()
+await closed
+assert.deepStrictEqual(states, [['open', true], ['ready', false], ['finish', bytes.length]])
+assert.equal(writer.fd, null)
+const reader = fs.createReadStream(file, { start: 4000, end: 110000, highWaterMark: 1024 })
+let chunks = 0
+reader.on('data', () => chunks++)
+await finished(reader)
+assert.equal(reader.bytesRead, 106001)
+assert.ok(chunks >= 100)
+const opened = await io.open(file, 'r+')
+try {
+  const stream = opened.createWriteStream({ start: 2, autoClose: false })
+  assert.equal(stream.pending, false)
+  assert.equal(stream.fd, opened.fd)
+  stream.end('XYZ')
+  await finished(stream)
+  assert.equal(stream.bytesWritten, 3)
+  assert.equal((await opened.stat()).size, bytes.length)
+  const input = opened.createReadStream({ start: 1, end: 5, autoClose: false })
+  assert.equal((await buffer(input)).toString(), 'aXYZa')
+  assert.equal(input.bytesRead, 5)
+  assert.equal(input.fd, opened.fd)
+  const readsClosed = once(input, 'close')
+  const writesClosed = once(stream, 'close')
+  stream.destroy()
+  input.destroy()
+  await Promise.all([readsClosed, writesClosed])
+} finally {
+  await opened.close()
+}
+const manual = fs.createReadStream(file, { autoClose: false })
+await once(manual, 'ready')
+await new Promise(resolve => manual.close(resolve))
+assert.equal(manual.fd, null)
+assert.throws(() => fs.createReadStream(file, { start: -1 }), { code: 'ERR_OUT_OF_RANGE' })
+const entries = await io.readdir('dir', { recursive: true, withFileTypes: true })
+assert.deepStrictEqual(entries.map(entry => [entry.name, entry.parentPath, entry.isDirectory()]),
+  [['sub', 'dir', true], ['item.txt', 'dir/sub', false]])
+assert.deepStrictEqual(await io.readdir('dir', { recursive: true }), ['sub', 'sub/item.txt'])
+for (const item of [entries[1], await io.stat(file), await io.stat(file, { bigint: true })]) {
+  assert.equal(item.isFile(), true)
+  assert.equal(item.isFIFO(), false)
+  assert.equal(item.isSocket(), false)
+  assert.equal(item.isBlockDevice(), false)
+  assert.equal(item.isCharacterDevice(), false)
+}
+const dir = await io.opendir('dir', { recursive: true })
+assert.equal(dir.path, 'dir')
+const names = []
+for await (const item of dir) names.push(item.name)
+assert.deepStrictEqual(names, ['sub', 'item.txt'])
+await assert.rejects(dir.read(), { code: 'ERR_DIR_CLOSED' })
+'ok'

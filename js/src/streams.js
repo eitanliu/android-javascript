@@ -88,6 +88,63 @@ function view(data) {
   throw new TypeError('Expected a buffer, typed array or ArrayBuffer')
 }
 
+// end() 停止接收新写入，仍可能有尚未完成的异步写入。无自动销毁时要等待 finish。
+function installCompletion() {
+  const original = stream.finished
+  const promise = stream.promises.finished
+  const pending = (value, options) => options?.writable !== false && value?.writableEnded &&
+    !value.writableFinished && !value.destroyed && !value._writableState?.autoDestroy
+  function finished(value, options, callback) {
+    if (typeof options === 'function') {
+      callback = options
+      options = {}
+    }
+    if (!pending(value, options) || typeof callback !== 'function') return original(value, options, callback)
+    const signal = options?.signal
+    let active = true
+    let detach
+    function cleanup() {
+      active = false
+      value.off('finish', complete)
+      value.off('close', close)
+      value.off('error', done)
+      signal?.removeEventListener('abort', abort)
+      detach?.()
+    }
+    function done(error) {
+      if (!active) return
+      cleanup()
+      callback.call(value, error)
+    }
+    function complete() {
+      if (options?.readable !== false && value._readableState && !value.readableEnded) {
+        detach = original(value, { ...options, writable: false }, done)
+      } else done()
+    }
+    function close() {
+      if (!value.writableFinished) done(Object.assign(new Error('Premature close'), { code: 'ERR_STREAM_PREMATURE_CLOSE' }))
+    }
+    function abort() {
+      done(Object.assign(new Error('The operation was aborted'), {
+        code: 'ABORT_ERR', name: 'AbortError', cause: signal.reason,
+      }))
+    }
+    value.once('finish', complete)
+    value.once('close', close)
+    if (options?.error !== false) value.once('error', done)
+    if (signal?.aborted) queueMicrotask(abort)
+    else signal?.addEventListener('abort', abort, { once: true })
+    return cleanup
+  }
+  stream.finished = finished
+  stream.promises.finished = (value, options) => {
+    if (!pending(value, options)) return promise(value, options)
+    return new Promise((resolve, reject) => {
+      finished(value, options, error => error ? reject(error) : resolve())
+    })
+  }
+}
+
 async function buffer(input) {
   const chunks = []
   for await (const chunk of input) chunks.push(bytes(chunk))
@@ -114,6 +171,7 @@ const consumers = {
 }
 
 export function streamModules(bufferModule) {
+  installCompletion()
   globalThis.Blob ??= MemoryBlob
   globalThis.File ??= MemoryFile
   installBuffer(bufferModule)

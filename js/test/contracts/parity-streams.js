@@ -24,4 +24,20 @@ out.resume()
 out.end('ok')
 await done
 assert.equal(stream.isDestroyed(out), true)
+const sequence = []
+const manual = new stream.Writable({
+  autoDestroy: false,
+  write(chunk, encoding, callback) {
+    setTimeout(() => {
+      sequence.push(chunk.toString())
+      callback()
+    }, 5)
+  },
+})
+manual.once('finish', () => sequence.push('finish'))
+manual.end('data')
+await stream.promises.finished(manual)
+sequence.push('resolved')
+assert.deepStrictEqual(sequence, ['data', 'finish', 'resolved'])
+manual.destroy()
 'ok'

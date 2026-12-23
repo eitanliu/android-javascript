@@ -51,6 +51,7 @@ data class SessionOptions(
     val socketAccess: SocketAccess? = null,
     val memoryFileSystem: Boolean = false,
     val webSocketAccess: WebSocketAccess? = null,
+    val processAccess: ProcessAccess = ProcessAccess(),
 ) {
     init {
         require(timeoutMillis > 0 && heapBytes > 0)
@@ -216,6 +217,8 @@ private class Session(
                 }
                 put("arch", arch)
                 put("sessionId", id)
+                put("identity", options.processAccess.identitySnapshot())
+                put("resources", options.processAccess.resources)
                 put("release", Build.VERSION.RELEASE)
                 put("parallelism", Runtime.getRuntime().availableProcessors())
                 put("heapBytes", options.heapBytes)

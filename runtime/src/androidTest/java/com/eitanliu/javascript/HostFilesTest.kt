@@ -163,7 +163,7 @@ class HostFilesTest {
                           fs.link('item', 'outside/link').catch(code),
                           fs.readlink('outside').catch(code),
                           fs.readFile('sym').catch(code),
-                          fs.lutimes('sym', 1, 2).catch(code),
+                          fs.lutimes('sym', 1, 2).then(async () => (await fs.lstat('sym')).mtimeMs),
                           file.utimes(3, 4).catch(code),
                           file.chmod(0o400).catch(code)
                         ])
@@ -173,7 +173,7 @@ class HostFilesTest {
                         """.trimIndent(),
                     )
                     assertEquals(
-                        """["EACCES","EACCES","EACCES","EACCES","EACCES","EACCES","ENOTSUP","ESTALE","ESTALE","new",true]""",
+                        """["EACCES","EACCES","EACCES","EACCES","EACCES","EACCES",2000,"ESTALE","ESTALE","new",true]""",
                         result,
                     )
                 }

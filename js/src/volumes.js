@@ -1,5 +1,4 @@
 import path from 'path-browserify'
-import { Readable, Writable } from '@jspm/core/nodelibs/stream'
 
 function failure(code, target) {
   return Object.assign(new Error(code + ': ' + target), { code, path: target })
@@ -11,13 +10,27 @@ function asCallback(promise, callback) {
 }
 
 export class Dir {
+  #path
   #rows
+  #Dirent
   #index = 0
   #closed = false
 
-  constructor(folder, rows) {
-    this.path = folder
+  constructor(folder, rows, Entry) {
+    this.#path = folder
     this.#rows = rows
+    this.#Dirent = Entry
+  }
+
+  get path() {
+    return this.#path
+  }
+
+  processReadResult(folder, result) {
+    if (this.#closed) throw failure('ERR_DIR_CLOSED', this.path)
+    for (let i = 0; i < result.length; i += 2) {
+      this.#rows.push(new this.#Dirent(result[i], result[i + 1], folder))
+    }
   }
 
   readSync() {
@@ -70,8 +83,10 @@ function matches(pattern, options = {}) {
 export function commonFiles(fs) {
   fs.Dir = Dir
   fs.promises.constants = fs.constants
-  fs.promises.opendir = async (folder, options) =>
-    new Dir(folder, await fs.promises.readdir(folder, { ...options, withFileTypes: true }))
+  fs.promises.opendir = async (folder, options) => {
+    const rows = await fs.promises.readdir(folder, { ...options, withFileTypes: true })
+    return new Dir(folder, rows, fs.Dirent)
+  }
   fs.opendir = (folder, ...args) => asCallback(fs.promises.opendir(folder, ...args.slice(0, -1)), args.at(-1))
   fs.openAsBlob = async (file, options) => new Blob([await fs.promises.readFile(file)], options)
   fs.promises.glob = async function *(pattern, options = {}) {
@@ -96,47 +111,4 @@ export function commonFiles(fs) {
     asCallback(task(), args.at(-1))
   }
   return fs
-}
-
-export function attachHostStreams(fs) {
-  class ReadStream extends Readable {
-    constructor(file, options = {}) {
-      super(typeof options === 'string' ? { encoding: options } : options)
-      this.path = file
-      this.bytesRead = 0
-      this.options = options
-    }
-    _read() {
-      fs.promises.readFile(this.path).then(data => {
-        const { start = 0, end = data.length - 1 } = this.options
-        const bytes = data.subarray(start, end + 1)
-        this.bytesRead = bytes.length
-        this.push(bytes)
-        this.push(null)
-      }, error => this.destroy(error))
-    }
-  }
-  class WriteStream extends Writable {
-    constructor(file, options = {}) {
-      super({ defaultEncoding: typeof options === 'string' ? options : options.encoding })
-      this.path = file
-      this.bytesWritten = 0
-      this.append = options.flags === 'a'
-      this.parts = []
-    }
-    _write(bytes, encoding, done) {
-      if (this.bytesWritten + bytes.length > 1024 * 1024) return done(new RangeError('File too large'))
-      this.parts.push(Buffer.from(bytes))
-      this.bytesWritten += bytes.length
-      done()
-    }
-    _final(done) {
-      const write = this.append ? fs.promises.appendFile : fs.promises.writeFile
-      write(this.path, Buffer.concat(this.parts)).then(() => done(), done)
-    }
-  }
-  return Object.assign(fs, {
-    ReadStream, FileReadStream: ReadStream, createReadStream: (...args) => new ReadStream(...args),
-    WriteStream, FileWriteStream: WriteStream, createWriteStream: (...args) => new WriteStream(...args),
-  })
 }

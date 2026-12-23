@@ -13,6 +13,7 @@ import { beginTurn, endTurn, diagnosticModules, performance } from './diagnostic
 import { environment } from './environment'
 import { structuredClone } from './transfer'
 import { hasExited, sessionProcess, uncaught } from './session-process'
+import { processInfo } from './process-info'
 import { connect, installTimers } from './bridge'
 import { createLoader } from './modules'
 import { fileSystem, memoryFiles } from './files'
@@ -83,6 +84,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   })
   const fs = system.memoryFileSystem ? memoryFiles(sources, system.heapBytes) : fileSystem(request)
   sessionProcess(process, os, fs, request)
+  processInfo(process, os, request, system)
   const sockets = socketModules(request, system)
   constants.defaultCoreCipherList = sockets.tls.DEFAULT_CIPHERS
   const dns = dnsModules(request, system.dnsServers)
@@ -107,7 +109,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     fs, 'fs/promises': fs.promises,
     http, https,
     'timers/promises': timerPromises,
-  }, system.memoryFileSystem)
+  }, system.memoryFileSystem, system.resources)
   globalThis.require = loader.require
   globalThis.evaluateScript = async (source, body = false) => {
     beginTurn()

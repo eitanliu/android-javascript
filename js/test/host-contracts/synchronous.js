@@ -101,6 +101,10 @@ try {
   fs.symlinkSync('renamed', 'sym')
   assert.equal(fs.lstatSync('sym').isSymbolicLink(), true)
   assert.equal(fs.readlinkSync('sym'), 'renamed')
+  const stamp = fs.statSync('renamed').mtimeMs
+  fs.lutimesSync('sym', 400, 401)
+  assert.equal(fs.lstatSync('sym').mtimeMs, 401000)
+  assert.equal(fs.statSync('renamed').mtimeMs, stamp)
   fs.unlinkSync('sym')
   fs.cpSync('base', 'backup', { recursive: true })
   assert.equal(read(path.join('backup', file.slice(5)), 'utf8'), 'hxy')

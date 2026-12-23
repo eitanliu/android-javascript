@@ -110,6 +110,7 @@ class HostBridge(
                     "fs" -> checkNotNull(options.fileAccess) { "File access denied" }.perform(args)
                     "file" -> checkNotNull(handles) { "File access denied" }.perform(args)
                     "watch" -> checkNotNull(watches) { "File access denied" }.perform(args)
+                    "usage" -> options.processAccess.query(args.single().jsonPrimitive.content)
                     "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
                     "fetch" -> checkNotNull(options.networkAccess) { "Network access denied" }.fetch(args)

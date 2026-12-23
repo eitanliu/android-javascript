@@ -1,5 +1,7 @@
 [versions]
 androidGradlePlugin = "9.5.3"
+androidNdk = "30.0.16248370"
+cmake = "4.4.5"
 kotlin = "2.5.0"
 androidxWebkit = "1.18.0"
 androidxJavascriptEngine = "1.1.1"

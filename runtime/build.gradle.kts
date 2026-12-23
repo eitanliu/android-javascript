@@ -4,6 +4,13 @@ plugins {
 
 android {
     namespace = "com.eitanliu.javascript"
+    ndkVersion = libs.versions.androidNdk.get()
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = libs.versions.cmake.get()
+        }
+    }
     compileSdk {
         version = release(37) {
             minorApiLevel = 1
@@ -20,6 +27,7 @@ android {
 }
 
 dependencies {
+    implementation(libs.androidx.annotation)
     implementation(libs.androidx.webkit)
     implementation(libs.androidx.javascriptengine)
     implementation(libs.coroutines.android)
