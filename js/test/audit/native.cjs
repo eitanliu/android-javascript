@@ -22,11 +22,12 @@ for (const version of ['TLSv1.2', 'TLSv1.3']) {
     const pfx = Buffer.from(input.bundle, 'base64')
     const passphrase = 'fixture'
     const ca = crypto.parsePKCS12(pfx, { passphrase }).certificate.toString()
-    const server = tls.createServer({ pfx, passphrase, minVersion: version, maxVersion: version })
+    const server = tls.createServer({ pfx, passphrase, minVersion: version, maxVersion: version, ALPNProtocols: ['runtime-test'] })
     t.after(() => server.close())
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     const peer = once(server, 'secureConnection').then(([socket]) => {
+      assert.equal(socket.alpnProtocol, 'runtime-test')
       const hash = crypto.createHash('sha256')
       const label = 'EXPORTER-android-runtime-test'
       hash.update(socket.exportKeyingMaterial(16, label))

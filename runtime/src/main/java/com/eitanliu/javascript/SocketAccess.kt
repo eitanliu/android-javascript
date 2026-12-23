@@ -314,6 +314,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         val session = socket.session
         put("protocol", session.protocol)
         put("cipher", session.cipherSuite)
+        if (Build.VERSION.SDK_INT >= 29) put("alpnProtocol", socket.applicationProtocol)
         // 只比较同一会话观察到的公开会话编号，不向脚本交付会话密钥或序列化状态。
         val id = session.id
         val reused = id.isNotEmpty() && synchronized(sessionIds) {

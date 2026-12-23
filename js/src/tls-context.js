@@ -12,6 +12,44 @@ function failure(code, message) {
   throw Object.assign(new TypeError(message), { code })
 }
 
+export function convertALPNProtocols(protocols, target) {
+  if (Array.isArray(protocols)) {
+    target.ALPNProtocols = Buffer.concat(protocols.map(protocol => {
+      if (typeof protocol !== 'string') failure('ERR_INVALID_ARG_TYPE', 'Expected an ALPN protocol name')
+      const data = Buffer.from(protocol)
+      if (!data.length) failure('ERR_INVALID_ARG_VALUE', 'Empty ALPN protocol')
+      if (data.length > 255) {
+        throw Object.assign(new RangeError('ALPN protocol too long'), { code: 'ERR_OUT_OF_RANGE' })
+      }
+      return Buffer.concat([Buffer.of(data.length), data])
+    }))
+  } else if (ArrayBuffer.isView(protocols)) {
+    const data = Buffer.from(new Uint8Array(protocols.buffer, protocols.byteOffset, protocols.byteLength))
+    for (let offset = 0; offset < data.length;) {
+      const size = data[offset++]
+      if (!size || offset + size > data.length) failure('ERR_INVALID_ARG_VALUE', 'Invalid ALPN length')
+      offset += size
+    }
+    target.ALPNProtocols = data
+  }
+}
+
+function applicationProtocols(protocols) {
+  const target = {}
+  convertALPNProtocols(protocols, target)
+  const data = target.ALPNProtocols
+  if (!data || data.length > 65535) failure('ERR_INVALID_ARG_VALUE', 'Invalid ALPN list')
+  const names = []
+  for (let offset = 0; offset < data.length;) {
+    const length = data[offset++]
+    const name = data.toString('latin1', offset, offset + length)
+    if (/[^\x01-\x7f]/.test(name)) failure('ERR_INVALID_ARG_VALUE', 'Android TLS requires ASCII protocol names')
+    names.push(name)
+    offset += length
+  }
+  return names
+}
+
 function parseCertificates(values) {
   if (!Array.isArray(values)) failure('ERR_INVALID_ARG_TYPE', 'Expected a certificate array')
   const list = []
@@ -76,16 +114,16 @@ function initialize(object, options) {
 }
 
 export function tlsPolicy(options = {}) {
-  if (!options.secureContext) return select(options)
-  const policy = contexts.get(options.secureContext)
+  const policy = options.secureContext ? contexts.get(options.secureContext) : select(options)
   if (!policy) failure('ERR_INVALID_ARG_TYPE', 'Expected a SecureContext')
+  if (options.ALPNProtocols != null) return { ...policy, alpn: applicationProtocols(options.ALPNProtocols) }
   return policy
 }
 
 export function serverPolicy(options) {
   if (!options || typeof options !== 'object') failure('ERR_INVALID_ARG_TYPE', 'Expected TLS options')
-  const { min, max, ciphers } = contexts.get(options) ?? tlsPolicy(options)
-  return { min, max, ciphers, limit: api.CLIENT_RENEG_LIMIT, window: api.CLIENT_RENEG_WINDOW }
+  const { min, max, ciphers, alpn } = contexts.get(options) ?? tlsPolicy(options)
+  return { min, max, ciphers, alpn, limit: api.CLIENT_RENEG_LIMIT, window: api.CLIENT_RENEG_WINDOW }
 }
 
 export function tlsContext(system) {

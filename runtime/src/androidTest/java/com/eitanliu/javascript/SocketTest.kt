@@ -53,8 +53,12 @@ class SocketTest {
                         (server.accept() as SSLSocket).use { socket ->
                             socket.soTimeout = 5000
                             socket.enabledProtocols = arrayOf(version)
+                            socket.sslParameters = socket.sslParameters.apply {
+                                applicationProtocols = arrayOf("runtime-test")
+                            }
                             socket.startHandshake()
                             assertEquals(version, socket.session.protocol)
+                            assertEquals("runtime-test", socket.applicationProtocol)
                             val label = "EXPORTER-android-runtime-test"
                             val hash = MessageDigest.getInstance("SHA-256")
                             hash.update(checkNotNull(SSLSockets.exportKeyingMaterial(socket, label, null, 16)))

@@ -3,7 +3,7 @@ import { Duplex } from '@jspm/core/nodelibs/stream'
 import { consumeSocket, createServerTypes } from './server'
 import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
 import { checkServerIdentity, X509Certificate } from './certificates'
-import { tlsContext, tlsPolicy } from './tls-context'
+import { convertALPNProtocols, tlsContext, tlsPolicy } from './tls-context'
 import { ResourceReference } from './resources'
 import { hostMethod } from './host-sync'
 
@@ -80,6 +80,7 @@ export function socketModules(request, system) {
         if (this.encrypted) {
           this.authorized = true
           this.servername = servername ?? null
+          this.alpnProtocol = peer.tls?.alpnProtocol || false
         }
         this.emit('connect')
         if (this.encrypted) this.emit('secureConnect')
@@ -243,6 +244,7 @@ export function socketModules(request, system) {
       this.encrypted = true
       this.authorized = false
       this.servername = null
+      this.alpnProtocol = null
     }
 
     setServername(value) {
@@ -612,13 +614,7 @@ export function socketModules(request, system) {
     },
     tls: Object.assign(tlsContext(system), {
       ...servers.tls, TLSSocket, checkServerIdentity, connect: (...args) => new TLSSocket().connect(...args),
-      convertALPNProtocols(protocols, target) {
-        target.ALPNProtocols = Array.isArray(protocols) ? Buffer.concat(protocols.map(protocol => {
-          const bytes = Buffer.from(protocol)
-          if (bytes.length > 255) throw new RangeError('ALPN protocol too long')
-          return Buffer.concat([Buffer.of(bytes.length), bytes])
-        })) : Buffer.from(protocols)
-      },
+      convertALPNProtocols,
     }),
     dgram: { Socket: DatagramSocket, createSocket: (options, callback) => new DatagramSocket(options, callback) },
   }

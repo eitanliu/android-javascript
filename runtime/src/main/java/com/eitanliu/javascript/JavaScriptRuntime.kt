@@ -227,6 +227,7 @@ private class Session(
                 put("dnsServers", JsonArray(options.socketAccess?.dnsServers?.keys.orEmpty().map { JsonPrimitive(it) }))
                 put("boundSockets", boundSockets)
                 val ssl = options.socketAccess?.tlsContext ?: SSLContext.getDefault()
+                put("tlsAlpn", Build.VERSION.SDK_INT >= 29)
                 put("tlsCiphers", JsonArray(ssl.supportedSSLParameters.cipherSuites.map { JsonPrimitive(it) }))
                 put("tlsDefaultCiphers", JsonArray(ssl.defaultSSLParameters.cipherSuites.map { JsonPrimitive(it) }))
                 put("tlsProtocols", JsonArray(ssl.defaultSSLParameters.protocols.map { JsonPrimitive(it) }))

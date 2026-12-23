@@ -35,13 +35,16 @@ class ServerTest {
         return server to client
     }
 
-    private fun connect(port: Int, client: HandshakeCertificates?): Socket {
+    private fun connect(port: Int, client: HandshakeCertificates?, alpn: String? = null): Socket {
         val socket = Socket()
         socket.soTimeout = 5000
         socket.connect(InetSocketAddress(local, port), 3000)
         if (client == null) return socket
         val secure = client.sslSocketFactory().createSocket(socket, "127.0.0.1", port, true) as SSLSocket
-        secure.sslParameters = secure.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+        secure.sslParameters = secure.sslParameters.apply {
+            endpointIdentificationAlgorithm = "HTTPS"
+            if (Build.VERSION.SDK_INT >= 29 && alpn != null) applicationProtocols = arrayOf(alpn)
+        }
         secure.startHandshake()
         return secure
     }
@@ -118,13 +121,15 @@ class ServerTest {
                 val port = session.startServer(
                     "tls",
                     """
-                    socket => {
+                    { ALPNProtocols: ['runtime-test'] }, socket => {
+                      if (socket.alpnProtocol !== 'runtime-test') return socket.destroy()
                       const value = socket.exportKeyingMaterial(32, 'EXPORTER-runtime-server', Buffer.of(1, 2))
                       socket.end(require('crypto').createHash('sha256').update(value).digest())
                     }
                     """.trimIndent(),
                 )
-                (connect(port, client) as SSLSocket).use { socket ->
+                (connect(port, client, "runtime-test") as SSLSocket).use { socket ->
+                    assertEquals("runtime-test", socket.applicationProtocol)
                     val label = "EXPORTER-runtime-server"
                     val value = checkNotNull(SSLSockets.exportKeyingMaterial(socket, label, byteArrayOf(1, 2), 32))
                     val digest = MessageDigest.getInstance("SHA-256").digest(value)

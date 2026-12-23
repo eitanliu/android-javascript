@@ -234,6 +234,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       try {
         socket.peer.tls = await call('handshake', socket.peer.id, this.tlsSettings)
         socket.servername = socket.peer.tls.servername ?? false
+        socket.alpnProtocol = socket.peer.tls.alpnProtocol || false
         this.checkServerContext(socket)
       } catch (failure) {
         socket.destroy()

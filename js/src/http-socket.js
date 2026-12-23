@@ -20,6 +20,9 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
       !!socket.encrypted !== tls || (tls && !socket.authorized)) {
     throw Object.assign(new Error('Unexpected HTTP socket'), { code: 'EACCES' })
   }
+  if (tls && socket.alpnProtocol && socket.alpnProtocol !== 'http/1.1') {
+    throw Object.assign(new Error('Explicit HTTP socket requires HTTP/1.1'), { code: 'ERR_INVALID_PROTOCOL' })
+  }
   const lines = [method + ' ' + url.pathname + url.search + ' HTTP/1.1', 'Host: ' + url.host, 'Connection: close']
   for (const [key, value] of Object.entries(headers)) {
     validateHeaderName(key)

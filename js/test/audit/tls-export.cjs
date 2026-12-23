@@ -3,10 +3,12 @@ module.exports = async function compare(port, options) {
   const assert = require('node:assert/strict')
   const tls = require('node:tls')
   const { once } = require('node:events')
-  const socket = tls.connect({ host: '127.0.0.1', port, ...options })
+  const socket = tls.connect({ host: '127.0.0.1', port, ...options, ALPNProtocols: ['first', 'runtime-test'] })
   try {
     await once(socket, 'secureConnect')
     assert.equal(socket.authorized, true)
+    assert.equal(process.features.tls_alpn, true)
+    assert.equal(socket.alpnProtocol, 'runtime-test')
     const ready = once(socket, 'data')
     const label = 'EXPORTER-android-runtime-test'
     const bytes = Uint8Array.of(0, 3, 5, 7, 0)

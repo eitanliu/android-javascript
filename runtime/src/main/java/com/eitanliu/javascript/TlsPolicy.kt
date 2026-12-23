@@ -1,5 +1,6 @@
 package com.eitanliu.javascript
 
+import android.os.Build
 import android.os.SystemClock
 import android.util.Base64
 import kotlinx.serialization.json.JsonArray
@@ -10,6 +11,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -44,6 +46,13 @@ class TlsPolicy(settings: JsonObject?) {
             it <= (settings?.get("max")?.jsonPrimitive?.content ?: "TLSv1.3")
     }
     private val ciphers = settings?.get("ciphers")?.jsonArray?.map { it.jsonPrimitive.content }
+    private val alpn = settings?.get("alpn")?.jsonArray?.map { entry ->
+        val name = entry.jsonPrimitive.content
+        require(name.length in 1..255 && name.all { it.code in 1..127 }) { "Invalid ALPN protocol" }
+        name
+    }?.also { names ->
+        require(names.sumOf { it.length + 1 } <= 65535) { "Invalid ALPN list" }
+    }
     private val authorities = settings?.get("ca")?.jsonArray
     private val limit = (settings?.get("limit")?.jsonPrimitive?.int ?: 3).coerceIn(0, 3)
     private val window = (settings?.get("window")?.jsonPrimitive?.int ?: 600).coerceIn(600, 86400) * 1000L
@@ -58,6 +67,12 @@ class TlsPolicy(settings: JsonObject?) {
     fun configure(socket: SSLSocket) {
         socket.enabledProtocols = select(socket.enabledProtocols, protocols)
         socket.enabledCipherSuites = select(socket.enabledCipherSuites, ciphers)
+        if (!alpn.isNullOrEmpty()) {
+            if (Build.VERSION.SDK_INT < 29) error("ALPN requires Android API 29")
+            socket.sslParameters = socket.sslParameters.apply {
+                applicationProtocols = alpn.toTypedArray()
+            }
+        }
     }
 
     @Volatile
@@ -103,6 +118,10 @@ class TlsPolicy(settings: JsonObject?) {
     }
 
     fun configure(client: OkHttpClient, builder: OkHttpClient.Builder) {
+        if (!alpn.isNullOrEmpty()) {
+            require("http/1.1" in alpn && alpn.all { it == "h2" || it == "http/1.1" }) { "Expected HTTPS ALPN protocols" }
+            builder.protocols(alpn.distinct().map { if (it == "h2") Protocol.HTTP_2 else Protocol.HTTP_1_1 })
+        }
         val specs = client.connectionSpecs.filter { it.isTls }.map { base ->
             val spec = ConnectionSpec.Builder(base)
             val versions = base.tlsVersions?.map { it.javaName }?.filter { it in protocols } ?: protocols
