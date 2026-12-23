@@ -4,15 +4,32 @@ import { hostSyncFiles } from './host-sync'
 import { attachHostStreams } from './file-streams'
 
 function byteView(value) {
-  if (!ArrayBuffer.isView(value)) throw new TypeError('Expected an ArrayBuffer view')
+  if (!ArrayBuffer.isView(value)) {
+    throw Object.assign(new TypeError('Expected an ArrayBuffer view'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
   return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
 }
 
 function range(value, offset = 0, length = value.byteLength - offset) {
+  if (typeof offset !== 'number' || typeof length !== 'number') {
+    throw Object.assign(new TypeError('Expected a numeric offset and length'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
   if (![offset, length].every(n => Number.isSafeInteger(n) && n >= 0) || offset + length > value.byteLength) {
-    throw new RangeError('Buffer bounds exceeded')
+    throw Object.assign(new RangeError('Buffer bounds exceeded'), { code: 'ERR_OUT_OF_RANGE' })
   }
   return byteView(value).subarray(offset, offset + length)
+}
+
+function readPosition(value) {
+  if (value == null) return -1
+  if (typeof value === 'bigint') {
+    if (value >= -1n && value <= 0x7fffffffffffffffn) return String(value)
+  } else if (typeof value === 'number') {
+    if (Number.isSafeInteger(value) && value >= -1) return value
+  } else {
+    throw Object.assign(new TypeError('Expected a numeric position'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  throw Object.assign(new RangeError('Read position out of range'), { code: 'ERR_OUT_OF_RANGE' })
 }
 
 function callback(task, fn, field, name) {
@@ -72,7 +89,7 @@ export function fileHandles(fs, request, filename, ready) {
       }
       if (offset && typeof offset === 'object') ({ offset, length, position } = offset)
       const target = range(buffer, offset, length)
-      const data = Buffer.from(await call('read', this.fd, target.length, position ?? -1), 'base64')
+      const data = Buffer.from(await call('read', this.fd, target.length, readPosition(position)), 'base64')
       target.set(data)
       return { bytesRead: data.length, buffer }
     }
@@ -86,7 +103,8 @@ export function fileHandles(fs, request, filename, ready) {
         raw = Buffer.from(range(buffer, offset, length))
       }
       if (raw.length > 1024 * 1024) throw new RangeError('File too large')
-      const bytesWritten = await call('write', this.fd, raw.toString('base64'), position ?? -1)
+      const start = Number.isSafeInteger(position) && position >= 0 ? position : -1
+      const bytesWritten = await call('write', this.fd, raw.toString('base64'), start)
       return { bytesWritten, buffer }
     }
     async readv(buffers, position) {
@@ -147,8 +165,36 @@ export function fileHandles(fs, request, filename, ready) {
     }
   }
 
-  fs.promises.open = async (file, flags = 'r', mode) =>
-    new FileHandle(await call('open', filename(file), flags, creationMode(mode)))
+  fs.promises.open = async (file, flags, mode) => {
+    const target = filename(file)
+    if (flags == null) flags = 'r'
+    if (typeof flags === 'number') {
+      if (!Number.isInteger(flags) || flags < -0x80000000 || flags > 0x7fffffff) {
+        throw Object.assign(new RangeError('Flags out of range'), { code: 'ERR_OUT_OF_RANGE' })
+      }
+    } else if (typeof flags !== 'string') {
+      throw Object.assign(new TypeError('Invalid flags'), { code: 'ERR_INVALID_ARG_VALUE' })
+    }
+    try {
+      return new FileHandle(await call('open', target, flags, creationMode(mode)))
+    } catch (error) {
+      if (error.code === 'ERR_INVALID_ARG_VALUE') {
+        throw Object.assign(new TypeError('Invalid flags'), { code: error.code })
+      }
+      error.path = file
+      throw error
+    }
+  }
+  for (const name of ['readFile', 'writeFile', 'appendFile']) {
+    const byPath = fs.promises[name]
+    fs.promises[name] = (file, ...args) => file instanceof FileHandle ? file[name](...args) : byPath(file, ...args)
+    const byCallback = fs[name]
+    fs[name] = (file, ...args) => {
+      if (typeof file !== 'number') return byCallback(file, ...args)
+      const fn = args.pop()
+      callback(new FileHandle(file)[name](...args), fn)
+    }
+  }
   fs.open = (file, ...args) => {
     const fn = args.pop()
     callback(fs.promises.open(file, ...args).then(handle => handle.fd), fn)

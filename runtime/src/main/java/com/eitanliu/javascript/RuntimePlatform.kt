@@ -21,7 +21,7 @@ object RuntimePlatform {
     private external fun nativeType(fd: Int): Long
     private external fun nativeReset(fd: Int)
     private external fun nativeMembership(fd: Int, group: Int, specific: Boolean, join: Boolean): Int
-    private external fun nativeLinkTimes(fd: Int, accessed: Long, modified: Long): Int
+    private external fun nativeTimes(fd: Int, link: Boolean, accessed: Long, modified: Long): Int
 
     fun usage(thread: Boolean) = nativeUsage(thread).also { check(it.size == 16) }
 
@@ -52,10 +52,10 @@ object RuntimePlatform {
         check(error == 0) { OsConstants.errnoName(error) ?: "EIO" }
     }
 
-    fun linkTimes(file: ParcelFileDescriptor, accessed: Long, modified: Long) {
+    fun updateTimes(file: ParcelFileDescriptor, accessed: Long, modified: Long, link: Boolean = false) {
         require(file.fd >= 0)
-        val error = nativeLinkTimes(file.fd, accessed, modified)
-        if (error == OsConstants.EINVAL || error == OsConstants.ENOSYS) {
+        val error = nativeTimes(file.fd, link, accessed, modified)
+        if (link && (error == OsConstants.EINVAL || error == OsConstants.ENOSYS)) {
             error("ENOTSUP")
         }
         check(error == 0) { OsConstants.errnoName(error) ?: "EIO" }

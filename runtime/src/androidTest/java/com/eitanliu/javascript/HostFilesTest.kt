@@ -11,6 +11,42 @@ import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 
 class HostFilesTest {
+    // 同一授权目录下的路径和句柄仅在当前会话获准读取应用身份时才返回归属。
+    @Test
+    fun ownerFieldsFollowSessionIdentity() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "identity").toFile()
+        try {
+            val file = File(root, "item").apply { writeText("value") }
+            val owner = Os.lstat(file.path)
+            val access = FileAccess(root)
+            JavaScriptRuntime.connect(context).use { runtime ->
+                for (identity in listOf(false, true, false)) {
+                    val options = SessionOptions(fileAccess = access, processAccess = ProcessAccess(identity = identity))
+                    runtime.openSession(options).use { session ->
+                        val result = session.execute(
+                            """
+                            const fs = require('fs')
+                            const handle = await fs.promises.open('item')
+                            try {
+                              const stats = [fs.statSync('item'), fs.lstatSync('item'), await handle.stat()]
+                              return stats.every(value => $identity
+                                ? value.uid === ${owner.st_uid} && value.gid === ${owner.st_gid}
+                                : !('uid' in value) && !('gid' in value))
+                            } finally {
+                              await handle.close()
+                            }
+                            """.trimIndent(),
+                        )
+                        assertEquals("true", result)
+                    }
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     // 所有权变更需独立授权，且只能保持原值或恢复到应用本身的用户和组。
     @Test
     fun ownerChangesRequirePermission() = runBlocking {
@@ -121,7 +157,7 @@ class HostFilesTest {
         }
     }
 
-    // 普通写权限不包含链接和改权。显式授权后仍拒绝外部目标及已被替换的旧文件。
+    // 普通写权限不包含链接和改权。文件被替换后只能通过原句柄修改旧对象。
     @Test
     fun metadataAndLinkBoundaries() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -164,16 +200,19 @@ class HostFilesTest {
                           fs.readlink('outside').catch(code),
                           fs.readFile('sym').catch(code),
                           fs.lutimes('sym', 1, 2).then(async () => (await fs.lstat('sym')).mtimeMs),
-                          file.utimes(3, 4).catch(code),
-                          file.chmod(0o400).catch(code)
+                          file.utimes(3, 4),
+                          file.chmod(0o400)
                         ])
+                        const previous = await file.stat()
                         await file.close()
                         await fs.unlink('sym')
-                        ;[...errors, await fs.readFile('item', 'utf8'), (await fs.stat('item')).mtimeMs > 4000]
+                        const replacement = await fs.stat('item')
+                        ;[...errors, previous.mtimeMs, previous.mode & 0o777, previous.nlink,
+                          await fs.readFile('item', 'utf8'), replacement.mtimeMs > 4000, replacement.mode & 0o777]
                         """.trimIndent(),
                     )
                     assertEquals(
-                        """["EACCES","EACCES","EACCES","EACCES","EACCES","EACCES",2000,"ESTALE","ESTALE","new",true]""",
+                        """["EACCES","EACCES","EACCES","EACCES","EACCES","EACCES",2000,null,null,4000,256,0,"new",true,384]""",
                         result,
                     )
                 }
@@ -225,6 +264,16 @@ class HostFilesTest {
                 }
                 runtime.openSession(SessionOptions(fileAccess = FileAccess(root))).use { session ->
                     assertEquals("EACCES", session.execute("require('fs/promises').open('record', 'w').catch(e => e.code)"))
+                    assertEquals(
+                        "EACCES",
+                        session.execute(
+                            """
+                            const fs = require('fs')
+                            const { O_WRONLY, O_TRUNC } = fs.constants
+                            await fs.promises.open('record', O_WRONLY | O_TRUNC).catch(e => e.code)
+                            """.trimIndent(),
+                        ),
+                    )
                     assertEquals("EACCES", session.execute("require('fs/promises').open('../other', 'r').catch(e => e.code)"))
                 }
             }

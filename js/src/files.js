@@ -1,4 +1,5 @@
 import path from 'path-browserify'
+import platformConstants from '@jspm/core/nodelibs/constants'
 import { canonical } from './resolver'
 import { commonFiles } from './volumes'
 import { memoryVolume } from './memory-volume'
@@ -68,27 +69,34 @@ class Dirent {
 class Stats extends Dirent {
   constructor(data = {}, options) {
     super(undefined, direntType(data))
-    Object.assign(this, data)
-    if (options?.bigint) {
-      for (const key of Object.keys(data)) {
-        if (typeof data[key] === 'number') this[key] = BigInt(data[key])
-      }
-      for (const key of ['atime', 'mtime', 'ctime', 'birthtime']) {
-        if (this[key + 'Ms'] != null) this[key + 'Ns'] = this[key + 'Ms'] * 1000000n
+    const bigint = options?.bigint
+    for (const key of ['dev', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'blksize', 'ino', 'size', 'blocks']) {
+      if (data[key] !== undefined) this[key] = bigint ? BigInt(data[key]) : Number(data[key])
+    }
+    for (const key of ['atime', 'mtime', 'ctime', 'birthtime']) {
+      const seconds = data[key + 'Sec']
+      const fraction = data[key + 'Nsec']
+      const millis = data[key + 'Ms']
+      if (bigint) {
+        const ns = seconds == null ? BigInt(millis ?? 0) * 1000000n : BigInt(seconds) * 1000000000n + BigInt(fraction)
+        this[key + 'Ms'] = ns / 1000000n
+        this[key + 'Ns'] = ns
+      } else {
+        this[key + 'Ms'] = seconds == null ? millis : seconds * 1000 + fraction / 1e6
       }
     }
   }
   get atime() {
-    return new Date(Number(this.atimeMs))
+    return new Date(Math.round(Number(this.atimeMs)))
   }
   get ctime() {
-    return new Date(Number(this.ctimeMs))
+    return new Date(Math.round(Number(this.ctimeMs)))
   }
   get birthtime() {
-    return new Date(Number(this.birthtimeMs))
+    return new Date(Math.round(Number(this.birthtimeMs)))
   }
   get mtime() {
-    return new Date(Number(this.mtimeMs))
+    return new Date(Math.round(Number(this.mtimeMs)))
   }
 }
 
@@ -153,6 +161,14 @@ export function fileSystem(request) {
   }
   const promises = {
     async readFile(path, options) {
+      if (options?.flag != null && options.flag !== 'r') {
+        const handle = await promises.open(path, options.flag)
+        try {
+          return await handle.readFile(options)
+        } finally {
+          await handle.close()
+        }
+      }
       const bytes = Buffer.from(await perform('readFile', path), 'base64')
       return encoding(options) ? bytes.toString(encoding(options)) : bytes
     },
@@ -287,6 +303,9 @@ export function fileSystem(request) {
     exists(file, callback) {
       promises.access(file).then(() => callback(true), () => callback(false))
     },
+  }
+  for (const [name, value] of Object.entries(platformConstants)) {
+    if (/^(?:O_|S_I|UV_FS_|UV_DIRENT_)/.test(name)) constants[name] = value
   }
   for (const [name, fn] of Object.entries(promises)) {
     fs[name] = (...args) => {

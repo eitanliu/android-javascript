@@ -40,7 +40,7 @@ class HostBridge(
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val jobs = mutableMapOf<Long, Job>()
     private val random = SecureRandom()
-    private val handles = options.fileAccess?.Handles()
+    private val handles = options.fileAccess?.Handles(options.processAccess.identity)
     private val watches = options.fileAccess?.watches()
     private val sockets = options.socketAccess?.let { SessionSockets(it, app) }
     private val webSockets = options.webSocketAccess?.let(::SessionWebSockets)
@@ -107,7 +107,7 @@ class HostBridge(
                         random.nextBytes(bytes)
                         JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
                     }
-                    "fs" -> checkNotNull(options.fileAccess) { "File access denied" }.perform(args)
+                    "fs" -> checkNotNull(options.fileAccess) { "File access denied" }.perform(args, options.processAccess.identity)
                     "file" -> checkNotNull(handles) { "File access denied" }.perform(args)
                     "watch" -> checkNotNull(watches) { "File access denied" }.perform(args)
                     "usage" -> options.processAccess.query(args.single().jsonPrimitive.content)

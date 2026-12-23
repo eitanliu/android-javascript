@@ -138,15 +138,17 @@ static int timestamp(jlong millis, struct timespec *result) {
 }
 
 JNIEXPORT jint JNICALL
-Java_com_eitanliu_javascript_RuntimePlatform_nativeLinkTimes(JNIEnv *env, jobject self, jint fd,
-                                                           jlong atime, jlong mtime) {
+Java_com_eitanliu_javascript_RuntimePlatform_nativeTimes(JNIEnv *env, jobject self, jint fd, jboolean link,
+                                                       jlong atime, jlong mtime) {
     (void) env;
     (void) self;
     struct stat info;
     if (fd < 0 || fstat(fd, &info) != 0) return EBADF;
-    if (!S_ISLNK(info.st_mode)) return EINVAL;
+    if (link ? !S_ISLNK(info.st_mode) : !S_ISREG(info.st_mode)) return EINVAL;
     struct timespec times[2];
     if (!timestamp(atime, &times[0]) || !timestamp(mtime, &times[1])) return EOVERFLOW;
-    if (utimensat(fd, "", times, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) != 0) return errno;
+    if (link) {
+        if (utimensat(fd, "", times, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) != 0) return errno;
+    } else if (futimens(fd, times) != 0) return errno;
     return 0;
 }
