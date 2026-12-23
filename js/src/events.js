@@ -15,8 +15,13 @@ const EventEmitter = new Proxy(Base, {
 // 资源编号和同步嵌套作用域只属于当前 isolate，不引用宿主线程或进程标识。
 let executionId = 1
 let lastResource = executionId
+
+export function nextResourceId() {
+  return ++lastResource
+}
+
 class EmitterResource {
-  #id = ++lastResource
+  #id = nextResourceId()
   #trigger
   #emitter
   constructor(emitter, trigger = executionId) {

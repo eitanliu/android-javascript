@@ -1,4 +1,5 @@
 import { Readable, Writable } from '@jspm/core/nodelibs/stream'
+import { attachFileReaders } from './file-readers'
 
 function position(name, value) {
   if (value === undefined) return
@@ -10,6 +11,7 @@ function position(name, value) {
 
 // 路径流异步打开一次，读取和写入使用同一会话句柄。显式关闭要等当前 I/O 完成。
 export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new FileHandle(fd)) {
+  attachFileReaders(FileHandle)
   function stream(Base, writing) {
     return class extends Base {
       #opening

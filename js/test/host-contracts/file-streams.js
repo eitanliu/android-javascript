@@ -102,4 +102,41 @@ for (const Class of [fs.ReadStream, fs.FileReadStream, fs.WriteStream, fs.FileWr
   assert.equal(typeof Class.fromWeb, 'function')
   assert.equal(typeof Class.prototype.close, 'function')
 }
+const text = '首行\r\n\r\nnext\r尾行\n末尾'
+await io.writeFile('lines', text)
+const linesFile = await io.open('lines', 'r')
+const identifier = linesFile.getAsyncId()
+assert.ok(Number.isSafeInteger(identifier) && identifier > 0)
+const lines = linesFile.readLines({ highWaterMark: 1, autoClose: false })
+const seen = []
+const iterated = []
+lines.on('line', line => seen.push(line))
+for await (const line of lines) iterated.push(line)
+assert.deepStrictEqual(seen, ['首行', '', 'next', '尾行', '末尾'])
+assert.deepStrictEqual(iterated, seen)
+assert.ok(lines.closed)
+assert.ok(linesFile.fd >= 0)
+await linesFile.close()
+assert.equal(linesFile.getAsyncId(), identifier)
+assert.throws(() => linesFile.readLines(), { code: 'ERR_OUT_OF_RANGE' })
+assert.throws(() => linesFile.readableWebStream(), { code: 'ERR_INVALID_STATE' })
+const source = await io.open('lines', 'r')
+const web = source.readableWebStream()
+assert.throws(() => source.readableWebStream(), { code: 'ERR_INVALID_STATE' })
+const byob = web.getReader({ mode: 'byob' })
+const chunksRead = []
+while (true) {
+  const result = await byob.read(new Uint8Array(5))
+  if (result.done) break
+  chunksRead.push(Buffer.from(result.value))
+}
+assert.equal(Buffer.concat(chunksRead).toString(), text)
+assert.ok(source.fd >= 0)
+assert.throws(() => source.readableWebStream(), { code: 'ERR_INVALID_STATE' })
+await source.close()
+const automatic = await io.open('lines', 'r')
+const managed = automatic.readableWebStream({ autoClose: true }).getReader()
+assert.equal((await managed.read()).done, false)
+await managed.cancel()
+assert.equal(automatic.fd, -1)
 'ok'
