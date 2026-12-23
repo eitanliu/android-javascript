@@ -20,13 +20,16 @@ export function connect(port) {
       const data = JSON.stringify({ id, method, args })
       if (data.length > 4 * 1024 * 1024) throw new RangeError('Message too large')
       port.postMessage(data)
-      pending.set(id, { resolve, reject })
+      pending.set(id, { resolve, reject, method })
     })
     function cancel() {
       if (pending.delete(id)) port.postMessage(JSON.stringify({ id, method: 'cancel' }))
     }
     return { promise, cancel }
   }
+  request.resources = () => Array.from(pending.values(), task => ({
+    delay: 'Timeout', fs: 'FSReqCallback', fetch: 'HTTPRequest', socket: 'Socket', random: 'RandomBytesRequest',
+  })[task.method] ?? 'HostFunction')
   return request
 }
 

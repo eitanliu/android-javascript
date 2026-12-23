@@ -2,6 +2,8 @@ package com.eitanliu.javascript
 
 import android.content.Context
 import android.os.Build
+import android.os.Process
+import android.system.OsConstants
 import androidx.concurrent.futures.await
 import androidx.javascriptengine.IsolateStartupParameters
 import androidx.javascriptengine.JavaScriptIsolate
@@ -183,6 +185,8 @@ private class Session(
                 put("release", Build.VERSION.RELEASE)
                 put("parallelism", Runtime.getRuntime().availableProcessors())
                 put("heapBytes", options.heapBytes)
+                put("priority", Process.getThreadPriority(Process.myPid()))
+                put("constants", platformConstants)
                 put("memoryFileSystem", options.memoryFileSystem)
             }
             check(run("$source\ninstallRuntime(JSON.parse($json), $names, $system)") == "ready") { "Bootstrap failed" }
@@ -210,5 +214,17 @@ private class Session(
         bridge.close()
         isolate.close()
         onClose(this)
+    }
+}
+
+// 仅导出 Android 公共 API 的数字常量，不把反射对象或宿主进程暴露给脚本。
+private val platformConstants by lazy {
+    val names = Regex("^(E[A-Z0-9]+|SIG[A-Z0-9]+|O_[A-Z0-9_]+|S_I[A-Z0-9_]+|RTLD_[A-Z]+)$")
+    buildJsonObject {
+        for (field in OsConstants::class.java.fields) {
+            if (field.type == Int::class.javaPrimitiveType && field.name.matches(names)) {
+                put(field.name, field.getInt(null))
+            }
+        }
     }
 }

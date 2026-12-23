@@ -134,7 +134,10 @@ export function createLoader(sources, builtins, memory) {
   }
 
   function load(file, parent, entry = false) {
-    if (file.startsWith('node:')) return builtins[file.slice(5)]
+    if (file.startsWith('node:')) {
+      loadedModules.add('NativeModule ' + file.slice(5))
+      return builtins[file.slice(5)]
+    }
     if (resolve.isModule(file)) {
       throw Object.assign(new Error('Use import() to load ' + file), { code: 'ERR_REQUIRE_ESM' })
     }
@@ -183,6 +186,19 @@ export function createLoader(sources, builtins, memory) {
   }
 
   builtins.module = Module
+  const loadedModules = new Set()
+  builtins.process.getBuiltinModule = name => {
+    if (typeof name !== 'string') throw new TypeError('Expected a module name')
+    return Module.isBuiltin(name) ? load('node:' + builtinKey(name), null) : undefined
+  }
+  Object.defineProperty(builtins.process, 'mainModule', { get: () => main })
+  Object.defineProperty(builtins.process, 'moduleLoadList', { get: () => [...loadedModules] })
+  if (memory) {
+    builtins.process.loadEnvFile = (name = '.env') => {
+      const env = builtins.util.parseEnv(builtins.fs.readFileSync(name, 'utf8'))
+      for (const [key, value] of Object.entries(env)) builtins.process.env[key] ??= value
+    }
+  }
   Module.Module = Module
   Module._cache = cache
   Module._extensions = extensions

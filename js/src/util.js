@@ -194,7 +194,8 @@ function scheduled(fn, interval, limit, options = {}) {
 }
 
 export function utilityMethods(constants) {
-  const errors = new Map(NODE_SYSTEM_ERRORS)
+  const errors = new Map(NODE_SYSTEM_ERRORS.map(([code, [name, message]]) =>
+    [constants[name] != null ? -constants[name] : code, [name, message]]))
   function systemError(code) {
     if (!Number.isSafeInteger(code) || code >= 0) throw new RangeError('Expected a negative error number')
     return errors.get(code) ?? Array(2).fill('Unknown system error ' + code)
@@ -203,6 +204,23 @@ export function utilityMethods(constants) {
     MIMEType, MIMEParams, parseArgs, parseEnv, diff, styleText, aborted, formatWithOptions,
     format: (...args) => args.length ? formatWithOptions({}, ...args) : '',
     debug: util.debuglog,
+    markPromiseAsHandled(promise) {
+      if (!(promise instanceof Promise)) throw new TypeError('Expected a promise')
+      promise.catch(() => {})
+    },
+    getCallSites(count = 10) {
+      if (typeof count === 'object') count = 10
+      if (!Number.isInteger(count) || count < 1 || count > 200) throw new RangeError('Invalid frame count')
+      const frames = new Error().stack?.split('\n').slice(2) ?? []
+      return frames.slice(0, count).flatMap(line => {
+        const site = /^\s*at (?:(.*?) \()?(.+?):(\d+):(\d+)\)?$/.exec(line)
+        if (!site) return []
+        return [Object.assign(Object.create(null), {
+          functionName: site[1] ?? '', scriptName: site[2],
+          lineNumber: Number(site[3]), columnNumber: Number(site[4]), column: Number(site[4]),
+        })]
+      })
+    },
     debounce: (fn, delay, options) => scheduled(fn, delay, undefined, options),
     throttle(fn, limit, interval, options) {
       if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('Invalid call limit')

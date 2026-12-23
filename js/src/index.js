@@ -53,15 +53,21 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   }
   const timers = installTimers(request)
   timers.promises = timerPromises
+  Object.assign(constants, NODE_PORTABLE_CONSTANTS, system.constants)
   const { process, os } = environment(system, constants)
+  process.getActiveResourcesInfo = request.resources
   Object.assign(buffer, {
     atob, btoa,
     constants: { MAX_LENGTH: buffer.kMaxLength },
   })
   globalThis.Buffer = buffer.Buffer
   const crypto = await cryptoModule(request)
+  crypto.constants = NODE_CRYPTO_CONSTANTS
   globalThis.crypto ??= crypto.webcrypto
-  zlib.constants ??= Object.fromEntries(Object.entries(zlib).filter(([name]) => name.startsWith('Z_')))
+  zlib.constants = { ...NODE_ZLIB_CONSTANTS, ...Object.fromEntries(Object.entries(zlib).filter(([name]) => name.startsWith('Z_'))) }
+  for (const [key, value] of Object.entries(zlib.constants)) {
+    if (!key.startsWith('BROTLI_')) zlib[key] ??= value
+  }
   globalThis.performance ??= performance
   Object.assign(globalThis, {
     global: globalThis,

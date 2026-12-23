@@ -1,0 +1,25 @@
+const assert = require('node:assert/strict')
+const constants = require('node:constants')
+const os = require('node:os')
+assert.equal(typeof os.getPriority(), 'number')
+assert.equal(os.constants.priority.PRIORITY_NORMAL, 0)
+assert.equal(constants.COPYFILE_EXCL, 1)
+assert.equal(constants.UV_DIRENT_DIR, 2)
+assert.equal(constants.TLS1_3_VERSION, 772)
+assert.equal(constants.SIGTERM, os.constants.signals.SIGTERM)
+assert.equal(process.getBuiltinModule('path'), require('node:path'))
+assert.equal(process.getBuiltinModule('absent-npm-module'), undefined)
+assert.equal(typeof process.argv0, 'string')
+assert.ok(Array.isArray(process.moduleLoadList))
+const timer = require('timers').setTimeout(() => {}, 1000)
+try {
+  assert.ok(process.getActiveResourcesInfo().includes('Timeout'))
+  process.unref(timer)
+  assert.equal(timer.hasRef(), false)
+  process.ref(timer)
+  assert.equal(timer.hasRef(), true)
+} finally {
+  require('timers').clearTimeout(timer)
+}
+assert.ok(require('util').getCallSites(2).length > 0)
+'ok'

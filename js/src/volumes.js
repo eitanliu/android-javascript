@@ -192,6 +192,27 @@ export function extendVolume(fs) {
       watcher.close()
     }
   }
+  let cwd = '/'
+  process.cwd = () => cwd
+  process.chdir = folder => {
+    const next = path.resolve(cwd, folder)
+    if (!fs.statSync(next).isDirectory()) throw failure('ENOTDIR', folder)
+    cwd = next
+  }
+  const anchored = value => typeof value === 'string' ? path.resolve(cwd, value) : value
+  const paths = ['access', 'appendFile', 'chmod', 'chown', 'copyFile', 'cp', 'createReadStream',
+    'createWriteStream', 'exists', 'lstat', 'mkdir', 'open', 'opendir', 'readFile', 'readdir',
+    'readlink', 'realpath', 'rename', 'rm', 'rmdir', 'stat', 'truncate', 'unlink', 'utimes', 'writeFile']
+  for (const method of paths) {
+    for (const [target, name] of [[fs, method], [fs, method + 'Sync'], [fs.promises, method]]) {
+      const fn = target[name]
+      if (!fn) continue
+      target[name] = function (input, ...args) {
+        if (['copyFile', 'cp', 'rename'].includes(method)) args[0] = anchored(args[0])
+        return fn.call(this, anchored(input), ...args)
+      }
+    }
+  }
   return fs
 }
 

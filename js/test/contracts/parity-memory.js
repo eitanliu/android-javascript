@@ -2,7 +2,14 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const parent = fs.mkdtempDisposableSync(path.join(require('os').tmpdir(), 'parity-'))
+const cwd = process.cwd()
 try {
+  process.chdir(parent.path)
+  fs.writeFileSync('.env', 'NODE_AUDIT_VALUE=forty-two')
+  process.loadEnvFile()
+  assert.equal(process.env.NODE_AUDIT_VALUE, 'forty-two')
+  assert.ok(fs.existsSync(path.join(parent.path, '.env')))
+  process.chdir(cwd)
   const src = path.join(parent.path, 'src')
   const dest = path.join(parent.path, 'copy')
   fs.mkdirSync(src)
@@ -27,6 +34,8 @@ try {
   await fs.promises.rm(dest, { recursive: true })
   assert.equal(fs.existsSync(dest), false)
 } finally {
+  process.chdir(cwd)
+  delete process.env.NODE_AUDIT_VALUE
   parent.remove()
 }
 assert.equal(fs.existsSync(parent.path), false)

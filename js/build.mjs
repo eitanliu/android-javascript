@@ -3,8 +3,18 @@ import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { STATUS_CODES } from 'node:http'
 import { kStringMaxLength } from 'node:buffer'
 import { getSystemErrorMap, inspect } from 'node:util'
+import { constants as cryptoConstants } from 'node:crypto'
+import { constants as zlibConstants } from 'node:zlib'
+import constants from 'node:constants'
+import dns from 'node:dns'
 
 const page = process.argv[3] === 'webview'
+// 使用构建机 Node 的协议和兼容标志，平台相关的 errno、文件标志以 Android 为准。
+const portable = Object.fromEntries(Object.entries(constants).filter(([name]) =>
+  /^(UV_|PRIORITY_|COPYFILE_|TLS1|SSL_OP_|RSA_|ENGINE_)/.test(name)))
+const dnsCodes = Object.fromEntries(Object.entries(dns).filter(([key, value]) =>
+  /^[A-Z0-9_]+$/.test(key) && ['string', 'number'].includes(typeof value)))
+const { OPENSSL_VERSION_NUMBER, ...cryptoFlags } = cryptoConstants
 const output = (process.argv[2] ?? '../build/javascript-test') + (page ? '/eitan/webview' : '/eitan/javascript')
 const result = await build({
   entryPoints: [page ? 'src/execute.js' : 'src/index.js'],
@@ -22,6 +32,10 @@ const result = await build({
     NODE_MAX_STRING_LENGTH: String(kStringMaxLength),
     NODE_STYLES: JSON.stringify(inspect.colors),
     NODE_SYSTEM_ERRORS: JSON.stringify([...getSystemErrorMap()]),
+    NODE_PORTABLE_CONSTANTS: JSON.stringify(portable),
+    NODE_CRYPTO_CONSTANTS: JSON.stringify(cryptoFlags),
+    NODE_ZLIB_CONSTANTS: JSON.stringify(zlibConstants),
+    NODE_DNS_CODES: JSON.stringify(dnsCodes),
     // JavaScriptIsolate 没有 navigator，依赖内部的默认 locale 不从设备读取。
     'navigator.language': '"en-US"',
   },
