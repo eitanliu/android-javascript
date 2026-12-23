@@ -50,6 +50,21 @@ export class Console {
     this.log(util.inspect(value, options))
   }
 
+  dirxml(...values) {
+    this.log(...values)
+  }
+
+  trace(...values) {
+    const trace = new Error(util.format(...values))
+    trace.name = 'Trace'
+    Error.captureStackTrace?.(trace, Console.prototype.trace)
+    this.error(trace.stack ?? trace.toString())
+  }
+
+  clear() {
+    if (this.#out.isTTY) this.#out.write('\x1b[1;1H\x1b[0J')
+  }
+
   assert(condition, ...values) {
     if (!condition) this.error(values.length ? 'Assertion failed: ' + util.format(...values) : 'Assertion failed')
   }

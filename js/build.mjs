@@ -1,6 +1,8 @@
 import { build } from 'esbuild'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { STATUS_CODES } from 'node:http'
+import { kStringMaxLength } from 'node:buffer'
+import { getSystemErrorMap, inspect } from 'node:util'
 
 const page = process.argv[3] === 'webview'
 const output = (process.argv[2] ?? '../build/javascript-test') + (page ? '/eitan/webview' : '/eitan/javascript')
@@ -17,6 +19,9 @@ const result = await build({
   define: {
     global: 'globalThis',
     NODE_HTTP_STATUS_CODES: JSON.stringify(STATUS_CODES),
+    NODE_MAX_STRING_LENGTH: String(kStringMaxLength),
+    NODE_STYLES: JSON.stringify(inspect.colors),
+    NODE_SYSTEM_ERRORS: JSON.stringify([...getSystemErrorMap()]),
     // JavaScriptIsolate 没有 navigator，依赖内部的默认 locale 不从设备读取。
     'navigator.language': '"en-US"',
   },

@@ -2,6 +2,8 @@
   "name": "android-javascript-bootstrap",
   "private": true,
   "scripts": {
+    "audit:node": "node test/audit/report.cjs",
+    "test:native": "node --test test/audit/native.cjs",
     "build": "node build.mjs",
     "test": "npm run build && node --test test/*.test.cjs"
   },
@@ -11,16 +13,22 @@
     "@noble/ciphers": "2.5.0",
     "@noble/curves": "2.5.2",
     "@noble/hashes": "2.5.1",
+    "@pkgjs/parseargs": "0.11.0",
     "@stablelib/constant-time": "2.0.1",
     "abort-controller": "3.0.0",
     "acorn": "8.19.2",
+    "diff": "9.0.0",
     "http-parser-js": "0.5.10",
     "ipaddr.js": "2.5.0",
     "path-browserify": "1.0.1",
     "path-browserify-win32": "2.0.1",
+    "picomatch": "4.0.7",
     "strip-ansi": "8.0.0",
+    "tr46": "7.0.0",
+    "urlpattern-polyfill": "10.1.0",
     "uuid": "14.0.3",
     "web-streams-polyfill": "4.5.1",
+    "whatwg-mimetype": "5.0.0",
     "whatwg-url": "15.1.0"
   },
   "devDependencies": {

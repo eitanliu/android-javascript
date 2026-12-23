@@ -1,0 +1,222 @@
+import { parseArgs } from '@pkgjs/parseargs'
+import { diffArrays } from 'diff'
+import { MIMEType as Mime } from 'whatwg-mimetype'
+import util from '@jspm/core/nodelibs/util'
+const baseFormat = util.format
+
+class MIMEParams {
+  #mime
+  constructor(mime = new Mime('text/plain')) {
+    this.#mime = mime
+  }
+  delete(key) {
+    this.#mime.parameters.delete(key)
+  }
+  get(key) {
+    return this.#mime.parameters.get(key) ?? null
+  }
+  has(key) {
+    return this.#mime.parameters.has(key)
+  }
+  set(key, value) {
+    this.#mime.parameters.set(key, value)
+  }
+  entries() {
+    return this.#mime.parameters.entries()
+  }
+  keys() {
+    return this.#mime.parameters.keys()
+  }
+  values() {
+    return this.#mime.parameters.values()
+  }
+  [Symbol.iterator]() {
+    return this.entries()
+  }
+  toString() {
+    return this.#mime.toString().slice(this.#mime.essence.length + 1)
+  }
+  toJSON() {
+    return this.toString()
+  }
+}
+
+class MIMEType extends Mime {
+  #params = new MIMEParams(this)
+  static parse(input) {
+    try {
+      return new MIMEType(input)
+    } catch {
+      return null
+    }
+  }
+  get params() {
+    return this.#params
+  }
+  toJSON() {
+    return this.toString()
+  }
+}
+
+function parseEnv(input) {
+  if (typeof input !== 'string') throw new TypeError('Expected a string')
+  const result = {}
+  const entry = /^[ \t]*(?:export[ \t]+)?([\w.-]+)[ \t]*=[ \t]*("(?:\\.|[^"\\])*"|'[^']*'|`[^`]*`|[^#\n]*)[ \t]*(?:#.*)?$/gm
+  for (const [, key, raw] of input.replace(/\r\n?/g, '\n').matchAll(entry)) {
+    const value = raw.trim()
+    const quote = value[0]
+    const quoted = ['"', "'", '`'].includes(quote) && value.endsWith(quote)
+    let text = quoted ? value.slice(1, -1) : value
+    if (quoted && quote === '"') text = text.replaceAll('\\n', '\n')
+    Object.defineProperty(result, key, { value: text, writable: true, configurable: true, enumerable: true })
+  }
+  return result
+}
+
+function aborted(signal, resource) {
+  if (!signal?.addEventListener || !resource || !['object', 'function'].includes(typeof resource)) {
+    throw new TypeError('Expected AbortSignal and resource')
+  }
+  return new Promise(resolve => {
+    if (signal.aborted) resolve()
+    else signal.addEventListener('abort', () => resolve(), { once: true })
+  })
+}
+
+function diff(actual, expected) {
+  const parts = input => {
+    if (typeof input === 'string') return input.split('')
+    if (Array.isArray(input) && input.every(item => typeof item === 'string')) return input
+    throw new TypeError('Expected strings or arrays of strings')
+  }
+  return diffArrays(parts(actual), parts(expected)).flatMap(change =>
+    change.value.map(value => [change.added ? -1 : change.removed ? 1 : 0, value]))
+}
+
+function styleText(style, text, options = {}) {
+  const styles = Array.isArray(style) ? style : [style]
+  for (const name of styles) {
+    if (!Object.hasOwn(NODE_STYLES, name)) throw Object.assign(new TypeError('Unknown style'), { code: 'ERR_INVALID_ARG_VALUE' })
+  }
+  if (options.validateStream !== false && !options.stream?.isTTY) return text
+  return styles.reduceRight((value, key) => {
+    const [start, end] = NODE_STYLES[key]
+    return '\x1b[' + start + 'm' + value + '\x1b[' + end + 'm'
+  }, text)
+}
+
+function formatWithOptions(options, format, ...args) {
+  if (!options || typeof options !== 'object') throw new TypeError('Expected format options')
+  if (typeof format !== 'string') return [format, ...args].map(value => util.inspect(value, options)).join(' ')
+  if (!args.length) return format
+  const result = format.replace(/%[sdifjoOc%]/g, token => {
+    if (!args.length) return token
+    if (token === '%%') return '%'
+    const arg = args.shift()
+    switch (token) {
+      case '%i': return String(parseInt(arg))
+      case '%f': return String(parseFloat(arg))
+      case '%o': return util.inspect(arg, { ...options, showHidden: true, depth: 4 })
+      case '%O': return util.inspect(arg, options)
+      case '%c': return ''
+      default: return baseFormat(token, arg)
+    }
+  })
+  return [result, ...args.map(arg => typeof arg === 'string' ? arg : util.inspect(arg, options))].join(' ')
+}
+
+function scheduled(fn, interval, limit, options = {}) {
+  if (typeof fn !== 'function' || !Number.isFinite(interval) || interval < 0) throw new TypeError('Invalid scheduling arguments')
+  const queue = []
+  let timer
+  let windowStart = -Infinity
+  let active = 0
+  function execute(tasks) {
+    const last = tasks.at(-1)
+    let result
+    try {
+      result = Promise.resolve(fn.apply(last.receiver, last.args))
+    } catch (error) {
+      result = Promise.reject(error)
+    }
+    for (const task of tasks) result.then(task.resolve, task.reject)
+  }
+  function flush() {
+    clearTimeout(timer)
+    timer = undefined
+    if (!queue.length) return
+    if (limit === undefined) {
+      execute(queue.splice(0))
+      return
+    }
+    const now = performance.now()
+    if (now - windowStart >= interval) {
+      windowStart = now
+      active = 0
+    }
+    while (queue.length && active < limit) {
+      active++
+      execute(queue.splice(0, 1))
+    }
+    if (queue.length) timer = setTimeout(flush, Math.max(1, windowStart + interval - now))
+  }
+  function cancel() {
+    clearTimeout(timer)
+    timer = undefined
+    const error = Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
+    for (const job of queue.splice(0)) job.reject(error)
+  }
+  function call(...args) {
+    const task = { args, receiver: this }
+    task.promise = new Promise((resolve, reject) => Object.assign(task, { resolve, reject }))
+    queue.push(task)
+    if (options.signal?.aborted) cancel()
+    else if (limit !== undefined) flush()
+    else {
+      clearTimeout(timer)
+      timer = setTimeout(flush, interval)
+    }
+    return task.promise
+  }
+  options.signal?.addEventListener('abort', cancel, { once: true })
+  call.cancel = cancel
+  Object.defineProperties(call, {
+    pending: { get: () => queue.at(-1)?.promise ?? null },
+    pendingCount: { get: () => queue.length },
+  })
+  if (limit === undefined) call.flush = flush
+  else {
+    const count = () => performance.now() - windowStart < interval ? active : 0
+    Object.defineProperty(call, 'activeCount', { get: count })
+    call.hasImmediateCapacity = () => count() < limit
+  }
+  return call
+}
+
+export function utilityMethods(constants) {
+  const errors = new Map(NODE_SYSTEM_ERRORS)
+  function systemError(code) {
+    if (!Number.isSafeInteger(code) || code >= 0) throw new RangeError('Expected a negative error number')
+    return errors.get(code) ?? Array(2).fill('Unknown system error ' + code)
+  }
+  return {
+    MIMEType, MIMEParams, parseArgs, parseEnv, diff, styleText, aborted, formatWithOptions,
+    format: (...args) => args.length ? formatWithOptions({}, ...args) : '',
+    debug: util.debuglog,
+    debounce: (fn, delay, options) => scheduled(fn, delay, undefined, options),
+    throttle(fn, limit, interval, options) {
+      if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('Invalid call limit')
+      return scheduled(fn, interval, limit, options)
+    },
+    convertProcessSignalToExitCode(signal) {
+      if (typeof signal !== 'string' || !signal.startsWith('SIG') || !Object.hasOwn(constants, signal)) {
+        throw Object.assign(new TypeError('Unknown signal'), { code: 'ERR_INVALID_ARG_VALUE' })
+      }
+      return 128 + constants[signal]
+    },
+    getSystemErrorMap: () => new Map([...errors].map(([code, pair]) => [code, pair.slice()])),
+    getSystemErrorName: code => systemError(code)[0],
+    getSystemErrorMessage: code => systemError(code)[1],
+    toUSVString: value => new TextDecoder('utf8', { ignoreBOM: true }).decode(new TextEncoder().encode(String(value))),
+  }
+}

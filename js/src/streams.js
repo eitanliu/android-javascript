@@ -1,5 +1,6 @@
 import stream, { promises } from '@jspm/core/nodelibs/stream'
 import * as web from 'web-streams-polyfill'
+import { installBuffer } from './binary'
 
 function bytes(chunk) {
   if (ArrayBuffer.isView(chunk)) {
@@ -17,7 +18,14 @@ class MemoryBlob {
       if (part instanceof ArrayBuffer || ArrayBuffer.isView(part)) return bytes(part)
       return Buffer.from(String(part))
     }))
-    this.type = String(options.type ?? '').toLowerCase()
+    const type = String(options.type ?? '')
+    this.#type = /[^\x20-\x7e]/.test(type) ? '' : type.toLowerCase()
+  }
+
+  #type
+
+  get type() {
+    return this.#type
   }
 
   get size() {
@@ -29,7 +37,15 @@ class MemoryBlob {
   }
 
   async text() {
-    return this.#data.toString()
+    return new TextDecoder().decode(this.#data)
+  }
+
+  async bytes() {
+    return Uint8Array.from(this.#data)
+  }
+
+  textStream() {
+    return this.stream().pipeThrough(new TextDecoderStream())
   }
 
   slice(start, end, type) {
@@ -48,10 +64,21 @@ class MemoryBlob {
 }
 
 class MemoryFile extends MemoryBlob {
+  #name
+  #lastModified
+
   constructor(parts, name, options = {}) {
     super(parts, options)
-    this.name = String(name)
-    this.lastModified = options.lastModified ?? Date.now()
+    this.#name = String(name)
+    this.#lastModified = options.lastModified ?? Date.now()
+  }
+
+  get name() {
+    return this.#name
+  }
+
+  get lastModified() {
+    return this.#lastModified
   }
 }
 
@@ -69,6 +96,9 @@ async function buffer(input) {
 
 const consumers = {
   buffer,
+  async bytes(input) {
+    return Uint8Array.from(await buffer(input))
+  },
   async text(input) {
     return (await buffer(input)).toString('utf8')
   },
@@ -86,6 +116,7 @@ const consumers = {
 export function streamModules(bufferModule) {
   globalThis.Blob ??= MemoryBlob
   globalThis.File ??= MemoryFile
+  installBuffer(bufferModule)
   Object.assign(bufferModule, {
     Blob, File,
     isAscii: value => view(value).every(byte => byte < 128),
