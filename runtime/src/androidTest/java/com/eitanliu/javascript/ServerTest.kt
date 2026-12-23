@@ -1,5 +1,8 @@
 package com.eitanliu.javascript
 
+import android.net.ssl.SSLSockets
+import android.os.Build
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import okhttp3.tls.HandshakeCertificates
@@ -8,10 +11,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.DataInputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 
@@ -97,6 +102,37 @@ class ServerTest {
                     )
                     assertEquals("[true,true,true,true]", result)
                 }
+            }
+        }
+    }
+
+    // 回环 TLS 服务端可在握手监听器内按当前连接导出数据，客户端独立计算后核对摘要。
+    @SdkSuppress(minSdkVersion = 31)
+    @Test
+    fun tlsListenerExportsConnectionData() = runBlocking {
+        if (Build.VERSION.SDK_INT < 31) return@runBlocking
+        val (service, client) = credentials()
+        val access = SocketAccess(listeners = setOf(ListenEndpoint(0, tlsContext = service.sslContext())))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                val port = session.startServer(
+                    "tls",
+                    """
+                    socket => {
+                      const value = socket.exportKeyingMaterial(32, 'EXPORTER-runtime-server', Buffer.of(1, 2))
+                      socket.end(require('crypto').createHash('sha256').update(value).digest())
+                    }
+                    """.trimIndent(),
+                )
+                (connect(port, client) as SSLSocket).use { socket ->
+                    val label = "EXPORTER-runtime-server"
+                    val value = checkNotNull(SSLSockets.exportKeyingMaterial(socket, label, byteArrayOf(1, 2), 32))
+                    val digest = MessageDigest.getInstance("SHA-256").digest(value)
+                    val reply = ByteArray(digest.size)
+                    DataInputStream(socket.inputStream).readFully(reply)
+                    assertTrue(MessageDigest.isEqual(digest, reply))
+                }
+                session.stopServer()
             }
         }
     }

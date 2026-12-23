@@ -1,6 +1,8 @@
 package com.eitanliu.javascript
 
 import android.content.Context
+import android.net.ssl.SSLSockets
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.security.NetworkSecurityPolicy
 import android.system.Os
@@ -69,6 +71,7 @@ data class ListenEndpoint(
  * boundSockets 为每个会话预留指定的明文回环 TCP 地址，失败时会话初始化失败。未领取的端口随会话关闭。
  * multicastGroups 仅授权已绑定 IPv4 回环套接字在回环接口管理列出的组。不授予组播发送或外部网卡权限。
  * tlsServerNames 按已授权的 TLS 端点列出附加 SNI 名称。最终主机名校验使用选定的名称。
+ * API 31 起，已完成握手的系统 TLS 套接字可按标签导出本连接的应用协议数据，不提供会话密钥和票据。
  */
 class SocketAccess(
     endpoints: Set<SocketEndpoint> = emptySet(),
@@ -289,6 +292,22 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         policy.configure(socket)
         policy.limitRenegotiation(socket)
         synchronized(policies) { policies[socket] = policy }
+    }
+
+    private fun exportKeyingMaterial(connection: Closeable, args: JsonArray): JsonPrimitive {
+        check(connection is SSLSocket && !connection.isClosed) { "ERR_TLS_INVALID_STATE" }
+        if (Build.VERSION.SDK_INT < 31 || !SSLSockets.isSupportedSocket(connection)) error("ENOTSUP")
+        val length = args[2].jsonPrimitive.int
+        val label = args[3].jsonPrimitive.content
+        val context = args[4].jsonPrimitive.contentOrNull?.let { Base64.decode(it, Base64.NO_WRAP) }
+        require(length in 1..65535 && (context?.size ?: 0) <= 65535) { "ERR_OUT_OF_RANGE" }
+        require(label.length <= 65535 && label.all { it.code in 1..127 }) { "ERR_INVALID_ARG_VALUE" }
+        val bytes = SSLSockets.exportKeyingMaterial(connection, label, context, length) ?: error("ERR_TLS_INVALID_STATE")
+        return try {
+            JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
+        } finally {
+            bytes.fill(0)
+        }
     }
 
     private fun tlsDetails(socket: SSLSocket) = buildJsonObject {
@@ -568,6 +587,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                     }
                     "accept" -> accept(callId, connection)
                     "handshake" -> handshake(connection as SSLSocket, TlsPolicy(args.getOrNull(2) as? JsonObject))
+                    "exportKeyingMaterial" -> exportKeyingMaterial(connection, args)
                     "read" -> read(connection)
                     "sendDatagram" -> sendDatagram(connection as DatagramSocket, args)
                     "write" -> write(connection, args[2].jsonPrimitive.content)

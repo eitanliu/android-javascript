@@ -9,7 +9,7 @@ const datagramCalls = new Set([
   'bindSync', 'connectSync', 'addMembership', 'dropMembership',
   'addSourceSpecificMembership', 'dropSourceSpecificMembership',
 ])
-export const datagramPattern = /\b(?:bindSync|connectSync|(?:add|drop)(?:SourceSpecific)?Membership)\b/
+export const socketPattern = /\b(?:bindSync|connectSync|(?:add|drop)(?:SourceSpecific)?Membership|exportKeyingMaterial)\b/
 
 function property(node) {
   const key = node.property ?? node.key
@@ -22,6 +22,7 @@ function moduleName(name) {
   if (name === 'fs' || name === 'node:fs') return 'fs'
   if (name === 'fs/promises' || name === 'node:fs/promises') return 'promises'
   if (name === 'dgram' || name === 'node:dgram') return 'dgram'
+  if (name === 'tls' || name === 'node:tls') return 'tls'
   if (name === 'process' || name === 'node:process') return 'process'
   if (typeof name === 'string' && /^(?:node:)?assert(?:\/strict)?$/.test(name)) return 'assert'
 }
@@ -35,6 +36,10 @@ function member(kind, key) {
   if (kind === 'global' && key === 'process') return 'process'
   if (kind === 'dgram' && (key === 'createSocket' || key === 'Socket')) return 'udpFactory'
   if (kind === 'udp' && datagramCalls.has(key)) return 'hostMethod'
+  if (kind === 'tls' && (key === 'connect' || key === 'TLSSocket')) return 'tlsFactory'
+  if (kind === 'tls' && (key === 'createServer' || key === 'Server')) return 'tlsServerFactory'
+  if (kind === 'tlsSocket' && key === 'connect') return 'tlsFactory'
+  if (kind === 'tlsSocket' && key === 'exportKeyingMaterial') return 'hostMethod'
   if (kind === 'process' && key === 'getBuiltinModule') return 'require'
   if (kind === 'process' && usageQueries.has(key)) return 'usage'
   if (kind === 'process' && key === 'report') return 'report'
@@ -50,12 +55,13 @@ function member(kind, key) {
   if (kind === 'fs' && fileNames.has(key)) return 'operation'
   if (kind === 'directory' && (key === 'remove' || key === 'dispose')) return 'operation'
   if (kind === 'operation' && key === 'native') return 'operation'
-  if (['fs', 'process', 'dgram', 'assert', 'promises'].includes(kind) && key === 'default') return kind
+  if (['fs', 'process', 'dgram', 'tls', 'assert', 'promises'].includes(kind) && key === 'default') return kind
 }
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
 export function prepareCalls(source, depends, module = false, memory = false) {
-  if (!/Sync\b|Membership\b|\b(?:chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|import)\b|\brequire\s*\(/.test(source)) return
+  if (!socketPattern.test(source) &&
+      !/Sync\b|\b(?:chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|import)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
     program = parse(source, {
@@ -135,6 +141,7 @@ export function prepareCalls(source, depends, module = false, memory = false) {
       }
       frames.set(node, frame)
       scope = { parent: scope, names: new Map() }
+      frame.scope = scope
       owner = frame
       if (node.id) bind(node.id, scope, node)
       for (const param of node.params) bind(param, scope)
@@ -184,6 +191,7 @@ export function prepareCalls(source, depends, module = false, memory = false) {
     if (node.type === 'ChainExpression' || node.type === 'AwaitExpression') return kind(node.expression ?? node.argument, depth + 1)
     if (node.type === 'ImportExpression') return dependency(node.source.value, 'import')
     if (node.type === 'NewExpression' && kind(node.callee, depth + 1) === 'udpFactory') return 'udp'
+    if (node.type === 'NewExpression' && kind(node.callee, depth + 1) === 'tlsFactory') return 'tlsSocket'
     if (node.type === 'NewExpression' && kind(node.callee, depth + 1) === 'logClass') {
       const options = node.arguments[0]
       if (options?.type === 'ObjectExpression' && options.properties.some(item =>
@@ -193,6 +201,7 @@ export function prepareCalls(source, depends, module = false, memory = false) {
       const callee = kind(node.callee, depth + 1)
       if (callee === 'filesArray' || callee === 'asyncArray') return 'array'
       if (callee === 'udpFactory') return 'udp'
+      if (callee === 'tlsFactory') return 'tlsSocket'
       if (callee === 'openDir' || callee === 'openDirSync') return 'dir'
       if (callee === 'require') return dependency(node.arguments[0]?.value)
       if (callee === 'temporary') return 'directory'
@@ -203,6 +212,16 @@ export function prepareCalls(source, depends, module = false, memory = false) {
   for (const value of exported.values()) {
     const frame = kind(value)
     if (frame?.node) frame.exported = true
+  }
+  // 握手监听器的返回值不会交给连接调用方，允许内联监听器在握手后等待本连接的系统结果。
+  for (const { node } of calls) {
+    const listener = frames.get(node.arguments.at(-1))
+    if (!listener || listener.node.generator) continue
+    const callee = kind(node.callee)
+    if (callee !== 'tlsFactory' && callee !== 'tlsServerFactory') continue
+    listener.callable = true
+    listener.detached = true
+    if (callee === 'tlsServerFactory') bind(listener.node.params[0], listener.scope, 'tlsSocket')
   }
   for (const call of calls) {
     const { node } = call
@@ -242,7 +261,8 @@ export function prepareCalls(source, depends, module = false, memory = false) {
       continue
     }
     const name = node.arguments[0]?.value
-    if (callee === 'hostMethod' && node.callee.type === 'MemberExpression' && (!memory || kind(node.callee.object) === 'udp')) {
+    if (callee === 'hostMethod' && node.callee.type === 'MemberExpression' &&
+        (!memory || ['udp', 'tlsSocket'].includes(kind(node.callee.object)))) {
       call.receiver = node.callee.object
       owner.active = true
       continue
@@ -260,7 +280,7 @@ export function prepareCalls(source, depends, module = false, memory = false) {
     changed = false
     for (const frame of frames.values()) {
       if (frame.node.async || !frame.callable) continue
-      if ((!frame.exported && !frame.calls.length) || frame.calls.some(call => !call.owner.callable)) {
+      if ((!frame.exported && !frame.detached && !frame.calls.length) || frame.calls.some(call => !call.owner.callable)) {
         frame.callable = false
         changed = true
       }

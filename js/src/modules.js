@@ -3,7 +3,7 @@ import { canonical, resolver, builtinKey, modulePaths } from './resolver'
 import { compileCommonJs, executeModule } from './esm'
 import { registerMap } from './source-maps'
 import { bindings } from './bindings'
-import { datagramPattern, prepareCalls } from './host-calls'
+import { prepareCalls, socketPattern } from './host-calls'
 import { alternateCall, exposedOperation, hostOperation, operationTarget } from './host-sync'
 
 function moduleFiles(sources, fs) {
@@ -35,10 +35,10 @@ export function createLoader(sources, builtins, memory, resources = false) {
   const resolve = resolver(files, builtins)
   const plans = new Map()
   const hasHostCalls = resources || Object.values(sources).some(text =>
-    datagramPattern.test(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
+    socketPattern.test(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
 
   function prepare(source, directory = '/', module = false) {
-    if (memory && !hasHostCalls && !datagramPattern.test(source)) return
+    if (memory && !hasHostCalls && !socketPattern.test(source)) return
     function depends(specifier, mode = 'require') {
       if (!hasHostCalls || Object.hasOwn(builtins, builtinKey(specifier))) return
       try {

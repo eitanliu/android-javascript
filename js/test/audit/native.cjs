@@ -3,6 +3,10 @@ const assert = require('node:assert/strict')
 const { spawnSync } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
+const tls = require('node:tls')
+const crypto = require('node:crypto')
+const { once } = require('node:events')
+const compareTls = require('./tls-export.cjs')
 
 const folder = path.join(__dirname, '../contracts')
 // trace_events 在原生 Node 退出时生成日志，放到构建目录。
@@ -11,6 +15,32 @@ fs.mkdirSync(output, { recursive: true })
 process.chdir(output)
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const exits = path.join(__dirname, '../process-exit')
+for (const version of ['TLSv1.2', 'TLSv1.3']) {
+  // 仅使用本次运行生成的测试证书，分别对照客户端和服务端的应用协议数据。
+  test('tls-export ' + version, { timeout: 10000 }, async t => {
+    const { input } = require('./rsa-fixture.cjs').bundle()
+    const pfx = Buffer.from(input.bundle, 'base64')
+    const passphrase = 'fixture'
+    const ca = crypto.parsePKCS12(pfx, { passphrase }).certificate.toString()
+    const server = tls.createServer({ pfx, passphrase, minVersion: version, maxVersion: version })
+    t.after(() => server.close())
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const peer = once(server, 'secureConnection').then(([socket]) => {
+      const hash = crypto.createHash('sha256')
+      const label = 'EXPORTER-android-runtime-test'
+      hash.update(socket.exportKeyingMaterial(16, label))
+      hash.update(socket.exportKeyingMaterial(24, label, Buffer.alloc(0)))
+      hash.update(socket.exportKeyingMaterial(32, label, Buffer.of(3, 5, 7)))
+      socket.write(Buffer.of(1))
+      return hash.digest('base64')
+    })
+    const client = compareTls(server.address().port, { ca, servername: 'fixture.test' })
+    const [expected, actual] = await Promise.all([peer, client])
+    assert.ok(expected === actual)
+  })
+}
+
 for (const name of fs.readdirSync(exits).filter(file => file.endsWith('.js'))) {
   // 每个退出脚本使用独立进程，避免退出回调或捕获器影响测试运行器。
   test(name, () => {

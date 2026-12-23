@@ -1,5 +1,9 @@
 package com.eitanliu.javascript
 
+import android.net.ssl.SSLSockets
+import android.os.Build
+import android.util.Base64
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -20,12 +24,60 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.security.MessageDigest
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
 class SocketTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val local = InetAddress.getByName("127.0.0.1")
+
+    // 在真实 TLS 1.2 和 1.3 连接中比较脚本与系统端的应用协议数据摘要，不输出密钥内容。
+    @SdkSuppress(minSdkVersion = 31)
+    @Test
+    fun tlsExporterMatchesAndroidPeer() = runBlocking {
+        if (Build.VERSION.SDK_INT < 31) return@runBlocking
+        val cert = HeldCertificate.Builder().commonName("loopback").addSubjectAlternativeName("127.0.0.1").build()
+        val service = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val client = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        val script = context.assets.open("audit/tls-export.cjs").bufferedReader().use { it.readText() }
+        JavaScriptRuntime.connect(context).use { runtime ->
+            service.sslContext().serverSocketFactory.createServerSocket(0, 1, local).use { server ->
+                server.soTimeout = 5000
+                val access = SocketAccess(
+                    endpoints = setOf(SocketEndpoint("127.0.0.1", server.localPort, Transport.TLS)),
+                    tlsContext = client.sslContext(),
+                )
+                for (version in listOf("TLSv1.2", "TLSv1.3")) {
+                    val peer = async(Dispatchers.IO) {
+                        (server.accept() as SSLSocket).use { socket ->
+                            socket.soTimeout = 5000
+                            socket.enabledProtocols = arrayOf(version)
+                            socket.startHandshake()
+                            assertEquals(version, socket.session.protocol)
+                            val label = "EXPORTER-android-runtime-test"
+                            val hash = MessageDigest.getInstance("SHA-256")
+                            hash.update(checkNotNull(SSLSockets.exportKeyingMaterial(socket, label, null, 16)))
+                            hash.update(checkNotNull(SSLSockets.exportKeyingMaterial(socket, label, byteArrayOf(), 24)))
+                            hash.update(checkNotNull(SSLSockets.exportKeyingMaterial(socket, label, byteArrayOf(3, 5, 7), 32)))
+                            socket.outputStream.write(1)
+                            socket.inputStream.read()
+                            Base64.encodeToString(hash.digest(), Base64.NO_WRAP)
+                        }
+                    }
+                    val options = SessionOptions(
+                        modules = mapOf("tls-export.cjs" to script),
+                        memoryFileSystem = version == "TLSv1.3",
+                        socketAccess = access,
+                    )
+                    runtime.openSession(options).use { session ->
+                        val result = session.evaluate("require('./tls-export.cjs')(${server.localPort})")
+                        assertTrue(peer.await() == result)
+                    }
+                }
+            }
+        }
+    }
 
     // 同步风格 UDP 返回时地址已经就绪，首次发送可以立即收到回包。连接授权不包含组播权限。
     @Test

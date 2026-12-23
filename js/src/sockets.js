@@ -300,6 +300,35 @@ export function socketModules(request, system) {
     }
   }
 
+  TLSSocket.prototype.exportKeyingMaterial = hostMethod('exportKeyingMaterial', async function (length, label, context) {
+    if (typeof length !== 'number') {
+      throw Object.assign(new TypeError('Expected a numeric length'), { code: 'ERR_INVALID_ARG_TYPE' })
+    }
+    if (!Number.isInteger(length) || length < 1 || length > 65535) {
+      throw Object.assign(new RangeError('TLS exporter length out of range'), { code: 'ERR_OUT_OF_RANGE' })
+    }
+    if (typeof label !== 'string' || (context !== undefined && !ArrayBuffer.isView(context))) {
+      throw Object.assign(new TypeError('Expected a string label and an optional byte view'), { code: 'ERR_INVALID_ARG_TYPE' })
+    }
+    if (!this.peer?.tls || this.destroyed) {
+      throw Object.assign(new Error('TLS connection not established'), { code: 'ERR_TLS_INVALID_STATE' })
+    }
+    if (label.length > 65535 || /[^\x01-\x7f]/.test(label)) {
+      throw Object.assign(new TypeError('Expected an ASCII label'), { code: 'ERR_INVALID_ARG_VALUE' })
+    }
+    if (context?.byteLength > 65535) {
+      throw Object.assign(new RangeError('TLS exporter context too large'), { code: 'ERR_OUT_OF_RANGE' })
+    }
+    const data = context === undefined ? null : Buffer.from(context.buffer, context.byteOffset, context.byteLength).toString('base64')
+    try {
+      const result = await this.operation('exportKeyingMaterial', length, label, data)
+      return Buffer.from(result, 'base64')
+    } catch (error) {
+      if (/^E[A-Z_]+$/.test(error.message)) error.code = error.message
+      throw error
+    }
+  })
+
   class DatagramSocket extends EventEmitter {
     #resource = new ResourceReference('UDPWrap')
     constructor(options, callback) {
