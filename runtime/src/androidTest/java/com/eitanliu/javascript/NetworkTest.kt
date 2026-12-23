@@ -7,9 +7,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedReader
@@ -21,6 +26,63 @@ import javax.net.ssl.SSLSocket
 
 class NetworkTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    // 关闭 HTTP 长连接后重新握手，核对同一 Agent 的 TLS 缓存以及不同会话和禁用缓存的隔离。
+    @Test
+    fun httpsClientSessionCacheIsScoped() = runBlocking {
+        val certificate = HeldCertificate.Builder().commonName("loopback").addSubjectAlternativeName("127.0.0.1").build()
+        val service = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val trust = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        val source = OkHttpClient.Builder().sslSocketFactory(trust.sslSocketFactory(), trust.trustManager).build()
+        val local = InetAddress.getByName("127.0.0.1")
+        val first = HttpsClients(source)
+        val second = HttpsClients(source)
+        try {
+            val active = first.forAgent(1, 4)
+            assertSame(trust.trustManager, active.x509TrustManager)
+            assertSame(active, first.forAgent(1, 4))
+            assertNotSame(active, first.forAgent(2, 4))
+            assertNotSame(active, second.forAgent(1, 4))
+            service.sslContext().serverSocketFactory.createServerSocket(0, 5, local).use { server ->
+                server.soTimeout = 5000
+                val peer = async(Dispatchers.IO) {
+                    List(5) {
+                        (server.accept() as SSLSocket).use { socket ->
+                            socket.soTimeout = 5000
+                            socket.enabledProtocols = arrayOf("TLSv1.2")
+                            socket.startHandshake()
+                            val input = socket.inputStream.bufferedReader()
+                            assertEquals("GET / HTTP/1.1", input.readLine())
+                            input.headers()
+                            val response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                            socket.outputStream.write(response.toByteArray())
+                            socket.session.id
+                        }
+                    }
+                }
+                val request = Request.Builder().url("https://127.0.0.1:${server.localPort}/").build()
+                val disabled = first.forAgent(3, 0)
+                val another = first.forAgent(3, 0)
+                assertNotSame(disabled.sslSocketFactory, another.sslSocketFactory)
+                for (client in listOf(active, first.forAgent(1, 4), second.forAgent(1, 4), disabled, another)) {
+                    client.newCall(request).execute().use { response ->
+                        assertEquals("ok", response.body.string())
+                    }
+                }
+                val ids = peer.await()
+                assertTrue(ids.all { it.isNotEmpty() })
+                assertTrue(ids[0].contentEquals(ids[1]))
+                assertFalse(ids[0].contentEquals(ids[2]))
+                assertFalse(ids[3].contentEquals(ids[4]))
+            }
+            assertNotSame(active, first.forAgent(1, 0))
+            assertNotSame(active, first.forAgent(1, 4))
+        } finally {
+            first.close()
+            second.close()
+        }
+        assertTrue(runCatching { first.forAgent(1, 4) }.isFailure)
+    }
 
     // 自定义连接延迟交付时只发送一次请求，失败不回退到默认客户端，显式 Agent 优先。
     @Test

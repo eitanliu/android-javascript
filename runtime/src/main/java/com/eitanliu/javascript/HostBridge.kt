@@ -42,6 +42,7 @@ class HostBridge(
     private val random = SecureRandom()
     private val handles = options.fileAccess?.Handles(options.processAccess.identity)
     private val watches = options.fileAccess?.watches()
+    private val network = options.networkAccess?.Session()
     private val sockets = options.socketAccess?.let { SessionSockets(it, app) }
     private val webSockets = options.webSocketAccess?.let(::SessionWebSockets)
     private var port: MessagePort? = null
@@ -113,7 +114,7 @@ class HostBridge(
                     "usage" -> options.processAccess.query(args.single().jsonPrimitive.content)
                     "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
-                    "fetch" -> checkNotNull(options.networkAccess) { "Network access denied" }.fetch(args)
+                    "fetch" -> checkNotNull(network) { "Network access denied" }.fetch(args)
                     "authorizeHttp" -> {
                         checkNotNull(options.networkAccess) { "Network access denied" }.authorize(args)
                         null
@@ -161,6 +162,7 @@ class HostBridge(
         scope.cancel()
         handles?.close()
         watches?.close()
+        network?.close()
         sockets?.close()
         webSockets?.close()
         port?.close()

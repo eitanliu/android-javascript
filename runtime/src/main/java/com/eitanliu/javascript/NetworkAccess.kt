@@ -9,8 +9,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.Call
@@ -26,6 +28,7 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
 import kotlin.coroutines.resumeWithException
 
 /** 目标来源和可选 HTTP 代理地址分别授权。重定向不自动跟随，不共享浏览器 Cookie。 */
@@ -64,7 +67,18 @@ class NetworkAccess(origins: Set<String>, proxies: Set<String> = emptySet()) {
         return url
     }
 
-    suspend fun fetch(args: JsonArray): JsonElement {
+    /** 每个脚本会话独立持有 TLS 客户端，关闭后清理空闲连接，不改动宿主证书或进程默认上下文。 */
+    inner class Session : AutoCloseable {
+        private val clients = HttpsClients(client)
+
+        suspend fun fetch(args: JsonArray) = submit(args, clients)
+
+        override fun close() = clients.close()
+    }
+
+    suspend fun fetch(args: JsonArray) = submit(args, null)
+
+    private suspend fun submit(args: JsonArray, clients: HttpsClients?): JsonElement {
         val url = authorize(args)
         val method = args[1].jsonPrimitive.content
         val request = Request.Builder().url(url)
@@ -75,14 +89,20 @@ class NetworkAccess(origins: Set<String>, proxies: Set<String> = emptySet()) {
         require(payload.size <= 1024 * 1024) { "Request body too large" }
         val body = if (method in setOf("HEAD", "GET")) null else payload.toRequestBody()
         val proxy = args.getOrNull(4)?.jsonPrimitive?.contentOrNull?.toHttpUrl()
-        val builder = client.newBuilder()
+        val policy = args.getOrNull(5) as? JsonObject
+        val source = if (url.isHttps && clients != null) {
+            val agent = policy?.get("agent")?.jsonPrimitive?.long ?: 0L
+            val limit = policy?.get("maxCachedSessions")?.jsonPrimitive?.int ?: 100
+            clients.forAgent(agent, limit)
+        } else client
+        val builder = source.newBuilder()
         if (proxy != null) {
             if (origin(proxy) !in allowedProxies) throw SecurityException("Network proxy denied")
             check(NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(proxy.host)) { "Cleartext proxy denied" }
             val address = InetSocketAddress.createUnresolved(proxy.host, proxy.port)
             builder.proxy(Proxy(Proxy.Type.HTTP, address))
         }
-        if (url.isHttps) TlsPolicy(args.getOrNull(5) as? JsonObject).configure(client, builder)
+        if (url.isHttps) TlsPolicy(policy).configure(source, builder)
         val settings = args.getOrNull(6) as? JsonObject
         if (!settings.isNullOrEmpty()) {
             // 单次请求的套接字配置不能留给连接池中的下一个用户。
@@ -126,5 +146,43 @@ class NetworkAccess(origins: Set<String>, proxies: Set<String> = emptySet()) {
                 }
             })
         }
+    }
+}
+
+/** 使用来源客户端的同一信任管理器。每会话只保留最近使用的 16 个 Agent，淘汰时释放空闲连接。 */
+class HttpsClients(private val source: OkHttpClient) : AutoCloseable {
+    private class Entry(val limit: Int, val client: OkHttpClient)
+    private val agents = LinkedHashMap<Long, Entry>(16, 0.75f, true)
+    private var closed = false
+
+    @Synchronized
+    fun forAgent(id: Long, limit: Int): OkHttpClient {
+        check(!closed) { "Session closed" }
+        require(id >= 0 && limit >= 0) { "Invalid HTTPS session configuration" }
+        val current = agents[id]
+        if (current?.limit == limit) return current.client
+        if (current != null) agents.remove(id)?.client?.connectionPool?.evictAll()
+        val trust = checkNotNull(source.x509TrustManager)
+        val context = SSLContext.getInstance("TLS")
+        context.init(null, arrayOf(trust), null)
+        // JSSE 的缓存大小 0 表示不限制，Node 的 0 表示不复用。后者每次都创建独立上下文。
+        if (limit > 0) context.clientSessionContext.sessionCacheSize = limit
+        val pool = if (limit == 0) ConnectionPool(0, 1, TimeUnit.SECONDS) else ConnectionPool()
+        val client = source.newBuilder()
+            .sslSocketFactory(context.socketFactory, trust)
+            .connectionPool(pool)
+            .build()
+        if (limit > 0) {
+            if (agents.size >= 16) agents.remove(agents.keys.first())?.client?.connectionPool?.evictAll()
+            agents[id] = Entry(limit, client)
+        }
+        return client
+    }
+
+    @Synchronized
+    override fun close() {
+        closed = true
+        for (entry in agents.values) entry.client.connectionPool.evictAll()
+        agents.clear()
     }
 }

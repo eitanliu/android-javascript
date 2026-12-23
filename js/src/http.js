@@ -5,6 +5,9 @@ import { socketOptions, transportOptions } from './fetch'
 import { tlsPolicy } from './tls-context'
 import { exchangeHttp } from './http-socket'
 
+const sessionIds = new WeakMap()
+let nextSessionId = 1
+
 // 默认请求由宿主 HTTP 客户端建连，显式套接字额外校验目标与证书策略。
 class Agent extends EventEmitter {
   static defaultMaxSockets = Infinity
@@ -139,6 +142,12 @@ class SecureAgent extends Agent {
     super(options)
     this.protocol = 'https:'
     this.defaultPort = 443
+    this.maxCachedSessions = options?.maxCachedSessions === undefined ? 100 : options.maxCachedSessions
+    sessionIds.set(this, nextSessionId++)
+  }
+  destroy() {
+    super.destroy()
+    sessionIds.set(this, nextSessionId++)
   }
 }
 
@@ -341,13 +350,15 @@ export function httpClient(protocol, hostRequest) {
       if (this._trailers.length) {
         throw Object.assign(new Error('Request trailers require an explicit socket'), { code: 'ERR_HTTP_TRAILER_INVALID' })
       }
+      const agent = sessionIds.get(this.agent)
+      const policy = agent ? { ...this.#tls, agent, maxCachedSessions: this.agent.maxCachedSessions } : this.#tls
       const result = await fetch(this.#url, {
         method: this.method,
         headers: this.getHeaders(),
         body,
         signal: this.#controller.signal,
         [proxyOption]: this.agent?.options?.proxyEnv,
-        [transportOptions]: this.#tls,
+        [transportOptions]: policy,
         [socketOptions]: this.#options,
       })
       const bytes = Buffer.from(await result.arrayBuffer())

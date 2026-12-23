@@ -17,6 +17,10 @@ assert.equal(Object.isFrozen(zlib.codes), true)
 const crypto = require('node:crypto')
 assert.equal(crypto.constants.defaultCipherList, require('node:tls').DEFAULT_CIPHERS)
 assert.equal(crypto.subtle, crypto.webcrypto.subtle)
+const https = require('node:https')
+assert.equal(https.globalAgent.maxCachedSessions, 100)
+assert.equal(new https.Agent({ maxCachedSessions: 0 }).maxCachedSessions, 0)
+assert.equal(new https.Agent({ maxCachedSessions: 7 }).maxCachedSessions, 7)
 for (const name of ['ipv6', 'tls_alpn', 'tls_sni', 'tls_ocsp', 'tls', 'openssl_is_boringssl', 'cached_builtins', 'quic']) {
   assert.equal(typeof process.features[name], 'boolean')
 }
