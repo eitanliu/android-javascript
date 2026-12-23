@@ -107,9 +107,26 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.webview.
 
 前三项以原生行为为准。最后一项仍有范围差异，未列入的 11 个名称为 RSA-SM3、keccak-kmac-128、keccak-kmac-256、keccak-kmac128、keccak-kmac256、md5-sha1、sha-256/192、sha2-256/192、sha256-192、sm3、sm3WithRSAEncryption。算法名称包括别名，数量不代表独立算法数。
 
+## 2026-12-24 两种文件模式的初始缺项复核
+
+使用 Node.js 24.24.0、API 35 完整 AVD 和系统 WebView 159.0.8154.107。当前 Android CLI 1.1.17205650 的 apksim 不具备可绑定的系统沙箱服务，[已验证的限制](PITFALLS.md)仍适用。未在物理设备上执行本轮测试。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 初始名称核对 | [初始名单](../js/test/audit/initial.json)的 86 个共有缺项和 58 个默认模式独有缺项，与[逐项复核](NODE_API_144.md)和两份设备快照逐一比对，无重复或遗漏 |
+| 默认模式 | 991 个顶层名称，未导出数从 144 降至 71。增加 73 个，其中 69 个有授权、平台或选项限制。23 个模块没有缺失的顶层名称 |
+| 内存卷 | 未导出数从 86 降至 25。增加 61 个，其中 55 个为受限实现。24 个模块没有缺失的顶层名称。相比默认模式另有 44 个同步文件方法和两个进程目录相关方法 |
+| 其他差异 | 默认模式缺少 178 个成员、99 个描述符不同。内存卷缺少 327 个成员、91 个描述符不同。两端各有 68 个数值差异。按原型链完整路径统计，详见[公开 API 快照](NODE_API_AUDIT.md) |
+| 原生行为 | 39 组通过。其中 28 组通用或内存卷脚本、4 组临时目录和套接字脚本、7 个独立退出子进程。共有的 23 组通用脚本及退出脚本分别在两种文件模式执行 |
+| 工程与设备 | 本机 104 项、运行库 114 项、页面库 5 项通过。运行库 Debug、Release、测试 APK、运行库与页面库 check 和示例调用方编译通过。运行库 lint 无问题，页面库保留启用 JavaScript 的提示 |
+| 文件 | 原生临时目录及设备内存卷直接调用全部 44 个同步方法。授权目录另测句柄、时间和权限、文件替换、链接、容量、监听、取消和异步写入。设备 SELinux 拒绝硬链接，原生系统调用与桥接均为 EACCES |
+| 网络 | 回环验证预留及接管、客户端实际源端口、代理请求与排除规则、HTTPS 和 TLS 校验。DNS 用宿主提供的应答验证指定服务器、失败切换和拒绝访问。没有使用公网 DNS 或外部代理 |
+| 互操作 | 4 个直方图向量、3 种 ML-KEM 规格双向复核。RSA 使用本机临时密钥和 Android 测试进程生成的 PKCS#12 验证。只检查接口、格式与功能互通，不构成密码实现认证 |
+| 参考回归 | 同一批 252 个用例、256 段表达式在本机和设备各通过 248 个，保留前述 4 个原始断言差异。另选 16 段脚本与 Node.js 24.24.0 逐项一致 |
+
 ### 重跑接口清点
 
-选定一台具有可用系统沙箱的设备并设置 ANDROID_SERIAL。以下命令从工程根目录执行，使用 Node.js 24。先核对设备和安装签名，测试 APK 与示例包相互独立。
+选定一台具有可用系统沙箱的设备并设置 ANDROID_SERIAL。以下命令从工程根目录执行，复现本轮原生密钥、证书和直方图接口请使用 Node.js 24.24.0。先核对设备和安装签名，测试 APK 与示例包相互独立。
 
 ```sh
 ./gradlew :runtime:assembleDebugAndroidTest :runtime:check
@@ -119,4 +136,4 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.test/and
 npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 ```
 
-确认仪器测试输出成功后读取 `build/node-audit/android.md` 和 `build/node-audit/android.json`。不传序列号时只清点本机隔离上下文，结果写入 vm.md 和 vm.json。清点不会把缺失项改写为已通过的断言，也不采集环境变量、密钥或用户数据。
+确认仪器测试输出成功后读取 `build/node-audit/android.md` 和 `build/node-audit/android.json`。设备清点还会用原生 Node.js 导入设备回传的直方图与密文，校验逐项说明的名称、模式、状态和汇总数，输出 `build/node-audit/remaining.json`。不传序列号时只清点本机隔离上下文，结果写入 vm.md 和 vm.json。清点不会把缺失项改写为已通过的断言，也不采集环境变量、密钥或用户数据。

@@ -4,6 +4,7 @@ const { execFileSync } = require('node:child_process')
 const snapshot = require('./snapshot.cjs')
 const histograms = require('./histograms.cjs')
 const exchange = require('./key-exchange.cjs')
+const remaining = require('./remaining.cjs')
 const assert = require('node:assert/strict')
 const { importHistogram } = require('node:perf_hooks')
 const native = snapshot(require)
@@ -52,13 +53,21 @@ async function report() {
   const unpack = data => importHistogram(Buffer.from(data, 'base64')).toJSON()
   assert.deepEqual((await read('histograms')).map(unpack), histograms(require).map(unpack))
   exchange(require, await read('key-exchange'))
-  const normal = differences(await read('host'))
-  const memory = differences(await read('memory'))
+  const hostSnapshot = await read('host')
+  const memorySnapshot = await read('memory')
+  const normal = differences(hostSnapshot)
+  const memory = differences(memorySnapshot)
   const scope = process.argv[2] ? 'android' : 'vm'
   fs.mkdirSync(folder, { recursive: true })
   const report = {
     version: process.version, platform: process.platform, device: info,
     modules: normal, memoryFs: memory.fs, memoryProcess: memory.process,
+  }
+  if (info) {
+    const review = remaining(hostSnapshot, memorySnapshot)
+    fs.writeFileSync(path.join(folder, 'remaining.json'), JSON.stringify(review, null, 2) + '\n')
+    console.log('Initial API review', Object.keys(review.entries).length, 'host missing', review.hostMissing,
+      'memory missing', review.memoryMissing)
   }
   fs.writeFileSync(path.join(folder, scope + '.json'), JSON.stringify(report, null, 2))
   const rows = [...Object.entries(normal), ['fs (memory)', memory.fs], ['process (memory)', memory.process]]
@@ -70,6 +79,8 @@ async function report() {
     '',
     '29 个模块共 ' + sum(normal, 'total') + ' 个顶层名称，默认模式未导出 ' + sum(normal, 'missing') +
       ' 个，内存卷模式未导出 ' + sum(memory, 'missing') + ' 个。两种模式独立统计，不将结果合并为覆盖率。',
+    '',
+    '初始默认模式的 144 项和内存卷的 86 项见[逐项复核](NODE_API_144.md)，其中列出了新增导出的限制和仍然缺少的原因。',
     '',
     '统计字符串属性名，排除下划线开头的内部名称、函数自身元数据和 Symbol。顶层按自有属性比较，成员包含构造器、原型链、部分子命名空间和解码器实例。成员按完整路径计数，同一个继承方法可出现多次。部分实例字段在构造后才存在，不能据此断言调用一定失败。',
     '',

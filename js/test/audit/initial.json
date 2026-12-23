@@ -1,0 +1,180 @@
+{
+  "version": "v24.24.0",
+  "platform": "darwin",
+  "shared": {
+    "constants": [
+      "OPENSSL_VERSION_NUMBER",
+      "RTLD_GLOBAL",
+      "RTLD_LAZY",
+      "RTLD_LOCAL",
+      "RTLD_NOW",
+      "SIGINFO",
+      "defaultCoreCipherList"
+    ],
+    "crypto": [
+      "Certificate",
+      "DiffieHellman",
+      "DiffieHellmanGroup",
+      "checkPrime",
+      "checkPrimeSync",
+      "createDiffieHellman",
+      "createDiffieHellmanGroup",
+      "decapsulate",
+      "encapsulate",
+      "fips",
+      "generatePrime",
+      "generatePrimeSync",
+      "getDiffieHellman",
+      "getFips",
+      "parsePKCS12",
+      "privateDecrypt",
+      "privateEncrypt",
+      "publicDecrypt",
+      "publicEncrypt",
+      "secureHeapUsed",
+      "setEngine",
+      "setFips"
+    ],
+    "dns": [
+      "getServers",
+      "setServers"
+    ],
+    "events": [
+      "EventEmitterAsyncResource"
+    ],
+    "fs": [
+      "lutimes",
+      "lutimesSync",
+      "statfs",
+      "statfsSync"
+    ],
+    "http": [
+      "setGlobalProxyFromEnv"
+    ],
+    "net": [
+      "BoundSocket"
+    ],
+    "os": [
+      "setPriority"
+    ],
+    "perf_hooks": [
+      "eventLoopUtilization",
+      "importHistogram"
+    ],
+    "process": [
+      "abort",
+      "allowedNodeEnvironmentFlags",
+      "availableMemory",
+      "binding",
+      "config",
+      "cpuUsage",
+      "debugPort",
+      "dlopen",
+      "domain",
+      "execve",
+      "exit",
+      "finalization",
+      "getegid",
+      "geteuid",
+      "getgid",
+      "getgroups",
+      "getuid",
+      "hasUncaughtExceptionCaptureCallback",
+      "initgroups",
+      "kill",
+      "reallyExit",
+      "report",
+      "resourceUsage",
+      "setSourceMapsEnabled",
+      "setUncaughtExceptionCaptureCallback",
+      "setegid",
+      "seteuid",
+      "setgid",
+      "setgroups",
+      "setuid",
+      "sourceMapsEnabled",
+      "threadCpuUsage",
+      "umask"
+    ],
+    "tls": [
+      "CLIENT_RENEG_LIMIT",
+      "CLIENT_RENEG_WINDOW",
+      "DEFAULT_ECDH_CURVE",
+      "SecureContext",
+      "createSecureContext",
+      "getCACertificates",
+      "getCertificateCompressionAlgorithms",
+      "rootCertificates",
+      "setDefaultCACertificates"
+    ],
+    "util": [
+      "setTraceSigInt",
+      "transferableAbortController",
+      "transferableAbortSignal"
+    ]
+  },
+  "hostOnly": {
+    "fs": [
+      "Utf8Stream",
+      "accessSync",
+      "appendFileSync",
+      "chmod",
+      "chmodSync",
+      "chown",
+      "chownSync",
+      "closeSync",
+      "copyFileSync",
+      "cpSync",
+      "existsSync",
+      "fchmod",
+      "fchmodSync",
+      "fchown",
+      "fchownSync",
+      "fdatasyncSync",
+      "fstatSync",
+      "fsyncSync",
+      "ftruncateSync",
+      "futimes",
+      "futimesSync",
+      "globSync",
+      "lchmod",
+      "lchmodSync",
+      "lchown",
+      "lchownSync",
+      "link",
+      "linkSync",
+      "lstatSync",
+      "mkdirSync",
+      "mkdtempDisposableSync",
+      "mkdtempSync",
+      "openSync",
+      "opendirSync",
+      "readFileSync",
+      "readSync",
+      "readdirSync",
+      "readlink",
+      "readlinkSync",
+      "readvSync",
+      "realpathSync",
+      "renameSync",
+      "rmSync",
+      "rmdirSync",
+      "statSync",
+      "symlink",
+      "symlinkSync",
+      "truncateSync",
+      "unlinkSync",
+      "unwatchFile",
+      "utimesSync",
+      "watch",
+      "watchFile",
+      "writeFileSync",
+      "writeSync",
+      "writevSync"
+    ],
+    "process": [
+      "chdir",
+      "loadEnvFile"
+    ]
+  }
+}
