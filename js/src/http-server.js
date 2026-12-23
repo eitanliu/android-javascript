@@ -230,8 +230,6 @@ export function trailerFrame(fields) {
 class ServerResponse extends OutgoingMessage {
   #chunks = []
   #size = 0
-  #code = 200
-  #message
   #flushed = false
   #chunked = false
   #noBody = false
@@ -244,18 +242,6 @@ class ServerResponse extends OutgoingMessage {
     this.sendDate = true
   }
 
-  get statusCode() {
-    return this.#code
-  }
-  set statusCode(value) {
-    this.#code = value
-  }
-  get statusMessage() {
-    return this.#message
-  }
-  set statusMessage(value) {
-    this.#message = value
-  }
   assignSocket(socket) {
     this.socket = socket
     this.emit('socket', socket)
@@ -379,6 +365,8 @@ class ServerResponse extends OutgoingMessage {
   }
 }
 
+ServerResponse.prototype.statusCode = 200
+ServerResponse.prototype.statusMessage = undefined
 ServerResponse.prototype.writeHeader = ServerResponse.prototype.writeHead
 const processing = new WeakSet()
 

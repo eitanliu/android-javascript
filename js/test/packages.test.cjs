@@ -67,14 +67,14 @@ test('moduleMetadata', async () => {
       const key = from.resolve('./other')
       const cached = require.cache[key]
       delete require.cache[key]
-      module.exports = [require.main === module, module.id, module.filename, process.argv[1],
+      module.exports = [require.main === module, process.mainModule === module, module.id, module.filename, process.argv[1],
         cached.parent === module, module.children.includes(cached), first, from('./other'),
         api.isBuiltin('node:path'), api.isBuiltin('path'), api.builtinModules.includes('fs')]
     `,
     'src/other.js': 'globalThis.count ??= 0; module.exports = ++globalThis.count',
   })
   assert.deepEqual(JSON.parse(await run("require('module').runMain('./src/start.cjs')")),
-    [true, '.', '/src/start.cjs', '/src/start.cjs', true, true, 1, 2, true, true, true])
+    [true, true, '.', '/src/start.cjs', '/src/start.cjs', true, true, 1, 2, true, true, true])
   assert.equal(await run("require.resolve.paths('path')"), 'null')
   await assert.rejects(run("require('node:module').createRequire('relative')"), { code: 'ERR_INVALID_ARG_VALUE' })
   await assert.rejects(run("require('missing')"), { code: 'MODULE_NOT_FOUND' })

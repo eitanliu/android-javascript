@@ -6,7 +6,7 @@ import constants from '@jspm/core/nodelibs/constants'
 import { compression } from './compression'
 import { cryptoModule } from './crypto'
 import { coreModules } from './core'
-import stringDecoder from '@jspm/core/nodelibs/string_decoder'
+import { stringDecoder } from './string-decoder'
 import { streamModules } from './streams'
 import { timerPromises } from './timers'
 import { beginTurn, endTurn, diagnosticModules, milestone, performance } from './diagnostics'
@@ -25,6 +25,8 @@ import { socketModules } from './sockets'
 import { dnsModules } from './dns'
 import { webSockets } from './websocket'
 import { execute } from './execute'
+import { accessors } from './properties'
+import { MessageChannel, MessagePort } from './message-channel'
 
 function queueMicrotask(callback) {
   if (typeof callback !== 'function') throw new TypeError('Expected a function')
@@ -60,6 +62,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   }
   const timers = installTimers(request)
   timers.promises = timerPromises
+  accessors(timers, ['promises'])
   Object.assign(constants, NODE_PORTABLE_CONSTANTS, system.constants)
   const { process, os } = environment(system, constants)
   process.getActiveResourcesInfo = request.resources
@@ -69,6 +72,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   })
   globalThis.Buffer = buffer.Buffer
   const crypto = await cryptoModule(request)
+  accessors(crypto, ['webcrypto', 'subtle', 'getRandomValues'], { configurable: false })
+  accessors(crypto, ['prng', 'pseudoRandomBytes', 'rng'], { enumerable: false, writable: true })
   Object.defineProperty(crypto, 'fips', { get: crypto.getFips, set: crypto.setFips })
   crypto.constants = NODE_CRYPTO_CONSTANTS
   globalThis.crypto ??= crypto.webcrypto
@@ -84,15 +89,23 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     host: Object.freeze(host),
   })
   const fs = system.memoryFileSystem ? memoryFiles(sources, system.heapBytes) : fileSystem(request)
-  sessionProcess(process, os, fs, request)
+  accessors(fs, ['F_OK', 'R_OK', 'W_OK', 'X_OK'], { enumerable: false, configurable: false })
+  accessors(fs, ['promises', 'Utf8Stream'])
+  accessors(fs, ['ReadStream', 'WriteStream', 'FileReadStream', 'FileWriteStream'], { writable: true })
+  sessionProcess(process, os, fs, request, system.resources)
   processInfo(process, os, request, system)
   const sockets = socketModules(request, system)
+  accessors(sockets.net, ['BlockList', 'SocketAddress'])
   constants.defaultCoreCipherList = sockets.tls.DEFAULT_CIPHERS
   const dns = dnsModules(request, system.dnsServers)
   const webSocket = webSockets(request)
   Object.assign(globalThis, webSocket)
+  globalThis.MessageChannel ??= MessageChannel
+  globalThis.MessagePort ??= MessagePort
   const http = Object.assign(httpClient('http:', request), httpServer(sockets.net, false), webSocket)
   const https = Object.assign(httpClient('https:', request), httpServer(sockets.tls, true))
+  accessors(http, ['WebSocket', 'CloseEvent', 'MessageEvent', 'maxHeaderSize'])
+  accessors(http, ['globalAgent'], { writable: true })
   installProxy(http, https)
   const loader = createLoader(sources, {
     ...coreModules(constants),

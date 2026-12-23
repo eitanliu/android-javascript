@@ -2,6 +2,8 @@ import EventEmitter from '@jspm/core/nodelibs/events'
 import { Writable, Readable } from '@jspm/core/nodelibs/stream'
 import { performance } from './diagnostics'
 import { umask } from './file-metadata'
+import { lazy } from './properties'
+import { processConfiguration } from './signals'
 
 function output(write) {
   return new Writable({
@@ -21,7 +23,7 @@ hrtime.bigint = () => BigInt(Math.floor(performance.now() * 1e6))
 
 export function environment({ arch = 'unknown', release = '', parallelism = 1, heapBytes = 0, priority = 0, sessionId = 1 }, constants) {
   const uptime = () => performance.now() / 1000
-  const process = Object.assign(new EventEmitter(), {
+  const process = Object.assign(processConfiguration(new EventEmitter()), {
     env: Object.create(null),
     argv: ['android-javascript'],
     argv0: 'android-javascript',
@@ -52,14 +54,14 @@ export function environment({ arch = 'unknown', release = '', parallelism = 1, h
     },
     hrtime, uptime, umask,
     memoryUsage: () => ({ heapTotal: heapBytes }),
-    stdout: output(text => console.log(text)),
-    stderr: output(text => console.error(text)),
-    stdin: Readable.from([]),
     emitWarning(warning) {
       if (!this.emit('warning', warning)) console.warn(String(warning))
     },
   })
   Object.defineProperty(process, 'pid', { value: sessionId, enumerable: true })
+  lazy(process, 'stdout', () => output(text => console.log(text)))
+  lazy(process, 'stderr', () => output(text => console.error(text)))
+  lazy(process, 'stdin', () => Readable.from([]))
   const group = prefix => Object.fromEntries(Object.entries(constants).filter(([key]) => key.startsWith(prefix)))
   const os = {
     arch: () => arch,

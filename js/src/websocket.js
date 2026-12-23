@@ -1,5 +1,9 @@
 import { Event, EventTarget, defineEventAttribute } from 'event-target-shim'
 
+for (const name of ['NONE', 'CAPTURING_PHASE', 'AT_TARGET', 'BUBBLING_PHASE']) {
+  Object.defineProperty(Event, name, { enumerable: true, value: Event[name], configurable: false, writable: false })
+}
+
 class CloseEvent extends Event {
   #code
   #reason

@@ -6,6 +6,7 @@ import stripAnsi from 'strip-ansi'
 import { Console } from './console'
 import { utilityMethods } from './util'
 import { KeyObject } from './keys'
+import { accessors } from './properties'
 
 export function coreModules(constants) {
   console.Console = Console
@@ -22,6 +23,7 @@ export function coreModules(constants) {
     isPartialDeepStrictEqual: (left, right) => partial(left, right),
     ...utilityMethods(constants),
   })
+  accessors(util, ['aborted', 'debounce', 'throttle', 'transferableAbortController', 'transferableAbortSignal'])
   return {
     ...pathModules,
     querystring, assert, 'assert/strict': assert.strict,

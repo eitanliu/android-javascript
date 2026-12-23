@@ -71,10 +71,10 @@ function asAddress(value, family) {
 
 export class BlockList {
   #rules = []
-  static get PRIVATE_RANGES() {
-    return ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8',
-      '::1/128', '169.254.0.0/16', 'fe80::/10', 'fc00::/7']
-  }
+  static PRIVATE_RANGES = Object.freeze([
+    '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8',
+    '::1/128', '169.254.0.0/16', 'fe80::/10', 'fc00::/7',
+  ])
 
   static isBlockList(input) {
     return input instanceof BlockList

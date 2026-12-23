@@ -35,6 +35,24 @@ export function installBuffer(api) {
   Object.setPrototypeOf(SlowBuffer.prototype, Uint8Array.prototype)
   api.SlowBuffer = SlowBuffer
   const prototype = Buffer.prototype
+  let inspectLength = api.INSPECT_MAX_BYTES
+  Object.defineProperty(api, 'INSPECT_MAX_BYTES', {
+    enumerable: true, configurable: true,
+    get: () => inspectLength,
+    set(value) {
+      if (typeof value !== 'number') throw Object.assign(new TypeError('Expected a number'), { code: 'ERR_INVALID_ARG_TYPE' })
+      if (!(value >= 0)) throw Object.assign(new RangeError('Expected a nonnegative number'), { code: 'ERR_OUT_OF_RANGE' })
+      inspectLength = value
+    },
+  })
+  prototype.inspect = function () {
+    const limit = Math.min(this.length, inspectLength)
+    const extra = this.length - limit
+    const bytes = this.subarray(0, Math.floor(limit)).toString('hex').match(/../g)?.join(' ') ?? ''
+    const suffix = extra ? ' ... ' + extra + ' more byte' + (extra === 1 ? '' : 's') : ''
+    return '<Buffer ' + bytes + suffix + '>'
+  }
+  prototype[Symbol.for('nodejs.util.inspect.custom')] = prototype.inspect
   const from = Buffer.from
   const write = prototype.write
   const toString = prototype.toString

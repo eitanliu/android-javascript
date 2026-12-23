@@ -8,21 +8,25 @@ function signalError(code, description, Type = Error) {
   return Object.assign(new Type(description), { code })
 }
 
+// Node 用可写的数字属性表示调试端口，又在赋值时进行范围校验。
+export function processConfiguration(emitter) {
+  return new Proxy(emitter, {
+    set(target, name, value, receiver) {
+      if (name === 'debugPort') {
+        value |= 0
+        if (value !== 0 && (value < 1024 || value > 65535)) {
+          throw signalError('ERR_OUT_OF_RANGE', 'Debug port must be 0 or in 1024..65535', RangeError)
+        }
+      }
+      return Reflect.set(target, name, value, receiver)
+    },
+  })
+}
+
 export function installSignals(process, os, stop) {
   const pid = process.pid
   const signals = { ...os.constants.signals }
-  let port = 9229
-  Object.defineProperty(process, 'debugPort', {
-    enumerable: true, configurable: true,
-    get: () => port,
-    set(value) {
-      const next = value | 0
-      if (next !== 0 && (next < 1024 || next > 65535)) {
-        throw signalError('ERR_OUT_OF_RANGE', 'Debug port must be 0 or in 1024..65535', RangeError)
-      }
-      port = next
-    },
-  })
+  process.debugPort = 9229
   function terminate(name) {
     const trace = name === 'SIGINT' && traceInterrupt
       ? new Error('Script execution was interrupted by `SIGINT`').stack?.replace(/^Error:/, 'KEYBOARD_INTERRUPT:')

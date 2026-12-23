@@ -3,6 +3,7 @@ import { installSourceMaps } from './source-maps'
 import { alternateCall, operationTarget } from './host-sync'
 import { installSignals } from './signals'
 import { milestone } from './diagnostics'
+import { lazy } from './properties'
 
 function invalid(name, code = 'ERR_INVALID_ARG_TYPE') {
   throw Object.assign(new TypeError('Invalid ' + name), { code })
@@ -52,9 +53,28 @@ function finalizers(process) {
   }
 }
 
-function diagnostics(process, os, fs) {
+function diagnostics(process, os, fs, request, resources) {
   let number = 0
-  function report(error, filename = null) {
+  async function counters() {
+    if (!resources) return
+    const read = name => request('usage', [name]).promise
+    const [app, thread, available] = await Promise.all([read('resourceUsage'), read('threadCpuUsage'), read('availableMemory')])
+    return {
+      resourceUsage: {
+        userCpuSeconds: app.userCPUTime / 1e6,
+        kernelCpuSeconds: app.systemCPUTime / 1e6,
+        available_memory: available,
+        maxRss: app.maxRSS * 1024,
+        pageFaults: { IORequired: app.majorPageFault, IONotRequired: app.minorPageFault },
+        fsActivity: { reads: app.fsRead, writes: app.fsWrite },
+      },
+      uvthreadResourceUsage: {
+        userCpuSeconds: thread.user / 1e6,
+        kernelCpuSeconds: thread.system / 1e6,
+      },
+    }
+  }
+  function report(error, filename = null, usage) {
     if (error === undefined) {
       error = Object.assign(new Error('JavaScript Callstack'), { code: 'ERR_SYNTHETIC' })
       error.name = 'Error [ERR_SYNTHETIC]'
@@ -76,19 +96,20 @@ function diagnostics(process, os, fs) {
       header,
       javascriptStack: { message, stack: stack.map(line => line.trim()), errorProperties },
       javascriptHeap: { memoryLimit: process.constrainedMemory() },
-      nativeStack: [], resourceUsage: {}, uvthreadResourceUsage: {}, libuv: [], workers: [], userLimits: {}, sharedObjects: [],
+      nativeStack: [], resourceUsage: usage?.resourceUsage ?? {}, uvthreadResourceUsage: usage?.uvthreadResourceUsage ?? {},
+      libuv: [], workers: [], userLimits: {}, sharedObjects: [],
     }
     if (!api.excludeEnv) result.environmentVariables = { ...process.env }
     return result
   }
-  function output(file, error) {
+  function output(file, error, usage) {
     if (file && typeof file === 'object') {
       error = file
       file = undefined
     }
     if (file !== undefined && typeof file !== 'string') invalid('file')
     const name = file || api.filename || 'report.' + Date.now() + '.' + (++number) + '.json'
-    const data = JSON.stringify(report(error, name), null, api.compact ? 0 : 2) + '\n'
+    const data = JSON.stringify(report(error, name, usage), null, api.compact ? 0 : 2) + '\n'
     const destination = name === 'stdout' || name === 'stderr' ? null : api.directory ? path.join(api.directory, name) : name
     if (destination == null) process[name].write(data)
     return { name, destination, data }
@@ -101,8 +122,9 @@ function diagnostics(process, os, fs) {
       return name
     },
   }
+  if (resources) alternateCall(api.getReport, async error => report(error, null, await counters()))
   alternateCall(api.writeReport, async (file, error) => {
-    const { name, destination, data } = output(file, error)
+    const { name, destination, data } = output(file, error, await counters())
     if (destination != null) await operationTarget(fs.writeFileSync)(destination, data)
     return name
   })
@@ -154,7 +176,7 @@ export function hasExited() {
   return exited
 }
 
-export function sessionProcess(process, os, fs, request) {
+export function sessionProcess(process, os, fs, request, resources) {
   installSourceMaps(process)
   function stop(value, signal, trace) {
     if (!exited) {
@@ -167,7 +189,7 @@ export function sessionProcess(process, os, fs, request) {
   installSignals(process, os, stop)
   let code
   let savedFlag
-  const report = diagnostics(process, os, fs)
+  const report = diagnostics(process, os, fs, request, resources)
   const config = Object.freeze({
     variables: Object.freeze({
       target_arch: process.arch, node_use_openssl: false,
@@ -203,9 +225,9 @@ export function sessionProcess(process, os, fs, request) {
       },
     })
   }
+  lazy(process, 'allowedNodeEnvironmentFlags', () => Object.freeze(new EnvironmentFlags()), true)
   Object.assign(process, {
     domain: null,
-    allowedNodeEnvironmentFlags: Object.freeze(new EnvironmentFlags()),
     hasUncaughtExceptionCaptureCallback: () => capture != null,
     setUncaughtExceptionCaptureCallback(fn) {
       if (fn !== null && typeof fn !== 'function') invalid('fn')

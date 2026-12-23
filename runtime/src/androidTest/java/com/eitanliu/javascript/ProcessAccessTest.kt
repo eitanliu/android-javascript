@@ -53,6 +53,8 @@ class ProcessAccessTest {
                     )
                 }
                 runtime.openSession(base).use { session ->
+                    assertEquals("{}", session.evaluate("process.report.getReport().resourceUsage"))
+                    assertEquals("{}", session.evaluate("process.report.getReport().uvthreadResourceUsage"))
                     val denied = session.execute(
                         """
                         const names = ['getuid', 'geteuid', 'getgid', 'getegid', 'getgroups',

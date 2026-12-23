@@ -28,6 +28,10 @@ export function createLoader(sources, builtins, memory, resources = false) {
   const cache = Object.create(null)
   const namespaces = new Map()
   let main
+  function setMain(module) {
+    main = module
+    builtins.process.mainModule = module
+  }
   const resolve = resolver(files, builtins)
   const plans = new Map()
   const hasHostCalls = resources || Object.values(sources).some(text =>
@@ -196,7 +200,11 @@ export function createLoader(sources, builtins, memory, resources = false) {
 
   function load(file, parent, entry = false, allowHost = false) {
     if (file.startsWith('node:')) {
-      loadedModules.add('NativeModule ' + file.slice(5))
+      const description = 'NativeModule ' + file.slice(5)
+      if (!loadedModules.has(description)) {
+        loadedModules.add(description)
+        moduleLoadList.push(description)
+      }
       return builtins[file.slice(5)]
     }
     if (resolve.isModule(file)) {
@@ -205,7 +213,7 @@ export function createLoader(sources, builtins, memory, resources = false) {
     if (cache[file]) {
       const existing = cache[file]
       if (parent && !parent.children.includes(existing)) parent.children.push(existing)
-      if (entry) main = existing
+      if (entry) setMain(existing)
       return existing.exports
     }
     if (!allowHost && plan(file)?.suspends) {
@@ -214,7 +222,7 @@ export function createLoader(sources, builtins, memory, resources = false) {
     const module = new Module(file, parent)
     if (parent) parent.children.push(module)
     if (entry) {
-      main = module
+      setMain(module)
       module.id = '.'
       globalThis.process.argv[1] = file
     }
@@ -223,7 +231,7 @@ export function createLoader(sources, builtins, memory, resources = false) {
     function failure(error) {
       delete cache[file]
       if (parent) parent.children = parent.children.filter(child => child !== module)
-      if (main === module) main = undefined
+      if (main === module) setMain(undefined)
       throw error
     }
     function complete() {
@@ -266,12 +274,13 @@ export function createLoader(sources, builtins, memory, resources = false) {
   builtins.module = Module
   builtins.process.binding = bindings(builtins)
   const loadedModules = new Set()
+  const moduleLoadList = []
   builtins.process.getBuiltinModule = name => {
     if (typeof name !== 'string') throw new TypeError('Expected a module name')
     return Module.isBuiltin(name) ? load('node:' + builtinKey(name), null) : undefined
   }
-  Object.defineProperty(builtins.process, 'mainModule', { get: () => main })
-  Object.defineProperty(builtins.process, 'moduleLoadList', { get: () => [...loadedModules] })
+  builtins.process.mainModule = undefined
+  Object.defineProperty(builtins.process, 'moduleLoadList', { enumerable: true, configurable: true, value: moduleLoadList })
   function loadEnvironment(text) {
     const env = builtins.util.parseEnv(text)
     for (const [key, value] of Object.entries(env)) builtins.process.env[key] ??= value

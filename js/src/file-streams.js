@@ -148,7 +148,7 @@ export function attachHostStreams(fs, FileHandle) {
     }
   }
   return Object.assign(fs, {
-    ReadStream, FileReadStream: ReadStream, createReadStream: (...args) => new ReadStream(...args),
-    WriteStream, FileWriteStream: WriteStream, createWriteStream: (...args) => new WriteStream(...args),
+    ReadStream, FileReadStream: ReadStream, createReadStream: (...args) => new fs.ReadStream(...args),
+    WriteStream, FileWriteStream: WriteStream, createWriteStream: (...args) => new fs.WriteStream(...args),
   })
 }

@@ -17,6 +17,8 @@ export function memoryVolume(heapBytes = 64 * 1024 * 1024) {
     cwd: () => cwd, env: process.env, platform: process.platform, emitWarning: process.emitWarning.bind(process),
   } })
   const fs = createFsFromVolume(new Volume(store))
+  fs.createReadStream = (...args) => new fs.ReadStream(...args)
+  fs.createWriteStream = (...args) => new fs.WriteStream(...args)
   store.fromNestedJSON({
     '/dev': { stdin: '', stdout: '', stderr: '' },
     '/usr/bin': {},

@@ -11,6 +11,21 @@ assert.ok(process.getgroups().length > 0)
 const first = usage()
 const thread = threadCpuUsage()
 const stats = resourceUsage()
+const { report } = process
+const { excludeNetwork, excludeEnv } = report
+let sample
+try {
+  report.excludeNetwork = true
+  report.excludeEnv = true
+  sample = report.getReport()
+} finally {
+  Object.assign(report, { excludeEnv, excludeNetwork })
+}
+assert.ok(sample.resourceUsage.maxRss >= stats.maxRSS * 1024)
+assert.ok(sample.resourceUsage.userCpuSeconds >= first.user / 1e6)
+assert.ok(sample.uvthreadResourceUsage.userCpuSeconds >= thread.user / 1e6)
+assert.ok(sample.resourceUsage.pageFaults.IORequired >= 0)
+assert.ok(sample.resourceUsage.fsActivity.reads >= 0)
 assert.ok(stats.userCPUTime >= first.user)
 assert.ok(stats.systemCPUTime >= first.system)
 assert.ok(stats.maxRSS > 0)

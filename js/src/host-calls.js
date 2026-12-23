@@ -38,7 +38,7 @@ function member(kind, key) {
   if (kind === 'process' && key === 'getBuiltinModule') return 'require'
   if (kind === 'process' && usageQueries.has(key)) return 'usage'
   if (kind === 'process' && key === 'report') return 'report'
-  if (kind === 'report' && key === 'writeReport') return 'operation'
+  if (kind === 'report' && ['getReport', 'writeReport'].includes(key)) return 'reportCall'
   if (kind === 'fs' && key === 'promises') return 'promises'
   if (kind === 'promises' && key === 'opendir') return 'openDir'
   if (kind === 'fs' && key === 'opendirSync') return 'openDirSync'
@@ -55,7 +55,7 @@ function member(kind, key) {
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
 export function prepareCalls(source, depends, module = false, memory = false) {
-  if (!/Sync\b|Membership\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|import)\b|\brequire\s*\(/.test(source)) return
+  if (!/Sync\b|Membership\b|\b(?:chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|import)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
     program = parse(source, {
@@ -247,7 +247,7 @@ export function prepareCalls(source, depends, module = false, memory = false) {
       owner.active = true
       continue
     }
-    if (callee === 'usage' || callee === 'published' || callee?.exposed?.has('default') ||
+    if (callee === 'usage' || callee === 'reportCall' || callee === 'published' || callee?.exposed?.has('default') ||
         (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(callee)) ||
         (callee === 'require' && typeof name === 'string' && depends?.(name)?.suspends)) {
       call.operation = true

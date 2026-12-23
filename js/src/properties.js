@@ -1,0 +1,28 @@
+// Node 的模块属性并非都能重新赋值。对可替换的流构造器和 Agent 保留单独的写入入口。
+export function accessors(target, names, { writable = false, enumerable = true, configurable = true } = {}) {
+  for (const name of names) {
+    const property = Object.getOwnPropertyDescriptor(target, name)
+    if (!property?.configurable || property.get) continue
+    let value = property.value
+    Object.defineProperty(target, name, {
+      enumerable, configurable, get: () => value,
+      set: writable ? next => { value = next } : undefined,
+    })
+  }
+}
+
+export function lazy(target, key, create, writable = false) {
+  function set(value) {
+    Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable })
+  }
+  Object.defineProperty(target, key, {
+    enumerable: true, configurable: true,
+    get() {
+      const value = create()
+      if (writable) set(value)
+      else Object.defineProperty(target, key, { enumerable: true, configurable: true, get: () => value })
+      return value
+    },
+    set: writable ? set : undefined,
+  })
+}

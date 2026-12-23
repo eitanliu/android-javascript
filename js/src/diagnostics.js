@@ -373,9 +373,6 @@ for (const field of [
 
 class Performance extends PerformanceObserverEntryList {
   #limit = 250
-  get nodeTiming() {
-    return nodeTiming
-  }
   get timeOrigin() {
     return origin
   }
@@ -432,6 +429,9 @@ class Performance extends PerformanceObserverEntryList {
 }
 
 defineEventAttribute(Performance.prototype, 'resourcetimingbufferfull')
+Object.defineProperty(Performance.prototype, 'nodeTiming', {
+  value: nodeTiming, configurable: true, writable: true,
+})
 export const performance = new Performance(() => entries)
 Object.defineProperty(Performance.prototype, 'eventLoopUtilization', {
   configurable: true, writable: true, value: eventLoopUtilization,
