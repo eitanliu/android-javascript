@@ -12,6 +12,7 @@ import { compare } from '@stablelib/constant-time'
 import { v4, v7 } from 'uuid'
 import { Transform } from '@jspm/core/nodelibs/stream'
 import { keyBytes, keyMethods, KeyObject } from './keys'
+import { X509Certificate } from './certificates'
 
 const hashes = new Map(Object.entries({
   md5, sha1, sha224, sha256, sha384, sha512, 'sha512-224': sha512_224, 'sha512-256': sha512_256,
@@ -280,7 +281,7 @@ export async function cryptoModule(request) {
       fill(target, args[0], args[1], callback)
     },
     getHashes: () => [...hashes.keys()],
-    Hash, Hmac, Cipheriv, Decipheriv,
+    Hash, Hmac, Cipheriv, Decipheriv, X509Certificate,
     hash(name, input, encoding = 'hex') {
       return output(hashFor(name)(bytes(input)), typeof encoding === 'string' ? encoding : encoding.outputEncoding ?? 'hex')
     },

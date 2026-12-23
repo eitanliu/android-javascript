@@ -144,11 +144,19 @@ class SocketTest {
                       })
                       client.once('error', () => resolve('denied'))
                       client.once('data', chunk => {
-                        const valid = client.authorized && chunk[0] === 42 &&
-                          client.getProtocol().startsWith('TLS') && client.getCipher().name &&
-                          client.getPeerCertificate().raw.length > 0
-                        resolve(valid ? 'verified' : 'unexpected')
-                        client.destroy()
+                        try {
+                          const certificate = client.getPeerX509Certificate()
+                          const valid = client.authorized && chunk[0] === 42 &&
+                            client.getProtocol().startsWith('TLS') && client.getCipher().name &&
+                            client.getPeerCertificate().raw.length > 0 && certificate.checkIP('127.0.0.1') &&
+                            require('tls').checkServerIdentity('127.0.0.1', certificate) === undefined &&
+                            require('tls').checkServerIdentity('other.invalid', certificate)?.code === 'ERR_TLS_CERT_ALTNAME_INVALID'
+                          resolve(valid ? 'verified' : 'unexpected')
+                        } catch (error) {
+                          resolve(error.message)
+                        } finally {
+                          client.destroy()
+                        }
                       })
                     })
                     """.trimIndent(),

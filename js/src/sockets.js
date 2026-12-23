@@ -3,6 +3,7 @@ import { Duplex } from '@jspm/core/nodelibs/stream'
 import { createServerTypes } from './server'
 import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
 import { dnsModules } from './dns'
+import { checkServerIdentity, X509Certificate } from './certificates'
 
 function optionsFor(args) {
   const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined
@@ -182,12 +183,18 @@ export function socketModules(request, system) {
       return name ? { name, standardName: name, version: this.getProtocol() } : null
     }
     getPeerCertificate() {
-      const raw = this.peer?.tls?.certificate
-      return raw ? { raw: Buffer.from(raw, 'base64') } : {}
+      return this.getPeerX509Certificate()?.toLegacyObject() ?? {}
     }
     getCertificate() {
+      return this.getX509Certificate()?.toLegacyObject() ?? {}
+    }
+    getPeerX509Certificate() {
+      const raw = this.peer?.tls?.certificate
+      return raw ? new X509Certificate(Buffer.from(raw, 'base64')) : undefined
+    }
+    getX509Certificate() {
       const raw = this.peer?.tls?.localCertificate
-      return raw ? { raw: Buffer.from(raw, 'base64') } : {}
+      return raw ? new X509Certificate(Buffer.from(raw, 'base64')) : undefined
     }
   }
 
@@ -324,7 +331,7 @@ export function socketModules(request, system) {
       BlockList, SocketAddress, connect, createConnection: connect,
     },
     tls: {
-      ...servers.tls, TLSSocket, connect: (...args) => new TLSSocket().connect(...args),
+      ...servers.tls, TLSSocket, checkServerIdentity, connect: (...args) => new TLSSocket().connect(...args),
       DEFAULT_MIN_VERSION: 'TLSv1.2',
       DEFAULT_MAX_VERSION: system.tlsProtocols?.includes('TLSv1.3') ? 'TLSv1.3' : 'TLSv1.2',
       DEFAULT_CIPHERS: (system.tlsCiphers ?? []).join(':'),
