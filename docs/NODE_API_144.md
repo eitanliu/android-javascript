@@ -31,6 +31,8 @@
 
 ## 密码、证书与密钥
 
+按 [Node.js 24 的密码接口](https://nodejs.org/docs/latest-v24.x/api/crypto.html)核对素数生成选项、输入类型和封装格式。五种曲线的标签和套件编号遵循 [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180.html)，X448 编码遵循 [RFC 8410](https://www.rfc-editor.org/rfc/rfc8410.html)。RSA 封装通过随包库提供 [RSA-SVE](https://docs.openssl.org/3.5/man7/EVP_KEM-RSA/) 的共享值，协议所需的后续派生由调用方完成。
+
 密码运算通过随包分发的库执行。随机数据来自宿主系统。可识别的 randomBytes 和 randomFillSync 在预取数据不足时等待宿主返回，无法转换的同步回调仍需使用已预取的随机字节。WebCrypto 的 getRandomValues 遵循单次 65536 字节的原生规则。脚本回调异步交付，不具备 Node 原生线程池的并行特性。测试密钥只用于互操作验证。
 
 | 序号 | API | 上轮默认 | 当前默认 | 当前内存卷 | 实测行为、条件或无法对齐的原因 |
@@ -42,8 +44,8 @@
 | 12 | `crypto.checkPrimeSync` | 受限 | 受限 | 受限 | 返回布尔值，提供程序至少使用 64 次检查。可转换的调用点能在系统随机数据不足时补取，未转换的同步调用受当前可用数据量限制。 |
 | 13 | `crypto.createDiffieHellman` | 受限 | 受限 | 受限 | 支持标准组、自定义安全素数参数、编码字符串和数字生成元重载。自定义参数须通过提供程序的长度、子群及素性验证。未实现按位数生成新 DH 组。 |
 | 14 | `crypto.createDiffieHellmanGroup` | 受限 | 受限 | 受限 | 与 getDiffieHellman 共用函数，支持 modp14 至 modp18。其他名称报 ERR_CRYPTO_UNKNOWN_DH_GROUP。 |
-| 15 | `crypto.decapsulate` | 受限 | 受限 | 受限 | 支持三种 ML-KEM 规格，并可通过 WebCrypto 按用途返回字节或密钥。已用两端生成的测试密文交叉验证，未接入 RSA 或曲线 KEM。 |
-| 16 | `crypto.encapsulate` | 受限 | 受限 | 受限 | 三种 ML-KEM 规格均提供同步、回调及 WebCrypto 封装。验证双方可按原生格式解封并解包 JWK。WebCrypto 中的 ML-KEM 在该 Node 版本仍属实验性功能。 |
+| 15 | `crypto.decapsulate` | 受限 | 受限 | 受限 | 支持 RSA-SVE、五种 DHKEM 和三种 ML-KEM。曲线与 ML-KEM 密文由 Node 和 Android 双向核对，RSA 使用临时密钥做本机跨实现验证和设备往返。WebCrypto 密钥解封仅支持 ML-KEM。 |
+| 16 | `crypto.encapsulate` | 受限 | 受限 | 受限 | 同步和回调形式支持 RSA、P-256、P-384、P-521、X25519、X448 及三种 ML-KEM。验证共享结果和密文长度，密钥格式受导入接口限制。WebCrypto 的实验性封装仅支持 ML-KEM。 |
 | 17 | `crypto.fips` | 受限 | 受限 | 受限 | 通过属性读写访问本会话密码提供程序状态。只能表示未启用，不能切换到认证实现。 |
 | 18 | `crypto.generatePrime` | 受限 | 受限 | 受限 | 支持安全素数、add 与 rem 组合、大端字节视图和 bigint。校验同步完成，结果通过回调交付。计算没有独立的原生线程池。 |
 | 19 | `crypto.generatePrimeSync` | 受限 | 受限 | 受限 | 按请求的位数返回 ArrayBuffer 或 bigint。已核对普通及安全素数、默认余数和指定余数。明确无解的组合返回失败，不保证与原生长时间等待或底层错误文本一致。 |

@@ -21,7 +21,7 @@
 | buffer | Base64URL、字节复制、编码转换、BigInt 别名、Blob、File、对象 URL | 不共享原生内存池。transcode 限 UTF-8、UTF-16LE、Latin-1 和 ASCII。对象 URL 只在当前会话内解析 |
 | console | 自定义 Console 输出流、格式化、分组、计数、计时、trace、dirxml 和断言 | 表格以文本呈现，clear 只作用于声明为 TTY 的输出流，无调试器录制 |
 | constants | 兼容标志、优先级、协议常量、默认套件、Android 文件标志、动态加载标志和错误号 | 数值按平台 ABI 取值。没有统一的 OpenSSL 版本或 SIGINFO，不提供动态库加载能力 |
-| crypto | UUID、81 个摘要名称及别名、HMAC、PBKDF2、HKDF、scrypt、Argon2、AES-GCM、AES-KW、KeyObject、JWK、Ed25519、X25519、ECDH、ECDSA、X.509、RSA、PKCS#12、SPKAC、标准 MODP 组、普通素数和 ML-KEM。WebCrypto 支持按用途派生、包装和封装密钥 | 大块同步随机数需可转换的调用点。GCM 可分块加密，解密在验证 16 字节标签后交付。算法、格式和用途组合有限。未提供 OpenSSL 引擎切换或 FIPS 提供程序，JS 比较不保证硬件级恒定时间 |
+| crypto | UUID、81 个摘要名称及别名、HMAC、PBKDF2、HKDF、scrypt、Argon2、AES-GCM、AES-KW、KeyObject、JWK、Ed25519、X25519、X448、ECDH、ECDSA、X.509、RSA、PKCS#12、SPKAC、MODP 和已校验的自定义参数、安全素数、DHKEM、RSA-SVE 和 ML-KEM | 大块同步随机数需可转换的调用点。GCM 可分块加密，解密在验证 16 字节标签后交付。算法、格式和用途组合有限。未提供 OpenSSL 引擎切换或 FIPS 提供程序，JS 比较不保证硬件级恒定时间 |
 | dgram | UDP 绑定、连接、队列计数、TTL、组播接口及来源过滤 | 监听与出站端点分别授权。组播需要宿主授权目标组和监听接口。同步形式依赖调用点转换 |
 | diagnostics_channel | 频道复用、订阅、发布、取消、store 绑定及同步、Promise 和回调跟踪 | 无订阅时返回 false。store 可由会话内的 AsyncLocalStorage 提供，不能观察系统引擎的全部 Promise |
 | dns | 地址查询、结果排序、Resolver、服务器切换、本地来源路由、取消、反向解析及 A、AAAA、MX、TXT、SRV、SOA 等记录 | 查询名必须获授权。系统记录查询需 API 29+ 或宿主提供报文。来源和解析器组合必须获准，使用本地应答验证 |

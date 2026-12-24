@@ -13,7 +13,9 @@ test('rsaAndCertificates', async t => {
   const run = await sandbox({ 'input.json': JSON.stringify(data) })
   t.after(run.close)
   const script = '(' + exchange + ")(require, require('./input.json'))"
-  const { output, signed } = JSON.parse(await run(script))
+  const { output, signed, kem } = JSON.parse(await run(script))
+  const shared = crypto.decapsulate(privateKey, Buffer.from(kem.ciphertext, 'base64'))
+  assert.equal(crypto.createHash('sha256').update(shared).digest('hex'), kem.expected)
   const options = { key: privateKey, oaepHash: 'sha256', oaepLabel: Buffer.from('checked') }
   assert.equal(crypto.privateDecrypt(options, Buffer.from(output, 'base64')).toString(), 'sample')
   assert.equal(crypto.publicDecrypt(publicKey, Buffer.from(signed, 'base64')).toString(), 'sample')

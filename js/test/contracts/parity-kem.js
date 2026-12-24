@@ -1,6 +1,25 @@
 const assert = require('node:assert/strict')
 const c = require('node:crypto')
 const { promisify } = require('node:util')
+for (const [name, length, size] of [
+  ['prime256v1', 65, 32], ['secp384r1', 97, 48], ['secp521r1', 133, 64], ['x25519', 32, 32], ['x448', 56, 64],
+]) {
+  const { publicKey, privateKey } = name.startsWith('x')
+    ? c.generateKeyPairSync(name) : c.generateKeyPairSync('ec', { namedCurve: name })
+  const pub = c.createPublicKey(publicKey.export({ type: 'spki', format: 'pem' }))
+  const priv = c.createPrivateKey({ type: 'pkcs8', format: 'der', key: privateKey.export({ type: 'pkcs8', format: 'der' }) })
+  assert.ok(publicKey.equals(pub))
+  assert.ok(privateKey.equals(priv))
+  assert.ok(c.createPrivateKey({ format: 'jwk', key: privateKey.export({ format: 'jwk' }) }).equals(priv))
+  const { sharedKey, ciphertext } = c.encapsulate(pub)
+  assert.equal(sharedKey.length, size)
+  assert.equal(ciphertext.length, length)
+  assert.deepStrictEqual(c.decapsulate(priv, ciphertext), sharedKey)
+  const other = await promisify(c.encapsulate)(privateKey)
+  assert.deepStrictEqual(await promisify(c.decapsulate)(priv, other.ciphertext), other.sharedKey)
+  assert.throws(() => c.decapsulate(pub, ciphertext), { code: 'ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE' })
+  assert.throws(() => c.decapsulate(priv, Buffer.alloc(1)), { code: 'ERR_CRYPTO_OPERATION_FAILED' })
+}
 for (const [type, length] of [['ml-kem-512', 768], ['ml-kem-768', 1088], ['ml-kem-1024', 1568]]) {
   const { publicKey, privateKey } = c.generateKeyPairSync(type)
   const seed = privateKey.export({ format: 'raw-seed' })

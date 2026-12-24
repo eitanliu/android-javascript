@@ -42,6 +42,11 @@ function bundle() {
     spki: publicKey.export({ format: 'der', type: 'spki' }).toString('base64'),
     encrypted: crypto.publicEncrypt({ key: publicKey, oaepHash: 'sha256' }, Buffer.from('sample')).toString('base64'),
   }
+  const { sharedKey, ciphertext } = crypto.encapsulate(publicKey)
+  input.kem = {
+    ciphertext: ciphertext.toString('base64'),
+    expected: crypto.createHash('sha256').update(sharedKey).digest('hex'),
+  }
   return { input, publicKey, privateKey }
 }
 

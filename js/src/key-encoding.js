@@ -5,7 +5,7 @@ import { PrivateKey, PrivateKeyInfo } from '@peculiar/asn1-pkcs8'
 import { library } from './forge'
 
 const algorithms = {
-  ec: id_ecPublicKey, ed25519: '1.3.101.112', x25519: '1.3.101.110',
+  ec: id_ecPublicKey, ed25519: '1.3.101.112', x25519: '1.3.101.110', x448: '1.3.101.111',
   'ml-kem-512': '2.16.840.1.101.3.4.4.1', 'ml-kem-768': '2.16.840.1.101.3.4.4.2', 'ml-kem-1024': '2.16.840.1.101.3.4.4.3',
 }
 const curves = {

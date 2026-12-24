@@ -1,4 +1,4 @@
-module.exports = function exchange(load, { spkac, pem, bundle, spki, encrypted }) {
+module.exports = function exchange(load, { spkac, pem, bundle, spki, encrypted, kem }) {
   const c = load('node:crypto')
   const assert = load('node:assert/strict')
   assert.equal(c.Certificate.verifySpkac(spkac), true)
@@ -34,7 +34,17 @@ module.exports = function exchange(load, { spkac, pem, bundle, spki, encrypted }
   assert.deepStrictEqual(c.privateDecrypt({ key, oaepHash: 'sha256', oaepLabel: label }, output), input)
   const signed = c.privateEncrypt(key, input)
   assert.deepStrictEqual(c.publicDecrypt(pub, signed), input)
+  const digest = data => c.createHash('sha256').update(data).digest('hex')
+  if (kem) assert.equal(digest(c.decapsulate(key, Buffer.from(kem.ciphertext, 'base64'))), kem.expected)
+  const { sharedKey, ciphertext } = c.encapsulate(pub)
+  assert.equal(sharedKey.length, 256)
+  assert.equal(ciphertext.length, 256)
+  assert.deepStrictEqual(c.decapsulate(key, ciphertext), sharedKey)
+  assert.throws(() => c.decapsulate(key, Buffer.alloc(1)), { code: 'ERR_CRYPTO_OPERATION_FAILED' })
   assert.throws(() => c.parsePKCS12(bytes, { passphrase: 'incorrect' }), { code: 'ERR_OSSL_PKCS12_MAC_VERIFY_FAILURE' })
   assert.throws(() => c.parsePKCS12(bytes, { passphrase: 'invalid\0' }), { code: 'ERR_INVALID_ARG_VALUE' })
-  return { output: output.toString('base64'), signed: signed.toString('base64') }
+  return {
+    output: output.toString('base64'), signed: signed.toString('base64'),
+    kem: { ciphertext: ciphertext.toString('base64'), expected: digest(sharedKey) },
+  }
 }

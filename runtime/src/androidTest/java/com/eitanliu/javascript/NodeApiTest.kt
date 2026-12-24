@@ -12,7 +12,7 @@ import org.junit.Test
 import java.io.File
 
 class NodeApiTest {
-    // 校验三种标准规格的原生输入，返回反向验证需要的密文与摘要。
+    // 校验三种 ML-KEM 和五种 DHKEM 的原生输入，返回反向验证需要的密文与摘要。
     @Test
     fun exchangeKemFixtures() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

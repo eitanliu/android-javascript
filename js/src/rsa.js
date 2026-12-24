@@ -4,6 +4,35 @@ import { library, setEntropy } from './forge'
 const keys = new WeakMap()
 const jwkFields = { n: 'n', e: 'e', d: 'd', p: 'p', q: 'q', dp: 'dP', dq: 'dQ', qi: 'qInv' }
 
+// RSA-SVE 交付与模数等宽的共享值，后续密钥派生由调用方所用协议决定。
+export function rsaKem(input, ciphertext) {
+  const key = keys.get(input)
+  const forge = library()
+  const size = Math.ceil(key.n.bitLength() / 8)
+  if (ciphertext && ciphertext.length !== size) invalid('ERR_CRYPTO_OPERATION_FAILED')
+  const prng = {
+    getBytesSync(count) {
+      for (;;) {
+        const value = forge.random.getBytesSync(count)
+        const number = new forge.jsbn.BigInteger(forge.util.bytesToHex(value), 16)
+        if (number.compareTo(key.n) < 0) return value
+      }
+    },
+  }
+  const scheme = forge.kem.rsa.create({ generate: secret => secret }, { prng })
+  try {
+    if (ciphertext) {
+      const secret = scheme.decrypt(key, Buffer.from(ciphertext).toString('latin1'), size)
+      return Buffer.from(secret, 'latin1')
+    }
+    const sealed = scheme.encrypt(key, size)
+    return { sharedKey: Buffer.from(sealed.key, 'latin1'), ciphertext: Buffer.from(sealed.encapsulation, 'latin1') }
+  } catch (error) {
+    if (error.code === 'ERR_SYNC_CALL_UNSUPPORTED') throw error
+    invalid('ERR_CRYPTO_OPERATION_FAILED')
+  }
+}
+
 export function rsaSignature(algorithm, data, input, signature) {
   const key = keys.get(input?.key ?? input)
   const digest = String(algorithm).toLowerCase().replace(/^rsa-/, '').replace('-', '')

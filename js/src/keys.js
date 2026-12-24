@@ -1,4 +1,5 @@
 import { ed25519, x25519 } from '@noble/curves/ed25519.js'
+import { x448 } from '@noble/curves/ed448.js'
 import { p256, p384, p521 } from '@noble/curves/nist.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { compare } from '@stablelib/constant-time'
@@ -11,7 +12,7 @@ import { asCryptoKey, nodeKey } from './web-keys'
 
 const curves = new Map([['prime256v1', p256], ['secp384r1', p384], ['secp521r1', p521], ['secp256k1', secp256k1]])
 const jwkNames = new Map([['prime256v1', 'P-256'], ['secp384r1', 'P-384'], ['secp521r1', 'P-521'], ['secp256k1', 'secp256k1']])
-const pairs = new Map([['ed25519', ed25519], ['x25519', x25519]])
+const pairs = new Map([['ed25519', ed25519], ['x25519', x25519], ['x448', x448]])
 const material = new WeakMap()
 
 export function keyBytes(value, encoding) {
@@ -26,7 +27,7 @@ function output(data, encoding) {
 }
 
 function encodedCurve(name) {
-  return name === 'ed25519' ? 'Ed25519' : 'X25519'
+  return name === 'ed25519' ? 'Ed25519' : name.toUpperCase()
 }
 
 function curveFor(name) {
@@ -136,7 +137,7 @@ export function importKey(input, type) {
       }
       return new KeyObject(token, type, type === 'public' ? point : raw, algorithm, namedCurve)
     }
-    if (raw.length !== 32) throw new TypeError('Invalid key length')
+    if (raw.length !== pairs.get(algorithm)?.lengths.secretKey) throw new TypeError('Invalid key length')
     return makeKey(type, secret && type === 'public' ? pairs.get(algorithm).getPublicKey(raw) : raw, algorithm)
   }
   if ((format === 'jwk' && key?.kty === 'AKP') || format === 'raw-public' || format === 'raw-seed') {
@@ -154,12 +155,12 @@ export function importKey(input, type) {
     if (compare(curve.getPublicKey(secret, false), point) !== 1) throw new TypeError('Inconsistent key pair')
     return new KeyObject(token, type, secret, 'ec', name)
   }
-  if (format !== 'jwk' || key?.kty !== 'OKP' || !['Ed25519', 'X25519'].includes(key.crv)) {
-    throw new TypeError('Expected an Ed25519 or X25519 JWK')
+  if (format !== 'jwk' || key?.kty !== 'OKP' || !['Ed25519', 'X25519', 'X448'].includes(key.crv)) {
+    throw new TypeError('Expected an Ed25519, X25519 or X448 JWK')
   }
   const algorithm = key.crv.toLowerCase()
   const value = Buffer.from(type === 'private' ? key.d : key.x, 'base64url')
-  if (value.length !== 32) throw new RangeError('Invalid key length')
+  if (value.length !== pairs.get(algorithm).lengths.secretKey) throw new RangeError('Invalid key length')
   if (type === 'private' && key.x && output(pairs.get(algorithm).getPublicKey(value), 'base64url') !== key.x) {
     throw new TypeError('Inconsistent key pair')
   }
@@ -316,11 +317,12 @@ export function keyMethods(randomBytes) {
           const scheme = curveFor(privateKey.asymmetricKeyDetails.namedCurve)
           return Buffer.from(scheme.getSharedSecret(keyBytes(privateKey), keyBytes(publicKey), true).subarray(1))
         }
+        const type = privateKey?.asymmetricKeyType
         if (privateKey?.type !== 'private' || publicKey?.type !== 'public' ||
-            privateKey.asymmetricKeyType !== 'x25519' || publicKey.asymmetricKeyType !== 'x25519') {
-          throw new TypeError('Expected X25519 private and public keys')
+            !['x25519', 'x448'].includes(type) || publicKey.asymmetricKeyType !== type) {
+          throw new TypeError('Expected matching private and public keys')
         }
-        return Buffer.from(x25519.getSharedSecret(keyBytes(privateKey), keyBytes(publicKey)))
+        return Buffer.from(pairs.get(type).getSharedSecret(keyBytes(privateKey), keyBytes(publicKey)))
       }
       if (!callback) return derive()
       Promise.resolve().then(derive).then(value => callback(null, value), callback)
