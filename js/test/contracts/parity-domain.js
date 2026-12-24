@@ -1,0 +1,70 @@
+const assert = require('node:assert/strict')
+const events = require('node:events')
+assert.equal(process.domain, null)
+process.setUncaughtExceptionCaptureCallback(() => {})
+assert.throws(() => require('node:domain'), { code: 'ERR_DOMAIN_CALLBACK_NOT_AVAILABLE' })
+process.setUncaughtExceptionCaptureCallback(null)
+const domain = require('node:domain')
+assert.equal(require('domain'), domain)
+assert.equal(domain.create, domain.createDomain)
+assert.equal(events.usingDomains, true)
+assert.throws(() => process.setUncaughtExceptionCaptureCallback(null), {
+  code: 'ERR_DOMAIN_CANNOT_SET_UNCAUGHT_EXCEPTION_CAPTURE',
+})
+const outer = domain.create()
+const inner = domain.create()
+assert.ok(outer instanceof domain.Domain)
+assert.equal(outer.run(function (value) {
+  assert.equal(this, outer)
+  assert.equal(domain.active, outer)
+  inner.enter()
+  assert.equal(process.domain, inner)
+  inner.exit()
+  assert.equal(process.domain, outer)
+  return value
+}, 42), 42)
+assert.equal(process.domain, undefined)
+const member = new events.EventEmitter()
+outer.add(member)
+assert.deepStrictEqual(outer.members, [member])
+inner.add(member)
+assert.equal(outer.members.length, 0)
+assert.equal(member.domain, inner)
+let recorded
+inner.on('error', error => { recorded = error })
+member.emit('error', new Error('routed'))
+assert.equal(recorded.domainEmitter, member)
+assert.equal(recorded.domain, inner)
+assert.equal(recorded.domainThrown, false)
+inner.remove(member)
+assert.equal(member.domain, null)
+const callback = function (value) {
+  assert.equal(process.domain, inner)
+  return this.base + value
+}
+const bound = inner.bind(callback)
+assert.equal(bound.domain, inner)
+assert.equal(bound.call({ base: 40 }, 2), 42)
+const intercepted = inner.intercept(callback)
+assert.equal(intercepted.call({ base: 10 }, null, 2), 12)
+intercepted(new Error('intercepted'))
+assert.equal(recorded.message, 'intercepted')
+assert.equal(recorded.domainBound, callback)
+const captured = new Promise(resolve => inner.once('error', resolve))
+const trace = []
+inner.run(() => {
+  const child = new events.EventEmitter()
+  assert.equal(child.domain, inner)
+  assert.equal(process.hasUncaughtExceptionCaptureCallback(), true)
+  setTimeout(() => {
+    trace.push(process.domain === inner)
+    throw new Error('timer')
+  }, 2)
+})
+const error = await captured
+assert.deepStrictEqual(trace, [true])
+assert.equal(error.message, 'timer')
+assert.equal(error.domain, inner)
+assert.equal(error.domainThrown, true)
+assert.notEqual(process.domain, inner)
+'ok'

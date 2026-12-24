@@ -55,13 +55,14 @@ export function queueCallback(type, fn, args = []) {
     throw Object.assign(new TypeError('Expected a function'), { code: 'ERR_INVALID_ARG_TYPE' })
   }
   const resource = ownedResource(type)
+  const domain = globalThis.process?.domain
   Promise.resolve().then(() => {
     try {
       resource.runInAsyncScope(fn, undefined, ...args)
     } finally {
       resource.emitDestroy()
     }
-  }).catch(uncaught)
+  }).catch(error => uncaught(error, domain))
 }
 
 export function installTimers(request) {
@@ -100,7 +101,7 @@ export function installTimers(request) {
       }
     }).catch(error => {
       stop(state)
-      uncaught(error)
+      uncaught(error, handle.domain)
     })
   }
 
@@ -118,6 +119,7 @@ export function installTimers(request) {
         throw Object.assign(new TypeError('Expected a callback'), { code: 'ERR_INVALID_ARG_TYPE' })
       }
       const ms = Number(delay)
+      if (globalThis.process?.domain) this.domain = process.domain
       const state = {
         type, repeat, fn, args, delay: ms >= 1 && ms <= 2147483647 ? Math.trunc(ms) : 1,
         reference: new ResourceReference(type), referenced: true,

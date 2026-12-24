@@ -10,6 +10,9 @@ const EventEmitter = new Proxy(Base, {
   construct(target, args, type) {
     const emitter = Reflect.construct(target, args, type)
     emitter[capture] = args[0]?.captureRejections ?? EventEmitter.captureRejections
+    if (EventEmitter.usingDomains) {
+      Object.defineProperty(emitter, 'domain', { value: process.domain ?? null, configurable: true, writable: true })
+    }
     return emitter
   },
 })
@@ -105,6 +108,21 @@ EventEmitter.prototype.listenerCount = function (name, listener) {
   return this.listeners(name).filter(fn => fn === listener).length
 }
 EventEmitter.prototype.emit = function (name, ...args) {
+  const owner = EventEmitter.usingDomains && this !== process && this.domain
+  if (owner && owner !== this && typeof owner.enter === 'function') {
+    if (name === 'error' && !this.listenerCount(name)) {
+      if (this.listenerCount(monitor)) emit.call(this, monitor, ...args)
+      const error = args[0] instanceof Error ? args[0] : new Error(String(args[0]))
+      Object.assign(error, { domainEmitter: this, domain: owner, domainThrown: false })
+      owner.emit('error', error)
+      return false
+    }
+    return owner.run(() => dispatch.call(this, name, args))
+  }
+  return dispatch.call(this, name, args)
+}
+
+function dispatch(name, args) {
   if (name === 'error' && this.listenerCount(monitor)) emit.call(this, monitor, ...args)
   if (name === 'error' && !this.listenerCount(name) && !(args[0] instanceof Error)) {
     throw Object.assign(new Error('Unhandled error. (' + String(args[0]) + ')'), {

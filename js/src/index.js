@@ -3,6 +3,7 @@ import { URL, URLSearchParams } from 'whatwg-url'
 import buffer from '@jspm/core/nodelibs/buffer'
 import events from './events'
 import { asyncHooks } from './async-hooks'
+import { domains } from './domain'
 import constants from '@jspm/core/nodelibs/constants'
 import { compression } from './compression'
 import { cryptoModule } from './crypto'
@@ -116,11 +117,15 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   accessors(http, ['WebSocket', 'CloseEvent', 'MessageEvent', 'maxHeaderSize'])
   accessors(http, ['globalAgent'], { writable: true })
   installProxy(http, https)
+  const loadDomain = domains(process)
   const loader = createLoader(sources, {
     ...coreModules(constants),
     ...streamModules(buffer),
     ...diagnosticModules,
     ...sockets,
+    get domain() {
+      return loadDomain()
+    },
     get dns() {
       return dns.callbacks()
     },

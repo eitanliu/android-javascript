@@ -53,6 +53,8 @@
 
 JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每个 Promise 的创建或完成。未提供 promiseResolve 通知和原生提供程序编号表。跨任意 await、宿主回包或第三方调度时，可在交出回调之前调用 `AsyncLocalStorage.bind` 或 `snapshot` 保存上下文。nextTick 与 queueMicrotask 共用系统微任务队列。
 
+兼容旧包使用的 `domain` 在首次导入后启用。支持 `process.domain`、嵌套进入与退出、成员转移、绑定、回调拦截和计时器异常路由。与 `process.setUncaughtExceptionCaptureCallback` 互斥，影响仅限当前会话。
+
 ## 监听与连接
 
 服务创建与端口绑定分开处理。默认拒绝监听，宿主可按本机 IPv4 或 IPv6 地址、端口和传输方式分别授权。未传主机时选用 IPv4 回环。端口 0 仅匹配临时分配请求。明文与 TLS 授权互不替代。通配地址需要单独列入授权，可能让其他设备访问服务。实际接口可用性和网络访问由 Android 决定。

@@ -180,7 +180,7 @@
 | 104 | `process.cpuUsage` | 缺少 | 受限 | 受限 | 需 resources。使用宿主应用进程的 getrusage 结果返回 user 和 system 微秒数，支持传入上次结果求差。不是单个脚本的 CPU 时间。 |
 | 105 | `process.debugPort` | 缺少 | 受限 | 受限 | 提供会话内独立的调试端口配置，按 Node 校验 0 或 1024 至 65535。系统没有 Inspector 服务，设置数值不启动监听。 |
 | 106 | `process.dlopen` | 缺少 | 缺少 | 缺少 | 需要在 Node 进程中装载有 ABI 约定的原生扩展。Android 沙箱没有 Node-API 注册环境或动态库授权。 |
-| 107 | `process.domain` | 受限 | 受限 | 受限 | 未激活 domain 时读取为 null。未提供过时的 domain 模块及其异步异常路由。 |
+| 107 | `process.domain` | 受限 | 受限 | 受限 | 初始为 null。按需加载 domain 后支持嵌套作用域、绑定、拦截、事件成员和计时器错误路由。与进程异常捕获器互斥。系统未提供所有原生异步回调或 Promise 的域传播。 |
 | 108 | `process.execve` | 缺少 | 缺少 | 缺少 | 需要用可执行文件、参数和环境替换当前进程映像。脚本会话没有可替换的独立操作系统进程。 |
 | 109 | `process.exit` | 受限 | 受限 | 受限 | 触发一次 exit，允许监听器更新退出码，随后销毁当前 isolate。宿主异常保留脚本退出事件可见的有符号整数，原生子进程的系统状态只保留低八位。关闭依赖异步消息，不保证同步指令立即停止。 |
 | 110 | `process.finalization` | 受限 | 受限 | 受限 | 支持弱引用注册、注销及 exit、beforeExit 回调。需引擎支持 WeakRef 与 FinalizationRegistry。长驻会话不会因一次求值结束自动触发 beforeExit，强制终止不执行清理回调。 |

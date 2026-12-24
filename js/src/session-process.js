@@ -225,10 +225,11 @@ class EnvironmentFlags extends Set {
 let capture
 let exiting = false
 let exited = false
-export function uncaught(error) {
+export function uncaught(error, domain) {
   if (exited) return
   try {
     process.emit('uncaughtExceptionMonitor', error, 'uncaughtException')
+    if (domain?._errorHandler?.(error)) return
     if (capture) capture(error)
     else if (!process.emit('uncaughtException', error, 'uncaughtException')) {
       if (process.report.reportOnUncaughtException) process.report.writeReport('stderr', error)

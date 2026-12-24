@@ -199,6 +199,14 @@ for (const name of fs.readdirSync(folder).filter(file => file.startsWith('parity
   // 原生进程执行与 Android 测试 APK 相同的断言，避免将本机隔离上下文误当作 Node 基线。
   test(name, async () => {
     const source = fs.readFileSync(path.join(folder, name), 'utf8')
+    if (name === 'parity-domain.js') {
+      // 加载 domain 之后不能再注册进程异常捕获器，使用独立原生进程避免影响其余用例。
+      const script = '(async () => { ' + source + '\n })().then(() => process.stdout.write("done"))'
+      const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 5000 })
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(result.stdout, 'done')
+      return
+    }
     await new AsyncFunction('require', source)(require)
   })
 }
