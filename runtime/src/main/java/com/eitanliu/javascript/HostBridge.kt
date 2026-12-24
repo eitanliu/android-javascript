@@ -45,7 +45,7 @@ class HostBridge(
     private val handles = options.fileAccess?.Handles(options.processAccess.identity)
     private val watches = options.fileAccess?.watches()
     private val network = options.networkAccess?.Session()
-    private val sockets = options.socketAccess?.let { SessionSockets(it, app) }
+    private val sockets = options.socketAccess?.let { SessionSockets(it, app, options.onConsole) }
     private val webSockets = options.webSocketAccess?.let(::SessionWebSockets)
     private val report = TerminationReport(options)
     private var port: MessagePort? = null

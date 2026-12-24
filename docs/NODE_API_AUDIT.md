@@ -6,7 +6,7 @@
 
 初始默认模式的 144 项和内存卷的 86 项见[顶层复核](NODE_API_144.md)。成员路径、函数附加属性、子命名空间及平台差异的原因见[成员复核](NODE_MEMBER_REVIEW.md)。
 
-默认模式剩余 13 个成员缺项、1 个描述符差异和 68 个数值差异。内存卷模式分别为 13、1、68 个。补充扫描另列在文末。
+默认模式剩余 8 个成员缺项、1 个描述符差异和 68 个数值差异。内存卷模式分别为 8、1、68 个。补充扫描另列在文末。
 
 统计字符串属性名，排除下划线开头的内部名称、函数自身元数据和 Symbol。顶层按自有属性比较，成员包含构造器、原型链、部分子命名空间和解码器实例。成员按完整路径计数，同一个继承方法可出现多次。部分实例字段在构造后才存在，不能据此断言调用一定失败。
 
@@ -38,7 +38,7 @@
 | string_decoder | 1 | 0 | 0 | 0 | 0 |
 | timers | 7 | 0 | 0 | 0 | 0 |
 | timers/promises | 4 | 0 | 0 | 0 | 0 |
-| tls | 19 | 0 | 11 | 0 | 0 |
+| tls | 19 | 0 | 6 | 0 | 0 |
 | trace_events | 2 | 0 | 0 | 0 | 0 |
 | url | 14 | 0 | 0 | 0 | 0 |
 | util | 35 | 0 | 0 | 0 | 0 |
@@ -147,7 +147,7 @@
 ## tls
 
 - 缺少的成员（Server.prototype） `getTicketKeys`、`setTicketKeys`
-- 缺少的成员（TLSSocket.prototype） `enableTrace`、`getEphemeralKeyInfo`、`getFinished`、`getPeerFinished`、`getSession`、`getTLSTicket`、`renegotiate`、`setKeyCert`、`setSession`
+- 缺少的成员（TLSSocket.prototype） `getFinished`、`getPeerFinished`、`getSession`、`setSession`
 
 ## trace_events
 

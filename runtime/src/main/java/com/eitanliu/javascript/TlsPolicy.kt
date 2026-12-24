@@ -1,11 +1,13 @@
 package com.eitanliu.javascript
 
+import android.net.ssl.SSLSockets
 import android.os.Build
 import android.os.SystemClock
 import android.util.Base64
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
@@ -14,9 +16,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import java.io.IOException
 import java.security.GeneralSecurityException
+import java.security.KeyFactory
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.security.spec.PKCS8EncodedKeySpec
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSession
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
@@ -39,8 +45,12 @@ val systemRoots: JsonArray by lazy {
     }
 }
 
-/** 脚本只能缩小宿主启用的协议、套件与证书集合。附加根证书校验不会取代宿主信任链和主机名校验。 */
+/** 脚本可为当前连接提供自己的身份。附加根证书校验不会取代宿主信任链和主机名校验。 */
 class TlsPolicy(settings: JsonObject?) {
+    private var identity = settings?.get("identity") as? JsonObject
+    val trace = settings?.get("trace")?.jsonPrimitive?.boolean ?: false
+    val requestCert = settings?.get("requestCert")?.jsonPrimitive?.boolean ?: false
+    private val tickets = settings?.get("tickets")?.jsonPrimitive?.boolean ?: true
     private val protocols = listOf("TLSv1.2", "TLSv1.3").filter {
         it >= (settings?.get("min")?.jsonPrimitive?.content ?: "TLSv1.2") &&
             it <= (settings?.get("max")?.jsonPrimitive?.content ?: "TLSv1.3")
@@ -64,9 +74,43 @@ class TlsPolicy(settings: JsonObject?) {
         return selected.toTypedArray()
     }
 
+    /** 仅在内存中导入脚本提供的 PKCS#8 和证书链，不读取或修改宿主上下文中的私钥。 */
+    fun withIdentity(base: SSLContext, manager: X509TrustManager?, server: Boolean): SSLContext {
+        val data = identity ?: return base
+        identity = null
+        if ((!server || requestCert) && manager == null && base !== SSLContext.getDefault()) {
+            error("Provide the original trust manager when using a custom TLS context with a script identity")
+        }
+        val certificates = CertificateFactory.getInstance("X.509")
+        val chain = data.getValue("chain").jsonArray.map { entry ->
+            val encoded = Base64.decode(entry.jsonPrimitive.content, Base64.DEFAULT)
+            encoded.inputStream().use { certificates.generateCertificate(it) as X509Certificate }
+        }.toTypedArray()
+        val factory = KeyFactory.getInstance(chain.first().publicKey.algorithm)
+        val bytes = Base64.decode(data.getValue("key").jsonPrimitive.content, Base64.DEFAULT)
+        val key = try {
+            factory.generatePrivate(PKCS8EncodedKeySpec(bytes))
+        } finally {
+            bytes.fill(0)
+        }
+        val store = KeyStore.getInstance(KeyStore.getDefaultType())
+        store.load(null, null)
+        val password = charArrayOf()
+        store.setKeyEntry("identity", key, password, chain)
+        val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        keys.init(store, password)
+        return SSLContext.getInstance("TLS").apply {
+            init(keys.keyManagers, manager?.let { arrayOf(it) }, null)
+        }
+    }
+
     fun configure(socket: SSLSocket) {
+        if (!socket.useClientMode && requestCert) socket.needClientAuth = true
         socket.enabledProtocols = select(socket.enabledProtocols, protocols)
         socket.enabledCipherSuites = select(socket.enabledCipherSuites, ciphers)
+        if (Build.VERSION.SDK_INT >= 29 && SSLSockets.isSupportedSocket(socket)) {
+            SSLSockets.setUseSessionTickets(socket, tickets)
+        }
         if (!alpn.isNullOrEmpty()) {
             if (Build.VERSION.SDK_INT < 29) error("ALPN requires Android API 29")
             socket.sslParameters = socket.sslParameters.apply {
@@ -80,6 +124,23 @@ class TlsPolicy(settings: JsonObject?) {
 
     fun disableRenegotiation() {
         disabled = true
+    }
+
+    fun renegotiate(socket: SSLSocket, transport: TlsTransport, requestClientCert: Boolean?) {
+        check(!disabled) { "ERR_TLS_RENEGOTIATION_DISABLED" }
+        check(socket.session.protocol == "TLSv1.2") { "ERR_SSL_WRONG_SSL_VERSION" }
+        val previous = transport.handshakeRecords
+        val original = socket.needClientAuth
+        if (!socket.useClientMode && requestClientCert != null) socket.needClientAuth = requestClientCert
+        try {
+            socket.startHandshake()
+            // 部分系统提供程序在已连接状态直接返回，只有真实握手记录才能证明发起过协商。
+            check(transport.handshakeRecords > previous) { "ERR_TLS_RENEGOTIATION_UNSUPPORTED" }
+            if (socket.useClientMode || socket.needClientAuth) verify(socket.session, client = !socket.useClientMode)
+        } catch (failure: Throwable) {
+            if (!socket.useClientMode) socket.needClientAuth = original
+            throw failure
+        }
     }
 
     fun limitRenegotiation(socket: SSLSocket) {
@@ -119,13 +180,19 @@ class TlsPolicy(settings: JsonObject?) {
         managers.trustManagers.filterIsInstance<X509TrustManager>().first()
     }
 
-    fun verify(session: SSLSession) {
+    fun verify(session: SSLSession, client: Boolean = false) {
         if (authorities == null) return
         val chain = session.peerCertificates.map { it as X509Certificate }.toTypedArray()
-        trust.checkServerTrusted(chain, chain.first().publicKey.algorithm)
+        if (client) trust.checkClientTrusted(chain, chain.first().publicKey.algorithm)
+        else trust.checkServerTrusted(chain, chain.first().publicKey.algorithm)
     }
 
     fun configure(client: OkHttpClient, builder: OkHttpClient.Builder) {
+        if (identity != null) {
+            val manager = checkNotNull(client.x509TrustManager)
+            val context = withIdentity(SSLContext.getDefault(), manager, server = false)
+            builder.sslSocketFactory(context.socketFactory, manager)
+        }
         if (!alpn.isNullOrEmpty()) {
             require("http/1.1" in alpn && alpn.all { it == "h2" || it == "http/1.1" }) { "Expected HTTPS ALPN protocols" }
             builder.protocols(alpn.distinct().map { if (it == "h2") Protocol.HTTP_2 else Protocol.HTTP_1_1 })

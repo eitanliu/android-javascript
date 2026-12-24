@@ -25,12 +25,58 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
 class SocketTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val local = InetAddress.getByName("127.0.0.1")
+
+    // 客户端连接时接入临时证书，验证服务端实际收到该身份，且仍按原宿主信任配置校验对端。
+    @Test
+    fun scriptIdentityForMutualTls() = runBlocking {
+        val identity = HeldCertificate.Builder().commonName("client").build()
+        val serverKey = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+        val service = HandshakeCertificates.Builder().heldCertificate(serverKey).addTrustedCertificate(identity.certificate).build()
+        val client = HandshakeCertificates.Builder().addTrustedCertificate(serverKey.certificate).build()
+        val source = context.assets.open("audit/tls-identity.cjs").bufferedReader().use { it.readText() }
+        service.sslContext().serverSocketFactory.createServerSocket(0, 1, local).use { server ->
+            server.soTimeout = 5000
+            val peer = async(Dispatchers.IO) {
+                (server.accept() as SSLSocket).use { socket ->
+                    socket.soTimeout = 5000
+                    socket.needClientAuth = true
+                    socket.startHandshake()
+                    assertEquals(identity.certificate, socket.session.peerCertificates.first())
+                    socket.outputStream.write(42)
+                }
+            }
+            val access = SocketAccess(
+                endpoints = setOf(SocketEndpoint("127.0.0.1", server.localPort, Transport.TLS)),
+                tlsContext = client.sslContext(),
+                tlsTrustManager = client.trustManager,
+            )
+            val options = SessionOptions(modules = mapOf("tls-identity.cjs" to source), socketAccess = access)
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val result = session.execute(
+                        """
+                        const identity = {
+                          key: ${JsonPrimitive(identity.privateKeyPkcs8Pem())},
+                          cert: ${JsonPrimitive(identity.certificatePem())}
+                        }
+                        const actual = await require('./tls-identity.cjs')(${server.localPort}, {}, identity)
+                        const expected = new (require('crypto').X509Certificate)(identity.cert)
+                        actual === expected.fingerprint256
+                        """.trimIndent(),
+                    )
+                    assertEquals("true", result)
+                }
+            }
+            peer.await()
+        }
+    }
 
     // 在真实 TLS 1.2 和 1.3 连接中比较脚本与系统端的应用协议数据摘要，不输出密钥内容。
     @SdkSuppress(minSdkVersion = 31)
@@ -52,6 +98,7 @@ class SocketTest {
                     val peer = async(Dispatchers.IO) {
                         (server.accept() as SSLSocket).use { socket ->
                             socket.soTimeout = 5000
+                            if (SSLSockets.isSupportedSocket(socket)) SSLSockets.setUseSessionTickets(socket, true)
                             socket.enabledProtocols = arrayOf(version)
                             socket.sslParameters = socket.sslParameters.apply {
                                 applicationProtocols = arrayOf("runtime-test")
@@ -77,6 +124,9 @@ class SocketTest {
                     runtime.openSession(options).use { session ->
                         val result = session.evaluate("require('./tls-export.cjs')(${server.localPort})")
                         assertTrue(peer.await() == result)
+                        val again = session.evaluate("lastNegotiation")
+                        val expected = if (version == "TLSv1.3") "ERR_SSL_WRONG_SSL_VERSION" else "ERR_TLS_RENEGOTIATION_UNSUPPORTED"
+                        assertEquals(expected, again)
                     }
                 }
             }
@@ -410,8 +460,9 @@ class SocketTest {
                 tlsContext = client.sslContext(),
                 tlsServerNames = mapOf(endpoint to setOf(host)),
             )
+            val logs = CopyOnWriteArrayList<String>()
             JavaScriptRuntime.connect(context).use { runtime ->
-                runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                runtime.openSession(SessionOptions(socketAccess = access, onConsole = { logs.add(it) })).use { session ->
                     val result = session.execute(
                         """
                         const tls = require('tls')
@@ -421,6 +472,7 @@ class SocketTest {
                         const [failure] = await once(denied, 'error')
                         const channel = new tls.TLSSocket()
                         channel.setServername('$host')
+                        channel.enableTrace()
                         channel.disableRenegotiation()
                         channel.setMaxSendFragment(512)
                         const ready = once(channel, 'secureConnect')
@@ -439,6 +491,8 @@ class SocketTest {
                         """.trimIndent(),
                     )
                     assertEquals("""["EACCES",true,"endpoint.test",42,1600,true,false,"CN=issuer",true]""", result)
+                    assertTrue(logs.any { it.startsWith("Sent Record") })
+                    assertTrue(logs.any { it.startsWith("Received Record") })
                 }
             }
             serving.await()

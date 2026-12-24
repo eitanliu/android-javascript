@@ -8,13 +8,13 @@
 
 | 清单 | 范围 | 原缺项 | 已补齐名称 | 仍缺少 |
 | --- | --- | ---: | ---: | ---: |
-| 原始成员 | 11 个模块的原缺失路径 | 178 | 165 | 13 |
+| 原始成员 | 11 个模块的原缺失路径 | 178 | 170 | 8 |
 | 函数属性 | 58 个普通函数属性 | 9 | 9 | 0 |
 | 命名空间 | 517 个成员 | 39 | 34 | 5 |
 
 “已导出”表示设备快照中有此名称，并在说明中列出实际支持范围。“缺少”表示没有足够的系统接口或对应数据。两种文件模式在以上清单中的名称状态一致。对行为的判断结合[通用脚本](../js/test/contracts/)、[授权目录及网络脚本](../js/test/host-contracts/)和[Android 测试](../runtime/src/androidTest/java/com/eitanliu/javascript/)，不会把名称存在当作全部参数、时间顺序和错误都已通过测试。
 
-内存卷上轮共有 327 条缺失成员路径，其中 178 条属于文件模块。本轮复用读写流、时间属性和目录读取逻辑，文件模块缺失成员降至 0。两种模式现在各有 13 条缺失成员，集中在 HTTPS 与 TLS。动态创建的 FileHandle 另测资源编号、按行读取、字节流和取消，这些实例方法不计入 178 条基线。
+内存卷初始共有 327 条缺失成员路径，其中 178 条属于文件模块。复用读写流、时间属性和目录读取逻辑后，文件模块缺失成员降至 0。两种模式现在各有 8 条缺失成员，集中在 HTTPS 与 TLS。动态创建的 FileHandle 另测资源编号、按行读取、字节流和取消，这些实例方法不计入 178 条基线。
 
 ## 原始成员
 
@@ -140,9 +140,9 @@
 | 86 | `https.Agent.prototype.createSocket` | 已导出 | 接收同步返回或异步回调的套接字，按连接目标登记，失败不会回退到默认请求。 |
 | 87 | `https.Agent.prototype.removeSocket` | 已导出 | 从对应目标的活动及空闲列表移除套接字，更新计数。 |
 | 88 | `https.Agent.prototype.reuseSocket` | 已导出 | 标记复用并恢复引用。自建 HTTP/1.1 通道每条连接只处理一次交换。 |
-| 89 | `https.Server.prototype.addContext` | 已导出 | 按 SNI 保存附加协议和套件约束，握手后再检查。不能动态换用另一张宿主证书。 |
+| 89 | `https.Server.prototype.addContext` | 已导出 | 保存按主机名或通配后缀选择的证书，允许在系统握手前选择身份。握手后继续核对协议与套件限制。 |
 | 90 | `https.Server.prototype.getTicketKeys` | 缺少 | 系统 SSLSessionContext 不提供读取服务端票据保护密钥的接口，公开会话编号不能代替票据密钥。 |
-| 91 | `https.Server.prototype.setSecureContext` | 已导出 | 更新后续握手的版本和套件策略，证书身份由宿主决定，不改变已有连接。 |
+| 91 | `https.Server.prototype.setSecureContext` | 已导出 | 更新后续 TLS 握手的身份、版本和套件策略，空配置恢复宿主身份。已有连接不变。 |
 | 92 | `https.Server.prototype.setTicketKeys` | 缺少 | 系统服务端证书上下文不接受自定义票据保护密钥，不能按 Node 的字节格式注入或轮换。 |
 | 93 | `https.Server.prototype.ref` | 已导出 | 恢复该服务或连接在会话活动资源中的引用，不延长 Android 进程寿命。 |
 | 94 | `https.Server.prototype.unref` | 已导出 | 取消会话活动引用，连接仍保留到关闭或会话销毁。 |
@@ -207,24 +207,24 @@
 
 | 序号 | 访问路径 | 当前状态 | 行为、条件或缺少原因 |
 | ---: | --- | --- | --- |
-| 141 | `tls.Server.prototype.addContext` | 已导出 | 按 SNI 保存附加协议和套件约束，握手后再检查。不能动态换用另一张宿主证书。 |
+| 141 | `tls.Server.prototype.addContext` | 已导出 | 保存按主机名或通配后缀选择的证书，允许在系统握手前选择身份。握手后继续核对协议与套件限制。 |
 | 142 | `tls.Server.prototype.getTicketKeys` | 缺少 | 系统 SSLSessionContext 不提供读取服务端票据保护密钥的接口，公开会话编号不能代替票据密钥。 |
-| 143 | `tls.Server.prototype.setSecureContext` | 已导出 | 更新后续握手的版本和套件策略，证书身份由宿主决定，不改变已有连接。 |
+| 143 | `tls.Server.prototype.setSecureContext` | 已导出 | 更新后续 TLS 握手的身份、版本和套件策略，空配置恢复宿主身份。已有连接不变。 |
 | 144 | `tls.Server.prototype.setTicketKeys` | 缺少 | 系统服务端证书上下文不接受自定义票据保护密钥，不能按 Node 的字节格式注入或轮换。 |
 | 145 | `tls.Server.prototype.ref` | 已导出 | 恢复该服务或连接在会话活动资源中的引用，不延长 Android 进程寿命。 |
 | 146 | `tls.Server.prototype.unref` | 已导出 | 取消会话活动引用，连接仍保留到关闭或会话销毁。 |
 | 147 | `tls.TLSSocket.prototype.disableRenegotiation` | 已导出 | 在握手通知中检测再次握手并关闭连接。实际是否支持重新协商由 TLS 提供程序决定。 |
-| 148 | `tls.TLSSocket.prototype.enableTrace` | 缺少 | 系统 SSLSocket 没有按连接输出 OpenSSL 握手报文跟踪的公开接口。应用流量日志不能还原握手记录。 |
-| 149 | `tls.TLSSocket.prototype.exportKeyingMaterial` | 已导出 | API 31 起在已握手的受支持套接字上调用系统导出接口。标签限 ASCII，输出及上下文各不超过 65535 字节。两端已核对 TLS 1.2 和 1.3，需可转换调用点。 |
-| 150 | `tls.TLSSocket.prototype.getEphemeralKeyInfo` | 缺少 | 公开会话没有本次协商的临时密钥种类、曲线及长度，证书公钥和套件名称都不能可靠推导这些字段。 |
+| 148 | `tls.TLSSocket.prototype.enableTrace` | 已导出 | 对当前套接字启用记录跟踪。系统经过底层连接的记录会向 onConsole 交付方向、协议版本、类型与长度。不输出正文、私钥及完整的 OpenSSL 诊断文本。 |
+| 149 | `tls.TLSSocket.prototype.exportKeyingMaterial` | 已导出 | API 31 起通过系统接口按标签、长度和可选上下文导出应用协议数据。标签使用 ASCII，具体格式和支持范围由系统提供程序决定。已用 TLS 1.2 和 1.3 对照。 |
+| 150 | `tls.TLSSocket.prototype.getEphemeralKeyInfo` | 已导出 | 在客户端按系统连接公开的 ServerHello 或 ServerKeyExchange 读取协商组，已核对 TLS 1.2 和 1.3。服务端返回 null，未知组不推测参数。 |
 | 151 | `tls.TLSSocket.prototype.getFinished` | 缺少 | 系统没有公开本端 Finished 的验证数据。使用其他应用协议导出值无法替代该报文。 |
 | 152 | `tls.TLSSocket.prototype.getPeerFinished` | 缺少 | 对端 Finished 由系统握手内部验证，公开接口不返回其验证数据。 |
 | 153 | `tls.TLSSocket.prototype.getSession` | 缺少 | Node 需要可复用的序列化 TLS 会话。Android 仅公开当前会话对象和编号，不提供兼容的序列化内容。 |
 | 154 | `tls.TLSSocket.prototype.getSharedSigalgs` | 已导出 | 当 ExtendedSSLSession 公开双方签名算法时取交集，不能查询时返回空列表。名称和顺序受提供程序影响。 |
-| 155 | `tls.TLSSocket.prototype.getTLSTicket` | 缺少 | 系统可管理是否使用票据，但不向脚本返回当前连接收到的原始票据。 |
+| 155 | `tls.TLSSocket.prototype.getTLSTicket` | 已导出 | 返回已验证连接实际收到的 TLS 1.2 NewSessionTicket 内容副本。没有票据时为 undefined。系统未公开 TLS 1.3 加密握手后的票据。 |
 | 156 | `tls.TLSSocket.prototype.isSessionReused` | 已导出 | 比较当前会话内同角色和主机的公开会话编号。编号为空或发生变化时不能可靠识别票据恢复。 |
-| 157 | `tls.TLSSocket.prototype.renegotiate` | 缺少 | TLS 1.3 无传统重新协商，Android 公开接口也不能保证 TLS 1.2 按 Node 的证书请求选项触发二次握手及回调。 |
-| 158 | `tls.TLSSocket.prototype.setKeyCert` | 缺少 | 脚本不能在单条连接上替换宿主管理的私钥及证书。系统套接字没有逐连接安装 Node SecureContext 的入口。 |
+| 157 | `tls.TLSSocket.prototype.renegotiate` | 已导出 | TLS 1.3 与原生一致，返回 false 并回调 ERR_SSL_WRONG_SSL_VERSION。TLS 1.2 提交系统握手请求，API 35 未产生二次握手，回调 ERR_TLS_RENEGOTIATION_UNSUPPORTED。 |
+| 158 | `tls.TLSSocket.prototype.setKeyCert` | 已导出 | 在服务端 ALPNCallback 中为当前握手选择证书和密钥，已验证真实对端证书。客户端身份应在连接选项中提供，不能替换已完成握手的身份。 |
 | 159 | `tls.TLSSocket.prototype.setMaxSendFragment` | 已导出 | 按 512 至 16384 字节限制应用层写入分块。系统仍可重新分割或合并 TLS 记录。 |
 | 160 | `tls.TLSSocket.prototype.setServername` | 已导出 | 仅在客户端开始连接前设置，实际 SNI 仍需通过目标端点的名称授权与主机名校验。 |
 | 161 | `tls.TLSSocket.prototype.setSession` | 缺少 | Android 客户端只允许提供程序管理自己的会话缓存，不能导入 Node 序列化会话或指定下一次握手必须使用它。 |
@@ -351,5 +351,7 @@
 ## 系统接口依据
 
 - [Android 系统 TLS 套接字](https://developer.android.com/reference/android/net/ssl/SSLSockets)提供已握手连接的应用数据导出接口。该接口不返回会话票据或握手报文。
+- [TLS 1.2 会话票据](https://www.rfc-editor.org/rfc/rfc5077.html)、[TLS 1.2 命名曲线](https://www.rfc-editor.org/rfc/rfc8422.html)和 [TLS 1.3 ServerHello](https://www.rfc-editor.org/rfc/rfc8446.html)定义了连接双方可见的握手字段。运行库只读取本连接的公开元数据和收到的票据，握手和证书验证由 Android 完成。
+- [AndroidX 异常终止回调](https://developer.android.com/reference/androidx/javascriptengine/JavaScriptIsolate)区分显式关闭与服务异常。致命错误报告使用最后一次同步的会话数据和实际终止原因。
 - [Android TLS 会话上下文](https://developer.android.com/reference/javax/net/ssl/SSLSessionContext)的缓存大小为 0 时没有数量上限。[Node.js HTTPS Agent](https://nodejs.org/api/https.html)的 0 表示禁用缓存，运行库为每次请求创建独立上下文。
 - [Android 应用内存接口](https://developer.android.com/reference/android/os/Debug)与 [Node.js 的常驻集查询](https://nodejs.org/docs/latest-v24.x/api/process.html)用于核对进程归属和返回单位。

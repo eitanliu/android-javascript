@@ -18,6 +18,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
@@ -39,6 +40,7 @@ import javax.net.ssl.ExtendedSSLSession
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509TrustManager
 
 enum class Transport {
     TCP,
@@ -71,7 +73,8 @@ data class ListenEndpoint(
  * boundSockets 为每个会话预留指定的明文回环 TCP 地址，失败时会话初始化失败。未领取的端口随会话关闭。
  * multicastGroups 仅授权已绑定 IPv4 回环套接字在回环接口管理列出的组。不授予组播发送或外部网卡权限。
  * tlsServerNames 按已授权的 TLS 端点列出附加 SNI 名称。最终主机名校验使用选定的名称。
- * API 31 起，已完成握手的系统 TLS 套接字可按标签导出本连接的应用协议数据，不提供会话密钥和票据。
+ * API 31 起，已握手的系统 TLS 套接字可导出本连接的应用协议数据。只返回本连接实际收到的公开握手字段。
+ * 自定义 tlsContext 与脚本客户端证书同时使用时，tlsTrustManager 应传入该上下文原有的信任管理器。
  */
 class SocketAccess(
     endpoints: Set<SocketEndpoint> = emptySet(),
@@ -85,6 +88,7 @@ class SocketAccess(
     dnsRoutes: Map<DnsRoute, DnsRecords> = emptyMap(),
     multicastGroups: Set<Inet4Address> = emptySet(),
     tlsServerNames: Map<SocketEndpoint, Set<String>> = emptyMap(),
+    val tlsTrustManager: X509TrustManager? = null,
 ) {
     private val groups = multicastGroups.associateBy { address ->
         require(address.isMulticastAddress) { "Expected a multicast address" }
@@ -128,9 +132,14 @@ class SocketAccess(
 }
 
 /** 一个会话拥有一张连接表。脚本只能使用当前会话成功建立的连接。 */
-class SessionSockets(private val access: SocketAccess, private val context: Context? = null) : AutoCloseable {
+class SessionSockets(
+    private val access: SocketAccess,
+    private val context: Context? = null,
+    private val onTrace: (String) -> Unit = {},
+) : AutoCloseable {
     private val connections = mutableMapOf<Long, Closeable>()
     private val policies = WeakHashMap<SSLSocket, TlsPolicy>()
+    private val transports = WeakHashMap<SSLSocket, TlsTransport>()
     private val sessionIds = linkedSetOf<String>()
     private var closed = false
 
@@ -161,6 +170,23 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         }
     }
 
+    private class IncomingTls(val socket: TlsTransport, val context: SSLContext) : Closeable {
+        override fun close() = socket.close()
+    }
+
+    private inner class SecureListener(val ssl: SSLContext) : ServerSocket() {
+        override fun accept(): TlsTransport {
+            val peer = TlsTransport(client = false, log = onTrace)
+            try {
+                implAccept(peer)
+                return peer
+            } catch (failure: Throwable) {
+                peer.close()
+                throw failure
+            }
+        }
+    }
+
     private fun listen(id: Long, args: JsonArray): JsonElement {
         val endpoint = access.listener(
             args[1].jsonPrimitive.content,
@@ -168,7 +194,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
             args[3].jsonPrimitive.content == "TLS",
         )
         val address = InetAddress.getByName(endpoint.host)
-        val server = endpoint.tlsContext?.serverSocketFactory?.createServerSocket() ?: ServerSocket()
+        val server = endpoint.tlsContext?.let { SecureListener(it) } ?: ServerSocket()
         try {
             register(id, server)
             server.reuseAddress = true
@@ -202,7 +228,8 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         val socket = server.accept()
         try {
             check(socket.inetAddress.isLoopbackAddress) { "Expected a loopback peer" }
-            register(id, socket)
+            val connection = if (server is SecureListener) IncomingTls(socket as TlsTransport, server.ssl) else socket
+            register(id, connection)
             return buildJsonObject {
                 put("id", id)
                 put("address", socket.inetAddress.hostAddress)
@@ -279,14 +306,29 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         }
     }
 
-    private fun handshake(socket: SSLSocket, policy: TlsPolicy): JsonElement {
-        check(!socket.useClientMode)
-        configureTls(socket, policy)
-        socket.startHandshake()
-        return tlsDetails(socket)
+    private fun handshake(id: Long, accepted: IncomingTls, policy: TlsPolicy): JsonElement {
+        val peer = accepted.socket
+        val context = policy.withIdentity(accepted.context, access.tlsTrustManager, server = true)
+        val socket = context.socketFactory.createSocket(peer, peer.inetAddress.hostAddress, peer.port, true) as SSLSocket
+        try {
+            socket.useClientMode = false
+            synchronized(transports) { transports[socket] = peer }
+            configureTls(socket, policy)
+            socket.startHandshake()
+            if (policy.requestCert) policy.verify(socket.session, client = true)
+            synchronized(connections) {
+                check(!closed && connections[id] === accepted) { "Socket closed" }
+                connections[id] = socket
+            }
+            return tlsDetails(socket)
+        } catch (failure: Throwable) {
+            socket.close()
+            throw failure
+        }
     }
 
     private fun configureTls(socket: SSLSocket, policy: TlsPolicy) {
+        synchronized(transports) { transports[socket]?.trace = policy.trace }
         policy.configure(socket)
         policy.limitRenegotiation(socket)
         synchronized(policies) { policies[socket] = policy }
@@ -298,8 +340,8 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         val length = args[2].jsonPrimitive.int
         val label = args[3].jsonPrimitive.content
         val context = args[4].jsonPrimitive.contentOrNull?.let { Base64.decode(it, Base64.NO_WRAP) }
-        require(length in 1..65535 && (context?.size ?: 0) <= 65535) { "ERR_OUT_OF_RANGE" }
-        require(label.length <= 65535 && label.all { it.code in 1..127 }) { "ERR_INVALID_ARG_VALUE" }
+        require(length > 0) { "ERR_OUT_OF_RANGE" }
+        require(label.all { it.code in 1..127 }) { "ERR_INVALID_ARG_VALUE" }
         val bytes = SSLSockets.exportKeyingMaterial(connection, label, context, length) ?: error("ERR_TLS_INVALID_STATE")
         return try {
             JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
@@ -312,6 +354,11 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         val session = socket.session
         put("protocol", session.protocol)
         put("cipher", session.cipherSuite)
+        if (socket.useClientMode) {
+            val transport = synchronized(transports) { transports[socket] }
+            transport?.group?.let { put("group", it) }
+            transport?.ticket?.let { put("ticket", Base64.encodeToString(it, Base64.NO_WRAP)) }
+        }
         if (Build.VERSION.SDK_INT >= 29) put("alpnProtocol", socket.applicationProtocol)
         // 只比较同一会话观察到的公开会话编号，不向脚本交付会话密钥或序列化状态。
         val id = session.id
@@ -404,7 +451,11 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
     ): JsonElement {
         val (host, port, transport) = endpoint
         val peer = InetSocketAddress(address, port)
-        val socket = if (transport == Transport.UDP) MulticastSocket(null).apply { reuseAddress = false } else Socket()
+        val socket = when (transport) {
+            Transport.UDP -> MulticastSocket(null).apply { reuseAddress = false }
+            Transport.TLS -> TlsTransport(log = onTrace)
+            Transport.TCP -> Socket()
+        }
         try {
             register(id, socket)
             val local: InetSocketAddress
@@ -417,8 +468,10 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                 socket.connect(peer, timeout)
                 local = socket.localSocketAddress as InetSocketAddress
                 if (transport == Transport.TLS) {
-                    val tls = access.tlsContext.socketFactory.createSocket(socket, tlsHost, port, true) as SSLSocket
                     val policy = TlsPolicy(settings)
+                    val client = policy.withIdentity(access.tlsContext, access.tlsTrustManager, server = false)
+                    val tls = client.socketFactory.createSocket(socket, tlsHost, port, true) as SSLSocket
+                    synchronized(transports) { transports[tls] = socket as TlsTransport }
                     configureTls(tls, policy)
                     tls.sslParameters = tls.sslParameters.apply {
                         endpointIdentificationAlgorithm = "HTTPS"
@@ -580,8 +633,20 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                         socket.details(args[1].jsonPrimitive.long)
                     }
                     "accept" -> accept(callId, connection)
-                    "handshake" -> handshake(connection as SSLSocket, TlsPolicy(args.getOrNull(2) as? JsonObject))
+                    "clientHello" -> (connection as IncomingTls).socket.clientHello()
+                    "handshake" -> handshake(
+                        args[1].jsonPrimitive.long,
+                        connection as IncomingTls,
+                        TlsPolicy(args.getOrNull(2) as? JsonObject),
+                    )
                     "exportKeyingMaterial" -> exportKeyingMaterial(connection, args)
+                    "renegotiate" -> {
+                        val socket = connection as SSLSocket
+                        val policy = synchronized(policies) { checkNotNull(policies[socket]) }
+                        val transport = synchronized(transports) { checkNotNull(transports[socket]) }
+                        policy.renegotiate(socket, transport, args.getOrNull(2)?.jsonPrimitive?.booleanOrNull)
+                        tlsDetails(socket)
+                    }
                     "read" -> read(connection)
                     "sendDatagram" -> sendDatagram(connection as DatagramSocket, args)
                     "write" -> write(connection, args[2].jsonPrimitive.content)
@@ -591,6 +656,9 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                         if (connection is BoundTcp) connection.option(name, value) else when (name) {
                             "noDelay" -> (connection as Socket).tcpNoDelay = value.boolean
                             "keepAlive" -> (connection as Socket).keepAlive = value.boolean
+                            "trace" -> synchronized(transports) {
+                                checkNotNull(transports[connection as SSLSocket]).trace = value.boolean
+                            }
                             "disableRenegotiation" -> synchronized(policies) {
                                 checkNotNull(policies[connection as SSLSocket]).disableRenegotiation()
                             }

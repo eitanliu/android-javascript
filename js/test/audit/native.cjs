@@ -7,6 +7,7 @@ const tls = require('node:tls')
 const crypto = require('node:crypto')
 const { once } = require('node:events')
 const compareTls = require('./tls-export.cjs')
+const checkIdentity = require('./tls-identity.cjs')
 
 const folder = path.join(__dirname, '../contracts')
 // trace_events 在原生 Node 退出时生成日志，放到构建目录。
@@ -15,6 +16,55 @@ fs.mkdirSync(output, { recursive: true })
 process.chdir(output)
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const exits = path.join(__dirname, '../process-exit')
+// 核对客户端双向认证以及服务端在 ALPN 回调中选择的实际证书。
+test('tlsClientIdentity', { timeout: 10000 }, async t => {
+  function identity() {
+    const { input } = require('./rsa-fixture.cjs').bundle()
+    const pfx = Buffer.from(input.bundle, 'base64')
+    const { certificate, privateKey } = crypto.parsePKCS12(pfx, { passphrase: 'fixture' })
+    return { cert: certificate.toString(), key: privateKey.export({ format: 'pem', type: 'pkcs8' }) }
+  }
+  const service = identity()
+  const client = identity()
+  const expected = new crypto.X509Certificate(client.cert).fingerprint256
+  const server = tls.createServer({ ...service, requestCert: true, ca: client.cert })
+  t.after(() => server.close())
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const peer = once(server, 'secureConnection').then(([socket]) => {
+    assert.equal(socket.authorized, true)
+    assert.equal(socket.getPeerX509Certificate().fingerprint256, expected)
+    socket.end(Buffer.of(42))
+  })
+  const options = { servername: 'fixture.test', ca: service.cert }
+  const result = await checkIdentity(server.address().port, options, client)
+  assert.equal(result, expected)
+  await peer
+  const context = tls.createSecureContext(client)
+  const selected = tls.createServer({
+    ...service,
+    ALPNCallback({ servername, protocols }) {
+      assert.equal(servername, 'fixture.test')
+      this.setKeyCert(context)
+      return protocols[0]
+    },
+  }, socket => socket.end(Buffer.of(42)))
+  t.after(() => selected.close())
+  selected.listen(0, '127.0.0.1')
+  await once(selected, 'listening')
+  const channel = tls.connect({
+    host: '127.0.0.1', port: selected.address().port, servername: 'fixture.test',
+    ca: client.cert, ALPNProtocols: ['fixture'],
+  })
+  try {
+    await once(channel, 'secureConnect')
+    assert.equal(channel.getPeerX509Certificate().fingerprint256, expected)
+    assert.equal(channel.alpnProtocol, 'fixture')
+  } finally {
+    channel.destroy()
+  }
+})
+
 // 真实 npm 目录按模块条件加载，顶层等待必须先于任何模块副作用被拒绝。
 test('requireSynchronousModules', async () => {
   const dir = fs.mkdtempSync(path.join(output, 'esm-'))

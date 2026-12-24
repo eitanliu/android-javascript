@@ -1,5 +1,5 @@
 import EventEmitter from './events'
-import { serverPolicy } from './tls-context'
+import { applyIdentity, serverPolicy } from './tls-context'
 import { isIP } from './addresses'
 import { ResourceReference } from './resources'
 
@@ -71,6 +71,7 @@ function listenOptions(args) {
 }
 
 export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
+  const policies = new WeakMap()
   class BoundSocket {
     constructor(options = {}) {
       if (!options || typeof options !== 'object' || Array.isArray(options)) {
@@ -169,7 +170,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       const { host, port, backlog, signal, callback, bound } = listenOptions(args)
       if (bound && this.secure) throw error('ENOTSUP', 'The reserved socket is not a TLS listener')
       if (callback) this.once('listening', callback)
-      const binding = bound ? adopt(bound, backlog) : call('listen', host, port, this.secure ? 'TLS' : 'TCP', backlog, this.tlsSettings)
+      const binding = bound ? adopt(bound, backlog) : call('listen', host, port, this.secure ? 'TLS' : 'TCP', backlog)
       this.#binding = binding
       const abort = () => this.close()
       this.#detach = () => {
@@ -232,8 +233,11 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
 
     async #handshake(socket) {
       try {
-        socket.peer.tls = await call('handshake', socket.peer.id, this.tlsSettings)
-        socket.servername = socket.peer.tls.servername ?? false
+        const policy = await this.prepareHandshake(socket)
+        if (socket.destroyed) return
+        socket.peer.tls = await call('handshake', socket.peer.id, policy)
+        socket.authorized = !!policy.requestCert && !!socket.peer.tls.certificate
+        socket.servername = socket.peer.tls.servername ?? socket.servername ?? false
         socket.alpnProtocol = socket.peer.tls.alpnProtocol || false
         this.checkServerContext(socket)
       } catch (failure) {
@@ -300,28 +304,61 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
 
   const tls = serverApi(class Server extends net.Server {
     #contexts = new Map()
+    #alpn
+    #sni
     constructor(options, listener) {
       const [settings, handler] = serverOptions(options, listener)
       super(settings)
-      if (settings.key || settings.cert || settings.pfx || settings.requestCert || settings.SNICallback) {
-        throw error('ERR_INVALID_ARG_VALUE', 'TLS identity must be configured by the Android host')
+      if (settings.ALPNCallback && settings.ALPNProtocols) {
+        throw error('ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS', 'Choose either ALPNCallback or ALPNProtocols', TypeError)
       }
+      if (settings.SNICallback != null && typeof settings.SNICallback !== 'function') {
+        throw error('ERR_INVALID_ARG_TYPE', 'Expected an SNI callback', TypeError)
+      }
+      this.#alpn = settings.ALPNCallback
+      this.#sni = settings.SNICallback
+      this.requestCert = !!settings.requestCert
       this.secure = true
-      this.tlsSettings = serverPolicy(settings)
+      policies.set(this, serverPolicy(settings))
       if (handler) this.on('secureConnection', handler)
     }
     setSecureContext(options) {
-      this.tlsSettings = serverPolicy(options)
+      policies.set(this, serverPolicy(options))
     }
     addContext(hostname, context) {
       if (!hostname) throw error('ERR_TLS_REQUIRED_SERVER_NAME', 'Server name required', TypeError)
       if (typeof hostname !== 'string') throw error('ERR_INVALID_ARG_TYPE', 'Invalid server name', TypeError)
       this.#contexts.set(hostname.toLowerCase(), serverPolicy(context ?? {}))
     }
+    #find(hostname) {
+      if (!hostname) return
+      const name = hostname.toLowerCase()
+      return this.#contexts.get(name) ?? this.#contexts.get('*.' + name.split('.').slice(1).join('.'))
+    }
+    async prepareHandshake(socket) {
+      const policy = { ...policies.get(this), requestCert: this.requestCert }
+      if (!this.#sni && !this.#alpn && !this.#contexts.size) return policy
+      const { servername, protocols } = await call('clientHello', socket.peer.id)
+      socket.servername = servername || false
+      let selected = this.#find(servername)
+      if (this.#sni && servername) {
+        const context = await new Promise((resolve, reject) => {
+          this.#sni.call(socket, servername, (failure, value) => failure ? reject(failure) : resolve(value))
+        })
+        if (context) selected = serverPolicy(context)
+      }
+      if (selected?.identity) policy.identity = selected.identity
+      if (this.#alpn && protocols.length) {
+        const choice = this.#alpn.call(socket, { servername: socket.servername, protocols: protocols.slice() })
+        if (!protocols.includes(choice)) throw error('ERR_TLS_ALPN_CALLBACK_INVALID_RESULT', 'Unknown ALPN selection')
+        policy.alpn = [choice]
+      }
+      applyIdentity(socket, policy)
+      return policy
+    }
     checkServerContext(socket) {
       if (!this.#contexts.size || !socket.servername) return
-      const name = socket.servername.toLowerCase()
-      const context = this.#contexts.get(name) ?? this.#contexts.get('*.' + name.split('.').slice(1).join('.'))
+      const context = this.#find(socket.servername)
       if (!context) return
       const version = socket.getProtocol()
       const suite = socket.getCipher()?.standardName

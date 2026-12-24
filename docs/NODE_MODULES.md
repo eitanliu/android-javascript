@@ -2,7 +2,7 @@
 
 以 29 个共有模块为基线。每个模块可用普通名称或 `node:` 前缀加载。下表按行为说明适配范围与限制。[公开 API 差异清单](NODE_API_AUDIT.md) 列出与 Node.js 24.24.0 对照时缺少的顶层名称、类成员、属性描述符及常量数值差异。行为用例和计数口径见 [测试记录](TESTING.md)。
 
-[顶层逐项复核](NODE_API_144.md)列出初始默认模式 144 项和内存卷 86 项的用途、状态及限制。上轮默认缺少的 71 个名称中补齐了 59 个，另有 69 个已导出接口逐项保留了条件说明。当前两种模式各缺 12 个顶层名称。另有 13 个构造器或原型成员和 5 个子命名空间成员仍未提供，见[成员复核](NODE_MEMBER_REVIEW.md)。
+[顶层逐项复核](NODE_API_144.md)列出初始默认模式 144 项和内存卷 86 项的用途、状态及限制。上轮默认缺少的 71 个名称中补齐了 59 个，另有 69 个已导出接口逐项保留了条件说明。当前两种模式各缺 12 个顶层名称。另有 8 个构造器或原型成员和 5 个子命名空间成员仍未提供，见[成员复核](NODE_MEMBER_REVIEW.md)。
 
 ## 加载规则
 
@@ -41,7 +41,7 @@
 | string_decoder | StringDecoder 分块解码，验证跨块中文字符 | 可用编码取决于兼容层的 Buffer |
 | timers | 模块提供可 refresh、close、ref、unref 的句柄，支持取消和参数传递 | 全局计时器保留数字句柄。ref 记录引用状态，不影响 Android 进程生命周期 |
 | timers/promises | 延迟值、立即值、异步迭代、scheduler、AbortSignal | interval 随消费者推进，未模拟事件循环的全部调度阶段 |
-| tls | 出站与回环服务、SecureContext、协议及套件、公开根证书、附加信任限制、SNI、ALPN 协商和应用协议数据导出 | Android 先验证证书链与主机名。应用协议协商需 API 29，连接数据导出需 API 31 和系统支持。不能替换宿主私钥或访问票据及握手原始数据 |
+| tls | 系统 TLS、双向认证、SNI 与 ALPN 选证书、握手记录跟踪、协商组查询、TLS 1.2 票据与应用协议数据导出 | 应用协议协商需 API 29，应用协议数据导出需 API 31。TLS 1.3 握手后票据、Finished 和会话序列化数据未公开。API 35 不支持发起二次握手 |
 | trace_events | 多组类别启停、去重、状态与清空 | 仅管理会话内类别，不输出原生跟踪文件 |
 | url | WHATWG URL、URLPattern、域名编码、文件 URL 字节、HTTP 选项和旧式解析 | resolve 返回普通字符串，文件转换按 POSIX 路径 |
 | util | 自定义对象显示及默认选项、格式化、参数与环境解析、MIME、差异比较、防抖、限流、会话内取消信号转移、SIGINT 跟踪和错误查询 | MessageChannel 只在同一会话内传递。不能跨 Worker 或安装进程信号处理器，堆栈依赖引擎 |
@@ -58,6 +58,7 @@
 - HTTP、WebSocket、DNS、出站套接字、TCP 监听和 UDP 绑定互相独立。仅授予脚本实际需要的能力。UDP 回环绑定通过 `SocketAccess(datagramListeners = setOf(ListenEndpoint(port = 0)))` 授权。发送时另行匹配 endpoints 中的 UDP 目标。
 - `SessionOptions(webSocketAccess = WebSocketAccess(setOf("wss://api.example.org")))` 只开放指定 WebSocket 来源。连接和消息队列归当前会话，关闭时回收，不共享 WebView 的 Cookie。
 - `NetworkAccess(origins, proxies)` 分别限定目标和 HTTP 代理。只接受无凭据的 HTTP 代理来源。脚本在当前会话调用 `http.setGlobalProxyFromEnv(env)` 后可用返回的函数恢复原配置。
+- `SocketAccess` 的 TLS 端点与监听授权仍由宿主确定。客户端可在连接时附带证书，使用自定义 tlsContext 时一并提供原有的 tlsTrustManager。服务端可使用 addContext、setSecureContext 或在 ALPNCallback 中调用 setKeyCert。系统验证证书链和主机名，脚本身份不会覆盖应用默认上下文。
 - `SocketAccess.lookups` 控制查询名。默认使用系统地址解析，API 29 起可调用系统 DNS 记录接口，也可通过 `SocketAccess.records` 注入受控应答。`dnsServers` 把规范化的服务器地址映射到宿主解析器，脚本不能改变设备 DNS。
 - `SocketAccess(boundSockets = listOf(ListenEndpoint(0)))` 在创建会话时绑定一个回环地址，等待脚本调用 `new net.BoundSocket({ host: '127.0.0.1', port: 0 })` 领取。服务器用 `server.listen(handle)` 或 `server.listen({ handle })` 接管。客户端用 `new net.Socket({ handle })` 接管，连接目标仍需 endpoints 授权。一次预留只能接管一次，关闭会话会释放未使用的预留。
 - `FileAccess` 的 writable 允许写入和删除，links、changeMode、changeOwner 分别控制链接管理、所有者权限和文件归属。读取或更改链接自身元数据需要 links，宿主永不跟随软链接。监听在会话关闭时停止。

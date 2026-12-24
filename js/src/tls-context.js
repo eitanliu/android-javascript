@@ -1,7 +1,9 @@
 import { X509Certificate } from './certificates'
+import { importKey, KeyObject } from './keys'
 
 const versions = ['TLSv1.2', 'TLSv1.3']
 const contexts = new WeakMap()
+const identities = new WeakMap()
 const empty = Object.freeze([])
 const bundled = Object.freeze(NODE_TLS_ROOTS)
 let selectedRoots
@@ -72,9 +74,48 @@ function names(cipher) {
   return [standard, standard.replace(/^TLS_/, '').replace('_WITH_', '-').replace(/AES_(\d+)/, 'AES$1').replaceAll('_', '-')]
 }
 
+function identity(options) {
+  if (options.pfx == null && options.key == null && options.cert == null) return
+  let key
+  let chain
+  if (options.pfx != null) {
+    const data = globalThis.require('node:crypto').parsePKCS12(options.pfx, { passphrase: options.passphrase })
+    key = data.privateKey
+    chain = [data.certificate, ...data.additionalCertificates]
+  } else {
+    if (options.key != null) {
+      const input = options.key
+      try {
+        key = input instanceof KeyObject ? input : importKey({
+          key: input.pem ?? input, passphrase: input.passphrase ?? options.passphrase,
+        }, 'private')
+      } catch {
+        failure('ERR_OSSL_UNSUPPORTED', 'Invalid TLS private key')
+      }
+    }
+    if (options.cert != null) {
+      try {
+        const certificates = Array.isArray(options.cert) ? options.cert : [options.cert]
+        chain = parseCertificates(certificates).map(pem => new X509Certificate(pem))
+      } catch {
+        failure('ERR_OSSL_PEM_NO_START_LINE', 'Invalid TLS certificate')
+      }
+    }
+  }
+  if (!chain?.[0] || key?.type !== 'private') failure('ERR_INVALID_ARG_VALUE', 'Expected TLS key and certificate together')
+  if (!chain[0].checkPrivateKey(key)) failure('ERR_OSSL_X509_KEY_VALUES_MISMATCH', 'Certificate does not match key')
+  const der = key.export({ format: 'der', type: 'pkcs8' })
+  try {
+    return { key: der.toString('base64'), chain: chain.map(value => value.raw.toString('base64')) }
+  } finally {
+    der.fill(0)
+  }
+}
+
 function select(options) {
-  if (options.key || options.cert || options.pfx || options.rejectUnauthorized === false) {
-    failure('ERR_INVALID_ARG_VALUE', 'TLS identity and trust belong to the host')
+  if (!options || typeof options !== 'object' || Array.isArray(options)) failure('ERR_INVALID_ARG_TYPE', 'Expected TLS options')
+  if (options.rejectUnauthorized === false) {
+    failure('ERR_INVALID_ARG_VALUE', 'Host trust verification is required')
   }
   if ((options.ecdhCurve ?? api.DEFAULT_ECDH_CURVE) !== 'auto') {
     failure('ERR_CRYPTO_OPERATION_FAILED', 'Android selects the supported curves')
@@ -85,6 +126,9 @@ function select(options) {
     failure('ERR_TLS_INVALID_PROTOCOL_VERSION', 'Expected TLSv1.2 or TLSv1.3')
   }
   const policy = { min, max }
+  const keys = identity(options)
+  if (keys) policy.identity = keys
+  if (options.secureOptions != null) policy.tickets = !(options.secureOptions & NODE_CRYPTO_CONSTANTS.SSL_OP_NO_TICKET)
   const selection = options.ciphers ?? api.DEFAULT_CIPHERS
   if (selection && selection !== 'DEFAULT' && selection !== defaults.join(':')) {
     if (typeof selection !== 'string') failure('ERR_INVALID_ARG_TYPE', 'Expected a cipher list')
@@ -116,14 +160,31 @@ function initialize(object, options) {
 export function tlsPolicy(options = {}) {
   const policy = options.secureContext ? contexts.get(options.secureContext) : select(options)
   if (!policy) failure('ERR_INVALID_ARG_TYPE', 'Expected a SecureContext')
-  if (options.ALPNProtocols != null) return { ...policy, alpn: applicationProtocols(options.ALPNProtocols) }
-  return policy
+  const settings = { ...policy }
+  if (options.ALPNProtocols != null) settings.alpn = applicationProtocols(options.ALPNProtocols)
+  if (options.enableTrace) settings.trace = true
+  return settings
+}
+
+export function setIdentity(socket, context) {
+  const identity = context == null ? undefined : (contexts.get(context) ?? select(context)).identity
+  if (socket.connecting || socket.peer?.tls) return
+  if (identity) identities.set(socket, identity)
+  else identities.delete(socket)
+}
+
+export function applyIdentity(socket, policy) {
+  if (identities.has(socket)) policy.identity = identities.get(socket)
+  identities.delete(socket)
 }
 
 export function serverPolicy(options) {
   if (!options || typeof options !== 'object') failure('ERR_INVALID_ARG_TYPE', 'Expected TLS options')
-  const { min, max, ciphers, alpn } = contexts.get(options) ?? tlsPolicy(options)
-  return { min, max, ciphers, alpn, limit: api.CLIENT_RENEG_LIMIT, window: api.CLIENT_RENEG_WINDOW }
+  const { min, max, ciphers, alpn, tickets, trace, identity, ca } = contexts.get(options) ?? tlsPolicy(options)
+  return {
+    min, max, ciphers, alpn, tickets, trace, identity, ca,
+    limit: api.CLIENT_RENEG_LIMIT, window: api.CLIENT_RENEG_WINDOW,
+  }
 }
 
 export function tlsContext(system) {

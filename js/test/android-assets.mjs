@@ -25,6 +25,7 @@ await cp('test/audit/histograms.cjs', join(process.argv[2], 'audit/histograms.cj
 await cp('test/audit/key-exchange.cjs', join(process.argv[2], 'audit/key-exchange.cjs'))
 await cp('test/audit/rsa.cjs', join(process.argv[2], 'audit/rsa.cjs'))
 await cp('test/audit/tls-export.cjs', join(process.argv[2], 'audit/tls-export.cjs'))
+await cp('test/audit/tls-identity.cjs', join(process.argv[2], 'audit/tls-identity.cjs'))
 await writeFile(join(process.argv[2], 'audit/request.json'), JSON.stringify(signedRequest()))
 const fixtures = await exchange(createRequire(import.meta.url))
 await writeFile(join(process.argv[2], 'audit/key-exchange.json'), JSON.stringify(fixtures))

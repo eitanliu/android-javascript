@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
@@ -76,6 +77,70 @@ class ServerTest {
         )
     }
 
+    // 用实际 ClientHello 选择连接身份，核对 SNI、ALPN、按名称选择证书与恢复默认身份。
+    @SdkSuppress(minSdkVersion = 29)
+    @Test
+    fun selectCertificateBeforeHandshake() = runBlocking {
+        if (Build.VERSION.SDK_INT < 29) return@runBlocking
+        val default = HeldCertificate.Builder().addSubjectAlternativeName("default.test").build()
+        val selected = HeldCertificate.Builder()
+            .addSubjectAlternativeName("choose.test")
+            .addSubjectAlternativeName("name.test")
+            .addSubjectAlternativeName("other.test")
+            .build()
+        val service = HandshakeCertificates.Builder().heldCertificate(default).build()
+        val client = HandshakeCertificates.Builder()
+            .addTrustedCertificate(default.certificate)
+            .addTrustedCertificate(selected.certificate)
+            .build()
+        val access = SocketAccess(listeners = setOf(ListenEndpoint(0, tlsContext = service.sslContext())))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                session.execute(
+                    """
+                    globalThis.choice = require('tls').createSecureContext({
+                      key: ${JsonPrimitive(selected.privateKeyPkcs8Pem())},
+                      cert: ${JsonPrimitive(selected.certificatePem())}
+                    })
+                    'ready'
+                    """.trimIndent(),
+                )
+                val port = session.startServer(
+                    "tls",
+                    """
+                    { ALPNCallback({ servername, protocols }) {
+                      if (servername === 'choose.test') this.setKeyCert(choice)
+                      return protocols.at(-1)
+                    } }, socket => socket.end('ok')
+                    """.trimIndent(),
+                )
+                fun checkPeer(name: String, expected: HeldCertificate) {
+                    val secure = client.sslSocketFactory().createSocket("127.0.0.1", port) as SSLSocket
+                    secure.use { socket ->
+                        socket.soTimeout = 5000
+                        socket.sslParameters = socket.sslParameters.apply {
+                            endpointIdentificationAlgorithm = "HTTPS"
+                            applicationProtocols = arrayOf("one", "two")
+                            serverNames = listOf(SNIHostName(name))
+                        }
+                        socket.startHandshake()
+                        assertEquals("two", socket.applicationProtocol)
+                        assertEquals(expected.certificate, socket.session.peerCertificates.first())
+                        assertEquals("ok", socket.inputStream.bufferedReader().readText())
+                    }
+                }
+                checkPeer("choose.test", selected)
+                session.execute("server.addContext('name.test', choice)")
+                checkPeer("name.test", selected)
+                session.execute("server.setSecureContext(choice)")
+                checkPeer("other.test", selected)
+                session.execute("server.setSecureContext({})")
+                checkPeer("default.test", default)
+                session.stopServer()
+            }
+        }
+    }
+
     // 默认、仅出站、不同主机或端口、明文与 TLS 不匹配时均拒绝监听。
     @Test
     fun listenPermissions() = runBlocking {
@@ -123,6 +188,7 @@ class ServerTest {
                     """
                     { ALPNProtocols: ['runtime-test'] }, socket => {
                       if (socket.alpnProtocol !== 'runtime-test') return socket.destroy()
+                      if (socket.getEphemeralKeyInfo() !== null || socket.getTLSTicket() !== undefined) return socket.destroy()
                       const value = socket.exportKeyingMaterial(32, 'EXPORTER-runtime-server', Buffer.of(1, 2))
                       socket.end(require('crypto').createHash('sha256').update(value).digest())
                     }

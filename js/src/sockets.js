@@ -3,17 +3,29 @@ import { Duplex } from '@jspm/core/nodelibs/stream'
 import { consumeSocket, createServerTypes } from './server'
 import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
 import { checkServerIdentity, X509Certificate } from './certificates'
-import { convertALPNProtocols, tlsContext, tlsPolicy } from './tls-context'
+import { applyIdentity, convertALPNProtocols, setIdentity, tlsContext, tlsPolicy } from './tls-context'
 import { ResourceReference } from './resources'
 import { hostMethod } from './host-sync'
 
 const destinations = new WeakMap()
+// TLS 注册组编号来自公开的 ServerHello 或 ServerKeyExchange。位数按 Node 的接口取值。
+const namedGroups = new Map([
+  [23, ['prime256v1', 256]], [24, ['secp384r1', 384]], [25, ['secp521r1', 521]],
+  [29, ['X25519', 253]], [30, ['X448', 448]],
+])
+const hybridGroups = new Map([[4587, 'SecP256r1MLKEM768'], [4588, 'X25519MLKEM768'], [4589, 'SecP384r1MLKEM1024']])
+
+function policyDescription(policy) {
+  if (!policy) return
+  const { identity, ...settings } = policy
+  return JSON.stringify({ ...settings, chain: identity?.chain })
+}
 
 export function matchesDestination(socket, url, policy) {
   const target = destinations.get(socket)
   const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
   return target?.host === host && target.port === Number(url.port || (policy ? 443 : 80)) &&
-    target.policy === JSON.stringify(policy)
+    target.policy === policyDescription(policy)
 }
 
 function optionsFor(args) {
@@ -56,8 +68,12 @@ export function socketModules(request, system) {
         throw new Error('TLS requires the authorized hostname and certificate verification')
       }
       const policy = this.encrypted ? tlsPolicy(options) : undefined
+      if (policy) {
+        applyIdentity(this, policy)
+        if (this.options.get('trace')) policy.trace = true
+      }
+      destinations.set(this, { host: host.toLowerCase(), port: Number(port), policy: policyDescription(policy) })
       const servername = options.servername ?? this.servername
-      destinations.set(this, { host: host.toLowerCase(), port: Number(port), policy: JSON.stringify(policy) })
       if (callback) this.once(this.encrypted ? 'secureConnect' : 'connect', callback)
       this.connecting = true
       if (options.timeout !== undefined) this.setTimeout(options.timeout)
@@ -271,18 +287,76 @@ export function socketModules(request, system) {
     disableRenegotiation() {
       this.option('disableRenegotiation', true)
     }
+    renegotiate(options, callback) {
+      if (!options || typeof options !== 'object' || Array.isArray(options) ||
+          (callback !== undefined && typeof callback !== 'function')) {
+        throw Object.assign(new TypeError('Expected TLS options and an optional callback'), { code: 'ERR_INVALID_ARG_TYPE' })
+      }
+      if (this.destroyed) return
+      if (!this.peer?.tls) {
+        this.once('secureConnect', () => this.renegotiate(options, callback))
+        return true
+      }
+      const reject = code => {
+        if (callback) process.nextTick(callback, Object.assign(new Error(code), { code }))
+        return false
+      }
+      if (this.getProtocol() === 'TLSv1.3') return reject('ERR_SSL_WRONG_SSL_VERSION')
+      if (this.options.has('disableRenegotiation')) return reject('ERR_TLS_RENEGOTIATION_DISABLED')
+      if (options.rejectUnauthorized === false) return reject('ERR_INVALID_ARG_VALUE')
+      const requestCert = options.requestCert === undefined ? undefined : !!options.requestCert
+      this.operation('renegotiate', requestCert).then(details => {
+        this.peer.tls = details
+        this.emit('secure')
+        callback?.(null)
+      }, error => {
+        if (/^ERR_/.test(error.message)) error.code = error.message
+        callback?.(error)
+      })
+      return true
+    }
+    enableTrace() {
+      if (this.destroyed) return null
+      this.option('trace', true)
+    }
+    setKeyCert(context) {
+      if (this.destroyed) return
+      setIdentity(this, context)
+    }
+    getEphemeralKeyInfo() {
+      if (this.server || this.destroyed) return null
+      const group = this.peer?.tls?.group
+      const fields = namedGroups.get(group)
+      if (fields) return { type: 'ECDH', name: fields[0], size: fields[1] }
+      if (hybridGroups.has(group)) return { type: 'TLSGroup', name: hybridGroups.get(group), size: undefined }
+      if (group >= 256 && group <= 260) return { type: 'DH', name: undefined, size: [2048, 3072, 4096, 6144, 8192][group - 256] }
+      return { type: undefined, name: undefined, size: undefined }
+    }
+    getTLSTicket() {
+      if (this.destroyed) return null
+      const ticket = this.peer?.tls?.ticket
+      if (ticket) return Buffer.from(ticket, 'base64')
+    }
     isSessionReused() {
+      if (this.destroyed) return null
       return !!this.peer?.tls?.reused
     }
     getSharedSigalgs() {
       return this.peer?.tls?.sharedSigalgs?.slice() ?? []
     }
     getProtocol() {
-      return this.peer?.tls?.protocol ?? null
+      if (this.destroyed) return null
+      return this.peer?.tls?.protocol ?? (system.tlsProtocols && !system.tlsProtocols.includes('TLSv1.3') ? 'TLSv1.2' : 'TLSv1.3')
     }
     getCipher() {
-      const name = this.peer?.tls?.cipher
-      return name ? { name, standardName: name, version: this.getProtocol() } : null
+      if (this.destroyed) return null
+      const standardName = this.peer?.tls?.cipher
+      if (!standardName) return
+      const name = standardName.includes('_WITH_') ? standardName
+        .replace(/^TLS_(?:RSA_)?/, '').replace('_WITH_', '-').replace(/^WITH_/, '')
+        .replace(/AES_(\d+)/, 'AES$1').replace('_CBC_', '_').replace('_POLY1305_SHA256', '_POLY1305')
+        .replaceAll('_', '-') : standardName
+      return { name, standardName, version: this.getProtocol() }
     }
     getPeerCertificate() {
       return this.getPeerX509Certificate()?.toLegacyObject() ?? {}
@@ -306,7 +380,7 @@ export function socketModules(request, system) {
     if (typeof length !== 'number') {
       throw Object.assign(new TypeError('Expected a numeric length'), { code: 'ERR_INVALID_ARG_TYPE' })
     }
-    if (!Number.isInteger(length) || length < 1 || length > 65535) {
+    if (!Number.isInteger(length) || length < 1 || length > 0x7fffffff) {
       throw Object.assign(new RangeError('TLS exporter length out of range'), { code: 'ERR_OUT_OF_RANGE' })
     }
     if (typeof label !== 'string' || (context !== undefined && !ArrayBuffer.isView(context))) {
@@ -315,11 +389,8 @@ export function socketModules(request, system) {
     if (!this.peer?.tls || this.destroyed) {
       throw Object.assign(new Error('TLS connection not established'), { code: 'ERR_TLS_INVALID_STATE' })
     }
-    if (label.length > 65535 || /[^\x01-\x7f]/.test(label)) {
+    if (/[^\x01-\x7f]/.test(label)) {
       throw Object.assign(new TypeError('Expected an ASCII label'), { code: 'ERR_INVALID_ARG_VALUE' })
-    }
-    if (context?.byteLength > 65535) {
-      throw Object.assign(new RangeError('TLS exporter context too large'), { code: 'ERR_OUT_OF_RANGE' })
     }
     const data = context === undefined ? null : Buffer.from(context.buffer, context.byteOffset, context.byteLength).toString('base64')
     try {
