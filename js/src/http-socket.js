@@ -1,6 +1,8 @@
 import { HTTPParser } from 'http-parser-js'
 import events from './events'
-import { IncomingMessage, chunkFrame, maxHeaders, trailerFrame, validateHeaderName, validateHeaderValue } from './http-server'
+import {
+  IncomingMessage, addHttpFields, chunkFrame, maxHeaders, trailerFrame, validateHeaderName, validateHeaderValue,
+} from './http-server'
 import { matchesDestination } from './sockets'
 import { proxyFor, proxyOption } from './proxy'
 
@@ -23,7 +25,9 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
   if (tls && socket.alpnProtocol && socket.alpnProtocol !== 'http/1.1') {
     throw Object.assign(new Error('Explicit HTTP socket requires HTTP/1.1'), { code: 'ERR_INVALID_PROTOCOL' })
   }
-  const lines = [method + ' ' + url.pathname + url.search + ' HTTP/1.1', 'Host: ' + url.host, 'Connection: close']
+  const lines = [method + ' ' + url.pathname + url.search + ' HTTP/1.1']
+  if (!outgoing.hasHeader('host')) lines.push('Host: ' + url.host)
+  if (!outgoing.hasHeader('connection')) lines.push('Connection: close')
   for (const [key, value] of Object.entries(headers)) {
     validateHeaderName(key)
     for (const field of Array.isArray(value) ? value : [value]) {
@@ -33,12 +37,18 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
     }
   }
   const trailers = outgoing._trailers
-  if (trailers.length) lines.push('Transfer-Encoding: chunked')
-  else if (body) lines.push('Content-Length: ' + body.length)
+  const chunked = trailers.length || outgoing.hasHeader('transfer-encoding')
+  if (outgoing.hasHeader('content-length')) {
+    if (chunked || Number(headers['content-length']) !== (body?.length ?? 0)) {
+      throw Object.assign(new Error('Invalid Content-Length'), { code: 'ERR_HTTP_CONTENT_LENGTH_MISMATCH' })
+    }
+  } else if (chunked) {
+    if (!outgoing.hasHeader('transfer-encoding')) lines.push('Transfer-Encoding: chunked')
+  } else if (body) lines.push('Content-Length: ' + body.length)
   const head = Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1')
   const payload = [head]
-  if (body?.length) payload.push(trailers.length ? chunkFrame(body) : body)
-  if (trailers.length) payload.push(trailerFrame(trailers))
+  if (body?.length) payload.push(chunked ? chunkFrame(body) : body)
+  if (chunked) payload.push(trailerFrame(trailers))
   return new Promise((resolve, reject) => {
     const parser = new HTTPParser(HTTPParser.RESPONSE)
     parser.maxHeaderSize = outgoing.maxHeaderSize || maxHeaders
@@ -80,14 +90,6 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
         finish(error)
       }
     }
-    function add(fields, values, raw) {
-      for (let i = 0; i < fields.length; i += 2) {
-        const name = fields[i].toLowerCase()
-        if (name === 'set-cookie') continue
-        raw.push(fields[i], fields[i + 1])
-        values[name] = values[name] === undefined ? fields[i + 1] : values[name] + ', ' + fields[i + 1]
-      }
-    }
     parser[HTTPParser.kOnHeadersComplete] = info => {
       if (info.upgrade || info.versionMajor !== 1) throw new Error('Unsupported HTTP response')
       if (parser.headerSize + parser.offset > parser.maxHeaderSize) {
@@ -98,10 +100,16 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
       response.httpVersion = info.versionMajor + '.' + info.versionMinor
       response.httpVersionMajor = info.versionMajor
       response.httpVersionMinor = info.versionMinor
-      if (info.statusCode >= 200) add(info.headers, response.headers, response.rawHeaders)
+      if (info.statusCode >= 200) {
+        response.rawHeaders = info.headers.slice()
+        addHttpFields(response.rawHeaders, response.headers, outgoing.joinDuplicateHeaders)
+      }
       return method === 'HEAD' || info.statusCode < 200
     }
-    parser[HTTPParser.kOnHeaders] = fields => add(fields, response.trailers, response.rawTrailers)
+    parser[HTTPParser.kOnHeaders] = fields => {
+      response.rawTrailers = fields.slice()
+      addHttpFields(response.rawTrailers, response.trailers, outgoing.joinDuplicateHeaders)
+    }
     parser[HTTPParser.kOnBody] = (chunk, offset, length) => {
       parts.push(chunk.subarray(offset, offset + length))
     }

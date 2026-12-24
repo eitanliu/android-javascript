@@ -196,10 +196,10 @@ class NetworkTest {
                         request.end('test')
                         const [res] = await received
                         const text = await require('stream/consumers').text(res)
-                        ;[res.statusCode, text, res.trailers['x-ack'], Object.hasOwn(res.headers, 'set-cookie')]
+                        ;[res.statusCode, text, res.trailers['x-ack'], res.headers['set-cookie']]
                         """.trimIndent(),
                     )
-                    assertEquals("""[200,"ok","yes",false]""", result)
+                    assertEquals("""[200,"ok","yes",["private=1"]]""", result)
                 }
             }
             assertEquals("POST /changed?a=1 HTTP/1.1", lines.await())
@@ -278,7 +278,159 @@ class NetworkTest {
         }
     }
 
-    // 本地回显服务核对 POST 的路径、查询参数、请求头和原始字节，响应不暴露 Cookie。
+    // 用与原生 Node 相同的请求核对绕过规则、代理认证、重复头和分块响应尾部字段。
+    @Test
+    fun proxyCredentialsAndHttpFields() = runBlocking {
+        val source = context.assets.open("audit/http-exchange.cjs").bufferedReader().use { it.readText() }
+        fun receive(server: ServerSocket, marker: String, count: Int) = async(Dispatchers.IO) {
+            List(count) {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val input = socket.getInputStream().bufferedReader()
+                    val line = checkNotNull(input.readLine())
+                    val fields = generateSequence { input.readLine()?.takeIf { it.isNotEmpty() } }.toList()
+                    val reply = "HTTP/1.1 200 OK\r\nX-Test: one\r\nx-test: two\r\n" +
+                        "Set-Cookie: a=1\r\nSet-Cookie: b=2\r\nContent-Type: text/plain\r\nContent-Type: test/value\r\n" +
+                        "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n" +
+                        "${marker.length}\r\n$marker\r\n0\r\nX-Result: one\r\nX-Result: two\r\n\r\n"
+                    if (line.startsWith("REPORT")) {
+                        assertEquals('x'.code, input.read())
+                        assertEquals(2, fields.count { it.startsWith("X-Repeat:", ignoreCase = true) })
+                    }
+                    socket.getOutputStream().write(reply.toByteArray())
+                    assertFalse(fields.any { it.startsWith("Cookie:", ignoreCase = true) })
+                    val auth = fields.filter { it.startsWith("Proxy-Authorization:", ignoreCase = true) }
+                    if (marker == "proxy") assertEquals("Basic dXNlcjpwQHNz", auth.single().substringAfter(": "))
+                    else assertTrue(auth.isEmpty())
+                    line
+                }
+            }
+        }
+        server().use { target ->
+            server().use { relay ->
+                val origin = "http://127.0.0.1:${target.localPort}"
+                val proxy = "127.0.0.1:${relay.localPort}"
+                val direct = receive(target, "direct", 6)
+                val forwarded = receive(relay, "proxy", 3)
+                val options = SessionOptions(
+                    modules = mapOf("http-exchange.cjs" to source),
+                    networkAccess = NetworkAccess(setOf(origin), setOf("http://$proxy")),
+                )
+                JavaScriptRuntime.connect(context).use { runtime ->
+                    runtime.openSession(options).use { session ->
+                        assertEquals("ok", session.execute("require('./http-exchange.cjs')('$origin', 'http://user:p%40ss@$proxy')"))
+                    }
+                }
+                assertEquals(listOf(0, 4, 6).map { "REPORT $origin/check-$it HTTP/1.1" }, forwarded.await())
+                val expected = listOf(1, 2, 3, 5, 7).map { "REPORT /check-$it HTTP/1.1" }
+                assertEquals(listOf("GET /fetch HTTP/1.1") + expected, direct.await())
+            }
+        }
+    }
+
+    // HTTPS 代理先验证自己的证书，连接隧道后再以目标信任链单独握手，代理凭据不传给目标。
+    @Test
+    fun proxyTlsAndTunnel() = runBlocking {
+        val proxy = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+        val origin = HeldCertificate.Builder().addSubjectAlternativeName("origin.test").build()
+        val proxyService = HandshakeCertificates.Builder().heldCertificate(proxy).build()
+        val originService = HandshakeCertificates.Builder().heldCertificate(origin).build()
+        val proxyTrust = HandshakeCertificates.Builder().addTrustedCertificate(proxy.certificate).build()
+        val originTrust = HandshakeCertificates.Builder().addTrustedCertificate(origin.certificate).build()
+        val address = InetAddress.getByName("127.0.0.1")
+        proxyService.sslContext().serverSocketFactory.createServerSocket(0, 3, address).use { server ->
+            server.soTimeout = 10000
+            val peer = async(Dispatchers.IO) {
+                val ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                for (secure in listOf(false, true)) {
+                    (server.accept() as SSLSocket).use { socket ->
+                        socket.soTimeout = 5000
+                        socket.startHandshake()
+                        val input = socket.inputStream.bufferedReader()
+                        val request = input.readLine()
+                        assertEquals("Basic dXNlcjpwQHNz", input.headers()["proxy-authorization"])
+                        if (secure) {
+                            assertEquals("CONNECT origin.test:443 HTTP/1.1", request)
+                            socket.outputStream.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
+                            val factory = originService.sslContext().socketFactory
+                            (factory.createSocket(socket, "origin.test", 443, false) as SSLSocket).use { target ->
+                                target.useClientMode = false
+                                target.startHandshake()
+                                val reader = target.inputStream.bufferedReader()
+                                assertEquals("GET /secure HTTP/1.1", reader.readLine())
+                                assertFalse("proxy-authorization" in reader.headers())
+                                target.outputStream.write(ok.toByteArray())
+                            }
+                        } else {
+                            assertEquals("GET http://origin.test/plain HTTP/1.1", request)
+                            socket.outputStream.write(ok.toByteArray())
+                        }
+                    }
+                }
+            }
+            val relay = "127.0.0.1:${server.localPort}"
+            val access = NetworkAccess(
+                origins = setOf("http://origin.test", "https://origin.test"),
+                proxies = setOf("https://$relay"),
+                tlsTrustManager = originTrust.trustManager,
+                proxyTlsContext = proxyTrust.sslContext(),
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(networkAccess = access, timeoutMillis = 15000)).use { session ->
+                    val result = session.execute(
+                        """
+                        const proxy = 'https://user:p%40ss@$relay'
+                        const restore = require('http').setGlobalProxyFromEnv({ HTTP_PROXY: proxy, HTTPS_PROXY: proxy })
+                        const plain = await fetch('http://origin.test/plain')
+                        const secure = await fetch('https://origin.test/secure')
+                        restore()
+                        ;[await plain.text(), await secure.text()]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""["ok","ok"]""", result)
+                }
+            }
+            peer.await()
+        }
+    }
+
+    // 代理证书虽然在代理信任链内，但主机名不匹配时不能发送认证或请求。
+    @Test
+    fun proxyTlsRejectsWrongHost() = runBlocking {
+        val wrong = HeldCertificate.Builder().addSubjectAlternativeName("wrong.test").build()
+        val service = HandshakeCertificates.Builder().heldCertificate(wrong).build()
+        val trust = HandshakeCertificates.Builder().addTrustedCertificate(wrong.certificate).build()
+        val address = InetAddress.getByName("127.0.0.1")
+        service.sslContext().serverSocketFactory.createServerSocket(0, 1, address).use { server ->
+            server.soTimeout = 5000
+            val peer = async(Dispatchers.IO) {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    try {
+                        socket.getInputStream().read()
+                    } catch (_: IOException) {
+                        -1
+                    }
+                }
+            }
+            val proxy = "https://127.0.0.1:${server.localPort}"
+            val access = NetworkAccess(setOf("http://origin.test"), setOf(proxy), proxyTlsContext = trust.sslContext())
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(networkAccess = access)).use { session ->
+                    val refused = session.execute(
+                        """
+                        require('http').setGlobalProxyFromEnv({ HTTP_PROXY: '$proxy' })
+                        fetch('http://origin.test/plain').then(() => false, () => true)
+                        """.trimIndent(),
+                    )
+                    assertEquals("true", refused)
+                }
+            }
+            assertEquals(-1, peer.await())
+        }
+    }
+
+    // 本地回显服务核对 POST 的路径、查询参数、请求头和原始字节，响应 Cookie 不在请求间共享。
     @Test
     fun postAndReadBody() = runBlocking {
         server().use { server ->
@@ -290,6 +442,7 @@ class NetworkTest {
                         val input = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
                         val line = input.readLine()
                         val headers = input.headers()
+                        assertFalse("cookie" in headers)
                         val body = ByteArray(headers.getValue("content-length").toInt()) {
                             input.read().also { check(it >= 0) }.toByte()
                         }
@@ -316,10 +469,10 @@ class NetworkTest {
                         const response = await fetch(request)
                         const copy = response.clone()
                         ;[request.bodyUsed, response.status, response.headers.get('X-Reply'),
-                          response.headers.has('set-cookie'), await response.text(), await copy.text()]
+                          response.headers.getSetCookie(), await response.text(), await copy.text()]
                         """.trimIndent(),
                     )
-                    assertEquals("""[true,201,"ok",false,"你好","你好"]""", fetch)
+                    assertEquals("""[true,201,"ok",["private=1"],"你好","你好"]""", fetch)
                     val node = session.execute(
                         """
                         new Promise((resolve, reject) => {

@@ -1,3 +1,5 @@
+import { isIPv4 } from './addresses'
+
 export const proxyOption = Symbol('proxyEnv')
 let active
 
@@ -5,16 +7,23 @@ function parseProxy(value) {
   if (!value) return undefined
   let url
   try {
+    if (/[\r\n]/.test(value)) throw new TypeError()
     url = new URL(value)
   } catch {
     throw Object.assign(new TypeError('Invalid proxy URL'), { code: 'ERR_PROXY_INVALID_CONFIG' })
   }
-  if (url.protocol !== 'http:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw Object.assign(new TypeError('Only HTTP proxy origins without credentials are supported'), {
-      code: 'ERR_PROXY_INVALID_CONFIG',
-    })
+  if (!['http:', 'https:'].includes(url.protocol)) {
+    throw Object.assign(new TypeError('Expected an HTTP or HTTPS proxy'), { code: 'ERR_PROXY_INVALID_CONFIG' })
   }
-  return url.origin
+  if (url.pathname !== '/' || url.search || url.hash) {
+    throw Object.assign(new TypeError('Invalid proxy URL'), { code: 'UND_ERR_INVALID_ARG' })
+  }
+  let authorization
+  if (url.username || url.password) {
+    const credentials = decodeURIComponent(url.username) + ':' + decodeURIComponent(url.password)
+    authorization = 'Basic ' + Buffer.from(credentials).toString('base64')
+  }
+  return { origin: url.origin, authorization }
 }
 
 function configuration(env) {
@@ -24,21 +33,26 @@ function configuration(env) {
   return {
     'http:': parseProxy(env.http_proxy || env.HTTP_PROXY),
     'https:': parseProxy(env.https_proxy || env.HTTPS_PROXY),
-    bypass: String(env.no_proxy || env.NO_PROXY || '').toLowerCase().split(/[\s,]+/).filter(Boolean),
+    bypass: String(env.no_proxy || env.NO_PROXY || '').toLowerCase().split(',').map(entry => entry.trim()),
   }
+}
+
+function ipNumber(address) {
+  return address.split('.').reduce((value, octet) => value * 256 + Number(octet), 0)
 }
 
 function matches(url, rule) {
   if (rule === '*') return true
   const port = url.port || (url.protocol === 'https:' ? '443' : '80')
-  const suffix = /:(\d+)$/.exec(rule)
-  if (suffix && !rule.endsWith(']')) {
-    if (suffix[1] !== port) return false
-    rule = rule.slice(0, suffix.index)
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (rule === host || rule === host + ':' + port) return true
+  if (rule.startsWith('.')) return host === rule.slice(1) || host.endsWith(rule)
+  if (rule.startsWith('*.')) return host.endsWith(rule.slice(1))
+  if (rule.includes('-') && isIPv4(host)) {
+    const [from, to] = rule.split('-').map(value => value.trim())
+    return isIPv4(from) && isIPv4(to) && ipNumber(from) <= ipNumber(host) && ipNumber(host) <= ipNumber(to)
   }
-  const host = url.hostname.toLowerCase()
-  if (rule.startsWith('*.')) rule = rule.slice(1)
-  return rule.startsWith('.') ? host.endsWith(rule) : host === rule
+  return false
 }
 
 export function proxyFor(input, init) {

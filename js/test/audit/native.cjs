@@ -8,6 +8,7 @@ const crypto = require('node:crypto')
 const { once } = require('node:events')
 const compareTls = require('./tls-export.cjs')
 const checkIdentity = require('./tls-identity.cjs')
+const exchange = require('./http-exchange.cjs')
 
 const folder = path.join(__dirname, '../contracts')
 // trace_events 在原生 Node 退出时生成日志，放到构建目录。
@@ -16,6 +17,42 @@ fs.mkdirSync(output, { recursive: true })
 process.chdir(output)
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const exits = path.join(__dirname, '../process-exit')
+
+// 用回环 TCP 服务检查 Node 实际发送的代理凭据、请求行和重复字段。
+test('httpExchange', { timeout: 10000 }, async t => {
+  const records = []
+  async function listen(route) {
+    const server = require('node:net').createServer(socket => {
+      let data = ''
+      socket.on('data', bytes => {
+        data += bytes.toString('latin1')
+        const end = data.indexOf('\r\n\r\n')
+        if (end < 0 || data.startsWith('REPORT') && data.length === end + 4) return
+        records.push([route, data])
+        socket.end('HTTP/1.1 200 OK\r\nX-Test: one\r\nx-test: two\r\n' +
+          'Set-Cookie: a=1\r\nSet-Cookie: b=2\r\nContent-Type: text/plain\r\nContent-Type: test/value\r\n' +
+          'Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n' +
+          route.length + '\r\n' + route + '\r\n0\r\nX-Result: one\r\nX-Result: two\r\n\r\n')
+      })
+    })
+    t.after(() => server.close())
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    return '127.0.0.1:' + server.address().port
+  }
+  const origin = 'http://' + await listen('direct')
+  const proxy = 'http://user:p%40ss@' + await listen('proxy')
+  assert.equal(await exchange(origin, proxy), 'ok')
+  assert.equal(records.length, 9)
+  for (const [index, [route, data]] of records.entries()) {
+    assert.doesNotMatch(data, /^Cookie:/im)
+    if (!index) continue
+    assert.ok(data.startsWith('REPORT ' + (route === 'proxy' ? origin : '') + '/check-' + (index - 1) + ' HTTP/1.1'))
+    assert.equal(/^Proxy-Authorization: Basic dXNlcjpwQHNz$/im.test(data), route === 'proxy')
+    assert.equal((data.match(/^X-Repeat:/gim) ?? []).length, 2)
+  }
+})
+
 // 以原生子进程验证身份和实际 nice 值，避免改变测试运行器自身的调度。
 test('processControl', () => {
   const source = "console.log(JSON.stringify(require(" + JSON.stringify(path.join(__dirname, 'process-control.cjs')) + ")))"

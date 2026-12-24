@@ -1,7 +1,7 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
-import { IncomingMessage, OutgoingMessage, httpInteger, maxHeaders } from './http-server'
+import { IncomingMessage, OutgoingMessage, addHttpFields, httpInteger, maxHeaders, validateHeaderName } from './http-server'
 import { proxyOption } from './proxy'
-import { socketOptions, transportOptions } from './fetch'
+import { httpFields, socketOptions, transportOptions } from './fetch'
 import { tlsPolicy } from './tls-context'
 import { exchangeHttp } from './http-socket'
 
@@ -197,7 +197,15 @@ export function httpClient(protocol, hostRequest) {
       const parsed = parseOptions(protocol, input, options)
       options = parsed.options
       const url = this.#url = parsed.url
-      this.method = String(options.method ?? 'GET').toUpperCase()
+      if (options.method != null && typeof options.method !== 'string') {
+        throw Object.assign(new TypeError('Expected a request method'), { code: 'ERR_INVALID_ARG_TYPE' })
+      }
+      validateHeaderName(options.method || 'GET', 'Method')
+      this.method = (options.method || 'GET').toUpperCase()
+      if (options.joinDuplicateHeaders !== undefined && typeof options.joinDuplicateHeaders !== 'boolean') {
+        throw Object.assign(new TypeError('Expected joinDuplicateHeaders to be a boolean'), { code: 'ERR_INVALID_ARG_TYPE' })
+      }
+      this.joinDuplicateHeaders = options.joinDuplicateHeaders
       this.maxHeaderSize = httpInteger('maxHeaderSize', options.maxHeaderSize)
       this.path = url.pathname + url.search
       this.host = url.hostname
@@ -361,8 +369,13 @@ export function httpClient(protocol, hostRequest) {
       })
       const bytes = Buffer.from(await result.arrayBuffer())
       const response = new IncomingMessage(null)
-      response.headers = Object.fromEntries(result.headers)
-      response.rawHeaders = Object.entries(response.headers).flat()
+      const fields = result[httpFields]
+      response.rawHeaders = fields.headers
+      response.rawTrailers = fields.trailers
+      addHttpFields(response.rawHeaders, response.headers, this.joinDuplicateHeaders)
+      addHttpFields(response.rawTrailers, response.trailers, this.joinDuplicateHeaders)
+      response.httpVersion = fields.version
+      ;[response.httpVersionMajor, response.httpVersionMinor] = fields.version.split('.').map(Number)
       if (response.rawHeaders.reduce((size, item) => size + Buffer.byteLength(item), 0) > (this.maxHeaderSize || maxHeaders)) {
         throw Object.assign(new Error('Response headers too large'), { code: 'HPE_HEADER_OVERFLOW' })
       }

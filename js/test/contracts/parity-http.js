@@ -16,6 +16,35 @@ assert.equal(http.isValidHeaderValue(undefined), false)
 assert.throws(() => http.validateHeaderName('bad name'), { code: 'ERR_INVALID_HTTP_TOKEN' })
 assert.throws(() => http.validateHeaderValue('X', 'a\r'), { code: 'ERR_INVALID_CHAR' })
 assert.throws(() => http.validateHeaderValue('X', undefined), { code: 'ERR_HTTP_INVALID_HEADER_VALUE' })
+assert.throws(() => http.request({ method: 'P UT' }), { code: 'ERR_INVALID_HTTP_TOKEN' })
+assert.throws(() => http.request({ method: 123 }), { code: 'ERR_INVALID_ARG_TYPE' })
+assert.throws(() => http.request({ joinDuplicateHeaders: 1 }), { code: 'ERR_INVALID_ARG_TYPE' })
+for (const method of ['TRACE', 'Connect', 'track', '', 'a b']) {
+  assert.throws(() => new Request('http://localhost', { method }), TypeError)
+}
+for (const [method, expected] of [['gEt', 'GET'], ['options', 'OPTIONS'], ['custom', 'custom']]) {
+  assert.equal(new Request('http://localhost', { method }).method, expected)
+}
+const headers = new Headers([
+  ['z', 4], ['Cookie', 'a=1'], ['cookie', 'b=2'],
+  ['Set-Cookie', 'first=1; Expires=Fri, 11 Jan 2030 00:00:00 GMT'], ['set-cookie', 'second=2'], ['a', 'x'],
+])
+const cookies = ['first=1; Expires=Fri, 11 Jan 2030 00:00:00 GMT', 'second=2']
+assert.deepStrictEqual(headers.getSetCookie(), cookies)
+assert.equal(headers.get('SET-cookie'), cookies.join(', '))
+assert.equal(headers.get('cookie'), 'a=1; b=2')
+assert.deepStrictEqual([...headers.keys()], ['a', 'cookie', 'set-cookie', 'set-cookie', 'z'])
+const clone = new Response('', { headers }).clone()
+headers.getSetCookie().pop()
+assert.deepStrictEqual(headers.getSetCookie(), cookies)
+headers.set('Set-Cookie', 'replacement=3')
+assert.deepStrictEqual(headers.getSetCookie(), ['replacement=3'])
+headers.delete('set-cookie')
+assert.deepStrictEqual(headers.getSetCookie(), [])
+assert.deepStrictEqual(clone.headers.getSetCookie(), cookies)
+assert.throws(() => new Headers([['a']]), TypeError)
+assert.throws(() => headers.has('x y'), TypeError)
+assert.throws(() => headers.append('x', 'before\nafter'), TypeError)
 const response = new http.ServerResponse({ method: 'GET' })
 assert.ok(response instanceof http.OutgoingMessage)
 assert.equal(response.writeHead, response.writeHeader)

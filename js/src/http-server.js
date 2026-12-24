@@ -23,7 +23,7 @@ function setMaxIdleHTTPParsers(limit) {
   if (idle.length > limit) idle.length = limit
 }
 
-function isValidHeaderName(name) {
+export function isValidHeaderName(name) {
   return typeof name === 'string' && /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)
 }
 
@@ -62,12 +62,30 @@ function checkHeader(name, value) {
   validateHeaderValue(name, value)
 }
 
+const singleFields = new Set([
+  'age', 'authorization', 'content-length', 'content-type', 'etag', 'expires', 'from', 'host',
+  'if-modified-since', 'if-unmodified-since', 'last-modified', 'location', 'max-forwards',
+  'proxy-authorization', 'referer', 'retry-after', 'server', 'user-agent',
+])
+
+export function addHttpFields(raw, headers, joinDuplicates, request = false) {
+  for (let i = 0; i < raw.length; i += 2) {
+    const name = raw[i].toLowerCase()
+    const value = raw[i + 1]
+    checkHeader(name, value)
+    if (name === 'set-cookie') (headers[name] ??= []).push(value)
+    else if (headers[name] === undefined) headers[name] = value
+    else if (request && ['content-length', 'transfer-encoding'].includes(name)) throw new Error('Duplicate header')
+    else if (joinDuplicates || !singleFields.has(name)) headers[name] += (name === 'cookie' ? '; ' : ', ') + value
+  }
+}
+
 export class IncomingMessage extends Readable {
   #controller = new AbortController()
   #headers = Object.create(null)
   #trailers = Object.create(null)
 
-  constructor(socket, info) {
+  constructor(socket, info, joinDuplicates = false) {
     super({ read() {} })
     this.socket = socket
     this.rawHeaders = []
@@ -82,16 +100,8 @@ export class IncomingMessage extends Readable {
     this.httpVersionMinor = info.versionMinor
     this.httpVersion = info.versionMajor + '.' + info.versionMinor
     this.complete = false
-    this.headers = Object.create(null)
     this.rawHeaders = info.headers
-    for (let i = 0; i < info.headers.length; i += 2) {
-      const name = info.headers[i].toLowerCase()
-      const value = info.headers[i + 1]
-      checkHeader(name, value)
-      if (this.headers[name] === undefined) this.headers[name] = value
-      else if (['host', 'content-length', 'transfer-encoding'].includes(name)) throw new Error('Duplicate header')
-      else this.headers[name] += (name === 'cookie' ? '; ' : ', ') + value
-    }
+    addHttpFields(this.rawHeaders, this.headers, joinDuplicates, true)
     if (this.httpVersion === '1.1' && !this.headers.host) throw new Error('Missing Host')
     const length = this.headers['content-length']
     const transfer = this.headers['transfer-encoding']
@@ -430,7 +440,7 @@ function handleConnection(server, socket) {
     if (previousBytes + parser.offset > parser.maxHeaderSize) {
       throw Object.assign(new Error('Request headers too large'), { code: 'HPE_HEADER_OVERFLOW' })
     }
-    request = new IncomingMessage(socket, info)
+    request = new IncomingMessage(socket, info, server.joinDuplicateHeaders)
     processing.add(socket)
     const response = new ServerResponse(request)
     response.on('error', () => socket.destroy())
@@ -442,7 +452,7 @@ function handleConnection(server, socket) {
   }
   parser[HTTPParser.kOnHeaders] = headers => {
     request.rawTrailers = [...headers]
-    for (const [key, values] of Object.entries(request.trailersDistinct)) request.trailers[key] = values.join(', ')
+    addHttpFields(request.rawTrailers, request.trailers, server.joinDuplicateHeaders)
   }
   parser[HTTPParser.kOnBody] = (chunk, offset, length) => {
     request.push(chunk.subarray(offset, offset + length))
@@ -483,6 +493,7 @@ export function httpServer(base, secure) {
     constructor(options, listener) {
       const [settings, handler] = serverOptions(options, listener)
       super({ ...settings, allowHalfOpen: true })
+      this.joinDuplicateHeaders = settings.joinDuplicateHeaders
       this.maxHeaderSize = httpInteger('maxHeaderSize', settings.maxHeaderSize)
       this.requestTimeout = httpInteger('requestTimeout', settings.requestTimeout) ?? 300000
       this.headersTimeout = httpInteger('headersTimeout', settings.headersTimeout) ?? Math.min(60000, this.requestTimeout)
