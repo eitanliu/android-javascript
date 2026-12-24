@@ -94,7 +94,7 @@ class SocketAccess(
     val dnsServers = dnsServers.toMap()
     val dnsRoutes = dnsRoutes.toMap()
     val boundSockets = boundSockets.toList().also { entries ->
-        require(entries.size < 16 && entries.none { it.tlsContext != null }) { "Expected at most 15 loopback TCP reservations" }
+        require(entries.none { it.tlsContext != null }) { "Expected loopback TCP reservations" }
     }
     private val allowed = endpoints.map { it.copy(host = it.host.lowercase()) }.toSet()
     private val sni = tlsServerNames.entries.associate { (endpoint, names) ->
@@ -156,7 +156,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
 
     private fun register(id: Long, connection: Closeable) {
         synchronized(connections) {
-            check(!closed && connections.size < 16 && id !in connections) { "No available socket slots" }
+            check(!closed && id !in connections) { "Socket unavailable" }
             connections[id] = connection
         }
     }
@@ -172,7 +172,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         try {
             register(id, server)
             server.reuseAddress = true
-            server.bind(InetSocketAddress(address, endpoint.port), args[4].jsonPrimitive.int.coerceIn(1, 511))
+            server.bind(InetSocketAddress(address, endpoint.port), args[4].jsonPrimitive.int)
             return buildJsonObject {
                 put("id", id)
                 put("address", endpoint.host)
@@ -282,9 +282,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
     private fun handshake(socket: SSLSocket, policy: TlsPolicy): JsonElement {
         check(!socket.useClientMode)
         configureTls(socket, policy)
-        socket.soTimeout = 10_000
         socket.startHandshake()
-        socket.soTimeout = 0
         return tlsDetails(socket)
     }
 
@@ -319,9 +317,7 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         val id = session.id
         val reused = id.isNotEmpty() && synchronized(sessionIds) {
             val key = "${socket.useClientMode}:${session.peerHost}:" + Base64.encodeToString(id, Base64.NO_WRAP)
-            val known = !sessionIds.add(key)
-            if (sessionIds.size > 64) sessionIds.remove(sessionIds.first())
-            known
+            !sessionIds.add(key)
         }
         put("reused", reused)
         if (session is ExtendedSSLSession) {
@@ -388,14 +384,14 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
         if (timeout > 0 && family == 0 && transport != Transport.UDP) {
             for (address in addresses.dropLast(1)) {
                 try {
-                    return connectAddress(id, endpoint, address, timeout.coerceIn(10, 10_000), settings, tlsHost)
+                    return connectAddress(id, endpoint, address, timeout.coerceAtLeast(10), settings, tlsHost)
                 } catch (_: IOException) {
                     // 仅在同一授权主机的候选地址间回退，不更改端口、协议或证书校验。
                 }
             }
-            return connectAddress(id, endpoint, addresses.last(), 10_000, settings, tlsHost)
+            return connectAddress(id, endpoint, addresses.last(), 0, settings, tlsHost)
         }
-        return connectAddress(id, endpoint, addresses.first(), 10_000, settings, tlsHost)
+        return connectAddress(id, endpoint, addresses.first(), 0, settings, tlsHost)
     }
 
     private fun connectAddress(
@@ -428,10 +424,8 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
                         endpointIdentificationAlgorithm = "HTTPS"
                         if (tlsHost != host) serverNames = listOf(SNIHostName(tlsHost))
                     }
-                    tls.soTimeout = 10_000
                     tls.startHandshake()
                     policy.verify(tls.session)
-                    tls.soTimeout = 0
                     encrypted = tls
                     synchronized(connections) {
                         check(!closed && connections[id] === socket) { "Socket closed" }
@@ -488,7 +482,6 @@ class SessionSockets(private val access: SocketAccess, private val context: Cont
 
     private fun write(connection: Closeable, data: String): JsonElement {
         val bytes = Base64.decode(data, Base64.DEFAULT)
-        require(bytes.size <= 1024 * 1024)
         when (connection) {
             is DatagramSocket -> {
                 require(bytes.size <= 65507)

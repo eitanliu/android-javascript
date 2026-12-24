@@ -53,7 +53,9 @@ class NetworkAccess(origins: Set<String>, proxies: Set<String> = emptySet()) {
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)
-        .callTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
     fun authorize(args: JsonArray): HttpUrl {
@@ -86,7 +88,6 @@ class NetworkAccess(origins: Set<String>, proxies: Set<String> = emptySet()) {
             request.header(key, value.jsonPrimitive.content)
         }
         val payload = Base64.decode(args[3].jsonPrimitive.content, Base64.DEFAULT)
-        require(payload.size <= 1024 * 1024) { "Request body too large" }
         val body = if (method in setOf("HEAD", "GET")) null else payload.toRequestBody()
         val proxy = args.getOrNull(4)?.jsonPrimitive?.contentOrNull?.toHttpUrl()
         val policy = args.getOrNull(5) as? JsonObject
@@ -126,7 +127,6 @@ class NetworkAccess(origins: Set<String>, proxies: Set<String> = emptySet()) {
                     val result = runCatching {
                         response.use {
                             val source = it.body.source()
-                            check(!source.request(1024L * 1024 + 1)) { "Response body too large" }
                             buildJsonObject {
                                 put("status", it.code)
                                 put("statusText", it.message)
@@ -149,10 +149,10 @@ class NetworkAccess(origins: Set<String>, proxies: Set<String> = emptySet()) {
     }
 }
 
-/** 使用来源客户端的同一信任管理器。每会话只保留最近使用的 16 个 Agent，淘汰时释放空闲连接。 */
+/** 使用来源客户端的同一信任管理器。按 Agent 隔离缓存，关闭会话时释放空闲连接。 */
 class HttpsClients(private val source: OkHttpClient) : AutoCloseable {
     private class Entry(val limit: Int, val client: OkHttpClient)
-    private val agents = LinkedHashMap<Long, Entry>(16, 0.75f, true)
+    private val agents = mutableMapOf<Long, Entry>()
     private var closed = false
 
     @Synchronized
@@ -172,10 +172,7 @@ class HttpsClients(private val source: OkHttpClient) : AutoCloseable {
             .sslSocketFactory(context.socketFactory, trust)
             .connectionPool(pool)
             .build()
-        if (limit > 0) {
-            if (agents.size >= 16) agents.remove(agents.keys.first())?.client?.connectionPool?.evictAll()
-            agents[id] = Entry(limit, client)
-        }
+        if (limit > 0) agents[id] = Entry(limit, client)
         return client
     }
 

@@ -83,7 +83,7 @@
 | 39 | `fs.Dir.prototype.readSyncRecursive` | 已导出 | 追加指定子目录的条目。默认模式等待宿主读取，内存卷直接执行。 |
 | 40 | `fs.Dirent.prototype.isBlockDevice` | 已导出 | 从文件类型位判断块设备。授权目录拒绝打开特殊设备。 |
 | 41 | `fs.Dirent.prototype.isCharacterDevice` | 已导出 | 从类型位判断字符设备。不会授予设备节点访问权。 |
-| 42 | `fs.Dirent.prototype.isFIFO` | 已导出 | 识别命名管道类型。宿主只打开普通文件。 |
+| 42 | `fs.Dirent.prototype.isFIFO` | 已导出 | 通过目录项文件类型位识别命名管道。不为普通文件读写隐式创建管道。 |
 | 43 | `fs.Dirent.prototype.isSocket` | 已导出 | 识别套接字类型。文件授权不支持直接打开 Unix 套接字。 |
 | 44 | `fs.FileReadStream.prototype.autoClose` | 已导出 | 接受流选项并反映自动关闭状态。传入句柄时需协调显式销毁和手动关闭。 |
 | 45 | `fs.FileReadStream.prototype.close` | 已导出 | 完成当前读写后释放句柄并通知关闭。会话销毁也会回收宿主描述符。 |
@@ -100,7 +100,7 @@
 | 56 | `fs.ReadStream.prototype.pending` | 已导出 | 文件编号尚未就绪时为 true，传入已打开的句柄后为 false。 |
 | 57 | `fs.Stats.prototype.isBlockDevice` | 已导出 | 从文件类型位判断块设备。授权目录拒绝打开特殊设备。 |
 | 58 | `fs.Stats.prototype.isCharacterDevice` | 已导出 | 从类型位判断字符设备。不会授予设备节点访问权。 |
-| 59 | `fs.Stats.prototype.isFIFO` | 已导出 | 识别命名管道类型。宿主只打开普通文件。 |
+| 59 | `fs.Stats.prototype.isFIFO` | 已导出 | 根据文件状态中的类型位识别命名管道。 |
 | 60 | `fs.Stats.prototype.isSocket` | 已导出 | 识别套接字类型。文件授权不支持直接打开 Unix 套接字。 |
 | 61 | `fs.WriteStream.prototype.autoClose` | 已导出 | 接受流选项并反映自动关闭状态。传入句柄时需协调显式销毁和手动关闭。 |
 | 62 | `fs.WriteStream.prototype.close` | 已导出 | 完成当前读写后释放句柄并通知关闭。会话销毁也会回收宿主描述符。 |
@@ -222,7 +222,7 @@
 | 153 | `tls.TLSSocket.prototype.getSession` | 缺少 | Node 需要可复用的序列化 TLS 会话。Android 仅公开当前会话对象和编号，不提供兼容的序列化内容。 |
 | 154 | `tls.TLSSocket.prototype.getSharedSigalgs` | 已导出 | 当 ExtendedSSLSession 公开双方签名算法时取交集，不能查询时返回空列表。名称和顺序受提供程序影响。 |
 | 155 | `tls.TLSSocket.prototype.getTLSTicket` | 缺少 | 系统可管理是否使用票据，但不向脚本返回当前连接收到的原始票据。 |
-| 156 | `tls.TLSSocket.prototype.isSessionReused` | 已导出 | 比较本会话近期同角色和同主机的公开会话编号，最多记录 64 条。编号为空或发生变化时不能可靠识别票据恢复。 |
+| 156 | `tls.TLSSocket.prototype.isSessionReused` | 已导出 | 比较当前会话内同角色和主机的公开会话编号。编号为空或发生变化时不能可靠识别票据恢复。 |
 | 157 | `tls.TLSSocket.prototype.renegotiate` | 缺少 | TLS 1.3 无传统重新协商，Android 公开接口也不能保证 TLS 1.2 按 Node 的证书请求选项触发二次握手及回调。 |
 | 158 | `tls.TLSSocket.prototype.setKeyCert` | 缺少 | 脚本不能在单条连接上替换宿主管理的私钥及证书。系统套接字没有逐连接安装 Node SecureContext 的入口。 |
 | 159 | `tls.TLSSocket.prototype.setMaxSendFragment` | 已导出 | 按 512 至 16384 字节限制应用层写入分块。系统仍可重新分割或合并 TLS 记录。 |
@@ -249,7 +249,7 @@
 | 175 | `zlib.BrotliDecompress.prototype.params` | 已导出 | 复用参数范围校验并提交刷新。解码参数受所用 WebAssembly 库限制。 |
 | 176 | `zlib.BrotliDecompress.prototype.flush` | 已导出 | 可在完整流结束前交付已解码内容，结束时再核对流完整性，需系统 WebAssembly。 |
 | 177 | `zlib.ZstdCompress.prototype.flush` | 已导出 | 中途刷新产生独立标准帧，后续帧可连续解码。无法控制为同一帧内的底层刷新。 |
-| 178 | `zlib.ZstdDecompress.prototype.flush` | 已导出 | 分段解码并交付可用内容，已验证多帧恢复。输入输出受 8 MiB 限制。 |
+| 178 | `zlib.ZstdDecompress.prototype.flush` | 已导出 | 分段解码并交付可用内容，已验证多帧恢复。指定 maxOutputLength 时按调用方的设置检查输出。 |
 
 ## 补充扫描
 
@@ -284,7 +284,7 @@
 | 198 | `http.globalAgent.requests` | 已导出 | 按目标保存当前排队请求，重复读取返回同一对象，开始调度或销毁后移除。 |
 | 199 | `http.globalAgent.totalSocketCount` | 已导出 | 统计活动请求和已登记显式连接，去除重复计数。宿主连接池的所有物理连接不可见。 |
 | 200 | `https.globalAgent.agentKeepAliveTimeoutBuffer` | 已导出 | 默认提前 1000 毫秒到期，按 Keep-Alive 的 timeout 提示决定能否保留，并缩短手动套接字的超时。默认池由 OkHttp 控制。 |
-| 201 | `https.globalAgent.maxCachedSessions` | 已导出 | 默认 100，正数限制独立的系统客户端会话缓存。设为 0 时每次新建上下文。每个会话最多保留最近 16 个 Agent，显式传入的连接仍归宿主管理。 |
+| 201 | `https.globalAgent.maxCachedSessions` | 已导出 | 默认 100，正数限制独立的系统客户端会话缓存。设为 0 时每次新建上下文。各 Agent 独立，显式传入的连接仍归宿主管理。 |
 | 202 | `https.globalAgent.requests` | 已导出 | 按目标保存当前排队请求，重复读取返回同一对象，开始调度或销毁后移除。 |
 | 203 | `https.globalAgent.totalSocketCount` | 已导出 | 统计活动请求和已登记显式连接，去除重复计数。宿主连接池的所有物理连接不可见。 |
 | 204 | `os.constants.UV_UDP_REUSEADDR` | 已导出 | 提供原生标志值 4。该常量不增加 UDP 监听权限。 |

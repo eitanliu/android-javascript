@@ -6,7 +6,21 @@ import { initialize as initZstd } from '../node_modules/@bokuweb/zstd-wasm/dist/
 import { compress as zstd } from '../node_modules/@bokuweb/zstd-wasm/dist/esm/simple/compress.js'
 import { Decompress } from 'fzstd'
 
-const budget = 8 * 1024 * 1024
+function outputLimit(options) {
+  const size = options.maxOutputLength
+  if (size === undefined) return Infinity
+  if (typeof size !== 'number') throw Object.assign(new TypeError('Invalid maxOutputLength'), { code: 'ERR_INVALID_ARG_TYPE' })
+  if (!(size >= 1 && size <= Number.MAX_SAFE_INTEGER)) {
+    throw Object.assign(new RangeError('Invalid maxOutputLength'), { code: 'ERR_OUT_OF_RANGE' })
+  }
+  return size
+}
+
+function checkOutput(size, limit) {
+  if (size > limit) {
+    throw Object.assign(new RangeError('Output exceeds maxOutputLength'), { code: 'ERR_BUFFER_TOO_LARGE' })
+  }
+}
 
 function bytes(value) {
   if (typeof value === 'string' || value instanceof ArrayBuffer) return Buffer.from(value)
@@ -37,13 +51,12 @@ function decode(input, store) {
 
 function operation(format, input, options = {}) {
   const data = bytes(input)
-  const max = Math.min(options.maxOutputLength ?? budget, budget)
-  if (data.length > budget || !Number.isSafeInteger(max) || max < 1) throw new RangeError('Invalid compression size')
+  const max = outputLimit(options)
   let length = 0
   const parts = []
   const store = chunk => {
     length += chunk.length
-    if (length > max) throw new RangeError('Output exceeds maxOutputLength')
+    checkOutput(length, max)
     parts.push(Buffer.from(chunk))
   }
   switch (format) {
@@ -135,9 +148,7 @@ function register(name) {
     }
     #store(bytes) {
       this.#output += bytes.length
-      if (this.#output > Math.min(this.#options.maxOutputLength ?? budget, budget)) {
-        throw new RangeError('Output exceeds maxOutputLength')
-      }
+      checkOutput(this.#output, outputLimit(this.#options))
       if (bytes.length) this.push(Buffer.from(bytes))
     }
     #decode(chunk, final) {
@@ -215,7 +226,6 @@ function register(name) {
             throw Object.assign(new Error('Compression failed'), { code: 'ERR_BROTLI_COMPRESSION_FAILED' })
           }
           this.#size += chunk.length
-          if (this.#size > budget) throw new RangeError('Input too large')
           if (encode) this.#parts.push(Buffer.from(chunk))
           else this.#decode(chunk, false)
         }

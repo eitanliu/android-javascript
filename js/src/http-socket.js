@@ -1,6 +1,6 @@
 import { HTTPParser } from 'http-parser-js'
 import events from './events'
-import { IncomingMessage, chunkFrame, trailerFrame, validateHeaderName, validateHeaderValue } from './http-server'
+import { IncomingMessage, chunkFrame, maxHeaders, trailerFrame, validateHeaderName, validateHeaderValue } from './http-server'
 import { matchesDestination } from './sockets'
 import { proxyFor, proxyOption } from './proxy'
 
@@ -36,16 +36,14 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
   if (trailers.length) lines.push('Transfer-Encoding: chunked')
   else if (body) lines.push('Content-Length: ' + body.length)
   const head = Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1')
-  if (head.length > 16384) throw new RangeError('Request headers too large')
   const payload = [head]
   if (body?.length) payload.push(trailers.length ? chunkFrame(body) : body)
   if (trailers.length) payload.push(trailerFrame(trailers))
   return new Promise((resolve, reject) => {
     const parser = new HTTPParser(HTTPParser.RESPONSE)
-    parser.maxHeaderSize = 16384
+    parser.maxHeaderSize = outgoing.maxHeaderSize || maxHeaders
     const response = new IncomingMessage(socket)
     const parts = []
-    let total = 0
     let ended = false
     function finish(error) {
       if (ended) return
@@ -92,6 +90,9 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
     }
     parser[HTTPParser.kOnHeadersComplete] = info => {
       if (info.upgrade || info.versionMajor !== 1) throw new Error('Unsupported HTTP response')
+      if (parser.headerSize + parser.offset > parser.maxHeaderSize) {
+        throw Object.assign(new Error('Response headers too large'), { code: 'HPE_HEADER_OVERFLOW' })
+      }
       response.statusCode = info.statusCode
       response.statusMessage = info.statusMessage
       response.httpVersion = info.versionMajor + '.' + info.versionMinor
@@ -102,8 +103,6 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
     }
     parser[HTTPParser.kOnHeaders] = fields => add(fields, response.trailers, response.rawTrailers)
     parser[HTTPParser.kOnBody] = (chunk, offset, length) => {
-      total += length
-      if (total > 1024 * 1024) throw new RangeError('Response body too large')
       parts.push(chunk.subarray(offset, offset + length))
     }
     parser[HTTPParser.kOnMessageComplete] = () => {

@@ -42,9 +42,7 @@ class FileWatches(
         fun register(path: Path) {
             if (recursive && directory) {
                 Files.walk(path).use { paths ->
-                    var visited = 0
                     for (folder in paths.iterator()) {
-                        check(++visited <= 10_000) { "E2BIG" }
                         if (Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) subscribe(folder)
                     }
                 }
@@ -54,7 +52,6 @@ class FileWatches(
         }
 
         private fun subscribe(folder: Path) {
-            check(keys.size < 128) { "ENOSPC" }
             val key = folder.register(
                 service,
                 StandardWatchEventKinds.ENTRY_CREATE,
@@ -105,7 +102,6 @@ class FileWatches(
                     check(Files.exists(path, LinkOption.NOFOLLOW_LINKS)) { "ENOENT" }
                     synchronized(active) {
                         check(!closed) { "EBADF" }
-                        check(active.size < 16) { "EMFILE" }
                         val watch = Watch(path, args[2].jsonPrimitive.boolean)
                         try {
                             watch.register(watch.base)

@@ -7,14 +7,15 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.nio.file.Files
 
-/** 只导入指定目录中的模块源码，包含已安装的 node_modules。不会为脚本授予磁盘访问权限。 */
+/** 导入项目和已安装的 node_modules，不授予运行期目录访问权限。读取失败或取消时不返回部分模块。 */
 object NodeProject {
-    suspend fun load(directory: File, maxBytes: Int = 8 * 1024 * 1024): Map<String, String> =
+    /** 默认不限制总字节数和文件数量。传入正数 maxBytes 时按调用方设置检查源码总字节数。 */
+    suspend fun load(directory: File, maxBytes: Int = 0): Map<String, String> =
         withContext(Dispatchers.IO) {
-            require(maxBytes > 0 && directory.isDirectory)
+            require(maxBytes >= 0 && directory.isDirectory)
             val root = directory.canonicalFile
             val modules = mutableMapOf<String, String>()
-            var remaining = maxBytes
+            var total = 0L
             val entries = root.walkTopDown().onEnter {
                 !Files.isSymbolicLink(it.toPath()) && it.name != ".git" && it.name != ".bin"
             }.onFail { _, exception -> throw exception }
@@ -22,10 +23,10 @@ object NodeProject {
                 ensureActive()
                 if (Files.isSymbolicLink(file.toPath()) || !file.isFile) continue
                 if (file.extension !in setOf("js", "cjs", "mjs", "json")) continue
-                require(file.length() <= remaining && modules.size < 10_000) { "Project too large" }
+                if (maxBytes > 0) require(file.length() <= maxBytes - total) { "Project too large" }
                 val bytes = file.readBytes()
-                remaining -= bytes.size
-                require(remaining >= 0) { "Project too large" }
+                total += bytes.size
+                if (maxBytes > 0) require(total <= maxBytes) { "Project too large" }
                 modules[file.relativeTo(root).invariantSeparatorsPath] = bytes.decodeToString(throwOnInvalidSequence = true)
             }
             modules

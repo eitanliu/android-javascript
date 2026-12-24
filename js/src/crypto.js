@@ -16,6 +16,7 @@ import { CryptoKey, webKeyMethods } from './web-keys'
 import { keyBytes, keyMethods, KeyObject, Sign, Verify } from './keys'
 import { X509Certificate } from './certificates'
 import { dhMethods } from './dh'
+import { alternateCall } from './host-sync'
 
 const ciphers = new Map([['aes-128-gcm', 16], ['aes-192-gcm', 24], ['aes-256-gcm', 32]])
 
@@ -76,7 +77,7 @@ function deriveScrypt(async, password, salt, length, options = {}) {
     N: options.N ?? options.cost ?? 16384,
     r: options.r ?? options.blockSize ?? 8,
     p: options.p ?? options.parallelization ?? 1,
-    maxmem: Math.min(options.maxmem || 32 * 1024 * 1024, 32 * 1024 * 1024),
+    maxmem: options.maxmem || 32 * 1024 * 1024,
     dkLen: length,
   }
   return (async ? scryptAsync : scrypt)(bytes(password), bytes(salt), params)
@@ -87,7 +88,6 @@ function deriveArgon(async, algorithm, parameters) {
   if (!algorithms.has(algorithm)) throw new TypeError('Invalid Argon2 algorithm')
   const { message, nonce, memory, passes, parallelism, tagLength, secret, associatedData } = parameters
   if (![memory, passes, parallelism, tagLength].every(Number.isSafeInteger)) throw new TypeError('Invalid Argon2 parameters')
-  if (memory > 32768 || tagLength > 1024 * 1024) throw new RangeError('Argon2 request exceeds the session budget')
   return algorithms.get(algorithm)[async ? 1 : 0](bytes(message), bytes(nonce), {
     m: memory, p: parallelism, t: passes, dkLen: tagLength,
     key: secret === undefined ? undefined : bytes(secret),
@@ -233,15 +233,23 @@ function callbackResult(promise, callback) {
 }
 
 export async function cryptoModule(request) {
-  // 同步 API 只消费系统提供的随机字节。耗尽时拒绝请求，不使用伪随机回退。
+  // 小请求可直接使用预取的系统熵。需要更多数据时，可转换的调用点等待宿主补齐。
   const refill = async size => Buffer.from(await request('random', [size]).promise, 'base64')
   const capacity = 65536
   let pool = await refill(capacity)
   let replenishing = false
+  function byteCount(size, stride = 1) {
+    if (typeof size !== 'number') throw Object.assign(new TypeError('Invalid size'), { code: 'ERR_INVALID_ARG_TYPE' })
+    size *= stride
+    if (!(size >= 0 && size <= 0x7fffffff)) throw Object.assign(new RangeError('Invalid size'), { code: 'ERR_OUT_OF_RANGE' })
+    return Math.trunc(size)
+  }
   function randomBytes(size, callback) {
-    if (!Number.isSafeInteger(size) || size < 0 || size > 1024 * 1024) throw new RangeError('Invalid size')
+    size = byteCount(size)
     if (callback !== undefined) return callbackResult(refill(size), callback)
-    if (size > pool.length) throw new RangeError('Random pool exhausted; use the callback API')
+    if (size > pool.length) {
+      throw Object.assign(new Error('System entropy requires a supported call site or callback'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
+    }
     const result = Buffer.from(pool.subarray(0, size))
     pool.fill(0, 0, size)
     pool = pool.subarray(size)
@@ -250,36 +258,52 @@ export async function cryptoModule(request) {
       refill(capacity).then(next => {
         pool = next
       }, () => {
-        // 下一次读取仍必须经过配额检查。
+        // 后续读取仍只使用系统成功交付的随机字节。
       }).finally(() => { replenishing = false })
     }
     return result
   }
 
-  function fill(target, offset = 0, size = target.byteLength - offset, callback) {
-    const view = bytes(target)
-    if (!Number.isInteger(offset) || !Number.isInteger(size) || offset < 0 || size < 0 || offset + size > view.length) {
-      throw new RangeError('Invalid byte range')
+  alternateCall(randomBytes, (size, callback) => {
+    const count = byteCount(size)
+    return callback !== undefined || count <= pool.length ? randomBytes(count, callback) : refill(count)
+  })
+
+  function fill(target, offset = 0, size, callback, wait = false) {
+    if (!ArrayBuffer.isView(target) && !(target instanceof ArrayBuffer)) {
+      throw Object.assign(new TypeError('Expected a buffer or view'), { code: 'ERR_INVALID_ARG_TYPE' })
     }
-    if (callback) {
-      return callbackResult(refill(size).then(data => {
+    const view = target instanceof ArrayBuffer ? new Uint8Array(target) : bytes(target)
+    const stride = target.BYTES_PER_ELEMENT ?? 1
+    offset = byteCount(offset, stride)
+    size = size === undefined ? view.length - offset : byteCount(size, stride)
+    if (size < 0 || offset + size > view.length) {
+      throw Object.assign(new RangeError('Invalid byte range'), { code: 'ERR_OUT_OF_RANGE' })
+    }
+    if (callback || wait && size > pool.length) {
+      const pending = refill(size).then(data => {
         view.set(data, offset)
         return target
-      }), callback)
+      })
+      return callback ? callbackResult(pending, callback) : pending
     }
     view.set(randomBytes(size), offset)
     return target
   }
 
+  function fillWeb(target, wait) {
+    if (!ArrayBuffer.isView(target)) throw Object.assign(new TypeError('Expected an ArrayBuffer view'), { code: 'ERR_INVALID_ARG_TYPE' })
+    if (!/^(?:Uint|Int|BigUint|BigInt)\d+(?:Clamped)?Array$/.test(target.constructor.name) && !Buffer.isBuffer(target)) {
+      throw Object.assign(new Error('Expected an integer typed array'), { name: 'TypeMismatchError', code: 17 })
+    }
+    if (target.byteLength > 65536) {
+      throw Object.assign(new Error('WebCrypto getRandomValues quota exceeded'), { name: 'QuotaExceededError', code: 22 })
+    }
+    return fill(target, 0, undefined, undefined, wait)
+  }
   const webcrypto = {
     randomUUID: () => v4({ random: randomBytes(16) }),
-    getRandomValues(target) {
-      if (!ArrayBuffer.isView(target) || !/^(?:Uint|Int|BigUint|BigInt)\d+(?:Clamped)?Array$/.test(target.constructor.name)) {
-        throw new TypeError('Expected an integer typed array')
-      }
-      if (target.byteLength > capacity) throw new RangeError('Quota exceeded')
-      return fill(target)
-    },
+    getRandomValues: target => fillWeb(target, false),
     subtle: {
       async digest(algorithm, data) {
         const name = algorithm.name ?? algorithm
@@ -322,7 +346,7 @@ export async function cryptoModule(request) {
       if (callback) return callbackResult(Promise.resolve().then(draw), callback)
       return draw()
     },
-    randomFillSync: fill,
+    randomFillSync: (target, offset, size) => fill(target, offset, size),
     randomFill(target, ...args) {
       const callback = args.pop()
       if (typeof callback !== 'function') throw new TypeError('Expected a callback')
@@ -425,6 +449,8 @@ export async function cryptoModule(request) {
     },
   }
   globalThis.CryptoKey ??= CryptoKey
+  alternateCall(api.randomFillSync, (target, offset, size) => fill(target, offset, size, undefined, true))
+  alternateCall(webcrypto.getRandomValues, target => fillWeb(target, true))
   Object.assign(webcrypto.subtle, webKeyMethods(api))
   return api
 }

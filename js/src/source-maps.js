@@ -62,9 +62,8 @@ export function registerMap(source, file, url, offset, files) {
       base = path.resolve(path.dirname(file), decodeURIComponent(mapping))
       contents = files.get(base)
     }
-    if (contents && contents.length <= 1024 * 1024) {
+    if (contents) {
       const map = new TraceMap(contents, base)
-      if (maps.size >= 256) maps.delete(maps.keys().next().value)
       maps.set(url, { map, offset })
     }
   } catch {

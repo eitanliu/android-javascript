@@ -57,7 +57,7 @@ class BoundTcp private constructor(private val descriptor: FileDescriptor, conne
 
     fun listen(backlog: Int) {
         check(adopted.compareAndSet(false, true)) { "ERR_SOCKET_HANDLE_ADOPTED" }
-        Os.listen(descriptor, backlog.coerceIn(1, 511))
+        Os.listen(descriptor, backlog)
         listening.set(true)
     }
 

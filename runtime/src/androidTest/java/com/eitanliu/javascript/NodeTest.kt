@@ -161,14 +161,15 @@ class NodeTest {
                           fs.readFile('boundary', (err, value) => err ? reject(err) : resolve(value))
                         })
                         await fs.promises.access('boundary')
-                        const error = await fs.promises.appendFile('boundary', 'x').catch(e => e.message)
-                        ;[bytes.length, bytes[0], bytes[bytes.length - 1], error]
+                        await fs.promises.appendFile('boundary', 'x')
+                        ;[bytes.length, bytes[0], bytes[bytes.length - 1], fs.statSync('boundary').size]
                         """.trimIndent(),
                     )
-                    assertEquals("""[1048576,42,42,"File too large"]""", boundary)
+                    assertEquals("[1048576,42,42,1048577]", boundary)
                     File(root, "large").writeBytes(ByteArray(1024 * 1024 + 1))
-                    assertTrue(runCatching { session.execute("require('fs/promises').readFile('large')") }.isFailure)
-                    assertTrue(runCatching { session.execute("require('fs/promises').appendFile('large','x')") }.isFailure)
+                    assertEquals("1048577", session.execute("(await require('fs/promises').readFile('large')).length"))
+                    session.execute("await require('fs/promises').appendFile('large','x')")
+                    assertEquals(1048578L, File(root, "large").length())
                     assertEquals("42", session.execute("21 * 2"))
                     for (name in listOf("../outside", "escape/outside", "temp/../../outside")) {
                         assertTrue(runCatching { session.evaluate("require('fs/promises').writeFile('$name', 'bad')") }.isFailure)
@@ -181,7 +182,7 @@ class NodeTest {
         }
     }
 
-    // 仅向本地测试服务器发请求，验证来源、重定向、二进制上限、取消和 Node 响应事件。
+    // 仅向本地测试服务器发请求，验证来源、重定向、大响应、取消和 Node 响应事件。
     @Test
     fun httpCapabilities() = runBlocking {
         ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
@@ -210,7 +211,7 @@ class NodeTest {
                     runtime.openSession(options).use { session ->
                         assertEquals("42", session.execute("return (await (await fetch('$origin/')).json()).value"))
                         assertEquals("302", session.execute("return (await fetch('$origin/redirect')).status"))
-                        assertEquals("Response body too large", session.evaluate("fetch('$origin/large').catch(e => e.message)"))
+                        assertEquals("1048577", session.execute("(await (await fetch('$origin/large')).arrayBuffer()).byteLength"))
                         assertEquals("Network origin denied", session.evaluate("fetch('http://localhost:${server.localPort}').catch(e => e.message)"))
                         val result = session.execute(
                             """

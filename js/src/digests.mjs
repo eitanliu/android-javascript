@@ -103,8 +103,11 @@ export function fixedDigest(name) {
 export function createState(name, outputLength) {
   const algo = hashFor(name)
   if (outputLength === undefined) return algo.create()
-  if (!Number.isSafeInteger(outputLength) || outputLength < 0 || outputLength > 1024 * 1024) {
-    throw new RangeError('Invalid output length')
+  if (typeof outputLength !== 'number') {
+    throw Object.assign(new TypeError('Invalid output length'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  if (!Number.isInteger(outputLength) || outputLength < 0 || outputLength > 0xffffffff) {
+    throw Object.assign(new RangeError('Invalid output length'), { code: 'ERR_OUT_OF_RANGE' })
   }
   if (!variableOutput.has(algo) && outputLength !== algo.outputLen) {
     throw Object.assign(new RangeError('Unexpected digest length'), { code: 'ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH' })

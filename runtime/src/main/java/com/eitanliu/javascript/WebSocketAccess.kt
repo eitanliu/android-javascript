@@ -58,14 +58,11 @@ class WebSocketAccess(origins: Set<String>) {
 }
 
 private class WebSocketEvents(private val protocols: List<String>) : WebSocketListener() {
-    val events = Channel<JsonObject>(16)
+    val events = Channel<JsonObject>(Channel.UNLIMITED)
     lateinit var socket: WebSocket
 
     private fun emit(peer: WebSocket, value: JsonObject) {
-        if (events.trySend(value).isFailure) {
-            events.close(IllegalStateException("WebSocket receive queue full"))
-            peer.cancel()
-        }
+        if (events.trySend(value).isFailure) peer.cancel()
     }
 
     override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -83,10 +80,6 @@ private class WebSocketEvents(private val protocols: List<String>) : WebSocketLi
     }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
-        if (text.toByteArray().size > 1024 * 1024) {
-            webSocket.close(1009, "Message too large")
-            return
-        }
         emit(webSocket, buildJsonObject {
             put("type", "message")
             put("text", text)
@@ -94,10 +87,6 @@ private class WebSocketEvents(private val protocols: List<String>) : WebSocketLi
     }
 
     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-        if (bytes.size > 1024 * 1024) {
-            webSocket.close(1009, "Message too large")
-            return
-        }
         emit(webSocket, buildJsonObject {
             put("type", "message")
             put("bytes", bytes.base64())
@@ -122,7 +111,7 @@ private class WebSocketEvents(private val protocols: List<String>) : WebSocketLi
     }
 }
 
-/** 保持每个会话独立的连接和有界消息队列。 */
+/** 保持每个会话独立的连接和消息队列，关闭会话时取消全部等待。 */
 class SessionWebSockets(private val access: WebSocketAccess) : AutoCloseable {
     private val peers = mutableMapOf<Long, WebSocketEvents>()
     private var closed = false
@@ -133,7 +122,7 @@ class SessionWebSockets(private val access: WebSocketAccess) : AutoCloseable {
             val protocols = args[2].jsonArray.map { it.jsonPrimitive.content }
             val listener = WebSocketEvents(protocols)
             synchronized(peers) {
-                check(!closed && peers.size < 8) { "No available WebSocket slots" }
+                check(!closed) { "Session closed" }
                 listener.socket = access.open(args[1].jsonPrimitive.content, protocols, listener)
                 peers[callId] = listener
             }
@@ -161,12 +150,10 @@ class SessionWebSockets(private val access: WebSocketAccess) : AutoCloseable {
             "close" -> peer.socket.close(args[2].jsonPrimitive.long.toInt(), args[3].jsonPrimitive.content)
             "text" -> {
                 val text = args[2].jsonPrimitive.content
-                require(text.toByteArray().size <= 1024 * 1024)
                 check(peer.socket.send(text))
             }
             "bytes" -> {
                 val bytes = requireNotNull(args[2].jsonPrimitive.content.decodeBase64())
-                require(bytes.size <= 1024 * 1024)
                 check(peer.socket.send(bytes))
             }
             else -> error("Invalid WebSocket operation")

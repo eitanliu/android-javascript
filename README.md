@@ -22,7 +22,7 @@ Gecko 提供页面与 DOM，不实现 AndroidX JavaScriptEngine 的独立沙箱�
 
 ### 系统沙箱
 
-在协程中使用，进程内共享一个连接，为不同脚本创建独立会话。最低 API 26，还要求系统 WebView 提供 Promise、可终止 isolate、堆限制、超出 Binder 单次传输限制的脚本求值和消息端口。可用 `JavaScriptRuntime.inspect(context)` 查看提供程序及基础支持情况，完整特性在连接和创建会话时检查。
+在协程中使用，进程内共享一个连接，为不同脚本创建独立会话。最低 API 26，还要求系统 WebView 提供 Promise、可终止 isolate、超出 Binder 单次传输限制的脚本求值和消息端口。可用 `JavaScriptRuntime.inspect(context)` 查看提供程序及基础支持情况，完整特性在连接和创建会话时检查。
 
 ```kotlin
 val options = SessionOptions(
@@ -44,7 +44,7 @@ JavaScriptRuntime.connect(context).use { runtime ->
 
 示例默认用 `execute`，支持顶层 `await`，省略 `return` 时返回最后一条表达式语句的值。末尾是声明或控制语句时不会推测内部结果，仍可显式返回。对象字面量作为独立表达式时请加括号。`evaluate` 按普通脚本读取完成值。两者都等待返回的 Promise。字符串原样返回，对象按 JSON 返回，其他基本值转为文本。没有返回值时结果是 `"undefined"`。脚本应显式等待需要完成的异步任务，关闭不会等待后台定时器。
 
-默认单次求值超时 10 秒、堆上限配置 64 MiB。语法错误和 Promise 拒绝以异常返回。超时或主动取消当前求值会关闭该会话，其他会话可继续使用。宿主函数接收 JsonArray，返回 JsonElement，需配合协程取消并自行校验参数。
+默认不设求值时限，堆大小由系统引擎选择。需要时可通过 `SessionOptions(timeoutMillis = …, heapBytes = …)` 分别指定，显式设置堆大小需要提供程序支持。语法错误和 Promise 拒绝以异常返回。超时或主动取消当前求值会关闭该会话。宿主函数接收 JsonArray，返回 JsonElement，需配合协程取消。
 
 ### Node.js 与 npm
 
@@ -63,13 +63,13 @@ runtime.openSession(options).use { session ->
 
 根入口按 package.json 的 main 或 index.js 解析，也可指定 `session.runModule("./app.mjs")`。支持 CommonJS、ES 模块、作用域包、子路径、条件 exports、包内 imports 和简单星号映射。没有顶层 await 的静态 ES 模块依赖树可用 require 加载，支持 `module-sync` 条件。存在顶层等待时请使用 `await import(...)`。ESM 加载 JSON 需声明 `with { type: 'json' }`，CommonJS 仍可直接使用 require。
 
-默认导入最多 8 MiB、10000 个 js/cjs/mjs/json 文件，跳过符号链接。大型项目、复杂 ESM 循环与 TypeScript 可先在开发机运行以下命令，将产物作为 CommonJS 模块导入。
+项目导入读取 js、cjs、mjs 和 json 文件，跳过符号链接。默认不限制文件数量和总字节数。大型项目、复杂 ESM 循环与 TypeScript 可先在开发机运行以下命令，将产物作为 CommonJS 模块导入。
 
 ```sh
 node js/bundle.mjs /path/to/project/src/main.ts /path/to/output/main.cjs
 ```
 
-运行期文件与网络均默认关闭。文件目录应为宿主独占的私有目录，绝对路径以授权目录为根，拒绝上级路径和符号链接。单次文件读写和 HTTP 请求体、响应体上限各为 1 MiB。网络按协议、主机、端口匹配，不跟随重定向。OkHttp 的 Android 依赖会合并 INTERNET 权限，脚本仍需显式授予 NetworkAccess 并遵守 Android 网络安全策略。离线应用可参考示例清单移除该权限。
+运行期文件与网络均默认关闭。文件绝对路径以授权的私有目录为根，不能越过该目录。文件读写和 HTTP 正文不设固定字节配额。整包处理仍需实际可用的内存，文件流支持分块读写。网络按协议、主机、端口匹配，不跟随重定向。OkHttp 的 Android 依赖会合并 INTERNET 权限，脚本仍需显式授予 NetworkAccess 并遵守 Android 网络安全策略。离线应用可参考示例清单移除该权限。
 
 使用 `FileAccess` 时，可识别的同步调用会在脚本执行前自动转换。下例每次读取宿主授权目录中的真实文件，脚本可直接使用返回值或捕获读取错误。
 

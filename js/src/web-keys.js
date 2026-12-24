@@ -178,7 +178,7 @@ export function webKeyMethods(crypto) {
   async function derive(options, input, length, usage) {
     const { key, algorithm } = authorized(input, usage, options)
     if (algorithm.name === 'HKDF' || algorithm.name === 'PBKDF2') {
-      if (!Number.isInteger(length) || length <= 0 || length % 8 || length > 8 * 1024 * 1024) {
+      if (!Number.isInteger(length) || length <= 0 || length % 8 || length > 0xffffffff) {
         fail('OperationError', 0, 'Invalid output size')
       }
       const hash = hashOf(options).name

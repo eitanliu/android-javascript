@@ -3,7 +3,7 @@ import { canonical, resolver, builtinKey, modulePaths } from './resolver'
 import { compileCommonJs, executeModule, moduleRequirements } from './esm'
 import { registerMap } from './source-maps'
 import { bindings } from './bindings'
-import { prepareCalls, socketPattern } from './host-calls'
+import { prepareCalls, randomPattern, socketPattern } from './host-calls'
 import { alternateCall, exposedOperation, hostOperation, isHostOperation, operationTarget } from './host-sync'
 import { usageQueries } from './process-info'
 
@@ -60,6 +60,9 @@ export function createLoader(sources, builtins, memory, resources = false) {
   const aliases = new Map([
     [builtins.fs, 'fs'], [builtins.fs.promises, 'promises'], [builtins.process, 'process'],
     [builtins.process.report, 'report'], [builtins.process.memoryUsage, 'memoryUsage'],
+    [builtins.crypto, 'crypto'], [builtins.crypto.webcrypto, 'webcrypto'],
+    [builtins.crypto.randomBytes, 'randomBytes'], [builtins.crypto.randomFillSync, 'random'],
+    [builtins.crypto.getRandomValues, 'random'],
     [builtins.dgram, 'dgram'], [builtins.tls, 'tls'], [builtins.assert, 'assert'], [builtins.assert.strict, 'assert'],
   ])
   for (const name of usageQueries) aliases.set(builtins.process[name], 'usage')
@@ -72,10 +75,10 @@ export function createLoader(sources, builtins, memory, resources = false) {
     return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
   }
   const hasHostCalls = resources || Object.values(sources).some(text =>
-    socketPattern.test(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
+    socketPattern.test(text) || randomPattern.test(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
 
   function prepare(source, directory = '/', module = false, lookup) {
-    if (memory && !hasHostCalls && !socketPattern.test(source)) return
+    if (memory && !hasHostCalls && !socketPattern.test(source) && !randomPattern.test(source) && !lookup) return
     function depends(specifier, mode = 'require') {
       if (!hasHostCalls || Object.hasOwn(builtins, builtinKey(specifier))) return
       try {

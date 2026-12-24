@@ -13,6 +13,7 @@ const datagramCalls = new Set([
   'addSourceSpecificMembership', 'dropSourceSpecificMembership',
 ])
 export const socketPattern = /\b(?:bindSync|connectSync|(?:add|drop)(?:SourceSpecific)?Membership|exportKeyingMaterial)\b/
+export const randomPattern = /\b(?:randomBytes|prng|pseudoRandomBytes|rng|randomFillSync|getRandomValues)\b/
 
 function property(node) {
   const key = node.property ?? node.key
@@ -27,6 +28,7 @@ function moduleName(name) {
   if (name === 'dgram' || name === 'node:dgram') return 'dgram'
   if (name === 'tls' || name === 'node:tls') return 'tls'
   if (name === 'process' || name === 'node:process') return 'process'
+  if (name === 'crypto' || name === 'node:crypto') return 'crypto'
   if (typeof name === 'string' && /^(?:node:)?assert(?:\/strict)?$/.test(name)) return 'assert'
 }
 
@@ -41,6 +43,10 @@ function member(kind, key) {
   if (kind === 'arrayConstructor' && (key === 'from' || key === 'of')) return 'asyncArray'
   if (kind === 'objectConstructor' && ['keys', 'values', 'entries'].includes(key)) return 'asyncArray'
   if (kind === 'process' && (key === 'argv' || key === 'execArgv')) return 'array'
+  if (kind === 'crypto' && key === 'webcrypto') return 'webcrypto'
+  if ((kind === 'crypto' || kind === 'webcrypto') && key === 'getRandomValues') return 'random'
+  if (kind === 'crypto' && key === 'randomFillSync') return 'random'
+  if (kind === 'crypto' && ['randomBytes', 'prng', 'pseudoRandomBytes', 'rng'].includes(key)) return 'randomBytes'
   if (kind === 'global' && key === 'process') return 'process'
   if (kind === 'dgram' && (key === 'createSocket' || key === 'Socket')) return 'udpFactory'
   if (kind === 'udp' && datagramCalls.has(key)) return 'hostMethod'
@@ -65,12 +71,12 @@ function member(kind, key) {
   if (kind === 'fs' && fileNames.has(key)) return 'operation'
   if (kind === 'directory' && (key === 'remove' || key === 'dispose')) return 'operation'
   if (kind === 'operation' && key === 'native') return 'operation'
-  if (['fs', 'process', 'dgram', 'tls', 'assert', 'promises'].includes(kind) && key === 'default') return kind
+  if (['fs', 'process', 'dgram', 'tls', 'crypto', 'assert', 'promises'].includes(kind) && key === 'default') return kind
 }
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
 export function prepareCalls(source, depends, module = false, memory = false, globalKind) {
-  if (!socketPattern.test(source) && !(globalKind && source.includes('(')) &&
+  if (!socketPattern.test(source) && !randomPattern.test(source) && !(globalKind && source.includes('(')) &&
       !/Sync\b|\b(?:chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|memoryUsage|import)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
@@ -195,41 +201,52 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   }
   walk(program, null, root.scope, root)
 
-  function globalBinding(name, node, depth) {
+  function globalBinding(name, node) {
     const value = assigned.get(name)
-    if (value && value.end <= node.start) return kind(value, depth + 1)
+    if (value && value.end <= node.start) return kind(value)
     return globals.get(name) ?? globalKind?.(name)
   }
-  function kind(node, depth = 0) {
-    if (!node || depth > 24) return
+  // 跟踪实际递归链，循环别名在重入时停止，合法别名不设层数上限。
+  const resolving = new WeakSet()
+  function kind(node) {
+    if (!node) return
     if (typeof node === 'string' || node.exposed) return node
+    if (resolving.has(node)) return
+    resolving.add(node)
+    try {
+      return resolveKind(node)
+    } finally {
+      resolving.delete(node)
+    }
+  }
+  function resolveKind(node) {
     if (node.type === 'ArrayExpression') return 'array'
     if (node.type === 'Identifier') {
       for (let scope = scopes.get(node); scope; scope = scope.parent) {
         if (!scope.names.has(node.name)) continue
         const { value, fields } = scope.names.get(node.name)
-        return fields.reduce(member, kind(value, depth + 1))
+        return fields.reduce(member, kind(value))
       }
-      return globalBinding(node.name, node, depth)
+      return globalBinding(node.name, node)
     }
     if (node.type === 'MemberExpression') {
-      const owner = kind(node.object, depth + 1)
+      const owner = kind(node.object)
       const key = property(node)
-      if (owner === 'global' && typeof key === 'string') return globalBinding(key, node, depth)
+      if (owner === 'global' && typeof key === 'string') return globalBinding(key, node)
       return member(owner, key)
     }
-    if (node.type === 'AssignmentExpression' && node.operator === '=') return kind(node.right, depth + 1)
-    if (node.type === 'ChainExpression' || node.type === 'AwaitExpression') return kind(node.expression ?? node.argument, depth + 1)
+    if (node.type === 'AssignmentExpression' && node.operator === '=') return kind(node.right)
+    if (node.type === 'ChainExpression' || node.type === 'AwaitExpression') return kind(node.expression ?? node.argument)
     if (node.type === 'ImportExpression') return dependency(node.source.value, 'import')
-    if (node.type === 'NewExpression' && kind(node.callee, depth + 1) === 'udpFactory') return 'udp'
-    if (node.type === 'NewExpression' && kind(node.callee, depth + 1) === 'tlsFactory') return 'tlsSocket'
-    if (node.type === 'NewExpression' && kind(node.callee, depth + 1) === 'logClass') {
+    if (node.type === 'NewExpression' && kind(node.callee) === 'udpFactory') return 'udp'
+    if (node.type === 'NewExpression' && kind(node.callee) === 'tlsFactory') return 'tlsSocket'
+    if (node.type === 'NewExpression' && kind(node.callee) === 'logClass') {
       const options = node.arguments[0]
       if (options?.type === 'ObjectExpression' && options.properties.some(item =>
         item.type === 'Property' && property(item) === 'sync' && item.value.value === true)) return 'log'
     }
     if (node.type === 'CallExpression') {
-      const callee = kind(node.callee, depth + 1)
+      const callee = kind(node.callee)
       if (callee === 'filesArray' || callee === 'asyncArray') return 'array'
       if (callee === 'udpFactory') return 'udp'
       if (callee === 'tlsFactory') return 'tlsSocket'
@@ -299,6 +316,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       continue
     }
     if (callee === 'usage' || callee === 'memoryUsage' || callee === 'reportCall' || callee === 'published' ||
+        callee === 'random' || (callee === 'randomBytes' && node.arguments.length <= 1) ||
         callee?.exposed?.has('default') ||
         (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(callee)) ||
         (callee === 'require' && typeof name === 'string' && depends?.(name)?.suspends)) {

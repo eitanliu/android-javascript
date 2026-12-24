@@ -62,7 +62,7 @@ function directoryEntries(fs) {
   })
 }
 
-export function memoryVolume(heapBytes = 64 * 1024 * 1024) {
+export function memoryVolume(heapBytes = 0) {
   const { Volume, createFsFromVolume } = require('memfs')
   let cwd = '/'
   process.cwd = () => cwd
@@ -96,13 +96,13 @@ export function memoryVolume(heapBytes = 64 * 1024 * 1024) {
     }
     cwd = fs.realpathSync(next)
   }
-  // 统计独立 inode，硬链接不重复占用数据块。容量是会话堆上限，实际还要与脚本共享。
+  // 统计独立 inode，硬链接不重复计数。系统自动选择堆大小时，无法查询未分配空间。
   fs.statfsSync = (file, options = {}) => {
     fs.statSync(file)
     const nodes = Object.values(store.inodes)
     const bsize = 4096
-    const blocks = Math.floor(heapBytes / bsize)
     const used = nodes.reduce((total, node) => total + Math.ceil(node.getSize() / bsize), 0)
+    const blocks = heapBytes ? Math.floor(heapBytes / bsize) : used
     const bfree = Math.max(0, blocks - used)
     const files = 0xffffffff
     return new StatFs({

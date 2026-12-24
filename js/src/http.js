@@ -1,5 +1,5 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
-import { IncomingMessage, OutgoingMessage } from './http-server'
+import { IncomingMessage, OutgoingMessage, httpInteger, maxHeaders } from './http-server'
 import { proxyOption } from './proxy'
 import { socketOptions, transportOptions } from './fetch'
 import { tlsPolicy } from './tls-context'
@@ -179,7 +179,6 @@ export function httpClient(protocol, hostRequest) {
   class ClientRequest extends OutgoingMessage {
     #controller = new AbortController()
     #chunks = []
-    #size = 0
     #timeout
     #url
     #tls
@@ -199,6 +198,7 @@ export function httpClient(protocol, hostRequest) {
       options = parsed.options
       const url = this.#url = parsed.url
       this.method = String(options.method ?? 'GET').toUpperCase()
+      this.maxHeaderSize = httpInteger('maxHeaderSize', options.maxHeaderSize)
       this.path = url.pathname + url.search
       this.host = url.hostname
       this.protocol = protocol
@@ -319,10 +319,8 @@ export function httpClient(protocol, hostRequest) {
     }
 
     _write(chunk, encoding, done) {
-      if (this.#size + chunk.length > 1024 * 1024) return done(new RangeError('Request body too large'))
       this.headersSent = true
       this.#chunks.push(Buffer.from(chunk))
-      this.#size += chunk.length
       done()
     }
 
@@ -365,6 +363,9 @@ export function httpClient(protocol, hostRequest) {
       const response = new IncomingMessage(null)
       response.headers = Object.fromEntries(result.headers)
       response.rawHeaders = Object.entries(response.headers).flat()
+      if (response.rawHeaders.reduce((size, item) => size + Buffer.byteLength(item), 0) > (this.maxHeaderSize || maxHeaders)) {
+        throw Object.assign(new Error('Response headers too large'), { code: 'HPE_HEADER_OVERFLOW' })
+      }
       response.statusCode = result.status
       response.statusMessage = result.statusText
       response.complete = true

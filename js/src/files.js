@@ -134,7 +134,6 @@ export function fileSystem(request) {
   const encoding = options => typeof options === 'string' ? options : options?.encoding
   const write = method => async (path, value, options) => {
     const bytes = Buffer.from(value, encoding(options))
-    if (bytes.length > 1024 * 1024) throw new RangeError('File too large')
     if (options?.flag != null || options?.flush) {
       const flags = options.flag ?? (method === 'appendFile' ? 'a' : 'w')
       const handle = await promises.open(path, flags, options.mode)

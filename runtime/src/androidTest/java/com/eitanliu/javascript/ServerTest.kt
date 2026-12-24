@@ -393,23 +393,32 @@ class ServerTest {
 
     // HTTP 头部和主体分开处理，HEAD 不返回正文且保留原始内容长度。
     @Test
-    fun httpHeadAndInputLimits() = runBlocking {
+    fun httpHeadAndLargeBodies() = runBlocking {
         val access = SocketAccess(listeners = setOf(ListenEndpoint(0)))
         JavaScriptRuntime.connect(context).use { runtime ->
             runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
                 val port = session.startServer(
                     "http",
-                    """(req, res) => { res.setHeader('X-Method', req.method); res.end('你好') }""",
+                    """
+                    { maxHeaderSize: 65536 }, async (req, res) => {
+                      res.setHeader('X-Method', req.method)
+                      if (req.method === 'POST') res.end(await require('stream/consumers').buffer(req))
+                      else res.end('你好')
+                    }
+                    """.trimIndent(),
                 )
-                fun request(headers: String): String = connect(port, null).use { socket ->
-                    socket.getOutputStream().write((headers + "\r\n\r\n").toByteArray())
+                fun request(headers: String, body: String = ""): String = connect(port, null).use { socket ->
+                    socket.getOutputStream().write((headers + "\r\n\r\n" + body).toByteArray())
                     socket.getInputStream().bufferedReader().readText()
                 }
                 val head = request("HEAD / HTTP/1.1\r\nHost: localhost")
                 assertTrue(head, head.contains("content-length: 6\r\n", ignoreCase = true))
                 assertEquals("", head.substringAfter("\r\n\r\n"))
-                val large = request("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048577")
-                assertTrue(large, large.startsWith("HTTP/1.1 413 "))
+                val data = "x".repeat(1024 * 1024) + "!"
+                val headers = "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${data.length}\r\nX-Long: " + "a".repeat(20000)
+                val large = request(headers, data)
+                assertTrue(large.startsWith("HTTP/1.1 200 "))
+                assertTrue(data == large.substringAfter("\r\n\r\n"))
                 val normal = request("GET / HTTP/1.1\r\nHost: localhost")
                 assertEquals("你好", normal.substringAfter("\r\n\r\n"))
                 session.stopServer()

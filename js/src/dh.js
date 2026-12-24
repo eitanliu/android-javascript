@@ -106,7 +106,7 @@ function validateOptions(options) {
 
 function generatePrimeSync(size, options = {}) {
   if (typeof size !== 'number') invalid('size')
-  if (!Number.isInteger(size) || size < 2 || size > 4096) invalid('size', 'ERR_OUT_OF_RANGE')
+  if (!Number.isInteger(size) || size < 2 || size > 0x7fffffff) invalid('size', 'ERR_OUT_OF_RANGE')
   validateOptions(options)
   for (const name of ['safe', 'bigint']) {
     if (options[name] !== undefined && typeof options[name] !== 'boolean') invalid(name)

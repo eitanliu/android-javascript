@@ -48,7 +48,7 @@ JNIEXPORT jintArray JNICALL
 Java_com_eitanliu_javascript_RuntimePlatform_nativeGroups(JNIEnv *env, jobject self) {
     (void) self;
     int count = getgroups(0, NULL);
-    if (count < 0 || count > 65536) {
+    if (count < 0) {
         fail(env, "Unable to count application groups");
         return NULL;
     }
@@ -144,7 +144,7 @@ Java_com_eitanliu_javascript_RuntimePlatform_nativeTimes(JNIEnv *env, jobject se
     (void) self;
     struct stat info;
     if (fd < 0 || fstat(fd, &info) != 0) return EBADF;
-    if (link ? !S_ISLNK(info.st_mode) : !S_ISREG(info.st_mode)) return EINVAL;
+    if (link ? !S_ISLNK(info.st_mode) : !(S_ISREG(info.st_mode) || S_ISDIR(info.st_mode))) return EINVAL;
     struct timespec times[2];
     if (!timestamp(atime, &times[0]) || !timestamp(mtime, &times[1])) return EOVERFLOW;
     if (link) {

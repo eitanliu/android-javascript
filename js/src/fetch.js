@@ -136,7 +136,6 @@ export function createFetch(request) {
     const signal = req.signal
     const aborted = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
     if (signal.aborted) throw aborted
-    if (req.bytes?.length > 1024 * 1024) throw new RangeError('Request body too large')
     const startTime = performance.now()
     const policy = req.url.startsWith('https:') ? init?.[transportOptions] ?? tlsPolicy() : null
     const task = request('fetch', [

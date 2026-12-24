@@ -36,23 +36,23 @@ class WebPage private constructor(
     private var token = ""
 
     companion object {
-        /** 启动脚本在页面脚本之前执行。加载失败、超时或取消会回收新建的 WebView。 */
+        /** 启动脚本在页面脚本之前执行。默认不设超时。加载失败、显式超时或取消会回收新建的 WebView。 */
         suspend fun open(
             context: Context,
             html: String,
             documentStart: String = "",
-            timeoutMillis: Long = 10_000,
+            timeoutMillis: Long = 0,
         ): WebPage = openWith(context, PageEngine.System, html, documentStart, timeoutMillis)
 
-        /** 使用指定的可信页面实现，失败或取消时仍由 WebPage 负责销毁视图。 */
+        /** 使用指定的可信页面实现，timeoutMillis 为 0 时不设超时，失败或取消时由 WebPage 销毁视图。 */
         suspend fun openWith(
             context: Context,
             engine: PageEngine,
             html: String,
             documentStart: String = "",
-            timeoutMillis: Long = 10_000,
+            timeoutMillis: Long = 0,
         ): WebPage {
-            require(timeoutMillis > 0)
+            require(timeoutMillis >= 0)
             val evaluator = withContext(Dispatchers.IO) {
                 context.assets.open("eitan/webview/bootstrap.js").bufferedReader().use { it.readText() }
             }
@@ -61,7 +61,7 @@ class WebPage private constructor(
                 return withContext(Dispatchers.Main.immediate) {
                     val created = WebPage(engine.create(context), timeoutMillis)
                     page = created
-                    withTimeout(timeoutMillis) {
+                    created.withPageTimeout {
                         created.load(engine, html, documentStart)
                         created.loaded.await()
                         created.installEvaluator(evaluator)
@@ -74,6 +74,10 @@ class WebPage private constructor(
             }
         }
     }
+
+    private suspend fun <T> withPageTimeout(
+        block: suspend () -> T
+    ): T = if (timeoutMillis == 0L) block() else withTimeout(timeoutMillis) { block() }
 
     private suspend fun installEvaluator(source: String) {
         val ready = CompletableDeferred<Boolean>()
@@ -157,7 +161,7 @@ class WebPage private constructor(
                 })()
             """.trimIndent()
             try {
-                withTimeout(timeoutMillis) {
+                withPageTimeout {
                     view.evaluateJavascript(script, null)
                     result.await()
                 }

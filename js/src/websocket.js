@@ -136,7 +136,6 @@ export function webSockets(request) {
         content = Buffer.from(view)
       }
       const length = blob ? value.size : Buffer.byteLength(content)
-      if (length > 1024 * 1024 || this.#buffered + length > 4 * 1024 * 1024) throw new RangeError('WebSocket message buffer full')
       this.#buffered += length
       this.#writes = this.#writes.then(async () => {
         if (blob) content = Buffer.from(await value.arrayBuffer())

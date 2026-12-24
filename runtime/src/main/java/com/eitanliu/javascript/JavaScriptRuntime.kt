@@ -39,22 +39,25 @@ class SandboxConnectionException(cause: Throwable? = null) :
 class JavaScriptExitException(val exitCode: Int, val signal: String? = null) :
     IllegalStateException("JavaScript session exited with code $exitCode")
 
-/** 选项按会话生效。处理器在后台协程执行，关闭会话时取消。 */
+/**
+ * 选项按会话生效。timeoutMillis 为 0 时不设置执行时限，heapBytes 为 0 时由系统引擎选择堆大小。
+ * 显式设置堆大小需要提供程序支持。处理器在后台协程执行，关闭会话时取消。
+ */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),
     val functions: Map<String, HostFunction> = emptyMap(),
     val fileAccess: FileAccess? = null,
     val networkAccess: NetworkAccess? = null,
     val onConsole: (String) -> Unit = {},
-    val timeoutMillis: Long = 10_000,
-    val heapBytes: Long = 64L * 1024 * 1024,
+    val timeoutMillis: Long = 0,
+    val heapBytes: Long = 0,
     val socketAccess: SocketAccess? = null,
     val memoryFileSystem: Boolean = false,
     val webSocketAccess: WebSocketAccess? = null,
     val processAccess: ProcessAccess = ProcessAccess(),
 ) {
     init {
-        require(timeoutMillis > 0 && heapBytes > 0)
+        require(timeoutMillis >= 0 && heapBytes >= 0)
         require(!memoryFileSystem || fileAccess == null) { "Choose either in-memory files or a host directory" }
     }
 }
@@ -124,10 +127,13 @@ class JavaScriptRuntime private constructor(
         val session = synchronized(sessions) {
             check(!closed) { "Runtime closed" }
             val settings = IsolateStartupParameters()
-            if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_ISOLATE_MAX_HEAP_SIZE)) {
+            if (options.heapBytes > 0) {
+                check(sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_ISOLATE_MAX_HEAP_SIZE)) { "Heap limit unsupported" }
                 settings.maxHeapSizeBytes = options.heapBytes
-            } else {
-                error("Heap limit unsupported")
+            }
+            // AndroidX 对求值结果和消息端口共用同一参数，使用其可表示的完整范围。
+            if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_EVALUATE_WITHOUT_TRANSACTION_LIMIT)) {
+                settings.maxEvaluationReturnSizeBytes = Int.MAX_VALUE
             }
             val isolate = sandbox.createIsolate(settings)
             Session(isolate, options.copy(functions = options.functions.toMap()), app) {
@@ -251,9 +257,8 @@ private class Session(
         exit.get()?.let { throw JavaScriptExitException(it.code, it.signal) }
         check(!closed.get()) { "Session closed" }
         try {
-            withTimeout(options.timeoutMillis) {
-                isolate.evaluateJavaScriptAsync(code).await()
-            }
+            if (options.timeoutMillis == 0L) isolate.evaluateJavaScriptAsync(code).await()
+            else withTimeout(options.timeoutMillis) { isolate.evaluateJavaScriptAsync(code).await() }
         } catch (cancelled: CancellationException) {
             close()
             throw cancelled

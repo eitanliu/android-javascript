@@ -24,9 +24,7 @@ export function connect(port) {
     const id = ++nextId
     const promise = new Promise((resolve, reject) => {
       if (terminated) throw new Error('Session exited')
-      if (pending.size >= 256) throw new Error('Too many pending operations')
       const data = JSON.stringify({ id, method, args })
-      if (data.length > 4 * 1024 * 1024) throw new RangeError('Message too large')
       port.postMessage(data)
       Promise.resolve().then(endTurn)
       const tracked = method !== 'socket' || !['read', 'accept'].includes(args[0])

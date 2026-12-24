@@ -102,14 +102,12 @@ export function fileHandles(fs, request, filename, ready) {
         if (offset && typeof offset === 'object') ({ offset, length, position } = offset)
         raw = Buffer.from(range(buffer, offset, length))
       }
-      if (raw.length > 1024 * 1024) throw new RangeError('File too large')
       const start = Number.isSafeInteger(position) && position >= 0 ? position : -1
       const bytesWritten = await call('write', this.fd, raw.toString('base64'), start)
       return { bytesWritten, buffer }
     }
     async readv(buffers, position) {
       const total = buffers.reduce((n, b) => n + b.byteLength, 0)
-      if (total > 1024 * 1024) throw new RangeError('Read too large')
       const { bytesRead, buffer } = await this.read(Buffer.alloc(total), 0, total, position)
       let cursor = 0
       for (const target of buffers) {
@@ -125,10 +123,15 @@ export function fileHandles(fs, request, filename, ready) {
       return { bytesWritten, buffers }
     }
     async readFile(options) {
-      const size = (await this.stat()).size
-      if (size > 1024 * 1024) throw new RangeError('File too large')
-      const { buffer, bytesRead } = await this.read(Buffer.alloc(size))
-      const data = buffer.subarray(0, bytesRead)
+      const parts = []
+      let length = 0
+      for (;;) {
+        const { buffer, bytesRead } = await this.read(Buffer.alloc(512 * 1024))
+        if (!bytesRead) break
+        parts.push(buffer.subarray(0, bytesRead))
+        length += bytesRead
+      }
+      const data = Buffer.concat(parts, length)
       const encoding = typeof options === 'string' ? options : options?.encoding
       return encoding ? data.toString(encoding) : data
     }

@@ -54,8 +54,8 @@ class TlsPolicy(settings: JsonObject?) {
         require(names.sumOf { it.length + 1 } <= 65535) { "Invalid ALPN list" }
     }
     private val authorities = settings?.get("ca")?.jsonArray
-    private val limit = (settings?.get("limit")?.jsonPrimitive?.int ?: 3).coerceIn(0, 3)
-    private val window = (settings?.get("window")?.jsonPrimitive?.int ?: 600).coerceIn(600, 86400) * 1000L
+    private val limit = settings?.get("limit")?.jsonPrimitive?.int ?: 3
+    private val window = (settings?.get("window")?.jsonPrimitive?.int ?: 600) * 1000L
 
     private fun select(enabled: Array<String>, requested: List<String>?): Array<String> {
         if (requested == null) return enabled
@@ -108,7 +108,7 @@ class TlsPolicy(settings: JsonObject?) {
 
     private val trust by lazy {
         val pem = checkNotNull(authorities)
-        require(pem.size in 1..256) { "No usable certificate authorities" }
+        require(pem.isNotEmpty()) { "No usable certificate authorities" }
         val factory = CertificateFactory.getInstance("X.509")
         val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null) }
         for ((index, item) in pem.withIndex()) {

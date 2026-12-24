@@ -21,12 +21,12 @@
 | buffer | Base64URL、字节复制、编码转换、BigInt 别名、Blob、File、对象 URL | 不共享原生内存池。transcode 限 UTF-8、UTF-16LE、Latin-1 和 ASCII。对象 URL 只在当前会话内解析 |
 | console | 自定义 Console 输出流、格式化、分组、计数、计时、trace、dirxml 和断言 | 表格以文本呈现，clear 只作用于声明为 TTY 的输出流，无调试器录制 |
 | constants | 兼容标志、优先级、协议常量、默认套件、Android 文件标志、动态加载标志和错误号 | 数值按平台 ABI 取值。没有统一的 OpenSSL 版本或 SIGINFO，不提供动态库加载能力 |
-| crypto | UUID、81 个摘要名称及别名、HMAC、PBKDF2、HKDF、scrypt、Argon2、AES-GCM、AES-KW、KeyObject、JWK、Ed25519、X25519、ECDH、ECDSA、X.509、RSA、PKCS#12、SPKAC、标准 MODP 组、普通素数和 ML-KEM。WebCrypto 支持按用途派生、包装和封装密钥 | 同步随机池 64 KiB。GCM 可分块加密，解密在验证 16 字节标签后交付。算法、格式和用途组合有限。未提供 OpenSSL 引擎切换或 FIPS 提供程序，JS 比较不保证硬件级恒定时间 |
+| crypto | UUID、81 个摘要名称及别名、HMAC、PBKDF2、HKDF、scrypt、Argon2、AES-GCM、AES-KW、KeyObject、JWK、Ed25519、X25519、ECDH、ECDSA、X.509、RSA、PKCS#12、SPKAC、标准 MODP 组、普通素数和 ML-KEM。WebCrypto 支持按用途派生、包装和封装密钥 | 大块同步随机数需可转换的调用点。GCM 可分块加密，解密在验证 16 字节标签后交付。算法、格式和用途组合有限。未提供 OpenSSL 引擎切换或 FIPS 提供程序，JS 比较不保证硬件级恒定时间 |
 | dgram | 已连接 UDP、回环绑定、同步风格绑定与连接、队列计数、TTL、组播回环及来源过滤 | UDP 监听与出站端点分别授权。加入组播需显式限定 IPv4 回环组，不能使用外部网卡或未经授权的目标 |
 | diagnostics_channel | 频道复用、订阅、发布、取消、store 绑定及同步、Promise 和回调跟踪 | 无订阅时返回 false。store 由调用方提供，未接入原生 async_hooks |
 | dns | 地址查询、结果排序、Resolver、服务器切换、本地来源路由、取消、反向解析及 A、AAAA、MX、TXT、SRV、SOA 等记录 | 查询名必须获授权。系统记录查询需 API 29+ 或宿主提供报文。来源和解析器组合必须获准，使用本地应答验证 |
 | events | EventEmitter、once、异步迭代、取消监听、errorMonitor、异步拒绝和 EventEmitterAsyncResource | 资源编号与嵌套作用域在会话内管理，未接入原生 async_hooks。EventTarget 监听枚举有限 |
-| fs | 两种模式均提供 44 个同步方法，支持文件编号、FileHandle、读写流、行迭代、Web 字节流、目录、链接、权限、时间、监听、statfs 和 Utf8Stream | 默认模式按可识别调用点等待宿主。最多 32 个普通文件句柄，单文件 1 MiB，禁止越界和跟随链接。内存卷直接同步操作，不回写项目 |
+| fs | 两种模式均提供 44 个同步方法，支持文件编号、FileHandle、读写流、行迭代、Web 字节流、目录、链接、权限、时间、监听、statfs 和 Utf8Stream | 默认模式按可识别调用点等待宿主，可打开普通文件及只读目录。授权限制仍在宿主检查。内存卷直接同步操作，不回写项目 |
 | http | Agent 排队、异步建连、请求选项、头部校验、会话代理和 WebSocket。回环服务支持分块输入、提前发头、分段响应、尾部字段、HEAD 和空闲连接清理 | HTTP 与 WebSocket 分开授权。自建连接需要来源和套接字双重授权，每条连接只处理一次交换，默认客户端不支持请求尾部字段 |
 | https | 证书校验、带宿主证书的回环服务、协议和套件约束、独立 Agent 的 TLS 缓存及禁用缓存 | 不能扩大信任或注入票据密钥。仅使用受控回环测试，未验证公网请求 |
 | net | SocketAddress、BlockList、CIDR、地址选择、TCP 选项与超时、BoundSocket、回环服务和会话回收 | 预留端口仅限显式授权的明文回环 TCP。脚本编号不能作为原生描述符使用。地址回退为顺序尝试，BlockList 不能替代宿主权限 |
@@ -45,18 +45,18 @@
 | trace_events | 多组类别启停、去重、状态与清空 | 仅管理会话内类别，不输出原生跟踪文件 |
 | url | WHATWG URL、URLPattern、域名编码、文件 URL 字节、HTTP 选项和旧式解析 | resolve 返回普通字符串，文件转换按 POSIX 路径 |
 | util | 自定义对象显示及默认选项、格式化、参数与环境解析、MIME、差异比较、防抖、限流、会话内取消信号转移、SIGINT 跟踪和错误查询 | MessageChannel 只在同一会话内传递。不能跨 Worker 或安装进程信号处理器，堆栈依赖引擎 |
-| zlib | gzip、deflate、raw、unzip、Brotli、Zstandard、CRC32、同步、回调和流式刷新 | Brotli 与 Zstandard 压缩需要 WebAssembly 和 ArrayBuffer 传输。中途刷新分别使用字面块或多帧，单次上限 8 MiB，不保证压缩字节及参数与原生一致 |
+| zlib | gzip、deflate、raw、unzip、Brotli、Zstandard、CRC32、同步、回调和流式刷新 | Brotli 与 Zstandard 压缩需要 WebAssembly 和 ArrayBuffer 传输。中途刷新分别使用字面块或多帧，不保证压缩字节及参数与原生一致。可按调用指定 maxOutputLength |
 
 ## 回环服务边界
 
-服务创建与端口绑定分开处理。默认拒绝监听，允许的地址为 127.0.0.1 和 ::1，未传主机时选用 IPv4 回环。端口 0 仅匹配临时分配请求。明文与 TLS 授权互不替代。监听器和已连接套接字共用每会话 16 个句柄的上限。
+服务创建与端口绑定分开处理。默认拒绝监听，允许的地址为 127.0.0.1 和 ::1，未传主机时选用 IPv4 回环。端口 0 仅匹配临时分配请求。明文与 TLS 授权互不替代。
 
-调用 close 会停止接受新连接，既有连接退出后触发关闭回调。会话销毁时同时回收监听器和客户端。HTTP 服务处理 HTTP/1.x，支持提前发送响应头及分块响应，输入与输出正文分别限制 1 MiB，头部限制 16 KiB。不支持长连接复用、协议升级或 HTTP/2。详见 [服务端测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt)。
+调用 close 会停止接受新连接，既有连接退出后触发关闭回调。会话销毁时同时回收监听器和客户端。HTTP 服务处理 HTTP/1.x，支持提前发送响应头及分块响应。接收头部默认采用 Node.js 的 16 KiB，可通过 maxHeaderSize 调整。不支持长连接复用、协议升级或 HTTP/2。详见 [服务端测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt)。
 
 ## 宿主授权与运行条件
 
 - HTTP、WebSocket、DNS、出站套接字、TCP 监听和 UDP 绑定互相独立。仅授予脚本实际需要的能力。UDP 回环绑定通过 `SocketAccess(datagramListeners = setOf(ListenEndpoint(port = 0)))` 授权。发送时另行匹配 endpoints 中的 UDP 目标。
-- `SessionOptions(webSocketAccess = WebSocketAccess(setOf("wss://api.example.org")))` 只开放指定 WebSocket 来源。每会话最多 8 条连接，单条消息最多 1 MiB，接收队列最多 16 条。不共享 WebView 的 Cookie。
+- `SessionOptions(webSocketAccess = WebSocketAccess(setOf("wss://api.example.org")))` 只开放指定 WebSocket 来源。连接和消息队列归当前会话，关闭时回收，不共享 WebView 的 Cookie。
 - `NetworkAccess(origins, proxies)` 分别限定目标和 HTTP 代理。只接受无凭据的 HTTP 代理来源。脚本在当前会话调用 `http.setGlobalProxyFromEnv(env)` 后可用返回的函数恢复原配置。
 - `SocketAccess.lookups` 控制查询名。默认使用系统地址解析，API 29 起可调用系统 DNS 记录接口，也可通过 `SocketAccess.records` 注入受控应答。`dnsServers` 把规范化的服务器地址映射到宿主解析器，脚本不能改变设备 DNS。
 - `SocketAccess(boundSockets = listOf(ListenEndpoint(0)))` 在创建会话时绑定一个回环地址，等待脚本调用 `new net.BoundSocket({ host: '127.0.0.1', port: 0 })` 领取。服务器用 `server.listen(handle)` 或 `server.listen({ handle })` 接管。客户端用 `new net.Socket({ handle })` 接管，连接目标仍需 endpoints 授权。一次预留只能接管一次，关闭会话会释放未使用的预留。

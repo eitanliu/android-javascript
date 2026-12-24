@@ -58,7 +58,6 @@ class FileAccess(
 ) {
     private val root = directory.canonicalFile.toPath()
     private val lock = Mutex()
-    private val limit = 1024 * 1024
     private val random = SecureRandom()
 
     init {
@@ -188,7 +187,7 @@ class FileAccess(
 
     /** 仅在会话获得身份权限时返回宿主应用所有文件的归属。 */
     suspend fun perform(args: JsonArray, identity: Boolean): JsonElement = withContext(Dispatchers.IO) {
-        // 同一授权对象下的文件检查和操作串行，避免并发追加绕过单文件大小限制。
+        // 使用同一授权目录的路径操作和句柄操作按顺序完成。
         lock.withLock {
             performLocked(args, identity)
         }
@@ -218,15 +217,14 @@ class FileAccess(
             when (operation) {
                 "readFile" -> {
                     require(!file.isDirectory) { "EISDIR" }
-                    require(file.isFile && file.length() <= limit) { "Not a regular file or too large" }
+                    require(file.isFile) { "EINVAL" }
                     val bytes = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readBytes() }
-                    require(bytes.size <= limit)
                     JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
                 }
                 "writeFile", "appendFile" -> {
                     val data = Base64.decode(args[2].jsonPrimitive.content, Base64.DEFAULT)
                     val append = operation == "appendFile"
-                    require(data.size <= limit && (!append || file.length() + data.size <= limit)) { "File too large" }
+                    require(!file.isDirectory) { "EISDIR" }
                     val mode = if (append) StandardOpenOption.APPEND else StandardOpenOption.TRUNCATE_EXISTING
                     val flags = setOf(StandardOpenOption.CREATE, StandardOpenOption.WRITE, mode, LinkOption.NOFOLLOW_LINKS)
                     FileChannel.open(path, flags, creationMode(args.getOrNull(3))).use { channel ->
@@ -266,7 +264,7 @@ class FileAccess(
                 }
                 "link" -> {
                     val target = resolve(args[2].jsonPrimitive.content).toPath()
-                    require(target != root && file.isFile && file.length() <= limit) { "EACCES" }
+                    require(target != root && file.isFile) { "EACCES" }
                     Files.createLink(target, path)
                     JsonNull
                 }
@@ -301,7 +299,7 @@ class FileAccess(
                     if (operation == "rename") {
                         Files.move(path, target, StandardCopyOption.REPLACE_EXISTING)
                     } else {
-                        require(file.isFile && file.length() <= limit) { "EFBIG" }
+                        require(file.isFile) { if (file.isDirectory) "EISDIR" else "EINVAL" }
                         val flags = args[3].jsonPrimitive.int
                         require(flags and 4 == 0) { "ENOTSUP" }
                         if (flags and 1 != 0) Files.copy(path, target, LinkOption.NOFOLLOW_LINKS)
@@ -310,9 +308,10 @@ class FileAccess(
                     JsonNull
                 }
                 "truncate" -> {
-                    val length = args[2].jsonPrimitive.int
-                    require(length in 0..limit && file.isFile) { "EINVAL" }
-                    RandomAccessFile(file, "rw").use { it.setLength(length.toLong()) }
+                    val length = args[2].jsonPrimitive.long
+                    require(!file.isDirectory) { "EISDIR" }
+                    require(file.isFile) { "EINVAL" }
+                    RandomAccessFile(file, "rw").use { it.setLength(length.coerceAtLeast(0)) }
                     JsonNull
                 }
                 "rmdir", "rm" -> {
@@ -323,9 +322,8 @@ class FileAccess(
                         check(args[2].jsonPrimitive.boolean) { "ERR_FS_EISDIR" }
                         // 先检查整棵树再删除。Files.walk 默认不跟随符号链接。
                         val paths = Files.walk(path).use { stream ->
-                            stream.iterator().asSequence().take(10_001).toList()
+                            stream.iterator().asSequence().toList()
                         }
-                        require(paths.size <= 10_000) { "E2BIG" }
                         require(paths.none(Files::isSymbolicLink)) { "EACCES" }
                         paths.asReversed().forEach(Files::delete)
                     } else {
@@ -415,9 +413,7 @@ class FileAccess(
             if ('a' in text) mode = mode or OsConstants.O_CREAT or OsConstants.O_APPEND
             mode
         } else value.int
-        val allowed = OsConstants.O_ACCMODE or OsConstants.O_SYNC or OsConstants.O_APPEND or OsConstants.O_CREAT or
-            OsConstants.O_TRUNC or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK
-        require(flags and allowed == flags && flags and OsConstants.O_ACCMODE != OsConstants.O_ACCMODE) { "EINVAL" }
+        require(flags and OsConstants.O_ACCMODE != OsConstants.O_ACCMODE) { "EINVAL" }
         val write = flags and OsConstants.O_ACCMODE != OsConstants.O_RDONLY
         val modifies = flags and (OsConstants.O_CREAT or OsConstants.O_TRUNC or OsConstants.O_APPEND) != 0
         if ((write || modifies) && !writable) throw SecurityException("EACCES")
@@ -434,15 +430,14 @@ class FileAccess(
         private fun open(name: String, value: JsonPrimitive, mode: JsonElement?): JsonPrimitive {
             val file = resolve(name)
             val flags = openFlags(value)
-            require(!file.isDirectory) { "EISDIR" }
-            require(!file.exists() || file.isFile) { "EINVAL" }
+            require(!file.exists() || file.isFile || file.isDirectory) { "EINVAL" }
             val permissions = (mode?.jsonPrimitive?.int ?: (OsConstants.S_IRUSR or OsConstants.S_IWUSR)) and OsConstants.S_IRWXU
             return synchronized(files) {
                 check(!closed) { "EBADF" }
-                check(files.size < 32) { "EMFILE" }
                 val descriptor = Os.open(file.path, flags, permissions)
                 try {
-                    require(OsConstants.S_ISREG(Os.fstat(descriptor).st_mode)) { "EINVAL" }
+                    val type = Os.fstat(descriptor).st_mode
+                    require(OsConstants.S_ISREG(type) || OsConstants.S_ISDIR(type)) { "EINVAL" }
                     val birthtime = attributes(file.toPath()).readAttributes().creationTime().toMillis()
                     val id = nextId++
                     files[id] = OpenFile(ParcelFileDescriptor.dup(descriptor), flags and OsConstants.O_APPEND != 0, birthtime)
@@ -486,14 +481,12 @@ class FileAccess(
                         "sync" -> Os.fsync(fd)
                         "datasync" -> Os.fdatasync(fd)
                         "truncate" -> {
-                            val size = args[2].jsonPrimitive.int
-                            require(size in 0..limit) { "EINVAL" }
-                            Os.ftruncate(fd, size.toLong())
+                            Os.ftruncate(fd, args[2].jsonPrimitive.long.coerceAtLeast(0))
                         }
                         "read" -> {
                             val length = args[2].jsonPrimitive.int
                             val position = args[3].jsonPrimitive.long
-                            require(length in 0..limit && position >= -1 && Os.fstat(fd).st_size <= limit) { "EFBIG" }
+                            require(length >= 0 && position >= -1) { "EINVAL" }
                             val data = ByteArray(length)
                             val count = if (position == -1L) Os.read(fd, data, 0, length)
                             else Os.pread(fd, data, 0, length, position)
@@ -502,15 +495,9 @@ class FileAccess(
                         "write" -> {
                             val data = Base64.decode(args[2].jsonPrimitive.content, Base64.DEFAULT)
                             val position = args[3].jsonPrimitive.long
-                            require(position in -1L..limit.toLong()) { "EFBIG" }
-                            val start = when {
-                                handle.append -> Os.fstat(fd).st_size
-                                position == -1L -> Os.lseek(fd, 0, OsConstants.SEEK_CUR)
-                                else -> position
-                            }
-                            require(start + data.size <= limit) { "EFBIG" }
+                            require(position >= -1) { "EINVAL" }
                             val size = if (handle.append || position == -1L) Os.write(fd, data, 0, data.size)
-                            else Os.pwrite(fd, data, 0, data.size, start)
+                            else Os.pwrite(fd, data, 0, data.size, position)
                             return@withLock JsonPrimitive(size)
                         }
                         else -> error("ENOTSUP")

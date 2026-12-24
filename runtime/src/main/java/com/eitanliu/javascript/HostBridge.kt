@@ -70,7 +70,6 @@ class HostBridge(
     }
 
     private fun receive(data: String) {
-        require(data.length <= 4 * 1024 * 1024)
         val request = Json.parseToJsonElement(data).jsonObject
         val id = request.getValue("id").jsonPrimitive.long
         val method = request.getValue("method").jsonPrimitive.content
@@ -86,16 +85,12 @@ class HostBridge(
             val trace = args.getOrNull(2)?.jsonPrimitive?.contentOrNull
             if (exitSignal == "SIGINT" && trace != null) {
                 try {
-                    options.onConsole(trace.take(16_384))
+                    options.onConsole(trace)
                 } catch (_: Exception) {
                     // 日志接收方失败时仍保留脚本的终止信号和退出码。
                 }
             }
             onExit(args.first().jsonPrimitive.int)
-            return
-        }
-        if (jobs.size >= 256) {
-            reply(id, "Too many pending operations")
             return
         }
         jobs[id] = scope.launch {
@@ -106,9 +101,9 @@ class HostBridge(
                         null
                     }
                     "random" -> {
-                        val size = args.first().jsonPrimitive.long
-                        require(size in 0L..1024L * 1024)
-                        val bytes = ByteArray(size.toInt())
+                        val size = args.first().jsonPrimitive.int
+                        require(size >= 0)
+                        val bytes = ByteArray(size)
                         random.nextBytes(bytes)
                         JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
                     }

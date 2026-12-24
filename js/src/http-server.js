@@ -3,10 +3,18 @@ import { Readable, Writable } from '@jspm/core/nodelibs/stream'
 import { serverApi, serverOptions } from './server'
 
 const STATUS_CODES = NODE_HTTP_STATUS_CODES
-const maxBody = 1024 * 1024
-const maxHeaders = 16 * 1024
+export const maxHeaders = 16 * 1024
 const idle = []
 let maxIdle = 1000
+
+export function httpInteger(name, value) {
+  if (value === undefined) return
+  if (typeof value !== 'number') throw Object.assign(new TypeError('Invalid ' + name), { code: 'ERR_INVALID_ARG_TYPE' })
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw Object.assign(new RangeError('Invalid ' + name), { code: 'ERR_OUT_OF_RANGE' })
+  }
+  return value
+}
 
 function setMaxIdleHTTPParsers(limit) {
   if (typeof limit !== 'number') throw Object.assign(new TypeError('Expected a number'), { code: 'ERR_INVALID_ARG_TYPE' })
@@ -91,7 +99,6 @@ export class IncomingMessage extends Readable {
       throw new Error('Unsupported transfer encoding')
     }
     if (length !== undefined && !/^\d+$/.test(length)) throw new Error('Invalid Content-Length')
-    if (Number(length) > maxBody) throw new RangeError('Request too large')
   }
 
   get connection() {
@@ -237,9 +244,7 @@ export function trailerFrame(fields) {
     checkHeader(fields[i], fields[i + 1])
     lines.push(fields[i] + ': ' + fields[i + 1])
   }
-  const bytes = Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1')
-  if (bytes.length > maxHeaders) throw new RangeError('Trailers too large')
-  return bytes
+  return Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1')
 }
 
 class ServerResponse extends OutgoingMessage {
@@ -295,7 +300,6 @@ class ServerResponse extends OutgoingMessage {
   }
 
   _write(chunk, encoding, done) {
-    if (this.#size + chunk.length > maxBody) return done(new RangeError('Response too large'))
     if (!this.headersSent) this.writeHead(this.statusCode)
     this.#size += chunk.length
     if (this.#flushed) {
@@ -334,7 +338,7 @@ class ServerResponse extends OutgoingMessage {
     else if (early && !head) {
       if (this.hasHeader('content-length')) {
         const header = String(this.getHeader('content-length'))
-        if (!/^\d+$/.test(header) || Number(header) > maxBody || this.#size > Number(header)) {
+        if (!/^\d+$/.test(header) || this.#size > Number(header)) {
           throw new RangeError('Invalid response length')
         }
         this.#expected = Number(header)
@@ -352,7 +356,6 @@ class ServerResponse extends OutgoingMessage {
       }
     }
     const header = Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1')
-    if (header.length > maxHeaders) throw new RangeError('Response headers too large')
     this.socket.write(header)
     this.#flushed = true
   }
@@ -388,11 +391,13 @@ const processing = new WeakSet()
 function handleConnection(server, socket) {
   const parser = idle.pop() ?? new HTTPParser(HTTPParser.REQUEST)
   const timeout = server.requestTimeout ? setTimeout(() => socket.destroy(), server.requestTimeout) : undefined
+  const headerTimeout = server.headersTimeout ? setTimeout(() => socket.destroy(), server.headersTimeout) : undefined
   if (server.timeout) socket.setTimeout(server.timeout, () => {
     if (!server.emit('timeout', socket)) socket.destroy()
   })
   socket.once('close', () => {
     clearTimeout(timeout)
+    clearTimeout(headerTimeout)
     done = true
     if (idle.length >= maxIdle || parser.hadError) return
     // 不在池中保留上个请求的对象、缓冲区或回调。
@@ -407,23 +412,24 @@ function handleConnection(server, socket) {
   })
   socket.on('error', error => server.emit('clientError', error, socket))
   let request
-  let bytes = 0
   let received = 0
   let previousBytes = 0
   let done = false
-  parser.maxHeaderSize = maxHeaders
+  parser.maxHeaderSize = server.maxHeaderSize || maxHeaders
   const readLine = parser.consumeLine
   parser.consumeLine = function () {
     const line = readLine.call(this)
     if (line !== undefined && this.state === 'BODY_CHUNKHEAD') {
       if (!/^[0-9a-f]+(?:;.*)?$/i.test(line)) throw new Error('Invalid chunk size')
-      if (parseInt(line, 16) > maxBody - bytes) throw new RangeError('Request too large')
     }
     return line
   }
   parser[HTTPParser.kOnHeadersComplete] = info => {
     if (done || info.upgrade || info.versionMajor !== 1 || info.versionMinor > 1) throw new Error('Invalid HTTP request')
-    if (previousBytes + parser.offset > maxHeaders) throw new RangeError('Request headers too large')
+    clearTimeout(headerTimeout)
+    if (previousBytes + parser.offset > parser.maxHeaderSize) {
+      throw Object.assign(new Error('Request headers too large'), { code: 'HPE_HEADER_OVERFLOW' })
+    }
     request = new IncomingMessage(socket, info)
     processing.add(socket)
     const response = new ServerResponse(request)
@@ -439,8 +445,6 @@ function handleConnection(server, socket) {
     for (const [key, values] of Object.entries(request.trailersDistinct)) request.trailers[key] = values.join(', ')
   }
   parser[HTTPParser.kOnBody] = (chunk, offset, length) => {
-    bytes += length
-    if (bytes > maxBody) throw new RangeError('Request too large')
     request.push(chunk.subarray(offset, offset + length))
   }
   parser[HTTPParser.kOnMessageComplete] = () => {
@@ -457,14 +461,14 @@ function handleConnection(server, socket) {
     try {
       previousBytes = received
       received += chunk.length
-      if (received > maxBody + maxHeaders) throw new RangeError('Request too large')
       const result = parser.execute(chunk)
       if (result instanceof Error) throw result
     } catch (error) {
       done = true
       if (request) request.destroy()
+      if (error.message === 'max header size exceeded') error.code = 'HPE_HEADER_OVERFLOW'
       if (server.emit('clientError', error, socket)) return
-      const status = error instanceof RangeError ? 413 : 400
+      const status = error.code === 'HPE_HEADER_OVERFLOW' ? 431 : 400
       socket.end('HTTP/1.1 ' + status + ' ' + STATUS_CODES[status] + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
         () => socket.destroy())
     }
@@ -479,7 +483,13 @@ export function httpServer(base, secure) {
     constructor(options, listener) {
       const [settings, handler] = serverOptions(options, listener)
       super({ ...settings, allowHalfOpen: true })
-      this.requestTimeout = settings.requestTimeout ?? 30000
+      this.maxHeaderSize = httpInteger('maxHeaderSize', settings.maxHeaderSize)
+      this.requestTimeout = httpInteger('requestTimeout', settings.requestTimeout) ?? 300000
+      this.headersTimeout = httpInteger('headersTimeout', settings.headersTimeout) ?? Math.min(60000, this.requestTimeout)
+      if (this.requestTimeout > 0 && this.headersTimeout > this.requestTimeout) {
+        throw Object.assign(new RangeError('headersTimeout exceeds requestTimeout'), { code: 'ERR_OUT_OF_RANGE' })
+      }
+      this.keepAliveTimeout = httpInteger('keepAliveTimeout', settings.keepAliveTimeout) ?? 5000
       this.timeout = 0
       if (handler) this.on('request', handler)
       this.on(secure ? 'secureConnection' : 'connection', socket => handleConnection(this, socket))
