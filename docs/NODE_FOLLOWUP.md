@@ -51,9 +51,9 @@
 | --- | --- | --- |
 | `crypto.constants.OPENSSL_VERSION_NUMBER` | 已导出 | 与 constants.OPENSSL_VERSION_NUMBER 使用同一平台兼容宏。两个入口及 constants 绑定均为只读数值，不代表设备安全补丁版本。 |
 | `os.constants.signals.SIGINFO` | 缺少 | Android 没有 SIGINFO。实测 macOS 的编号 29 在 Android 上对应 SIGIO，保留平台差异。 |
-| `process.release.headersUrl` | 缺少 | 没有 Node 原生扩展 ABI 或对应的头文件发布包，不能提供下载地址。 |
-| `process.release.lts` | 缺少 | 运行库没有 Node 发行线的长期支持代号。构建机版本不能用作运行库的支持承诺。 |
-| `process.release.sourceUrl` | 缺少 | 没有与当前系统沙箱等同的 Node 源码发行包，不能返回构建机的源码下载地址。 |
+| `process.release.headersUrl` | 缺少 | 默认 Android 身份没有 Node 原生扩展头文件。启用 useNodeReleaseMetadata 时给出目标 Node.js 版本的官方头文件地址，不提供在 Android 加载原生扩展的能力。 |
+| `process.release.lts` | 缺少 | Android 运行库没有 Node 的 LTS 代号。启用 useNodeReleaseMetadata 后，目标版本属于 LTS 时读取其真实代号。本次为 Krypton。 |
+| `process.release.sourceUrl` | 缺少 | 默认 Android 身份没有对应的 Node 源码发行包。启用 useNodeReleaseMetadata 后指向构建运行库时目标 Node.js 版本的官方源码地址。 |
 | `process.report.reportOnFatalError` | 已导出 | 默认关闭，开启后在求值和配置变化时同步报告快照。系统异常终止回调可向授权目录或指定标准流写出 FatalError。不能在已终止的 isolate 内重取栈，纯内存卷无法保留崩溃后的文件。 |
 
 ## 原有的 128 个受限顶层 API

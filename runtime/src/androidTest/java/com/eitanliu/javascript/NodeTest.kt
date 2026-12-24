@@ -177,6 +177,25 @@ class NodeTest {
                     assertTrue(runCatching { session.execute("require('missing-package')") }.isFailure)
                     assertEquals("1m", session.execute("require('ms')(60000)"))
                 }
+                val options = SessionOptions(modules = modules, useNodeReleaseMetadata = true)
+                runtime.openSession(options).use { session ->
+                    val result = session.execute(
+                        """
+                        const { version, versions, release } = await import('node:process')
+                        const semver = require('semver')
+                        const assert = require('node:assert/strict')
+                        assert.equal(semver.valid(version), versions.node)
+                        assert.equal(semver.satisfies(versions.node, version), true)
+                        assert.equal(release, process.release)
+                        assert.equal(release.name, 'node')
+                        assert.equal(process.platform, 'android')
+                        assert.equal(versions.modules, undefined)
+                        assert.equal(versions.napi, undefined)
+                        'ok'
+                        """.trimIndent(),
+                    )
+                    assertEquals("ok", result)
+                }
             }
         } finally {
             root.deleteRecursively()

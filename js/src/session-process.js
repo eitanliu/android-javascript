@@ -88,6 +88,7 @@ function diagnostics(process, os, fs, request, resources) {
       reportVersion: 5, event: 'JavaScript API', trigger: filename ? 'API' : 'GetReport', filename,
       dumpEventTime: time.toISOString(), dumpEventTimeStamp: String(time.getTime()),
       processId: process.pid, cwd: process.cwd(), commandLine: process.argv.slice(),
+      ...(process.version ? { nodejsVersion: process.version } : {}),
       arch: process.arch, platform: process.platform, componentVersions: { ...process.versions },
       release: { ...process.release }, osName: os.type(), osRelease: os.release(),
       osVersion: os.version(), osMachine: os.machine(), cpus: os.cpus(), host: os.hostname(),

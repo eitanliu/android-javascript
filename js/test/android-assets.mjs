@@ -9,6 +9,7 @@ import exchange from './audit/key-exchange.cjs'
 import { request as signedRequest } from './audit/rsa-fixture.cjs'
 import synchronousModules from './audit/module-sync.cjs'
 import workspace from './audit/workspace.cjs'
+import readRelease from './audit/release.cjs'
 
 const root = join(process.argv[2], 'npm-fixture')
 await mkdir(root, { recursive: true })
@@ -21,6 +22,8 @@ await cp('test/contracts', join(process.argv[2], 'contracts'), { recursive: true
 await cp('test/host-contracts', join(process.argv[2], 'host-contracts'), { recursive: true })
 await cp('test/process-exit', join(process.argv[2], 'process-exit'), { recursive: true })
 await cp('test/audit/snapshot.cjs', join(process.argv[2], 'audit/snapshot.cjs'))
+await cp('test/audit/release.cjs', join(process.argv[2], 'audit/release.cjs'))
+await writeFile(join(process.argv[2], 'audit/release.json'), JSON.stringify(readRelease()))
 await cp('test/audit/addon.cjs', join(process.argv[2], 'audit/addon.cjs'))
 await cp('test/audit/supplement.cjs', join(process.argv[2], 'audit/supplement.cjs'))
 await cp('test/audit/histograms.cjs', join(process.argv[2], 'audit/histograms.cjs'))

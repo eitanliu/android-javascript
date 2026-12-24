@@ -23,8 +23,22 @@ function hrtime(since = [0, 0]) {
 }
 hrtime.bigint = () => BigInt(Math.floor(performance.now() * 1e6))
 
+function releaseInfo(process, enabled) {
+  const target = enabled ? NODE_TARGET_RELEASE : undefined
+  const release = target ? { ...target.release } : { name: 'android-javascript' }
+  const versions = target ? { node: target.node } : {}
+  // 与 Node 一致，字段可枚举、可重定义，普通赋值不会替换发行信息。
+  for (const object of [release, versions]) {
+    for (const key of Object.keys(object)) Object.defineProperty(object, key, { writable: false })
+  }
+  for (const [key, value] of Object.entries({ version: target?.version ?? '', versions, release })) {
+    Object.defineProperty(process, key, { value, enumerable: true, configurable: true })
+  }
+}
+
 export function environment({
   arch = 'unknown', release = '', parallelism = 1, heapBytes = 0, priority = 0, sessionId = 1, tlsAlpn = false, tlsBoringSslVersion,
+  useNodeReleaseMetadata = false,
 }, constants) {
   const uptime = () => performance.now() / 1000
   const process = Object.assign(processConfiguration(new EventEmitter()), {
@@ -35,9 +49,7 @@ export function environment({
     execArgv: [],
     execPath: '/android-javascript',
     arch, platform: 'android', title: 'android-javascript',
-    // 仅表示隔离环境，不伪造 Node 版本、宿主进程 ID 或设备用户信息。
-    ppid: 0, version: '', versions: {}, exitCode: undefined,
-    release: { name: 'android-javascript' },
+    ppid: 0, exitCode: undefined,
     features: {
       inspector: false, debug: false, uv: false, ipv6: true,
       tls: true, tls_alpn: tlsAlpn, tls_sni: true, tls_ocsp: false, openssl_is_boringssl: tlsBoringSslVersion !== undefined,
@@ -66,6 +78,7 @@ export function environment({
       if (!this.emit('warning', warning)) console.warn(String(warning))
     },
   })
+  releaseInfo(process, useNodeReleaseMetadata)
   Object.defineProperty(process, 'pid', { value: sessionId, enumerable: true })
   accessors(process.features, ['cached_builtins', 'require_module', 'quic', 'typescript'])
   lazy(process, 'stdout', () => output(text => console.log(text)))

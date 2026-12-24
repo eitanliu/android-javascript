@@ -50,6 +50,11 @@ abstract class NpmTestAssets : Exec() {
     }
 }
 
+// 目标版本影响运行库内的兼容信息以及测试基线。切换构建用 Node.js 时重新生成两者。
+val nodeRelease = providers.exec {
+    commandLine("node", "-p", "JSON.stringify([process.version, process.release])")
+}.standardOutput.asText
+
 androidComponents.onVariants { variant ->
     val assets = variant.androidTest?.sources?.assets ?: return@onVariants
     val js = rootProject.layout.projectDirectory.dir("js")
@@ -57,6 +62,7 @@ androidComponents.onVariants { variant ->
     val fixtures = tasks.register<NpmTestAssets>("prepare${variantName}NpmTestAssets") {
         dependsOn(":installJavaScript")
         workingDir(js)
+        inputs.property("nodeRelease", nodeRelease)
         inputs.dir(js.dir("test/contracts"))
         inputs.dir(js.dir("test/host-contracts"))
         inputs.dir(js.dir("test/process-exit"))
@@ -67,6 +73,7 @@ androidComponents.onVariants { variant ->
             js.file("test/npm-project.mjs"),
             js.file("test/entry.ts"),
             js.file("test/audit/snapshot.cjs"),
+            js.file("test/audit/release.cjs"),
             js.file("test/audit/addon.cjs"),
             js.file("test/audit/histograms.cjs"),
             js.file("test/audit/http-exchange.cjs"),
@@ -88,5 +95,6 @@ androidComponents.onVariants { variant ->
 }
 
 tasks.withType<Exec>().matching { it.name.startsWith("bundle") && it.name.endsWith("JavaScript") }.configureEach {
+    inputs.property("nodeRelease", nodeRelease)
     inputs.dir(rootProject.layout.projectDirectory.dir("js/licenses"))
 }

@@ -194,3 +194,12 @@
 共 517 个名称，缺少 4 个，描述符差异 0 个。
 
 - 缺少 `os.constants.signals.SIGINFO`、`process.release.headersUrl`、`process.release.lts`、`process.release.sourceUrl`
+
+## 可选 Node.js 发行信息
+
+使用 `SessionOptions(useNodeReleaseMetadata = true)` 后，已分别核对构建时 Node.js v24.24.0 的版本字段、发行信息和诊断报告。下列结果只统计启用选项的会话，默认统计保持 Android 身份。
+
+发行字段为 `process.release.name`、`process.release.lts`、`process.release.sourceUrl`、`process.release.headersUrl`。
+
+- 默认文件模式共核对 517 个命名空间成员，缺少 `os.constants.signals.SIGINFO`，描述符差异 0 个。
+- 内存卷模式共核对 517 个命名空间成员，缺少 `os.constants.signals.SIGINFO`，描述符差异 0 个。

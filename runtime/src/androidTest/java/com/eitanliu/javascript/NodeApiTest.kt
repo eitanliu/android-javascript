@@ -137,15 +137,17 @@ class NodeApiTest {
         }
     }
 
-    // 只在测试 APK 的私有目录保存本轮接口清单，两个模式均通过后才写入完成标记。
+    // 只在测试 APK 私有目录保存清单，两种文件模式与发行信息开关的四种组合都通过后才写入完成标记。
     @Test
     fun snapshotPublicApis() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val manifest = File(context.filesDir, "node-api-info.json")
         if (manifest.exists()) check(manifest.delete())
-        val scripts = listOf("snapshot.cjs", "supplement.cjs").associateWith { name ->
+        val scripts = listOf("snapshot.cjs", "supplement.cjs", "release.cjs").associateWith { name ->
             context.assets.open("audit/$name").bufferedReader().use { it.readText() }
         }
+        val target = context.assets.open("audit/release.json").bufferedReader().use { Json.parseToJsonElement(it.readText()) }
+        val local = Json.parseToJsonElement("""{"version":"","versions":{},"release":{"name":"android-javascript"}}""")
         JavaScriptRuntime.connect(context).use { runtime ->
             for (mode in listOf("host", "memory")) {
                 val options = SessionOptions(
@@ -153,12 +155,26 @@ class NodeApiTest {
                     memoryFileSystem = mode == "memory",
                 )
                 runtime.openSession(options).use { session ->
-                    val result = session.execute("globalThis.snapshot = require('./snapshot.cjs')(require)")
+                    val capture = "globalThis.snapshot = require('./snapshot.cjs')(require)"
+                    val supplement = "require('./supplement.cjs')(require, Object.keys(snapshot))"
+                    val result = session.execute(capture)
                     val modules = Json.parseToJsonElement(result).jsonObject
                     assertEquals(29, modules.size)
                     File(context.filesDir, "node-api-$mode.json").writeText(result)
-                    val extra = session.execute("require('./supplement.cjs')(require, Object.keys(snapshot))")
+                    val extra = session.execute(supplement)
                     File(context.filesDir, "node-api-$mode-extra.json").writeText(extra)
+                    val release = "require('./release.cjs')(true)"
+                    assertEquals(local, Json.parseToJsonElement(session.execute(release)))
+                    runtime.openSession(options.copy(useNodeReleaseMetadata = true)).use { compatible ->
+                        val value = compatible.execute(release)
+                        assertEquals(target, Json.parseToJsonElement(value))
+                        File(context.filesDir, "node-api-$mode-release.json").writeText(value)
+                        assertEquals(modules, Json.parseToJsonElement(compatible.execute(capture)))
+                        val enabled = compatible.execute(supplement)
+                        File(context.filesDir, "node-api-$mode-release-extra.json").writeText(enabled)
+                        compatible.execute("delete process.release.sourceUrl")
+                    }
+                    assertEquals(local, Json.parseToJsonElement(session.execute(release)))
                 }
             }
         }

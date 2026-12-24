@@ -5,6 +5,24 @@ const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const sandbox = require('./sandbox.cjs')
 const workspace = require('./audit/workspace.cjs')
+const readRelease = require('./audit/release.cjs')
+
+// 同时打开默认和兼容会话。npm 依赖可读目标版本，修改一个会话的可配置属性不影响另一个会话。
+test('nodeReleaseMetadata', async t => {
+  const sources = { 'node_modules/runtime-info/index.js': 'module.exports = ' + readRelease }
+  const local = { version: '', versions: {}, release: { name: 'android-javascript' } }
+  for (const memoryFileSystem of [false, true]) {
+    const standard = await sandbox(sources, {}, { memoryFileSystem })
+    t.after(standard.close)
+    const compat = await sandbox(sources, {}, { memoryFileSystem, useNodeReleaseMetadata: true })
+    t.after(compat.close)
+    const script = "require('runtime-info')(true)"
+    assert.deepEqual(JSON.parse(await standard(script)), local)
+    assert.deepEqual(JSON.parse(await compat(script)), readRelease())
+    await compat("Object.defineProperty(process.release, 'name', { value: 'local' })")
+    assert.deepEqual(JSON.parse(await standard(script)), local)
+  }
+})
 
 // 同名模块的 JavaScript 回退、扩展路径解析和失败缓存与禁用扩展的原生进程一致。
 test('nativeAddonResolution', async t => {

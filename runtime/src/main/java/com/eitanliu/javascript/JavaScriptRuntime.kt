@@ -44,6 +44,8 @@ class JavaScriptExitException(val exitCode: Int, val signal: String? = null) :
 /**
  * 选项按会话生效。timeoutMillis 为 0 时不设置执行时限，heapBytes 为 0 时由系统引擎选择堆大小。
  * 显式设置堆大小需要提供程序支持。处理器在后台协程执行，关闭会话时取消。
+ * useNodeReleaseMetadata 仅供依赖 Node.js 发行信息的脚本使用。开启时读取随运行库打包的目标版本与发行字段。
+ * 默认保留 Android 运行库身份。开关不改变系统平台、引擎、权限或原生扩展支持，不会下载文件。
  */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),
@@ -57,6 +59,7 @@ data class SessionOptions(
     val memoryFileSystem: Boolean = false,
     val webSocketAccess: WebSocketAccess? = null,
     val processAccess: ProcessAccess = ProcessAccess(),
+    val useNodeReleaseMetadata: Boolean = false,
 ) {
     init {
         require(timeoutMillis >= 0 && heapBytes >= 0)
@@ -236,6 +239,7 @@ private class Session(
                 put("resources", options.processAccess.resources)
                 put("changeIdentity", options.processAccess.changeIdentity)
                 put("changePriority", options.processAccess.changePriority)
+                put("useNodeReleaseMetadata", options.useNodeReleaseMetadata)
                 put("release", Build.VERSION.RELEASE)
                 put("parallelism", Runtime.getRuntime().availableProcessors())
                 put("heapBytes", options.heapBytes)

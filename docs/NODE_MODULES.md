@@ -34,7 +34,7 @@
 | os | 平台、架构、系统版本、字节序、并行度、优先级查询和设置及常量组。授权后 userInfo 可读取应用用户名、用户和组 | 调度设置仅作用于获授权的宿主应用主线程，系统可能拒绝提高优先级。不披露设备账号、网卡和详细 CPU 信息。内存按沙箱配置报告，空闲量和系统负载为占位值 |
 | path | POSIX 与 Win32 路径拼接、格式化、命名空间和 matchesGlob | 默认根目录为 /。匹配使用 JS 实现，不保证全部扩展 glob 或驱动器工作目录语义 |
 | perf_hooks | 标记、测量、观察器、资源计时、timerify、滑动窗口、直方图互操作、指数加权统计、事件循环延迟和利用率 | 利用率按求值与宿主消息间隔估算。直方图已验证版本 1 的偏移、比例、64 位数值及计数，无完整网络阶段计时 |
-| process | argv、cwd、chdir、loadEnvFile、兼容绑定、nextTick、hrtime、会话信号、退出、异常捕获、致命错误报告、源码映射和 umask。可分别授权用户与组查询、资源计数及身份变更 | env 隔离，pid 为逻辑会话编号，version 为空。普通应用请求切换身份受系统调用策略限制。资源统计按宿主应用、主线程或 Java 堆区分 |
+| process | argv、cwd、chdir、loadEnvFile、兼容绑定、nextTick、hrtime、会话信号、退出、异常捕获、致命错误报告、源码映射和 umask。可分别授权用户与组查询、资源计数及身份变更 | env 隔离，pid 为逻辑会话编号，version 默认空，可按会话启用目标发行信息。普通应用请求切换身份受系统调用策略限制。资源统计按宿主应用、主线程或 Java 堆区分 |
 | querystring | 重复键、最大字段数、分隔符、自定义编码、损坏 UTF-8 回退、转义与反转义 | 不把方括号键自动变成嵌套对象 |
 | stream | Readable、Writable、Transform、duplexPair、默认高水位、流状态和 Web 流转换 | 未覆盖所有背压、BYOB 与底层文件句柄行为 |
 | stream/consumers | text、json、buffer、bytes、arrayBuffer 和 blob，验证跨块 UTF-8 | 先汇总内存数据，不适合无限流 |
@@ -47,6 +47,14 @@
 | url | WHATWG URL、URLPattern、域名编码、文件 URL 字节、HTTP 选项和旧式解析 | resolve 返回普通字符串，文件转换按 POSIX 路径 |
 | util | 自定义对象显示及默认选项、格式化、参数与环境解析、MIME、差异比较、防抖、限流、会话内取消信号转移、SIGINT 跟踪和错误查询 | MessageChannel 只在同一会话内传递。不能跨 Worker 或安装进程信号处理器，堆栈依赖引擎 |
 | zlib | gzip、deflate、raw、unzip、Brotli、Zstandard、CRC32、同步、回调和流式刷新 | Brotli 与 Zstandard 压缩需要 WebAssembly 和 ArrayBuffer 传输。中途刷新分别使用字面块或多帧，不保证压缩字节及参数与原生一致。可按调用指定 maxOutputLength |
+
+## 发行信息
+
+默认使用 Android 运行库身份，`process.release` 仅含 `name: 'android-javascript'`，`process.version` 为空字符串，`process.versions` 为空对象。依赖发行线或版本范围的 npm 包可单独使用 `SessionOptions(useNodeReleaseMetadata = true)`。该选项与文件模式、宿主权限相互独立。
+
+启用后，构建 AAR 使用的 Node.js 提供 [process.release](https://nodejs.org/docs/latest-v24.x/api/process.html#processrelease) 的 `name`、`lts`、`sourceUrl`、`headersUrl` 以及 `process.version` 和 `process.versions.node`。仅保留目标版本实际提供的字段，非 LTS 版本不补写代号。诊断报告同步反映目标版本与发行信息。普通赋值不能替换这些字段，可按 Node.js 的属性描述符重定义，影响只在当前会话内。
+
+本次对照版本为 v24.24.0，代号 Krypton。地址指向该版本的 Node.js 官方发布包。运行库不发起下载，Android 本身不因此具备 Node.js 原生扩展 ABI、N-API、OpenSSL 或桌面 V8 版本。脚本看到的 `process.platform` 仍为 `android`，系统版本继续由 `os.release()` 提供。
 
 ## 异步上下文
 

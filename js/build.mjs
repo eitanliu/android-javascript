@@ -16,6 +16,9 @@ const portable = Object.fromEntries(Object.entries(constants).filter(([name]) =>
 const dnsCodes = Object.fromEntries(Object.entries(dns).filter(([key, value]) =>
   /^[A-Z0-9_]+$/.test(key) && ['string', 'number'].includes(typeof value)))
 const { OPENSSL_VERSION_NUMBER, ...cryptoFlags } = cryptoConstants
+// 只保留发行信息，不把构建机的平台、原生模块 ABI 或组件版本注入设备。
+const { name, lts, sourceUrl, headersUrl } = process.release
+const target = { version: process.version, node: process.versions.node, release: { name, lts, sourceUrl, headersUrl } }
 const output = (process.argv[2] ?? '../build/javascript-test') + (page ? '/eitan/webview' : '/eitan/javascript')
 const result = await build({
   entryPoints: [page ? 'src/execute.js' : 'src/index.js'],
@@ -41,6 +44,7 @@ const result = await build({
     global: 'globalThis',
     'import.meta.url': '""',
     NODE_HTTP_STATUS_CODES: JSON.stringify(STATUS_CODES),
+    NODE_TARGET_RELEASE: JSON.stringify(target),
     NODE_MAX_STRING_LENGTH: String(kStringMaxLength),
     NODE_STYLES: JSON.stringify(inspect.colors),
     NODE_SYSTEM_ERRORS: JSON.stringify([...getSystemErrorMap()]),

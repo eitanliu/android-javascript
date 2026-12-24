@@ -8,6 +8,7 @@ const exchange = require('./key-exchange.cjs')
 const remaining = require('./remaining.cjs')
 const memberReview = require('./member-review.cjs')
 const followup = require('./followup.cjs')
+const readRelease = require('./release.cjs')
 const assert = require('node:assert/strict')
 const { importHistogram } = require('node:perf_hooks')
 const native = snapshot(require)
@@ -42,8 +43,12 @@ async function read(mode) {
       'cat', 'files/node-api-' + mode + '.json'], { encoding: 'utf8' })
     return JSON.parse(value)
   }
-  const run = await require('../sandbox.cjs')({}, {}, { memoryFileSystem: mode.startsWith('memory') })
+  const run = await require('../sandbox.cjs')({}, {}, {
+    memoryFileSystem: mode.startsWith('memory'),
+    useNodeReleaseMetadata: mode.includes('-release'),
+  })
   try {
+    if (mode.endsWith('-release')) return JSON.parse(await run('(' + readRelease + ')(true)'))
     if (mode.endsWith('-extra')) {
       return JSON.parse(await run('(' + supplement + ')(require,' + JSON.stringify(Object.keys(native)) + ')'))
     }
@@ -105,12 +110,23 @@ async function report() {
   const memoryFields = await read('memory-extra')
   const hostExtra = extraDifferences(hostFields)
   const memoryExtra = extraDifferences(memoryFields)
+  const target = readRelease()
+  const release = { target }
+  for (const [mode, baseline] of [['host', hostFields], ['memory', memoryFields]]) {
+    assert.deepEqual(await read(mode + '-release'), target, 'Node release metadata differs in ' + mode)
+    const enabled = await read(mode + '-release-extra')
+    const namespaces = { ...baseline.namespaces }
+    for (const [name, value] of Object.entries(target.release)) namespaces['process.release.' + name] = typeof value
+    assert.deepEqual(enabled, { functions: baseline.functions, namespaces }, 'Unexpected release API change in ' + mode)
+    release[mode] = extraDifferences(enabled).namespaces
+  }
   const scope = process.argv[2] ? 'android' : 'vm'
   fs.mkdirSync(folder, { recursive: true })
   const report = {
     version: process.version, platform: process.platform, device: info,
     modules: normal, memoryFs: memory.fs, memoryProcess: memory.process,
     supplement: { host: hostExtra, memory: memoryExtra },
+    release,
   }
   if (info) {
     const review = remaining(hostSnapshot, memorySnapshot)
@@ -195,6 +211,15 @@ async function report() {
         if (items.length) lines.push('', '- ' + field + ' ' + items.map(item => '`' + item + '`').join('、'))
       }
     }
+  }
+  lines.push('', '## 可选 Node.js 发行信息', '',
+    '使用 `SessionOptions(useNodeReleaseMetadata = true)` 后，已分别核对构建时 Node.js ' + target.version +
+    ' 的版本字段、发行信息和诊断报告。下列结果只统计启用选项的会话，默认统计保持 Android 身份。', '',
+    '发行字段为 ' + Object.keys(target.release).map(name => '`process.release.' + name + '`').join('、') + '。', '')
+  for (const [key, label] of [['host', '默认文件'], ['memory', '内存卷']]) {
+    const { total, missing, types } = release[key]
+    const absent = missing.length ? '缺少 ' + missing.map(name => '`' + name + '`').join('、') : '无缺项'
+    lines.push('- ' + label + '模式共核对 ' + total + ' 个命名空间成员，' + absent + '，描述符差异 ' + types.length + ' 个。')
   }
   fs.writeFileSync(path.join(folder, scope + '.md'), lines.join('\n') + '\n')
 }

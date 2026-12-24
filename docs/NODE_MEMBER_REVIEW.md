@@ -12,6 +12,8 @@
 | 函数属性 | 58 个普通函数属性 | 9 | 9 | 0 |
 | 命名空间 | 517 个成员 | 39 | 35 | 4 |
 
+表中按默认 Android 运行库身份计数。显式开启 `SessionOptions(useNodeReleaseMetadata = true)` 后，两种文件模式另有 3 个 Node.js 目标版本的发行字段。该配置单独清点，不并入默认导出。详见[发行信息](NODE_MODULES.md)。
+
 “已导出”表示设备快照中有此名称，并在说明中列出实际支持范围。“缺少”表示没有足够的系统接口或对应数据。两种文件模式在以上清单中的名称状态一致。对行为的判断结合[通用脚本](../js/test/contracts/)、[授权目录及网络脚本](../js/test/host-contracts/)和[Android 测试](../runtime/src/androidTest/java/com/eitanliu/javascript/)，不会把名称存在当作全部参数、时间顺序和错误都已通过测试。
 
 内存卷初始共有 327 条缺失成员路径，其中 178 条属于文件模块。复用读写流、时间属性和目录读取逻辑后，文件模块缺失成员降至 0。两种模式各缺少 2 条原型成员，均为读取 TLS Finished 的方法。动态创建的 FileHandle 另测资源编号、按行读取、字节流和取消，这些实例方法不计入 178 条基线。
@@ -302,9 +304,9 @@
 | 216 | `process.features.tls_alpn` | 已导出 | 根据 Android API 29 的协商接口报告能力。两端已核对选中的应用协议，实际协议名限 ASCII。 |
 | 217 | `process.features.tls_ocsp` | 已导出 | 返回 false，未向脚本公开 Node 的 OCSP 请求与响应事件。 |
 | 218 | `process.features.tls_sni` | 已导出 | 返回 true。仅对端点本身和宿主列出的附加 SNI 名称生效。 |
-| 219 | `process.release.headersUrl` | 缺少 | 没有 Node 原生扩展 ABI 或对应的头文件发布包，不能提供下载地址。 |
-| 220 | `process.release.lts` | 缺少 | 运行库没有 Node 发行线的长期支持代号。构建机版本不能用作运行库的支持承诺。 |
-| 221 | `process.release.sourceUrl` | 缺少 | 没有与当前系统沙箱等同的 Node 源码发行包，不能返回构建机的源码下载地址。 |
+| 219 | `process.release.headersUrl` | 缺少 | 默认 Android 身份没有 Node 原生扩展头文件。启用 useNodeReleaseMetadata 时给出目标 Node.js 版本的官方头文件地址，不提供在 Android 加载原生扩展的能力。 |
+| 220 | `process.release.lts` | 缺少 | Android 运行库没有 Node 的 LTS 代号。启用 useNodeReleaseMetadata 后，目标版本属于 LTS 时读取其真实代号。本次为 Krypton。 |
+| 221 | `process.release.sourceUrl` | 缺少 | 默认 Android 身份没有对应的 Node 源码发行包。启用 useNodeReleaseMetadata 后指向构建运行库时目标 Node.js 版本的官方源码地址。 |
 | 222 | `process.report.reportOnFatalError` | 已导出 | 默认关闭，开启后在求值和配置变化时同步报告快照。系统异常终止回调可向授权目录或指定标准流写出 FatalError。不能在已终止的 isolate 内重取栈，纯内存卷无法保留崩溃后的文件。 |
 | 223 | `process.report.reportOnSignal` | 已导出 | 按开关注册或移除会话信号监听，核对 Signal 报告的事件、文件名和隐私过滤。目录写入仍需授权。 |
 | 224 | `process.report.signal` | 已导出 | 默认 SIGUSR2，支持已知信号与监听器迁移。只处理当前会话可投递的信号。 |
