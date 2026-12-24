@@ -4,7 +4,7 @@
 
 | 分类 | 起点缺少 | 本轮新增导出 | 仍缺少 |
 | --- | ---: | ---: | ---: |
-| 顶层名称 | 12 | 7 | 5 |
+| 顶层名称 | 12 | 10 | 2 |
 | 成员路径 | 13 | 5 | 8 |
 | 子命名空间 | 6 | 1 | 5 |
 
@@ -16,10 +16,10 @@
 | --- | --- | --- |
 | `constants.OPENSSL_VERSION_NUMBER` | 缺少 | Node 返回链接的 OpenSSL 数字版本。脚本密码库与 Android TLS 提供程序没有同一个 OpenSSL 构建版本，不能套用构建机的值。 |
 | `constants.SIGINFO` | 缺少 | macOS 提供状态查询信号，Android/Linux 没有对应信号。复用同一数字会指向不同操作。 |
-| `crypto.setEngine` | 缺少 | Node 调用进程里的 OpenSSL ENGINE 注册机制。隔离运行库没有该注册表或原生插件加载入口，不能选择外部引擎。 |
+| `crypto.setEngine` | 受限 | 仅支持参数校验和未编入自定义引擎的分支。类型错误为 ERR_INVALID_ARG_TYPE，其他调用为 ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED。本机启用了 ENGINE 的 Node 对不存在的引擎报 ERR_CRYPTO_ENGINE_UNKNOWN，Android 没有可切换的 OpenSSL ENGINE。 |
 | `os.setPriority` | 受限 | 需 changePriority。单参数、PID 0 和当前逻辑 PID 作用于 Android 应用主线程。使用系统 setpriority 并回读，已验证 nice 值实际增加 1。其他 PID 不会传给系统，提高优先级仍受内核权限限制。 |
-| `process.dlopen` | 缺少 | 需要在 Node 进程中装载有 ABI 约定的原生扩展。Android 沙箱没有 Node-API 注册环境或动态库授权。 |
-| `process.execve` | 缺少 | 需要用可执行文件、参数和环境替换当前进程映像。脚本会话没有可替换的独立操作系统进程。 |
+| `process.dlopen` | 受限 | 按 Node 禁用扩展的行为，在读取参数前抛出 ERR_DLOPEN_DISABLED。已验证 .node 路径解析、动态导入、失败缓存清理和包的脚本回退。系统引擎没有 Node-API 装载环境，不能执行原生扩展。 |
+| `process.execve` | 受限 | 脚本 isolate 与其他会话共享进程，按原生 Worker 行为在参数校验前抛出 ERR_WORKER_UNSUPPORTED_OPERATION，并在首次调用时发出实验性警告。没有可独立替换的进程映像。 |
 | `process.initgroups` | 受限 | 需 changeIdentity。按用户名或用户 ID 和附加组调用系统 initgroups。Android 的实现依赖 setgroups，普通应用策略禁止此调用，返回 EPERM。 |
 | `process.setegid` | 受限 | 需 changeIdentity。支持组名和数字，设置当前有效组成功。普通应用的系统调用过滤生效时请求其他有效组返回 EPERM，原组保持不变。 |
 | `process.seteuid` | 受限 | 需 changeIdentity。校验用户标识，设置当前有效用户成功。普通应用的系统调用过滤生效时请求其他有效用户返回 EPERM，原用户保持不变。 |

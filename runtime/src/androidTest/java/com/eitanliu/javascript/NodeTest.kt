@@ -18,6 +18,36 @@ import java.nio.file.Files
 class NodeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 两种文件模式都只登记扩展文件名，验证解析、错误码、失败缓存和依赖的脚本回退。
+    @Test
+    fun disabledNativeAddonsResolveWithoutReadingBinary() = runBlocking {
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "addons").toFile()
+        try {
+            val script = context.assets.open("audit/addon.cjs").bufferedReader().use { it.readText() }
+            File(root, "entry.cjs").writeText(script)
+            File(root, "fallback.js").writeText("module.exports = 42")
+            val files = setOf("binding.node", "node_modules/native-package/index.node")
+            for (name in files) {
+                val binary = File(root, name)
+                binary.parentFile?.mkdirs()
+                binary.writeBytes(byteArrayOf(0xff.toByte(), 0, 1))
+            }
+            val sources = NodeProject.load(root)
+            assertEquals(setOf("entry.cjs", "fallback.js"), sources.keys)
+            assertEquals(files, (sources as NodeProject.Sources).nativeAddons)
+            JavaScriptRuntime.connect(context).use { runtime ->
+                for (memory in listOf(false, true)) {
+                    val options = SessionOptions(modules = sources, memoryFileSystem = memory)
+                    runtime.openSession(options).use { session ->
+                        assertEquals("ok", session.evaluate("require('./entry.cjs')()"))
+                    }
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     // 实际导入带链接的工作区包。项目外目标、失效和循环链接不产生模块，也不递归清理目标。
     @Test
     fun linkedWorkspaceAndSourceMaps() = runBlocking {

@@ -138,7 +138,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     fs, 'fs/promises': fs.promises,
     http, https,
     'timers/promises': timerPromises,
-  }, system.memoryFileSystem, system.resources, system.moduleLinks)
+  }, system.memoryFileSystem, system.resources, system.moduleLinks, system.nativeAddons)
   lazy(crypto.constants, 'defaultCipherList', () => constants.defaultCoreCipherList, true)
   globalThis.require = loader.require
   globalThis.evaluateScript = async (source, body = false) => {

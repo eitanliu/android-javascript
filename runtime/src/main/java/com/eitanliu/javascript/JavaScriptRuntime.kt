@@ -243,8 +243,9 @@ private class Session(
                 put("constants", platformConstants)
                 put("dnsServers", JsonArray(options.socketAccess?.dnsServers?.keys.orEmpty().map { JsonPrimitive(it) }))
                 put("boundSockets", boundSockets)
-                val links = (options.modules as? NodeProject.Sources)?.links.orEmpty()
-                put("moduleLinks", JsonObject(links.mapValues { JsonPrimitive(it.value) }))
+                val project = options.modules as? NodeProject.Sources
+                put("moduleLinks", JsonObject(project?.links.orEmpty().mapValues { JsonPrimitive(it.value) }))
+                put("nativeAddons", JsonArray(project?.nativeAddons.orEmpty().map { JsonPrimitive(it) }))
                 put("udp4", options.socketAccess?.datagramAddress(ipv4 = true))
                 put("udp6", options.socketAccess?.datagramAddress(ipv4 = false))
                 val ssl = options.socketAccess?.tlsContext ?: SSLContext.getDefault()

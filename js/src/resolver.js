@@ -80,7 +80,7 @@ export function resolver(files, builtins) {
     }
   }
   function asFile(base) {
-    const file = ['', '.js', '.json', '.cjs', '.mjs'].map(ext => base + ext).find(file => files.has(file))
+    const file = ['', '.js', '.json', '.node', '.cjs', '.mjs'].map(ext => base + ext).find(file => files.has(file))
     if (file) return real(file)
   }
   function lookup(base) {

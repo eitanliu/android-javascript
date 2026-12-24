@@ -17,6 +17,7 @@ import { keyBytes, keyMethods, KeyObject, Sign, Verify } from './keys'
 import { X509Certificate } from './certificates'
 import { dhMethods } from './dh'
 import { alternateCall } from './host-sync'
+import { setEngine } from './platform-operations'
 
 const ciphers = new Map([['aes-128-gcm', 16], ['aes-192-gcm', 24], ['aes-256-gcm', 32]])
 
@@ -338,6 +339,7 @@ export async function cryptoModule(request) {
   const api = {
     ...keyMethods(randomBytes),
     ...dhMethods(randomBytes, withEntropy),
+    setEngine,
     getFips: () => 0,
     setFips(enabled) {
       if (enabled) throw Object.assign(new Error('No FIPS provider in this isolate'), { code: 'ERR_CRYPTO_FIPS_UNAVAILABLE' })

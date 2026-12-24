@@ -10,8 +10,8 @@ import java.nio.file.Files
 
 /** 导入项目和已安装的 node_modules，不授予运行期目录访问权限。读取失败或取消时不返回部分模块。 */
 object NodeProject {
-    /** 项目内链接单独保存，源码按真实文件计数。将 load 的结果直接传入会话可保留模块别名。 */
-    class Sources(val links: Map<String, String>) : LinkedHashMap<String, String>()
+    /** 项目内链接与原生扩展名称单独记录。传入原始结果才能区分扩展已禁用和文件不存在。 */
+    class Sources(val links: Map<String, String>, val nativeAddons: Set<String> = emptySet()) : LinkedHashMap<String, String>()
 
     /** 默认不限制总字节数和文件数量。传入正数 maxBytes 时按调用方设置检查源码总字节数。 */
     suspend fun load(directory: File, maxBytes: Int = 0): Map<String, String> =
@@ -19,8 +19,9 @@ object NodeProject {
             require(maxBytes >= 0 && directory.isDirectory)
             val root = directory.canonicalFile
             val links = mutableMapOf<String, String>()
-            val modules = Sources(links)
-            val extensions = setOf("js", "cjs", "mjs", "json", "map")
+            val nativeAddons = mutableSetOf<String>()
+            val modules = Sources(links, nativeAddons)
+            val extensions = setOf("js", "cjs", "mjs", "json", "map", "node")
             val ignored = setOf(".git", ".bin")
             fun linked(file: File): Boolean {
                 if (!Files.isSymbolicLink(file.toPath())) return false
@@ -48,11 +49,16 @@ object NodeProject {
                 ensureActive()
                 if (file.isDirectory || linked(file) || !file.isFile) continue
                 if (file.extension !in extensions) continue
+                val name = file.relativeTo(root).invariantSeparatorsPath
+                if (file.extension == "node") {
+                    nativeAddons.add(name)
+                    continue
+                }
                 if (maxBytes > 0) require(file.length() <= maxBytes - total) { "Project too large" }
                 val bytes = file.readBytes()
                 total += bytes.size
                 if (maxBytes > 0) require(total <= maxBytes) { "Project too large" }
-                modules[file.relativeTo(root).invariantSeparatorsPath] = bytes.decodeToString(throwOnInvalidSequence = true)
+                modules[name] = bytes.decodeToString(throwOnInvalidSequence = true)
             }
             modules
         }

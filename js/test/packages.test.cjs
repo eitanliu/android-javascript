@@ -6,6 +6,20 @@ const { execFileSync } = require('node:child_process')
 const sandbox = require('./sandbox.cjs')
 const workspace = require('./audit/workspace.cjs')
 
+// 同名模块的 JavaScript 回退、扩展路径解析和失败缓存与禁用扩展的原生进程一致。
+test('nativeAddonResolution', async t => {
+  const sources = {
+    'entry.cjs': fs.readFileSync(path.join(__dirname, 'audit/addon.cjs'), 'utf8'),
+    'fallback.js': 'module.exports = 42',
+  }
+  const nativeAddons = ['binding.node', 'node_modules/native-package/index.node']
+  for (const memoryFileSystem of [false, true]) {
+    const run = await sandbox(sources, {}, { memoryFileSystem, nativeAddons })
+    t.after(run.close)
+    assert.equal(await run("require('./entry.cjs')()"), 'ok')
+  }
+})
+
 // 两种模式下的工作区包都按真实模块位置解析依赖和源码栈。
 test('linkedWorkspace', async t => {
   for (const memoryFileSystem of [false, true]) {

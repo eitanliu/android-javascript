@@ -2,12 +2,13 @@
 
 以 29 个共有模块为基线。每个模块可用普通名称或 `node:` 前缀加载。下表按行为说明适配范围与限制。[公开 API 差异清单](NODE_API_AUDIT.md) 列出与 Node.js 24.24.0 对照时缺少的顶层名称、类成员、属性描述符及常量数值差异。行为用例和计数口径见 [测试记录](TESTING.md)。
 
-[顶层逐项复核](NODE_API_144.md)列出初始默认模式 144 项和内存卷 86 项的用途、状态及限制。复核名单中缺少的 71 个名称已补齐 66 个，另有 69 个已导出接口逐项保留了条件说明。当前两种模式各缺 5 个顶层名称。另有 8 个构造器或原型成员和 5 个子命名空间成员仍未提供，见[成员复核](NODE_MEMBER_REVIEW.md)。
+[顶层逐项复核](NODE_API_144.md)列出初始默认模式 144 项和内存卷 86 项的用途、状态及限制。复核名单中缺少的 71 个名称现已导出 69 个，其中 3 个仅支持原生禁用或不可用时的错误分支。两种模式各缺 2 个顶层常量。成员与命名空间的导出状态见[成员复核](NODE_MEMBER_REVIEW.md)。
 
 ## 加载规则
 
 - `runModule()` 从项目根入口启动，支持指定文件、package.json 的 main、目录 index、JSON、作用域包、嵌套 node_modules、包自引用、imports 与条件 exports。包条件按定义顺序匹配 node、module-sync、当前加载方式和 default，支持简单星号映射。
 - `require` 执行 CommonJS，支持 require.main、resolve、resolve.paths、cache、extensions、module.parent、children 和循环引用。初始化失败移除缓存。另提供 module.createRequire、isBuiltin 和 builtinModules。
+- `NodeProject.load` 只登记项目内 `.node` 路径，不加载原生二进制。存在的扩展可通过 require.resolve 查找，加载时与 Node.js 的 `--no-addons` 一致，抛出 `ERR_DLOPEN_DISABLED`。缺失模块仍为 `MODULE_NOT_FOUND`。包可以自行选择纯 JavaScript 实现。
 - `execute` 可直接使用静态 import、动态 import() 和顶层 await。加载 .mjs 或 type 为 module 的 .js 文件时，支持默认导出、具名导出、转导出、import.meta 与异步初始化。入口返回命名空间的 JSON 表示。普通 evaluate 使用引擎自己的脚本语义，发生同步调用转换时按 execute 的尾表达式规则返回。
 - 默认模式可识别的同步文件方法、资源查询和部分套接字调用由执行入口自动等待。支持静态模块引用、别名、局部函数、部分模块导出和数组回调。动态代码、未知高阶函数和依赖同一调用栈的用法仍有差异。详见[转换条件](NODE_API_144.md)。
 - `require` 可加载同步 ES 模块，按原生行为处理默认导出的 `__esModule` 标记与显式 `module.exports`。整个静态依赖图中存在顶层 await 时抛出 `ERR_REQUIRE_ASYNC_MODULE`。模块内部可转换的同步宿主方法仍会等待真实结果。ESM 的 JSON 导入需声明 `with { type: 'json' }`，动态导入使用 `import('./data.json', { with: { type: 'json' } })`。

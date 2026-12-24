@@ -5,6 +5,7 @@ import { umask } from './file-metadata'
 import { accessors, lazy } from './properties'
 import { processConfiguration } from './signals'
 import { queueCallback } from './bridge'
+import { processOperations } from './platform-operations'
 
 function output(write) {
   return new Writable({
@@ -27,6 +28,7 @@ export function environment({
 }, constants) {
   const uptime = () => performance.now() / 1000
   const process = Object.assign(processConfiguration(new EventEmitter()), {
+    ...processOperations(),
     env: Object.create(null),
     argv: ['android-javascript'],
     argv0: 'android-javascript',

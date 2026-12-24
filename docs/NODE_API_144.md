@@ -4,14 +4,14 @@
 
 | 模式 | 起始缺项 | 累计新增导出，含受限实现 | 仍未导出 |
 | --- | ---: | ---: | ---: |
-| 默认 | 144 | 139 | 5 |
-| 内存卷 | 86 | 81 | 5 |
+| 默认 | 144 | 142 | 2 |
+| 内存卷 | 86 | 84 | 2 |
 
-[默认模式复核名单](../js/test/audit/default-initial.json)包括 71 个缺项和 69 个受限项。71 项中已补齐 66 个受限实现，包含 44 个同步文件方法、2 个目录及环境方法、9 个应用查询、4 个会话控制接口和 7 个身份及调度接口。剩余 5 个顶层缺项见第 1、6、28、106 和 108 项。
+[默认模式复核名单](../js/test/audit/default-initial.json)包括 71 个缺项和 69 个受限项。71 项中已导出 69 个受限名称，包含 44 个同步文件方法、2 个目录及环境方法、9 个应用查询、4 个会话控制接口、7 个身份及调度接口和 3 个只支持平台错误分支的接口。后 3 项不能执行底层操作。未导出的平台常量见第 1、6 项。
 
 | 上轮默认状态 | 上轮数量 | 当前可用 | 当前受限 | 当前缺少 |
 | --- | ---: | ---: | ---: | ---: |
-| 缺少 | 71 | 0 | 66 | 5 |
+| 缺少 | 71 | 0 | 69 | 2 |
 | 受限 | 69 | 0 | 69 | 0 |
 | 可用 | 4 | 4 | 0 | 0 |
 
@@ -57,7 +57,7 @@
 | 25 | `crypto.publicDecrypt` | 受限 | 受限 | 受限 | 支持与 privateEncrypt 互操作的 PKCS#1 格式，其他填充选项拒绝。 |
 | 26 | `crypto.publicEncrypt` | 受限 | 受限 | 受限 | 支持默认 OAEP、自选定长摘要和标签，随机种子来自系统。已验证原生 Node 与隔离环境双向交换，系统设备使用临时密钥验证。现有提供程序没有覆盖全部 OpenSSL 填充选项。 |
 | 27 | `crypto.secureHeapUsed` | 受限 | 受限 | 受限 | 无独立安全堆，按未配置安全堆的 Node 默认状态报告 total、used、min 和 utilization。不能用来测量 JS 堆或 Android 内存。 |
-| 28 | `crypto.setEngine` | 缺少 | 缺少 | 缺少 | Node 调用进程里的 OpenSSL ENGINE 注册机制。隔离运行库没有该注册表或原生插件加载入口，不能选择外部引擎。 |
+| 28 | `crypto.setEngine` | 缺少 | 受限 | 受限 | 仅支持参数校验和未编入自定义引擎的分支。类型错误为 ERR_INVALID_ARG_TYPE，其他调用为 ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED。本机启用了 ENGINE 的 Node 对不存在的引擎报 ERR_CRYPTO_ENGINE_UNKNOWN，Android 没有可切换的 OpenSSL ENGINE。 |
 | 29 | `crypto.setFips` | 受限 | 受限 | 受限 | 关闭请求可用，开启请求报 ERR_CRYPTO_FIPS_UNAVAILABLE。没有可切换的 FIPS 提供程序。 |
 
 ## 名称解析与事件
@@ -179,9 +179,9 @@
 | 103 | `process.config` | 受限 | 受限 | 受限 | 提供冻结配置及目标架构、国际化等可检测特性。另有 process.features 标明协议、调试和加载能力。缺少 Node 的完整构建变量、链接参数或扩展编译配置。 |
 | 104 | `process.cpuUsage` | 缺少 | 受限 | 受限 | 需 resources。使用宿主应用进程的 getrusage 结果返回 user 和 system 微秒数，支持传入上次结果求差。不是单个脚本的 CPU 时间。 |
 | 105 | `process.debugPort` | 缺少 | 受限 | 受限 | 提供会话内独立的调试端口配置，按 Node 校验 0 或 1024 至 65535。系统没有 Inspector 服务，设置数值不启动监听。 |
-| 106 | `process.dlopen` | 缺少 | 缺少 | 缺少 | 需要在 Node 进程中装载有 ABI 约定的原生扩展。Android 沙箱没有 Node-API 注册环境或动态库授权。 |
+| 106 | `process.dlopen` | 缺少 | 受限 | 受限 | 按 Node 禁用扩展的行为，在读取参数前抛出 ERR_DLOPEN_DISABLED。已验证 .node 路径解析、动态导入、失败缓存清理和包的脚本回退。系统引擎没有 Node-API 装载环境，不能执行原生扩展。 |
 | 107 | `process.domain` | 受限 | 受限 | 受限 | 初始为 null。按需加载 domain 后支持嵌套作用域、绑定、拦截、事件成员和计时器错误路由。与进程异常捕获器互斥。系统未提供所有原生异步回调或 Promise 的域传播。 |
-| 108 | `process.execve` | 缺少 | 缺少 | 缺少 | 需要用可执行文件、参数和环境替换当前进程映像。脚本会话没有可替换的独立操作系统进程。 |
+| 108 | `process.execve` | 缺少 | 受限 | 受限 | 脚本 isolate 与其他会话共享进程，按原生 Worker 行为在参数校验前抛出 ERR_WORKER_UNSUPPORTED_OPERATION，并在首次调用时发出实验性警告。没有可独立替换的进程映像。 |
 | 109 | `process.exit` | 受限 | 受限 | 受限 | 触发一次 exit，允许监听器更新退出码，随后销毁当前 isolate。宿主异常保留脚本退出事件可见的有符号整数，原生子进程的系统状态只保留低八位。关闭依赖异步消息，不保证同步指令立即停止。 |
 | 110 | `process.finalization` | 受限 | 受限 | 受限 | 支持弱引用注册、注销及 exit、beforeExit 回调。需引擎支持 WeakRef 与 FinalizationRegistry。长驻会话不会因一次求值结束自动触发 beforeExit，强制终止不执行清理回调。 |
 | 111 | `process.getegid` | 缺少 | 受限 | 受限 | 需 identity。读取创建会话时 Android 宿主应用的有效组 ID，未授权时拒绝。 |

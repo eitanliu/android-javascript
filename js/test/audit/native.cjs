@@ -20,6 +20,26 @@ process.chdir(output)
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const exits = path.join(__dirname, '../process-exit')
 
+// 原生 --no-addons 对已安装扩展、缺失文件和加载失败后缓存作不同处理。
+test('nativeAddonResolution', () => {
+  const dir = fs.mkdtempSync(path.join(output, 'addons-'))
+  try {
+    const pkg = path.join(dir, 'node_modules/native-package')
+    fs.mkdirSync(pkg, { recursive: true })
+    fs.copyFileSync(path.join(__dirname, 'addon.cjs'), path.join(dir, 'entry.cjs'))
+    fs.writeFileSync(path.join(dir, 'binding.node'), Buffer.of(255, 0, 1))
+    fs.writeFileSync(path.join(pkg, 'index.node'), Buffer.of(0, 255, 2))
+    fs.writeFileSync(path.join(dir, 'fallback.js'), 'module.exports = 42')
+    const result = spawnSync(process.execPath, ['--no-addons', '-e', "require('./entry.cjs')().then(console.log)"], {
+      encoding: 'utf8', cwd: dir, timeout: 5000,
+    })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout.trim(), 'ok')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // 原生解析器通过实际 UDP 和 TCP 接收同一个回环服务的响应，核实截断重查与超时尝试次数。
 test('dnsWire', { timeout: 10000 }, async t => {
   const packet = require('dns-packet')
@@ -243,6 +263,16 @@ for (const name of fs.readdirSync(folder).filter(file => file.startsWith('parity
   // 原生进程执行与 Android 测试 APK 相同的断言，避免将本机隔离上下文误当作 Node 基线。
   test(name, async () => {
     const source = fs.readFileSync(path.join(folder, name), 'utf8')
+    if (name === 'parity-platform.js') {
+      // 只在禁用扩展的原生 Worker 中调用进程替换接口，主进程绝不执行该脚本。
+      const program = '(async () => { ' + source + '\n })().then(() => require("node:worker_threads").parentPort.postMessage("done"))'
+      const worker = 'new (require("node:worker_threads").Worker)(' + JSON.stringify(program) +
+        ', { eval: true }).on("message", value => process.stdout.write(value))'
+      const result = spawnSync(process.execPath, ['--no-addons', '-e', worker], { encoding: 'utf8', timeout: 5000 })
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(result.stdout, 'done')
+      return
+    }
     if (name === 'parity-domain.js') {
       // 加载 domain 之后不能再注册进程异常捕获器，使用独立原生进程避免影响其余用例。
       const script = '(async () => { ' + source + '\n })().then(() => process.stdout.write("done"))'

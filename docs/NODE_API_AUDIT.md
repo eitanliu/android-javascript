@@ -2,7 +2,7 @@
 
 基线为 Node.js v24.24.0（darwin），对照端为 Android API 35、系统 WebView 159.0.8154.107 提供的 JavaScriptEngine。
 
-29 个模块共 991 个顶层名称，默认模式未导出 5 个，内存卷模式未导出 5 个。两种模式独立统计，不将结果合并为覆盖率。
+29 个模块共 991 个顶层名称，默认模式未导出 2 个，内存卷模式未导出 2 个。两种模式独立统计，不将结果合并为覆盖率。
 
 初始默认模式的 144 项和内存卷的 86 项见[顶层复核](NODE_API_144.md)。成员路径、函数附加属性、子命名空间及平台差异的原因见[成员复核](NODE_MEMBER_REVIEW.md)。本轮缺项和受限项的验证入口见[剩余接口复核](NODE_FOLLOWUP.md)。
 
@@ -18,7 +18,7 @@
 | buffer | 14 | 0 | 0 | 0 | 1 |
 | console | 25 | 0 | 0 | 0 | 0 |
 | constants | 235 | 2 | 0 | 0 | 67 |
-| crypto | 77 | 1 | 0 | 0 | 0 |
+| crypto | 77 | 0 | 0 | 0 | 0 |
 | dgram | 2 | 0 | 0 | 0 | 0 |
 | diagnostics_channel | 6 | 0 | 0 | 0 | 0 |
 | dns | 50 | 0 | 0 | 0 | 0 |
@@ -30,7 +30,7 @@
 | os | 23 | 0 | 0 | 0 | 0 |
 | path | 16 | 0 | 0 | 0 | 0 |
 | perf_hooks | 15 | 0 | 0 | 0 | 0 |
-| process | 67 | 2 | 0 | 1 | 0 |
+| process | 67 | 0 | 0 | 1 | 0 |
 | querystring | 7 | 0 | 0 | 0 | 0 |
 | stream | 20 | 0 | 0 | 0 | 0 |
 | stream/consumers | 6 | 0 | 0 | 0 | 0 |
@@ -44,7 +44,7 @@
 | util | 35 | 0 | 0 | 0 | 0 |
 | zlib | 154 | 0 | 0 | 0 | 0 |
 | fs (memory) | 107 | 0 | 0 | 0 | 0 |
-| process (memory) | 67 | 2 | 0 | 1 | 0 |
+| process (memory) | 67 | 0 | 0 | 1 | 0 |
 
 ## assert
 
@@ -65,7 +65,7 @@
 
 ## crypto
 
-- 缺少的顶层名称 `setEngine`
+本次扫描范围内未见名称或描述符差异。
 
 ## dgram
 
@@ -113,7 +113,6 @@
 
 ## process
 
-- 缺少的顶层名称 `dlopen`、`execve`
 - 描述符差异 `mainModule (object → undefined)`
 
 ## querystring
@@ -171,7 +170,6 @@
 
 ## process (memory)
 
-- 缺少的顶层名称 `dlopen`、`execve`
 - 描述符差异 `mainModule (object → undefined)`
 
 ## 补充扫描

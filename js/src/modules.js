@@ -7,25 +7,12 @@ import { prepareCalls, processPattern, randomPattern, socketPattern } from './ho
 import { alternateCall, exposedOperation, hostOperation, isHostOperation, operationTarget } from './host-sync'
 import { identityChanges, usageQueries } from './process-info'
 
-function moduleFiles(sources, fs, links = {}) {
-  if (fs) {
-    return {
-      has: file => fs.existsSync(file) && fs.statSync(file).isFile(),
-      get: file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '') : undefined,
-      directory: dir => fs.existsSync(dir) && fs.statSync(dir).isDirectory(),
-      real: file => fs.realpathSync(file),
-    }
-  }
-  const files = new Map()
-  for (const [name, source] of Object.entries(sources)) {
-    const file = canonical(name)
-    if (files.has(file)) throw new Error('Duplicate module ' + file)
-    files.set(file, source.replace(/^\uFEFF/, ''))
-  }
+function moduleFiles(sources, fs, links = {}, nativeAddons = []) {
   const aliases = new Map(Object.entries(links).map(([from, to]) => [canonical(from), canonical(to)]))
-  if (!aliases.size) return files
+  const addons = new Set(nativeAddons.map(canonical))
   // 导入阶段已把每个链接解析到项目内的真实目标。按路径片段替换，包的相对依赖仍从真实目录开始查找。
   function real(file) {
+    if (!aliases.size) return file
     let result = ''
     for (const part of file.split('/')) {
       if (!part) continue
@@ -35,6 +22,27 @@ function moduleFiles(sources, fs, links = {}) {
     }
     return result || '/'
   }
+  if (fs) {
+    // 只把原生扩展的存在性用于模块解析，不在内存卷中创建空二进制文件。
+    const folders = new Set()
+    for (const file of addons) {
+      for (let dir = path.dirname(file); !folders.has(dir); dir = path.dirname(dir)) folders.add(dir)
+    }
+    return {
+      has: file => addons.has(real(file)) || (fs.existsSync(file) && fs.statSync(file).isFile()),
+      get: file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '') : undefined,
+      directory: dir => folders.has(real(dir)) || (fs.existsSync(dir) && fs.statSync(dir).isDirectory()),
+      real: file => addons.has(real(file)) ? real(file) : fs.realpathSync(file),
+    }
+  }
+  const files = new Map()
+  for (const [name, source] of Object.entries(sources)) {
+    const file = canonical(name)
+    if (files.has(file)) throw new Error('Duplicate module ' + file)
+    files.set(file, source.replace(/^\uFEFF/, ''))
+  }
+  for (const file of addons) files.set(file, undefined)
+  if (!aliases.size) return files
   return {
     keys: () => files.keys(),
     has: file => files.has(real(file)),
@@ -60,8 +68,8 @@ function validateAttributes(file, attributes = {}) {
   }
 }
 
-export function createLoader(sources, builtins, memory, resources = false, links) {
-  const files = moduleFiles(sources, memory ? builtins.fs : null, links)
+export function createLoader(sources, builtins, memory, resources = false, links, nativeAddons) {
+  const files = moduleFiles(sources, memory ? builtins.fs : null, links, nativeAddons)
   const cache = Object.create(null)
   const namespaces = new Map()
   const completed = new Map()
@@ -121,7 +129,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     if (compiled) return { ...compiled, target: operationTarget }
   }
   function plan(file) {
-    if (!hasHostCalls || file.endsWith('.json') || file.startsWith('node:')) return
+    if (!hasHostCalls || file.endsWith('.json') || file.endsWith('.node') || file.startsWith('node:')) return
     if (plans.has(file) && !memory) return plans.get(file)
     if (plans.get(file) === null) return
     plans.set(file, null)
@@ -401,6 +409,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
   extensions['.json'] = (module, file) => {
     module.exports = JSON.parse(files.get(file))
   }
+  const loadAddon = (module, file) => builtins.process.dlopen(module, file)
+  extensions['.node'] = loadAddon
 
   function load(file, parent, entry = false, allowHost = false) {
     if (file.startsWith('node:')) {
@@ -464,10 +474,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
     try {
       const extension = path.extname(file)
-      if (extension === '.node') {
-        throw new Error('Unsupported CommonJS extension: ' + extension)
-      }
-      const compile = extensions[extension] ?? extensions['.js']
+      const compile = extensions[extension] ?? (extension === '.node' ? loadAddon : extensions['.js'])
       const pending = compile(module, file)
       return pending && plan(file)?.suspends ? pending.then(complete, failure) : complete()
     } catch (error) {
