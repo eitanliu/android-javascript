@@ -71,7 +71,7 @@ runtime.openSession(options).use { session ->
 node js/bundle.mjs /path/to/project/src/main.ts /path/to/output/main.cjs
 ```
 
-运行期文件与网络均默认关闭。文件绝对路径以授权的私有目录为根，不能越过该目录。文件读写和 HTTP 正文不设固定字节配额。整包处理仍需实际可用的内存，文件流支持分块读写。网络按协议、主机、端口匹配，不跟随重定向。OkHttp 的 Android 依赖会合并 INTERNET 权限，脚本仍需显式授予 NetworkAccess 并遵守 Android 网络安全策略。离线应用可参考示例清单移除该权限。
+运行期文件与网络均默认关闭。文件绝对路径以授权的私有目录为根，不能越过该目录。文件读写和 HTTP 正文不设固定字节配额。文件流、`fetch`、`node:http` 和 `node:https` 支持分段读写。网络按协议、主机、端口匹配，不自动跟随重定向。脚本联网需要应用具有 INTERNET 权限、宿主显式授予 NetworkAccess，并遵守 Android 网络安全策略。
 
 使用 `FileAccess` 时，可识别的同步调用会在脚本执行前自动转换。下例每次读取宿主授权目录中的真实文件，脚本可直接使用返回值或捕获读取错误。
 
@@ -109,11 +109,26 @@ val sockets = SocketAccess(
 )
 ```
 
+### Node.js 网络与流
+
+在宿主创建会话时传入 `SessionOptions(networkAccess = NetworkAccess(setOf("https://example.com")))`，即可用标准模块处理该来源的响应。用 `session.execute` 运行下列脚本。
+
+```js
+const { Readable } = require('node:stream')
+const { text } = require('node:stream/consumers')
+const response = await fetch('https://example.com/')
+await text(Readable.fromWeb(response.body))
+```
+
+[独立网络用例](app/src/androidTest/assets/node-client.cjs)可以在原生 Node.js 和系统引擎中直接运行。它在同一来源对照 `http.get()` 或 `https.get()` 与 `fetch()`，不需要第三方 npm 包。流式读写、错误与证书策略见[兼容清单](docs/NODE_MODULES.md)。
+
 ### Pi AI 示例
 
-在示例应用选择「Pi AI」并运行。脚本从 [Pi AI](https://docs.earendil.com/pi/latest/ai) 的 npm 包加载模型目录，离线执行工具调用、参数校验和流式回复。可将最后两个参数改为 `'anthropic', 'claude-haiku-4-5'` 后再运行。示例无需密钥，不访问云端。
+选择「Pi AI → 在线对话 → 配置连接」，填写 Base URL、API Key 和模型。可从服务获取模型列表，也可手动输入。应用配置后发送消息，或点击「工具示例」再发送，查看工具调用、结果回传和模型回复。连接信息只保存在内存中。原有「运行」仍执行无需密钥的离线示例。
 
-执行 `./gradlew testPiAi` 可重跑 Node.js 与隔离环境对照。Android 系统引擎另用实际 SDK 请求本地测试服务，覆盖分段响应、取消和 401。详见[示例源码](js/examples/pi-ai/lookup.mjs)与[验证结果及范围](docs/PI_AI.md)。
+调试版可以使用[设置脚本](scripts/save_ai_config.py)读取本项目的 `local.properties`。执行 `python3 scripts/save_ai_config.py --list-models` 查询模型，设备选择、导入和验证见[配置说明](docs/AI本地代理配置.md)。
+
+执行 `./gradlew testPiAi` 可重跑原生 Node.js 与隔离环境对照。示例使用 [Pi AI](https://docs.earendil.com/pi/latest/ai) 原始 npm 模块。开发机配置导入、直接调用和真实服务验证见[运行说明](docs/PI_AI.md)。
 
 ### 回环服务
 

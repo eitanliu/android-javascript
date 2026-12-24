@@ -29,14 +29,14 @@
 | events | EventEmitter、EventTarget、once、异步迭代的暂停和恢复、取消监听、errorMonitor、异步拒绝和 EventEmitterAsyncResource | 资源编号、生命周期和计时器作用域在会话内管理。系统引擎没有 Promise 钩子，只枚举运行库事件目标登记的监听器 |
 | fs | 两种模式均提供 44 个同步方法，支持文件编号、FileHandle、读写流、行迭代、Web 字节流、目录、链接、权限、时间、监听、statfs 和 Utf8Stream | 默认模式按可识别调用点等待宿主，可打开普通文件及只读目录。授权限制仍在宿主检查。内存卷直接同步操作，不回写项目 |
 | http | Agent 排队、异步建连、请求选项、头部校验、会话代理和 WebSocket。回环服务支持分块输入、提前发头、分段响应、尾部字段、HEAD 和空闲连接清理 | HTTP 与 WebSocket 分开授权。自建连接需要来源和套接字双重授权，每条连接只处理一次交换，默认客户端不支持请求尾部字段 |
-| https | 证书校验、回环服务、协议和套件约束、独立 Agent 缓存及禁用缓存、服务端切换和恢复 TLS 上下文 | 不能扩大信任或注入真实票据密钥。仅使用受控回环测试，未验证公网请求 |
+| https | 证书校验、分段请求和响应、协议和套件约束、独立 Agent 缓存及禁用缓存、服务端切换和恢复 TLS 上下文 | 已验证回环服务与一个真实 HTTPS 来源。不能扩大信任或注入真实票据密钥 |
 | net | SocketAddress、BlockList、CIDR、地址选择、TCP 选项与超时、BoundSocket、监听和会话回收 | 预留端口仅限显式授权的明文 TCP。脚本编号不能作为原生描述符使用。地址回退为顺序尝试，BlockList 不能替代宿主权限 |
 | os | 平台、架构、系统版本、字节序、并行度、优先级查询和设置及常量组。授权后 userInfo 可读取应用用户名、用户和组 | 调度设置仅作用于获授权的宿主应用主线程，系统可能拒绝提高优先级。不披露设备账号、网卡和详细 CPU 信息。内存按沙箱配置报告，空闲量和系统负载为占位值 |
 | path | POSIX 与 Win32 路径拼接、格式化、命名空间和 matchesGlob | 默认根目录为 /。匹配使用 JS 实现，不保证全部扩展 glob 或驱动器工作目录语义 |
 | perf_hooks | 标记、测量、观察器、资源计时、timerify、滑动窗口、直方图互操作、指数加权统计、事件循环延迟和利用率 | 利用率按求值与宿主消息间隔估算。直方图已验证版本 1 的偏移、比例、64 位数值及计数，无完整网络阶段计时 |
 | process | argv、cwd、chdir、loadEnvFile、兼容绑定、nextTick、hrtime、会话信号、退出、异常捕获、致命错误报告、源码映射和 umask。可分别授权用户与组查询、资源计数及身份变更 | env 隔离，pid 为逻辑会话编号，version 默认空，可按会话启用目标发行信息。普通应用请求切换身份受系统调用策略限制。资源统计按宿主应用、主线程或 Java 堆区分 |
 | querystring | 重复键、最大字段数、分隔符、自定义编码、损坏 UTF-8 回退、转义与反转义 | 不把方括号键自动变成嵌套对象 |
-| stream | Readable、Writable、Transform、duplexPair、默认高水位、流状态和 Web 流转换 | 未覆盖所有背压、BYOB 与底层文件句柄行为 |
+| stream | Readable、Writable、Transform、duplexPair、流状态和可读、可写、双工流的 fromWeb 与 toWeb | 验证字节与对象模式、跨块解码、自带缓冲区读取、写入背压、关闭和报错。未覆盖所有底层文件句柄与并发时序 |
 | stream/consumers | text、json、buffer、bytes、arrayBuffer 和 blob，验证跨块 UTF-8 | 先汇总内存数据，不适合无限流 |
 | stream/promises | pipeline、finished、结束通知 | 依赖 JS 流实现，未覆盖所有原生流选项 |
 | string_decoder | StringDecoder 分块解码，验证跨块中文字符 | 可用编码取决于兼容层的 Buffer |
@@ -88,7 +88,10 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 - `SessionOptions(webSocketAccess = WebSocketAccess(setOf("wss://api.example.org")))` 只开放指定 WebSocket 来源。连接和消息队列归当前会话，关闭时回收，不共享 WebView 的 Cookie。
 - `NetworkAccess(origins, proxies)` 分别限定目标和 HTTP(S) 代理，授权列表只填来源。脚本可在代理 URL 中提供用户名和密码，在当前会话调用 `http.setGlobalProxyFromEnv(env)` 后用返回的函数恢复原配置。按 [Node.js 代理排除规则](https://nodejs.org/docs/latest-v24.x/api/http.html#no_proxy-format)处理主机、端口、域名后缀、通配符和 IPv4 范围。代理为 HTTP 时，代理收到的 Basic 凭据没有传输加密。
 - HTTPS 代理与 HTTPS 目标分别通过系统 TLS 握手和主机名检查。宿主可用 `proxyTlsContext` 和 `tlsTrustManager` 分别指定代理和目标的信任链。代理认证在建立 HTTPS 隧道时交付，直连和隧道内请求不会自动携带代理凭据。显式套接字不代替代理连接。
-- HTTP(S) 客户端接受有效方法名和与目标匹配的 Host，HTTP/1.1 保留原始响应头、重复字段及响应尾部。重复的 Set-Cookie 通过数组或 `Headers.getSetCookie()` 读取，不自动保存到下次请求。普通请求体和响应体仍整段缓冲。
+- HTTP(S) 客户端接受有效方法名和与目标匹配的 Host，HTTP/1.1 保留原始响应头、重复字段及响应尾部。重复的 Set-Cookie 通过数组或 `Headers.getSetCookie()` 读取，不自动保存到下次请求。默认客户端与显式套接字均可在结束之前读写正文。默认客户端的连接仍由宿主管理，不向脚本暴露原始套接字。
+- `fetch` 支持带 `duplex: 'half'` 的 Web 流和异步迭代器上传。请求结束前可分块写入，返回的正文也可通过 `Readable.fromWeb(response.body)` 交给 Node 流。请求和响应的 `text()`、`json()`、`arrayBuffer()`、`blob()` 与 `formData()` 仍需容纳完整内容。重定向受来源授权限制，不自动跟随。
+- 支持 `Response.json()`、`Response.error()`、`Response.redirect()`、请求克隆和 `DOMException`。连接拒绝、响应头前断开和固定长度正文不足在 `fetch` 中分别通过 `cause.code` 区分。证书链诊断、传输分块大小和底层异常文本依赖系统提供程序。
+- `NetworkAccess` 的 `retryDefaultTlsSite` 默认关闭，适用于直连时中断首次握手的服务。启用后仅在发送请求头前重连一次，仍要求证书匹配原始域名。经过代理、指定协商组或显式客户端证书时不启用。见[系统 TLS 边界测试](../runtime/src/androidTest/java/com/eitanliu/javascript/HttpsHandshakeTest.kt)。
 - `SocketAccess` 的 TLS 端点与监听授权仍由宿主确定。客户端可在连接时附带证书，使用自定义 tlsContext 时一并提供原有的 tlsTrustManager。服务端可使用 addContext、setSecureContext 或在 ALPNCallback 中调用 setKeyCert。系统验证证书链和主机名，脚本身份不会覆盖应用默认上下文。
 - `tls.getCACertificates('default')` 可读取宿主为 SocketAccess 提供的 [信任管理器公开签发者](https://developer.android.com/reference/javax/net/ssl/X509TrustManager)。会话只配置 NetworkAccess 时读取该客户端提供的签发者。该列表不包含私钥，设置会话默认 CA 不改变宿主上下文。
 - `ecdhCurve` 支持常用命名组和冒号分隔的列表。API 37 起使用 [SSLParameters.setNamedGroups](https://developer.android.com/reference/javax/net/ssl/SSLParameters) 传递优先顺序。提供程序可能忽略设置，旧版本没有设置接口。TLS 和 HTTPS 按公开的实际握手组核对，无法确认或不匹配时拒绝交付。系统不支持的组无法仅靠脚本开启。

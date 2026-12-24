@@ -2,12 +2,49 @@
 
 ## 运行示例
 
-构建并安装示例，选择「Pi AI」和「运行」。使用支持消息端口的系统 WebView。切换了整个应用的内核时先切回系统内核。
+构建并安装示例，选择「Pi AI」。使用支持消息端口的系统 WebView。切换了整个应用的内核时先切回系统内核。
 
 ```sh
 ./gradlew :app:assembleDebug
 android run --device="$ANDROID_SERIAL" --apks=app/build/outputs/apk/debug/app-debug.apk
 ```
+
+### 在线对话
+
+1. 进入「在线对话 → 配置连接」，选择协议，填写 Base URL 和 API Key。服务不需要认证时密钥留空。
+2. 输入目标模型的完整标识，或点击「获取列表」选择服务实际返回的模型。列表不可用时仍可手动输入。切换服务、密钥、协议或模型会开始新对话。
+3. 点击「应用」，输入消息并发送。回复按文本增量显示。后续请求携带此前成功的对话回合。点击「停止」会中断请求，保留已显示的文字，本轮不写入下一次请求。
+4. 点击「工具示例」填入示例问题并启用乘法工具，再点击「发送」。也可以自行输入问题并勾选「乘法工具」。模型选择是否调用，实际调用时界面展示参数与计算结果。没有调用时会明确提示。
+
+| 协议 | 示例 Base URL | SDK 请求路径 |
+| --- | --- | --- |
+| Chat Completions | `https://api.example.com/v1` | `/v1/chat/completions` |
+| OpenAI Responses | `https://api.example.com/v1` | `/v1/responses` |
+| Anthropic Messages | `https://api.example.com` | `/v1/messages` |
+
+支持带前缀的网关路径和对应协议的完整请求地址。裸域名按 `/v1` 处理。远程服务使用 HTTPS，本机的 localhost、127.0.0.1、::1 和模拟器访问电脑的 10.0.2.2 可使用 HTTP。在线模式使用固定的[对话脚本](../js/examples/pi-ai/chat.mjs)，密钥不写入脚本、保存状态或 APK。当前会话在旋转时保留，进程结束后需重新配置。
+
+### 开发机导入
+
+推荐使用[设置脚本和命令说明](AI本地代理配置.md)自动完成设备选择、打开设置、传入配置和检查模型。下列命令用于单独运行每一步。
+
+在本项目根目录执行命令，默认读取已被 Git 忽略的 `local.properties`。支持 `ai-domain` 和 `ai-domian`，密钥字段为 `ai-key`，模型可在 `ai-model`、命令参数或界面中指定。两种地址字段同时出现时需指向相同服务。普通构建不读取这些字段来生成应用资源。
+
+```sh
+node js/examples/pi-ai/live.mjs --list
+```
+
+在设备的连接设置里选择「从电脑导入」，然后在电脑上执行以下命令。将 `MODEL_ID` 设为列表中的模型标识。
+
+```sh
+node js/examples/pi-ai/live.mjs --model "$MODEL_ID" --device "$ANDROID_SERIAL"
+```
+
+默认使用 Chat Completions。可用 `--api openai-responses` 或 `--api anthropic-messages` 指定其他协议。电脑只通过标准输入向调试应用的私有命名管道发送所需字段，取消和完成后移除管道。点击「应用」后生效。发布版通过界面手动配置。
+
+### 离线脚本
+
+在编辑器直接点击「运行」仍使用离线示例。该会话不接收连接配置和网络授权。
 
 [入口脚本](../app/src/main/java/com/eitanliu/javascript/sample/Examples.kt)导入官方 `fauxProvider()`。[本地工具](../js/examples/pi-ai/lookup.mjs)用 `complete()` 生成工具调用，用 `validateToolCall()` 校验参数，查出 `builtinModels()` 中的实际模型，再将工具结果提交给 `stream()` 并逐段拼接文本。默认结果如下。
 
@@ -21,9 +58,9 @@ openai-responses · 128000 tokens
 
 ## 包和加载
 
-[依赖锁](../js/examples/pi-ai/package-lock.json)固定 `@earendil-works/pi-ai` 1.11.0。[准备脚本](../js/examples/pi-ai/prepare.mjs)跟踪构建时 Node.js 加载的文件，原样保留 npm 的包清单、ES 模块和 JSON 目录。Android 在运行时解析 `exports` 的 `import` 条件、子路径、重导出及带类型属性的 JSON。示例只带离线所需的模块，未包含所有延迟加载入口。
+[依赖锁](../js/examples/pi-ai/package-lock.json)固定 `@earendil-works/pi-ai` 1.11.0。[准备脚本](../js/examples/pi-ai/prepare.mjs)跟踪构建时 Node.js 加载的文件，原样保留 npm 的包清单、ES 模块和 JSON 目录。Android 在运行时解析 `exports` 的 `import` 条件、子路径、重导出及带类型属性的 JSON。
 
-应用没有联网权限，也不读取个人凭据。测试包额外包含 OpenAI 7.59.0、Anthropic SDK 0.129.0 及对应依赖，凭据测试只注入固定的本地样本。两种产物分别生成 `assets/pi-ai/NOTICE.txt`，包含[对应版本的上游许可](https://github.com/earendil-works/pi/blob/v1.11.0/LICENSE)和实际所用的第三方声明。
+应用声明联网权限，在线会话只授权用户选择的来源。示例包含 OpenAI 7.59.0、Anthropic SDK 0.129.0 及对应依赖。Android 直接运行原始 npm 文件，SDK 通过标准 `fetch` 读写请求。应用包与测试包分别生成 `assets/pi-ai/NOTICE.txt`，包含[对应版本的上游许可](https://github.com/earendil-works/pi/blob/v1.11.0/LICENSE)和实际所用的第三方声明。三个发布 AAR 不包含示例模块。
 
 ## 已验证范围
 
@@ -38,10 +75,22 @@ openai-responses · 128000 tokens
 | 增量交付 | 服务端等待脚本确认第一个 `text_delta` 才发送末段，中途拆开一个 UTF-8 汉字。三种协议都按顺序读出 `Pi ` 和 `你好`，结束状态为 `stop`，输入 5、输出 3、合计 8 来自测试响应 |
 | 中断与错误 | 首段后取消得到 `aborted`，服务端确认连接关闭。Chat Completions 多一次 `text_end`，Anthropic 保留首段输入用量。401 按各提供程序实际格式交付错误 |
 | 内存卷加载 | 复用共享依赖的分析结果，文件写入和重命名后清除分析缓存。[本机回归](../js/test/packages.test.cjs)覆盖改写、替换包入口、失败后重试和已有模块缓存 |
-| 运行时标识 | 默认保留 Android 运行库身份，Pi AI 在未发现 `process.versions.node` 时将客户端标记为 `browser`。设置 `SessionOptions(useNodeReleaseMetadata = true)` 后请求包含 Android、构建时 Node 版本和设备架构，执行引擎仍是系统沙箱 |
+| 运行时标识 | 默认保留 Android 运行库身份，依赖未发现 `process.versions.node` 时使用 Web 客户端标识。设置 `SessionOptions(useNodeReleaseMetadata = true)` 后请求包含 Android、构建时 Node 版本和设备架构，执行引擎仍是系统沙箱 |
 | [请求和响应](../js/test/contracts/parity-fetch.js) | 表单重复字段、文件名、二进制内容、空正文、克隆、流读取和取消。设备另测实际表单回显与读取中关闭会话 |
 
-未使用公网密钥，未验证真实推理、付费、OAuth 登录或全部供应商的请求协议。请求体仍按整包发送。示例与测试都没有在设备上安装 Node.js 或执行 npm 安装脚本。
+### 真实接口
+
+2026-12-24 以 Chat Completions 协议和服务返回的 `deepseek-flash` 模型验证。本文不记录实际地址、个人密钥或其他本机参数。
+
+| 用例 | 原生 Node.js 24.24.0 | Android API 35 系统 JavaScriptEngine |
+| --- | --- | --- |
+| 仅使用内置模块的[独立脚本](../app/src/androidTest/assets/node-client.cjs) | `https.get` 和 `fetch` 各返回 200，均读完 38 个模型，两份标识列表一致 | 仅装入该脚本，未加载任何 npm 包。两条路径同为 200，38 个模型，标识列表一致 |
+| [在线对话](../js/examples/pi-ai/chat.mjs) | 收到 3 个文本增量，完整回复符合测试提示 | 最后一次复测收到 3 个文本增量，文字相同。前一次收到 2 段，服务可以自行决定分段 |
+| 后续工具调用 | 模型请求 `multiply(37, 46)`，提交工具结果后收到 `1702` | 界面显示一次真实工具调用和计算结果，模型随后回复 `1702` |
+
+本次服务在 Android 的初次 TLS 握手中断开。宿主为这个授权来源显式开启了 `retryDefaultTlsSite`，在请求头发送前用服务端默认站点完成系统 TLS 握手，仍验证证书链与原域名。详见[通用网络能力与限制](NODE_MODULES.md)。未针对 SDK 或模型名称在运行库里选择网络行为。
+
+真实推理仅覆盖上述协议与模型。Responses 和 Anthropic Messages 使用本机回环服务对照，未验证其公网推理、OAuth 登录、费用或所有提供程序。示例和测试都不在 Android 安装 Node.js，也不运行 npm 安装脚本。
 
 ## 复测
 
@@ -51,6 +100,29 @@ openai-responses · 128000 tokens
 ./gradlew testPiAi :runtime:assembleDebugAndroidTest
 adb -s "$ANDROID_SERIAL" install -r runtime/build/outputs/apk/androidTest/debug/runtime-debug-androidTest.apk
 adb -s "$ANDROID_SERIAL" shell am instrument -w \
-  -e class com.eitanliu.javascript.PiAiTest,com.eitanliu.javascript.NetworkTest \
+  -e class com.eitanliu.javascript.PiAiTest,com.eitanliu.javascript.NetworkTest,com.eitanliu.javascript.HttpStreamTest,com.eitanliu.javascript.HttpUploadTest,com.eitanliu.javascript.HttpsHandshakeTest \
   com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### 独立 Node.js 网络脚本
+
+从根目录安装调试版和配套测试包。默认只访问本机回环服务，不读取个人配置。
+
+```sh
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s "$ANDROID_SERIAL" shell am instrument -w \
+  -e class com.eitanliu.javascript.sample.NodeClientTest \
+  com.eitanliu.javascript.sample.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+需要在真实的 OpenAI 兼容来源核对模型列表时，在上面的仪器命令中加入 `-e live true`。启动后 60 秒内，在另一个终端从项目根目录执行 `node js/examples/pi-ai/live.mjs --device "$ANDROID_SERIAL"`。测试仅接收地址和凭据用于模型列表请求，结果只记录状态、条数和比较结果。
+
+### 真实推理
+
+以下命令显式调用配置的模型，可能消耗服务额度。常规构建、`testPiAi` 和默认仪器测试都不会执行它。
+
+```sh
+node js/examples/pi-ai/live.mjs --live --model "$MODEL_ID"
 ```

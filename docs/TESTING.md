@@ -218,7 +218,7 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 
 在已安装测试 APK 的完整 Android 模拟器上，另执行 `npm --prefix js run test:tls-device -- "$ANDROID_SERIAL"`。测试需要系统 JavaScriptEngine、TLS 1.2、TLS 1.3 和可用的主机回环别名。双端使用临时证书并核对对端身份，不向测试进程传递私钥。
 
-## 2026-12-24 Pi AI 示例与流式响应
+## 2026-12-24 Pi AI 离线示例首轮验证
 
 [Pi AI 的运行和复测方法](PI_AI.md)区分离线工具调用、实际 SDK 的回环请求与尚未验证的云端行为。使用 Node.js 24.24.0 和 API 35 arm64 完整模拟器的系统 WebView 159.0.8154.107。
 
@@ -231,3 +231,21 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 | 资源 | Debug 和 Release 示例包含相同的 247 个模块表条目，均无联网权限。运行库测试包使用 631 个条目，三个发布 AAR 不含 Pi AI 资源 |
 | 界面 | 360 dp 宽度下检查明暗主题、切换模型、恢复示例和重复运行。Release 示例实测无效模型报错、慢速回复中途停止、恢复和四个页签运行。WebView 124 缺消息端口，apksim 的 WebView 145 无法绑定沙箱，这两处只记录环境限制 |
 | 检查提示 | 运行库无 Lint 问题，其他模块沿用上阶段的 9 条提示。安装 Pi AI 的间接依赖时 npm 提示 node-domexception 已弃用，发布的示例模块表不含该包 |
+
+## 2026-12-24 Node.js 流、网络和在线示例
+
+基线为 Node.js 24.24.0。设备为 API 35 arm64 完整模拟器、WebView 159.0.8154.107，使用系统 JavaScriptEngine。先用普通 Node 脚本验证通用行为，再用实际 npm 依赖验证完整流程。
+
+| 检查 | 结果 |
+| --- | --- |
+| 回归 | 原生 Node.js 96 项、本机隔离环境 168 项、示例专项 17 项、Android 运行库 243 项、页面库 5 项通过。设备接口清单未新增差异，另行完成 26 次双向 TLS 握手 |
+| [流转换](../js/test/contracts/parity-stream-web.js) | Readable、Writable、Duplex 分别验证 fromWeb 与 toWeb，核对 Buffer、Uint8Array、对象身份、UTF-8 解码、锁定、背压、取消和错误 |
+| [请求与响应](../js/test/contracts/parity-fetch-types.js) | 静态 Response 构造、请求克隆、DOMException、无效地址与只读响应头。另对照端口拒绝、响应头前断开、正文长度不足和主动取消的[错误层级](../js/test/audit/fetch-failures.cjs) |
+| [接收正文](../js/test/audit/http-stream.cjs) | HTTP、HTTPS 各以默认和显式套接字验证正常结束、截断、销毁与取消，共 16 组。对端收到首段回执后才继续发送，结束时校验重复尾部字段 |
+| [发送正文](../js/test/audit/http-upload.cjs) | Web 流、异步迭代器、分次 write、显式连接、提前发头、已知长度和取消共 7 种模式。原生 HTTP 回环和 Android 的 HTTP、HTTPS 分别验证。第二段只有在对端读取首段后才产生 |
+| [握手](../runtime/src/androidTest/java/com/eitanliu/javascript/HttpsHandshakeTest.kt) | 默认不重试。宿主显式开启后，首次握手被中断时可在发送头部前重连。证书不受信、主机名不符和发送 POST 后中断都不重放。验证在主线程关闭会话时释放空闲连接 |
+| [独立客户端](../app/src/androidTest/assets/node-client.cjs) | 示例测试包单独执行 1 项。默认回环对照与显式选择的真实验证均通过。原生和 Android 两端均以 https.get 和 fetch 读取真实模型列表，各自两次请求返回 200，38 个标识一致 |
+| [在线示例](PI_AI.md) | 同一真实模型完成多轮流式对话、乘法调用、结果回传和最终文字回复。发布版另用回环服务验证手动配置、获取模型、401、切换服务、旋转和恢复。主动停止后服务端观察到连接关闭，下一轮不带已取消的内容 |
+| [设置脚本](AI本地代理配置.md) | 5 项脚本测试通过。实测查询模型、调试导入、设备验证、无缺省模型时保留选择界面及拒绝向发布版导入 |
+| 构建 | 工程 check、assembleRelease、示例 Debug、三个测试 APK 编译通过。独立目录不带本机属性文件，关闭构建与配置缓存后重建，示例模块、许可、运行库脚本和三个发布 AAR 的类文件与工作区一致。运行库 Lint 无问题，其余模块保留 9 条既有提示 |
+| 打包 | 两种示例 APK 均含 630 个模块文件，逐项核对 npm 原文件和许可。运行库测试包使用 632 个模块文件，发布 AAR 不含示例。地址与密钥未进入 APK，只有 Debug 包有配置管道 |
