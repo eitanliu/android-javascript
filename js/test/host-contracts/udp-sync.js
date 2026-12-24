@@ -4,6 +4,7 @@ const { once } = require('node:events')
 const address = '127.0.0.1'
 const bound = dgram.createSocket('udp4')
 const connected = dgram.createSocket('udp4')
+const ipv6 = dgram.createSocket('udp6')
 try {
   const order = []
   const ready = once(bound, 'listening')
@@ -27,6 +28,31 @@ try {
   assert.equal(bound.dropMembership(group, address), undefined)
   assert.equal(bound.addSourceSpecificMembership(address, group, address), undefined)
   assert.equal(bound.dropSourceSpecificMembership(address, group, address), undefined)
+  const zone = process.platform === 'darwin' ? '::%lo0' : '::%lo'
+  const local6 = ipv6.bindSync({ address: '::1' })
+  assert.equal(local6.family, 'IPv6')
+  assert.equal(local6.address, '::1')
+  ipv6.on('error', error => errors.push(error.message))
+  assert.equal(ipv6.setMulticastInterface(zone), undefined)
+  assert.equal(ipv6.addMembership('ff02::123', zone), undefined)
+  assert.equal(ipv6.dropMembership('ff02::123', zone), undefined)
+  assert.equal(ipv6.addSourceSpecificMembership('::1', 'ff02::123', zone), undefined)
+  assert.equal(ipv6.dropSourceSpecificMembership('::1', 'ff02::123', zone), undefined)
+  assert.throws(() => bound.remoteAddress(), { code: 'ERR_SOCKET_DGRAM_NOT_CONNECTED' })
+  assert.throws(() => bound.disconnect(), { code: 'ERR_SOCKET_DGRAM_NOT_CONNECTED' })
+  for (const sync of [true, false]) {
+    const pending = once(bound, 'connect')
+    if (sync) assert.equal(bound.connectSync(7, address), undefined)
+    else assert.equal(bound.connect(7, address), undefined)
+    await pending
+    assert.equal(bound.remoteAddress().port, 7)
+    assert.equal(bound.address().port, local.port)
+    assert.throws(() => bound.connect(7, address), { code: 'ERR_SOCKET_DGRAM_IS_CONNECTED' })
+    assert.equal(bound.disconnect(), undefined)
+    assert.throws(() => bound.remoteAddress(), { code: 'ERR_SOCKET_DGRAM_NOT_CONNECTED' })
+    assert.equal(bound.address().port, local.port)
+  }
+  assert.deepStrictEqual(order, ['returned', 'listening'])
   assert.throws(() => bound.setTTL(-1), { code: 'EINVAL' })
   const active = () => process.getActiveResourcesInfo().filter(value => value === 'UDPWrap').length
   const before = active()
@@ -47,5 +73,6 @@ try {
 } finally {
   bound.close()
   connected.close()
+  ipv6.close()
 }
 'ok'

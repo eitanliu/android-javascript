@@ -6,7 +6,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
-import java.net.Inet4Address
 import java.net.InetAddress
 import java.nio.file.Files
 
@@ -56,8 +55,8 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                         reserved -> SocketAccess(boundSockets = List(4) { ListenEndpoint(0) })
                         datagram -> SocketAccess(
                             endpoints = setOf(SocketEndpoint("127.0.0.1", 7, Transport.UDP)),
-                            datagramListeners = setOf(ListenEndpoint(0)),
-                            multicastGroups = setOf(InetAddress.getByName("239.255.42.17") as Inet4Address),
+                            datagramListeners = setOf(ListenEndpoint(0), ListenEndpoint(0, "::1")),
+                            multicastGroups = setOf(InetAddress.getByName("239.255.42.17"), InetAddress.getByName("ff02::123")),
                         )
                         else -> null
                     },

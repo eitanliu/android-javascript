@@ -55,14 +55,14 @@
 
 | 序号 | 访问路径 | 当前状态 | 行为、条件或缺少原因 |
 | ---: | --- | --- | --- |
-| 24 | `dgram.Socket.prototype.addMembership` | 已导出 | 加入已授权的 IPv4 组。仅限已绑定的回环套接字，需可转换的调用点。 |
-| 25 | `dgram.Socket.prototype.addSourceSpecificMembership` | 已导出 | 加入已授权的指定来源组，来源和网卡限 IPv4 回环。 |
+| 24 | `dgram.Socket.prototype.addMembership` | 已导出 | 在绑定接口加入已授权的 IPv4 或 IPv6 组，需要可转换的调用点。 |
+| 25 | `dgram.Socket.prototype.addSourceSpecificMembership` | 已导出 | 按系统网卡和指定来源加入已授权的 IPv4 或 IPv6 组，来源与目标须同一地址族。 |
 | 26 | `dgram.Socket.prototype.bindSync` | 已导出 | 等待系统端口绑定后返回，地址立即可查，listening 事件稍后交付。只允许显式授权的绑定地址。 |
-| 27 | `dgram.Socket.prototype.connectSync` | 已导出 | 等待系统 UDP 连接后返回，远端立即可查，仍需独立的出站授权。 |
-| 28 | `dgram.Socket.prototype.dropMembership` | 已导出 | 在同一回环网卡退出已授权组，系统失败以错误返回。 |
-| 29 | `dgram.Socket.prototype.dropSourceSpecificMembership` | 已导出 | 退出对应源地址和组，来源必须为本机回环。 |
+| 27 | `dgram.Socket.prototype.connectSync` | 已导出 | 等待真实 UDP 连接后返回，可在已绑定端口上连接、断开、再次连接。连接目标独立授权，只有出站权限时断开会释放连接。 |
+| 28 | `dgram.Socket.prototype.dropMembership` | 已导出 | 在选定接口退出已授权组，系统失败以错误返回。 |
+| 29 | `dgram.Socket.prototype.dropSourceSpecificMembership` | 已导出 | 按网卡、来源和组地址退出，IPv4 与 IPv6 均已执行。 |
 | 30 | `dgram.Socket.prototype.ref` | 已导出 | 恢复 UDPWrap 在活动资源中的引用，不决定宿主应用寿命。 |
-| 31 | `dgram.Socket.prototype.setMulticastInterface` | 已导出 | 只允许选择回环网卡，不能借此访问外部网络。 |
+| 31 | `dgram.Socket.prototype.setMulticastInterface` | 已导出 | 按绑定地址或 IPv6 区域名选择实际系统网卡，失败经 error 事件通知。 |
 | 32 | `dgram.Socket.prototype.setMulticastLoopback` | 已导出 | 设置真实组播回环选项并返回布尔值，系统失败经 error 事件通知。 |
 | 33 | `dgram.Socket.prototype.setMulticastTTL` | 已导出 | 校验跳数并提交到系统组播选项，支持范围受系统套接字限制。 |
 | 34 | `dgram.Socket.prototype.setTTL` | 已导出 | 校验并提交单播 TTL 或 IPv6 跳数，系统失败经 error 事件通知。 |

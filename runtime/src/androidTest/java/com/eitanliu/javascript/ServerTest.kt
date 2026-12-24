@@ -144,7 +144,8 @@ class ServerTest {
     // 默认、仅出站、不同主机或端口、明文与 TLS 不匹配时均拒绝监听。
     @Test
     fun listenPermissions() = runBlocking {
-        assertTrue(runCatching { ListenEndpoint(0, "0.0.0.0") }.isFailure)
+        assertEquals("0.0.0.0", ListenEndpoint(0, "0.0.0.0").address.hostAddress)
+        assertTrue(runCatching { ListenEndpoint(0, "not-a-numeric-address") }.isFailure)
         val outbound = SocketAccess(endpoints = setOf(SocketEndpoint("127.0.0.1", 8080, Transport.TCP)))
         val inbound = SocketAccess(listeners = setOf(ListenEndpoint(0)))
         JavaScriptRuntime.connect(context).use { runtime ->
@@ -170,6 +171,49 @@ class ServerTest {
                     )
                     assertEquals("[true,true,true,true]", result)
                 }
+            }
+        }
+    }
+
+    // 绑定另一个明确授权的本地地址，普通监听和预留 TCP 都返回真实端点，默认地址不能替代授权。
+    @Test
+    fun explicitListenAddress() = runBlocking {
+        val host = "127.0.0.2"
+        val endpoint = ListenEndpoint(0, host)
+        val access = SocketAccess(listeners = setOf(endpoint), boundSockets = listOf(endpoint))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(socketAccess = access, timeoutMillis = 10000)).use { session ->
+                for (handle in listOf(false, true)) {
+                    val port = session.execute(
+                        """
+                        const net = require('node:net')
+                        const config = { host: '$host', port: 0 }
+                        const options = $handle ? new net.BoundSocket(config) : config
+                        const server = globalThis.server = net.createServer(peer => {
+                          peer.end(Buffer.from(peer.localAddress))
+                        })
+                        const listening = require('events').once(server, 'listening')
+                        server.listen(options)
+                        await listening
+                        require('assert').equal(server.address().address, '$host')
+                        server.address().port
+                        """.trimIndent(),
+                    ).toInt()
+                    Socket(endpoint.address, port).use { socket ->
+                        socket.soTimeout = 5000
+                        assertEquals(host, socket.getInputStream().bufferedReader().readText())
+                    }
+                    session.stopServer()
+                }
+                val denied = session.execute(
+                    """
+                    const other = require('net').createServer()
+                    const failed = require('events').once(other, 'error')
+                    other.listen(0, '127.0.0.1')
+                    ;(await failed)[0].code
+                    """.trimIndent(),
+                )
+                assertEquals("EACCES", denied)
             }
         }
     }

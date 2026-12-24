@@ -22,14 +22,14 @@
 | console | 自定义 Console 输出流、格式化、分组、计数、计时、trace、dirxml 和断言 | 表格以文本呈现，clear 只作用于声明为 TTY 的输出流，无调试器录制 |
 | constants | 兼容标志、优先级、协议常量、默认套件、Android 文件标志、动态加载标志和错误号 | 数值按平台 ABI 取值。没有统一的 OpenSSL 版本或 SIGINFO，不提供动态库加载能力 |
 | crypto | UUID、81 个摘要名称及别名、HMAC、PBKDF2、HKDF、scrypt、Argon2、AES-GCM、AES-KW、KeyObject、JWK、Ed25519、X25519、ECDH、ECDSA、X.509、RSA、PKCS#12、SPKAC、标准 MODP 组、普通素数和 ML-KEM。WebCrypto 支持按用途派生、包装和封装密钥 | 大块同步随机数需可转换的调用点。GCM 可分块加密，解密在验证 16 字节标签后交付。算法、格式和用途组合有限。未提供 OpenSSL 引擎切换或 FIPS 提供程序，JS 比较不保证硬件级恒定时间 |
-| dgram | 已连接 UDP、回环绑定、同步风格绑定与连接、队列计数、TTL、组播回环及来源过滤 | UDP 监听与出站端点分别授权。加入组播需显式限定 IPv4 回环组，不能使用外部网卡或未经授权的目标 |
+| dgram | UDP 绑定、连接、队列计数、TTL、组播接口及来源过滤 | 监听与出站端点分别授权。组播需要宿主授权目标组和监听接口。同步形式依赖调用点转换 |
 | diagnostics_channel | 频道复用、订阅、发布、取消、store 绑定及同步、Promise 和回调跟踪 | 无订阅时返回 false。store 由调用方提供，未接入原生 async_hooks |
 | dns | 地址查询、结果排序、Resolver、服务器切换、本地来源路由、取消、反向解析及 A、AAAA、MX、TXT、SRV、SOA 等记录 | 查询名必须获授权。系统记录查询需 API 29+ 或宿主提供报文。来源和解析器组合必须获准，使用本地应答验证 |
 | events | EventEmitter、once、异步迭代、取消监听、errorMonitor、异步拒绝和 EventEmitterAsyncResource | 资源编号与嵌套作用域在会话内管理，未接入原生 async_hooks。EventTarget 监听枚举有限 |
 | fs | 两种模式均提供 44 个同步方法，支持文件编号、FileHandle、读写流、行迭代、Web 字节流、目录、链接、权限、时间、监听、statfs 和 Utf8Stream | 默认模式按可识别调用点等待宿主，可打开普通文件及只读目录。授权限制仍在宿主检查。内存卷直接同步操作，不回写项目 |
 | http | Agent 排队、异步建连、请求选项、头部校验、会话代理和 WebSocket。回环服务支持分块输入、提前发头、分段响应、尾部字段、HEAD 和空闲连接清理 | HTTP 与 WebSocket 分开授权。自建连接需要来源和套接字双重授权，每条连接只处理一次交换，默认客户端不支持请求尾部字段 |
 | https | 证书校验、带宿主证书的回环服务、协议和套件约束、独立 Agent 的 TLS 缓存及禁用缓存 | 不能扩大信任或注入票据密钥。仅使用受控回环测试，未验证公网请求 |
-| net | SocketAddress、BlockList、CIDR、地址选择、TCP 选项与超时、BoundSocket、回环服务和会话回收 | 预留端口仅限显式授权的明文回环 TCP。脚本编号不能作为原生描述符使用。地址回退为顺序尝试，BlockList 不能替代宿主权限 |
+| net | SocketAddress、BlockList、CIDR、地址选择、TCP 选项与超时、BoundSocket、监听和会话回收 | 预留端口仅限显式授权的明文 TCP。脚本编号不能作为原生描述符使用。地址回退为顺序尝试，BlockList 不能替代宿主权限 |
 | os | 平台、架构、系统版本、字节序、并行度、优先级查询和设置及常量组。授权后 userInfo 可读取应用用户名、用户和组 | 调度设置仅作用于获授权的宿主应用主线程，系统可能拒绝提高优先级。不披露设备账号、网卡和详细 CPU 信息。内存按沙箱配置报告，空闲量和系统负载为占位值 |
 | path | POSIX 与 Win32 路径拼接、格式化、命名空间和 matchesGlob | 默认根目录为 /。匹配使用 JS 实现，不保证全部扩展 glob 或驱动器工作目录语义 |
 | perf_hooks | 标记、测量、观察器、资源计时、timerify、滑动窗口、直方图互操作、事件循环延迟和利用率 | 利用率按求值与宿主消息间隔估算。直方图限已验证的版本与精度，无完整网络阶段计时 |
@@ -47,15 +47,17 @@
 | util | 自定义对象显示及默认选项、格式化、参数与环境解析、MIME、差异比较、防抖、限流、会话内取消信号转移、SIGINT 跟踪和错误查询 | MessageChannel 只在同一会话内传递。不能跨 Worker 或安装进程信号处理器，堆栈依赖引擎 |
 | zlib | gzip、deflate、raw、unzip、Brotli、Zstandard、CRC32、同步、回调和流式刷新 | Brotli 与 Zstandard 压缩需要 WebAssembly 和 ArrayBuffer 传输。中途刷新分别使用字面块或多帧，不保证压缩字节及参数与原生一致。可按调用指定 maxOutputLength |
 
-## 回环服务边界
+## 监听与连接
 
-服务创建与端口绑定分开处理。默认拒绝监听，允许的地址为 127.0.0.1 和 ::1，未传主机时选用 IPv4 回环。端口 0 仅匹配临时分配请求。明文与 TLS 授权互不替代。
+服务创建与端口绑定分开处理。默认拒绝监听，宿主可按本机 IPv4 或 IPv6 地址、端口和传输方式分别授权。未传主机时选用 IPv4 回环。端口 0 仅匹配临时分配请求。明文与 TLS 授权互不替代。通配地址需要单独列入授权，可能让其他设备访问服务。实际接口可用性和网络访问由 Android 决定。
 
 调用 close 会停止接受新连接，既有连接退出后触发关闭回调。会话销毁时同时回收监听器和客户端。HTTP 服务处理 HTTP/1.x，支持提前发送响应头及分块响应。接收头部默认采用 Node.js 的 16 KiB，可通过 maxHeaderSize 调整。不支持长连接复用、协议升级或 HTTP/2。详见 [服务端测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt)。
 
 ## 宿主授权与运行条件
 
 - HTTP、WebSocket、DNS、出站套接字、TCP 监听和 UDP 绑定互相独立。仅授予脚本实际需要的能力。UDP 回环绑定通过 `SocketAccess(datagramListeners = setOf(ListenEndpoint(port = 0)))` 授权。发送时另行匹配 endpoints 中的 UDP 目标。
+- UDP 省略绑定时，首次发送可复用已授权的同族回环临时端口或唯一的同族临时地址，之后可向多个授权目标发送。没有此类监听授权时只能连接单个出站目标，断开后不保留监听。显式绑定后可连接和断开，系统释放临时端口时会尝试重新绑定原端口，绑定失败通过 error 通知。
+- `SocketAccess.multicastGroups` 接收 IPv4 或 IPv6 组地址。按 [IP 组播接口](https://www.rfc-editor.org/rfc/rfc3678.html)选择网卡和可选来源，非通配绑定使用已授权地址对应的网卡。回环验证了加入、退出和按源过滤的系统调用，未测试外部网络数据交付。
 - `SessionOptions(webSocketAccess = WebSocketAccess(setOf("wss://api.example.org")))` 只开放指定 WebSocket 来源。连接和消息队列归当前会话，关闭时回收，不共享 WebView 的 Cookie。
 - `NetworkAccess(origins, proxies)` 分别限定目标和 HTTP(S) 代理，授权列表只填来源。脚本可在代理 URL 中提供用户名和密码，在当前会话调用 `http.setGlobalProxyFromEnv(env)` 后用返回的函数恢复原配置。按 [Node.js 代理排除规则](https://nodejs.org/docs/latest-v24.x/api/http.html#no_proxy-format)处理主机、端口、域名后缀、通配符和 IPv4 范围。代理为 HTTP 时，代理收到的 Basic 凭据没有传输加密。
 - HTTPS 代理与 HTTPS 目标分别通过系统 TLS 握手和主机名检查。宿主可用 `proxyTlsContext` 和 `tlsTrustManager` 分别指定代理和目标的信任链。代理认证在建立 HTTPS 隧道时交付，直连和隧道内请求不会自动携带代理凭据。显式套接字不代替代理连接。

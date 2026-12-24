@@ -5,6 +5,7 @@ import android.net.ssl.SSLSockets
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.security.NetworkSecurityPolicy
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Base64
@@ -54,24 +55,39 @@ data class SocketEndpoint(val host: String, val port: Int, val transport: Transp
     }
 }
 
-/** 仅允许回环地址。端口 0 只授权系统分配临时端口。提供服务端证书上下文时只接受 TLS。 */
+private fun numericAddress(host: String): InetAddress? {
+    if ('\u0000' in host) return null
+    val family = if (':' in host) OsConstants.AF_INET6 else OsConstants.AF_INET
+    return Os.inet_pton(family, host)
+}
+
+val InetAddress.socketAddressText: String
+    get() = when {
+        this is Inet4Address -> checkNotNull(hostAddress)
+        isLoopbackAddress -> "::1"
+        isAnyLocalAddress -> "::"
+        else -> checkNotNull(hostAddress)
+    }
+
+/** 精确授权本机 IP 和端口。通配地址会在所有对应接口监听，端口 0 只授权临时端口。提供证书上下文时只接受 TLS。 */
 data class ListenEndpoint(
     val port: Int,
     val host: String = "127.0.0.1",
     val tlsContext: SSLContext? = null,
 ) {
+    val address = requireNotNull(numericAddress(host)) { "Expected a numeric listen address" }
+
     init {
-        require(host == "127.0.0.1" || host == "::1")
         require(port in 0..65535)
     }
 }
 
 /**
- * 出站、独立域名查询和回环监听分别授权。出站 TLS 默认使用系统信任链。
+ * 出站、独立域名查询和本机监听分别授权。出站 TLS 默认使用系统信任链。
  * dnsServers 按规范化的 IP 或 IP 与端口映射到宿主解析器。脚本不能自行增加地址或绕过域名授权。
  * dnsRoutes 仅在脚本选择来源 IP 时使用。未授权的来源与服务器组合会被拒绝。
- * boundSockets 为每个会话预留指定的明文回环 TCP 地址，失败时会话初始化失败。未领取的端口随会话关闭。
- * multicastGroups 仅授权已绑定 IPv4 回环套接字在回环接口管理列出的组。不授予组播发送或外部网卡权限。
+ * boundSockets 为每个会话预留指定的明文 TCP 地址，失败时会话初始化失败。未领取的端口随会话关闭。
+ * multicastGroups 允许在已绑定的 UDP 接口加入指定的 IPv4 或 IPv6 组。组播发送另需出站授权。
  * tlsServerNames 按已授权的 TLS 端点列出附加 SNI 名称。最终主机名校验使用选定的名称。
  * API 31 起，已握手的系统 TLS 套接字可导出本连接的应用协议数据。只返回本连接实际收到的公开握手字段。
  * 自定义 tlsContext 与脚本客户端证书同时使用时，tlsTrustManager 应传入该上下文原有的信任管理器。
@@ -86,19 +102,20 @@ class SocketAccess(
     dnsServers: Map<String, DnsRecords> = emptyMap(),
     boundSockets: List<ListenEndpoint> = emptyList(),
     dnsRoutes: Map<DnsRoute, DnsRecords> = emptyMap(),
-    multicastGroups: Set<Inet4Address> = emptySet(),
+    multicastGroups: Set<InetAddress> = emptySet(),
     tlsServerNames: Map<SocketEndpoint, Set<String>> = emptyMap(),
     val tlsTrustManager: X509TrustManager? = null,
 ) {
-    private val groups = multicastGroups.associateBy { address ->
-        require(address.isMulticastAddress) { "Expected a multicast address" }
-        address.hostAddress
+    private val groups = multicastGroups.toSet().also { entries ->
+        require(entries.all { it.isMulticastAddress }) { "Expected a multicast address" }
     }
-    fun multicastGroup(name: String) = groups[name] ?: throw SecurityException("Multicast group denied")
+
+    fun multicastGroup(name: String) = numericAddress(name)?.takeIf { it in groups }
+        ?: throw SecurityException("Multicast group denied")
     val dnsServers = dnsServers.toMap()
     val dnsRoutes = dnsRoutes.toMap()
     val boundSockets = boundSockets.toList().also { entries ->
-        require(entries.none { it.tlsContext != null }) { "Expected loopback TCP reservations" }
+        require(entries.none { it.tlsContext != null }) { "Expected plain TCP reservations" }
     }
     private val allowed = endpoints.map { it.copy(host = it.host.lowercase()) }.toSet()
     private val sni = tlsServerNames.entries.associate { (endpoint, names) ->
@@ -122,13 +139,24 @@ class SocketAccess(
 
     fun allowsLookup(host: String): Boolean = host.isNotBlank() && host.lowercase() in names
 
-    fun listener(host: String, port: Int, secure: Boolean): ListenEndpoint =
-        bindings.singleOrNull { it.host == host && it.port == port && (it.tlsContext != null) == secure }
+    fun listener(host: String, port: Int, secure: Boolean): ListenEndpoint {
+        val address = numericAddress(host)
+        return bindings.singleOrNull { it.address == address && it.port == port && (it.tlsContext != null) == secure }
             ?: throw SecurityException("Listener endpoint denied")
+    }
 
-    fun datagramListener(host: String, port: Int): ListenEndpoint =
-        datagrams.singleOrNull { it.host == host && it.port == port }
+    fun datagramListener(host: String, port: Int): ListenEndpoint {
+        val address = numericAddress(host)
+        return datagrams.singleOrNull { it.address == address && it.port == port }
             ?: throw SecurityException("UDP listener denied")
+    }
+
+    /** 无显式 bind 的发送优先使用已授权的回环临时端口，只有一个同族候选时也可直接使用。 */
+    fun datagramAddress(ipv4: Boolean): String? {
+        val candidates = datagrams.filter { it.port == 0 && (it.address is Inet4Address) == ipv4 }
+        val local = candidates.firstOrNull { it.address.isLoopbackAddress } ?: candidates.singleOrNull()
+        return local?.address?.socketAddressText
+    }
 }
 
 /** 一个会话拥有一张连接表。脚本只能使用当前会话成功建立的连接。 */
@@ -193,7 +221,7 @@ class SessionSockets(
             args[2].jsonPrimitive.int,
             args[3].jsonPrimitive.content == "TLS",
         )
-        val address = InetAddress.getByName(endpoint.host)
+        val address = endpoint.address
         val server = endpoint.tlsContext?.let { SecureListener(it) } ?: ServerSocket()
         try {
             register(id, server)
@@ -201,7 +229,7 @@ class SessionSockets(
             server.bind(InetSocketAddress(address, endpoint.port), args[4].jsonPrimitive.int)
             return buildJsonObject {
                 put("id", id)
-                put("address", endpoint.host)
+                put("address", address.socketAddressText)
                 put("port", server.localPort)
                 put("family", "IPv${address.family}")
             }
@@ -227,15 +255,14 @@ class SessionSockets(
         val server = listener as ServerSocket
         val socket = server.accept()
         try {
-            check(socket.inetAddress.isLoopbackAddress) { "Expected a loopback peer" }
             val connection = if (server is SecureListener) IncomingTls(socket as TlsTransport, server.ssl) else socket
             register(id, connection)
             return buildJsonObject {
                 put("id", id)
-                put("address", socket.inetAddress.hostAddress)
+                put("address", socket.inetAddress.socketAddressText)
                 put("port", socket.port)
                 put("family", "IPv${socket.inetAddress.family}")
-                put("localAddress", socket.localAddress.hostAddress)
+                put("localAddress", socket.localAddress.socketAddressText)
                 put("localPort", socket.localPort)
             }
         } catch (error: Throwable) {
@@ -245,17 +272,80 @@ class SessionSockets(
         }
     }
 
+    // DatagramSocket.receive 与 connect、disconnect 使用同一对象锁。读端单独持有描述符，避免空闲收包阻止切换对端。
+    private class SessionDatagram : MulticastSocket(null) {
+        private var reader: ParcelFileDescriptor? = null
+        private var binding: InetSocketAddress? = null
+
+        init {
+            reuseAddress = false
+        }
+
+        fun bindListener(address: InetAddress, port: Int) {
+            bind(InetSocketAddress(address, port))
+            binding = InetSocketAddress(address, localPort)
+        }
+
+        @Synchronized
+        fun disconnectPeer() {
+            val local = binding ?: throw SecurityException("UDP listener denied")
+            disconnect()
+            // Android 在断开绑定到端口 0 的 UDP 时可能释放端口，Java 对象仍缓存旧编号。
+            ParcelFileDescriptor.fromDatagramSocket(this).use { file ->
+                val descriptor = file.fileDescriptor
+                if ((Os.getsockname(descriptor) as InetSocketAddress).port == 0) {
+                    Os.bind(descriptor, local.address, local.port)
+                }
+                val actual = Os.getsockname(descriptor) as InetSocketAddress
+                check(actual.port == local.port && (local.address.isAnyLocalAddress || actual.address == local.address)) {
+                    "EADDRNOTAVAIL"
+                }
+            }
+        }
+
+        fun readPacket(bytes: ByteArray): JsonElement {
+            val file = synchronized(this) {
+                check(!isClosed) { "EBADF" }
+                reader ?: ParcelFileDescriptor.fromDatagramSocket(this).also { reader = it }
+            }
+            val remote = InetSocketAddress(0)
+            val size = Os.recvfrom(file.fileDescriptor, bytes, 0, bytes.size, 0, remote)
+            return buildJsonObject {
+                put("address", remote.address.socketAddressText)
+                put("port", remote.port)
+                put("family", if (remote.address is Inet4Address) "IPv4" else "IPv6")
+                put("data", Base64.encodeToString(bytes, 0, size, Base64.NO_WRAP))
+            }
+        }
+
+        @Synchronized
+        override fun close() {
+            try {
+                reader?.use {
+                    try {
+                        Os.shutdown(it.fileDescriptor, OsConstants.SHUT_RDWR)
+                    } catch (_: ErrnoException) {
+                        // 未连接的 UDP 没有对端，仍要释放用于读取的描述符。
+                    }
+                }
+            } finally {
+                reader = null
+                super.close()
+            }
+        }
+    }
+
     private fun bindDatagram(id: Long, args: JsonArray): JsonElement {
         val endpoint = access.datagramListener(args[1].jsonPrimitive.content, args[2].jsonPrimitive.int)
-        val local = InetAddress.getByName(endpoint.host)
+        val local = endpoint.address
         require(local.family == args[3].jsonPrimitive.int) { "EINVAL" }
-        val socket = MulticastSocket(null).apply { reuseAddress = false }
+        val socket = SessionDatagram()
         try {
             register(id, socket)
-            socket.bind(InetSocketAddress(local, endpoint.port))
+            socket.bindListener(local, endpoint.port)
             return buildJsonObject {
                 put("id", id)
-                put("localAddress", endpoint.host)
+                put("localAddress", local.socketAddressText)
                 put("localPort", socket.localPort)
                 put("family", "IPv${local.family}")
                 put("recvBufferSize", socket.receiveBufferSize)
@@ -268,27 +358,45 @@ class SessionSockets(
         }
     }
 
-    private fun sendDatagram(socket: DatagramSocket, args: JsonArray): JsonPrimitive {
+    private fun datagramPeer(socket: DatagramSocket, args: JsonArray): InetSocketAddress {
         val endpoint = SocketEndpoint(args[2].jsonPrimitive.content, args[3].jsonPrimitive.int, Transport.UDP)
         if (!access.allows(endpoint)) throw SecurityException("Socket endpoint denied")
-        check(!socket.isConnected && socket.localAddress.isLoopbackAddress)
+        check(!socket.isConnected)
         val target = resolve(endpoint.host, socket.localAddress.family).first()
-        check(target.isLoopbackAddress) { "Not a loopback address" }
         check(NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(endpoint.host)) { "Cleartext denied" }
+        return InetSocketAddress(target, endpoint.port)
+    }
+
+    private fun sendDatagram(socket: DatagramSocket, args: JsonArray): JsonPrimitive {
+        val target = datagramPeer(socket, args)
         val bytes = Base64.decode(args[4].jsonPrimitive.content, Base64.DEFAULT)
-        require(bytes.size <= 65507) { "EMSGSIZE" }
-        socket.send(DatagramPacket(bytes, bytes.size, target, endpoint.port))
+        socket.send(DatagramPacket(bytes, bytes.size, target))
         return JsonPrimitive(bytes.size)
+    }
+
+    private fun multicastInterface(socket: DatagramSocket, host: String?): NetworkInterface? {
+        val local = socket.localAddress
+        if (host.isNullOrEmpty() && local.isAnyLocalAddress) return null
+        val address = if (host.isNullOrEmpty()) local else numericAddress(host.substringBefore('%'))
+        require(address != null && address.family == local.family) { "EINVAL" }
+        val zone = host?.substringAfter('%', "").orEmpty()
+        val target = when {
+            zone.isNotEmpty() -> zone.toIntOrNull()?.let(NetworkInterface::getByIndex) ?: NetworkInterface.getByName(zone)
+            address.isAnyLocalAddress -> if (local.isAnyLocalAddress) return null else NetworkInterface.getByInetAddress(local)
+            else -> NetworkInterface.getByInetAddress(address)
+        }
+        requireNotNull(target) { "ENODEV" }
+        if (!local.isAnyLocalAddress && NetworkInterface.getByInetAddress(local)?.index != target.index) {
+            throw SecurityException("Multicast interface denied")
+        }
+        return target
     }
 
     private fun datagramOption(socket: DatagramSocket, name: String, value: JsonPrimitive) {
         val ipv6 = socket.localAddress.family == 6
         if (name == "multicastInterface") {
-            val address = value.content
-            require(address == if (ipv6) "::1" else "127.0.0.1") { "EACCES" }
-            val target = NetworkInterface.getByInetAddress(InetAddress.getByName(address))
-            require(target != null && target.isLoopback) { "EACCES" }
-            (socket as MulticastSocket).networkInterface = target
+            val target = multicastInterface(socket, value.content)
+            (socket as MulticastSocket).networkInterface = requireNotNull(target) { "ENODEV" }
             return
         }
         val key = when (name) {
@@ -452,7 +560,7 @@ class SessionSockets(
         val (host, port, transport) = endpoint
         val peer = InetSocketAddress(address, port)
         val socket = when (transport) {
-            Transport.UDP -> MulticastSocket(null).apply { reuseAddress = false }
+            Transport.UDP -> SessionDatagram()
             Transport.TLS -> TlsTransport(log = onTrace)
             Transport.TCP -> Socket()
         }
@@ -488,10 +596,10 @@ class SessionSockets(
             }
             return buildJsonObject {
                 put("id", id)
-                put("address", address.hostAddress)
+                put("address", address.socketAddressText)
                 put("port", port)
                 put("family", "IPv${address.family}")
-                put("localAddress", local.address.hostAddress)
+                put("localAddress", local.address.socketAddressText)
                 put("localPort", local.port)
                 if (socket is DatagramSocket) {
                     put("recvBufferSize", socket.receiveBufferSize)
@@ -511,20 +619,7 @@ class SessionSockets(
     private fun read(connection: Closeable): JsonElement {
         val bytes = ByteArray(65536)
         val count = when (connection) {
-            is DatagramSocket -> {
-                val packet = DatagramPacket(bytes, bytes.size)
-                connection.receive(packet)
-                if (!connection.isConnected) {
-                    check(packet.address.isLoopbackAddress)
-                    return buildJsonObject {
-                        put("address", packet.address.hostAddress)
-                        put("port", packet.port)
-                        put("family", "IPv${packet.address.family}")
-                        put("data", Base64.encodeToString(bytes, 0, packet.length, Base64.NO_WRAP))
-                    }
-                }
-                packet.length
-            }
+            is SessionDatagram -> return connection.readPacket(bytes)
             is Socket -> connection.getInputStream().read(bytes)
             is BoundTcp -> connection.read(bytes)
             else -> error("Unsupported socket")
@@ -537,7 +632,6 @@ class SessionSockets(
         val bytes = Base64.decode(data, Base64.DEFAULT)
         when (connection) {
             is DatagramSocket -> {
-                require(bytes.size <= 65507)
                 connection.send(DatagramPacket(bytes, bytes.size, connection.remoteSocketAddress))
             }
             is Socket -> connection.getOutputStream().write(bytes)
@@ -610,11 +704,13 @@ class SessionSockets(
                     "membership" -> {
                         val socket = connection as DatagramSocket
                         val group = access.multicastGroup(args[2].jsonPrimitive.content)
-                        if (socket.isConnected || socket.localAddress.hostAddress != "127.0.0.1") {
-                            throw SecurityException("Only bound IPv4 loopback sockets can join groups")
+                        require(group.family == socket.localAddress.family) { "EINVAL" }
+                        val target = multicastInterface(socket, args[3].jsonPrimitive.contentOrNull)
+                        val source = args[4].jsonPrimitive.contentOrNull?.let { name ->
+                            requireNotNull(numericAddress(name)?.takeIf { it.family == group.family }) { "EINVAL" }
                         }
                         ParcelFileDescriptor.fromDatagramSocket(socket).use { file ->
-                            RuntimePlatform.membership(file, group, args[3].jsonPrimitive.boolean, args[4].jsonPrimitive.boolean)
+                            RuntimePlatform.membership(file, group, target?.index ?: 0, source, args[5].jsonPrimitive.boolean)
                         }
                         JsonNull
                     }
@@ -648,6 +744,22 @@ class SessionSockets(
                         tlsDetails(socket)
                     }
                     "read" -> read(connection)
+                    "connectDatagram" -> {
+                        val socket = connection as SessionDatagram
+                        val remote = datagramPeer(socket, args)
+                        socket.connect(remote)
+                        buildJsonObject {
+                            put("address", remote.address.socketAddressText)
+                            put("port", remote.port)
+                            put("localAddress", socket.localAddress.socketAddressText)
+                            put("localPort", socket.localPort)
+                        }
+                    }
+                    "disconnectDatagram" -> {
+                        val socket = connection as SessionDatagram
+                        socket.disconnectPeer()
+                        JsonNull
+                    }
                     "sendDatagram" -> sendDatagram(connection as DatagramSocket, args)
                     "write" -> write(connection, args[2].jsonPrimitive.content)
                     "option" -> {
@@ -663,8 +775,14 @@ class SessionSockets(
                                 checkNotNull(policies[connection as SSLSocket]).disableRenegotiation()
                             }
                             "trafficClass" -> (connection as Socket).trafficClass = value.int
-                            "recvBufferSize" -> (connection as DatagramSocket).receiveBufferSize = value.int
-                            "sendBufferSize" -> (connection as DatagramSocket).sendBufferSize = value.int
+                            "recvBufferSize" -> {
+                                (connection as DatagramSocket).receiveBufferSize = value.int
+                                return@withContext JsonPrimitive(connection.receiveBufferSize)
+                            }
+                            "sendBufferSize" -> {
+                                (connection as DatagramSocket).sendBufferSize = value.int
+                                return@withContext JsonPrimitive(connection.sendBufferSize)
+                            }
                             "broadcast" -> (connection as DatagramSocket).broadcast = value.boolean
                             "ttl", "multicastTTL", "multicastLoopback", "multicastInterface" ->
                                 datagramOption(connection as DatagramSocket, name, value)

@@ -4,8 +4,7 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import androidx.annotation.Keep
-import java.net.Inet4Address
-import java.nio.ByteBuffer
+import java.net.InetAddress
 import java.nio.file.Path
 
 /** 当前应用的进程操作与文件描述符操作。描述符由调用方在当前调用期间持有。 */
@@ -25,7 +24,7 @@ object RuntimePlatform {
     private external fun nativePathFlags(): Int
     private external fun nativeType(fd: Int): Long
     private external fun nativeReset(fd: Int)
-    private external fun nativeMembership(fd: Int, group: Int, specific: Boolean, join: Boolean): Int
+    private external fun nativeMembership(fd: Int, group: ByteArray, index: Int, source: ByteArray?, join: Boolean): Int
     private external fun nativeTimes(fd: Int, link: Boolean, accessed: Long, modified: Long): Int
 
     fun usage(thread: Boolean) = nativeUsage(thread).also { check(it.size == 16) }
@@ -69,9 +68,9 @@ object RuntimePlatform {
         nativeReset(file.fd)
     }
 
-    fun membership(file: ParcelFileDescriptor, group: Inet4Address, specific: Boolean, join: Boolean) {
-        require(file.fd >= 0 && group.isMulticastAddress)
-        val error = nativeMembership(file.fd, ByteBuffer.wrap(group.address).int, specific, join)
+    fun membership(file: ParcelFileDescriptor, group: InetAddress, index: Int, source: InetAddress?, join: Boolean) {
+        require(file.fd >= 0 && group.isMulticastAddress && index >= 0)
+        val error = nativeMembership(file.fd, group.address, index, source?.address, join)
         check(error == 0) { OsConstants.errnoName(error) ?: "EIO" }
     }
 

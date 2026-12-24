@@ -202,25 +202,56 @@ Java_com_eitanliu_javascript_RuntimePlatform_nativeReset(JNIEnv *env, jobject se
     }
 }
 
-// 仅接受 IPv4 组播地址。接口与可选来源都固定在回环设备。
+static int read_address(JNIEnv *env, jbyteArray bytes, struct sockaddr_storage *output) {
+    if (bytes == NULL) return EINVAL;
+    const jsize length = (*env)->GetArrayLength(env, bytes);
+    if ((*env)->ExceptionCheck(env)) return EINVAL;
+    if (length == 4) {
+        struct sockaddr_in address = { .sin_family = AF_INET };
+        (*env)->GetByteArrayRegion(env, bytes, 0, length, (jbyte *) &address.sin_addr);
+        if ((*env)->ExceptionCheck(env)) return EINVAL;
+        memcpy(output, &address, sizeof(address));
+    } else if (length == 16) {
+        struct sockaddr_in6 address = { .sin6_family = AF_INET6 };
+        (*env)->GetByteArrayRegion(env, bytes, 0, length, (jbyte *) &address.sin6_addr);
+        if ((*env)->ExceptionCheck(env)) return EINVAL;
+        memcpy(output, &address, sizeof(address));
+    } else {
+        return EINVAL;
+    }
+    return 0;
+}
+
+// 按授权的组、绑定接口和可选的来源处理 IPv4 与 IPv6 成员关系。
 JNIEXPORT jint JNICALL
 Java_com_eitanliu_javascript_RuntimePlatform_nativeMembership(JNIEnv *env, jobject self, jint fd,
-                                                            jint group, jboolean specific, jboolean join) {
-    (void) env;
+                                                            jbyteArray group, jint index,
+                                                            jbyteArray source, jboolean join) {
     (void) self;
-    if (fd < 0 || !IN_MULTICAST((uint32_t) group)) return EINVAL;
-    struct ip_mreq_source request = {
-        .imr_multiaddr.s_addr = htonl((uint32_t) group),
-        .imr_interface.s_addr = htonl(INADDR_LOOPBACK),
-        .imr_sourceaddr.s_addr = htonl(INADDR_LOOPBACK),
-    };
-    if (specific) {
-        const int opt = join ? IP_ADD_SOURCE_MEMBERSHIP : IP_DROP_SOURCE_MEMBERSHIP;
-        if (setsockopt(fd, IPPROTO_IP, opt, &request, sizeof(request)) != 0) return errno;
+    if (fd < 0 || index < 0) return EINVAL;
+    struct group_req request = { .gr_interface = (uint32_t) index };
+    if (read_address(env, group, &request.gr_group) != 0) return EINVAL;
+    const int ipv4 = request.gr_group.ss_family == AF_INET;
+    const int level = ipv4 ? IPPROTO_IP : IPPROTO_IPV6;
+    if (ipv4) {
+        const struct sockaddr_in *address = (const struct sockaddr_in *) &request.gr_group;
+        if (!IN_MULTICAST(ntohl(address->sin_addr.s_addr))) return EINVAL;
     } else {
-        struct ip_mreq address = { request.imr_multiaddr, request.imr_interface };
-        const int opt = join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP;
-        if (setsockopt(fd, IPPROTO_IP, opt, &address, sizeof(address)) != 0) return errno;
+        const struct sockaddr_in6 *address = (const struct sockaddr_in6 *) &request.gr_group;
+        if (!IN6_IS_ADDR_MULTICAST(&address->sin6_addr)) return EINVAL;
+    }
+    if (source != NULL) {
+        struct group_source_req selected = {
+            .gsr_interface = request.gr_interface,
+            .gsr_group = request.gr_group,
+        };
+        if (read_address(env, source, &selected.gsr_source) != 0) return EINVAL;
+        if (selected.gsr_source.ss_family != request.gr_group.ss_family) return EINVAL;
+        const int option = join ? MCAST_JOIN_SOURCE_GROUP : MCAST_LEAVE_SOURCE_GROUP;
+        if (setsockopt(fd, level, option, &selected, sizeof(selected)) != 0) return errno;
+    } else {
+        const int option = join ? MCAST_JOIN_GROUP : MCAST_LEAVE_GROUP;
+        if (setsockopt(fd, level, option, &request, sizeof(request)) != 0) return errno;
     }
     return 0;
 }

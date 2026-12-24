@@ -21,10 +21,10 @@
 | 异步与日志 | Promise、queueMicrotask、setTimeout、setInterval、setImmediate 及对应清除函数、console | 日志回调要求提供程序支持 console messaging，定时器由宿主调度 |
 | Web 基础对象 | self、URL、URLSearchParams、文本编解码、Base64、AbortController、Blob、File、Web Streams、crypto | 无 window 或 document。只提供部分 WebCrypto 功能 |
 | 模块 | CommonJS、ES 模块、JSON 导入属性、包导出与缓存，支持 require 加载同步 ES 模块 | 含顶层等待的依赖图使用异步 import。只加载已导入的代码和授权的内存卷，不在设备上安装 npm 包或加载原生插件 |
-| Node.js 内置模块 | [29 个模块的能力和差异](NODE_MODULES.md) | 不提供桌面进程或对外网卡监听 |
+| Node.js 内置模块 | [29 个模块的能力和差异](NODE_MODULES.md) | 没有独立的 Node 进程，监听需按本机 IP 和端口授权 |
 | 文件 | fs 与 fs/promises，支持宿主私有目录和会话内存卷 | 宿主目录需授权，默认只读。回调、Promise 及[可识别的同步调用](NODE_API_144.md)读写实时目录。内存卷直接同步执行 |
 | 进程 | 会话环境、信号、诊断、身份与资源查询、身份和调度请求 | 读取与变更分别由 ProcessAccess 授权，作用于当前宿主应用。普通应用身份切换受系统限制，不能替换进程映像 |
-| 网络 | fetch、Headers、Request、Response、HTTP(S)、代理、域名查询、出站套接字与回环服务 | HTTP 响应在内存缓冲，可读多条 Set-Cookie，不自动重定向或共享 Cookie。目标、代理、DNS 与监听独立授权 |
+| 网络 | fetch、Headers、Request、Response、HTTP(S)、代理、域名查询、出站套接字与监听 | HTTP 响应在内存缓冲，可读多条 Set-Cookie，不自动重定向或共享 Cookie。目标、代理、DNS 与监听独立授权 |
 | 宿主 | host 下显式注册的函数，JSON 参数和结果 | 关闭会取消协程，已发生的外部操作不会自动回滚。脚本和页面默认不设置执行超时 |
 
 ## 页面与运行环境

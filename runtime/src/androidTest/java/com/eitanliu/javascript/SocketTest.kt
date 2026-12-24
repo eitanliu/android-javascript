@@ -307,6 +307,107 @@ class SocketTest {
         }
     }
 
+    // 使用另一个已授权的本机地址等待收包，再连接、断开并发送，实际来源端口保持不变。
+    @Test
+    fun reconnectBoundDatagram() = runBlocking {
+        DatagramSocket(0, local).use { server ->
+            server.soTimeout = 5000
+            val endpoint = ListenEndpoint(0, "127.0.0.2")
+            val access = SocketAccess(
+                datagramListeners = setOf(endpoint),
+                endpoints = setOf(SocketEndpoint("127.0.0.1", server.localPort, Transport.UDP)),
+            )
+            val echo = async(Dispatchers.IO) {
+                List(3) {
+                    val packet = DatagramPacket(ByteArray(64), 64)
+                    server.receive(packet)
+                    assertEquals(endpoint.address, packet.address)
+                    server.send(packet)
+                    packet.port
+                }
+            }
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(socketAccess = access, timeoutMillis = 12000)).use { session ->
+                    val result = session.execute(
+                        """
+                        const channel = require('dgram').createSocket('udp4')
+                        const { once } = require('events')
+                        const assert = require('assert/strict')
+                        const port = ${server.localPort}
+                        const ready = once(channel, 'listening')
+                        const local = channel.bindSync({ address: '127.0.0.2' })
+                        await ready
+                        await require('timers/promises').setTimeout(10)
+                        let denied
+                        try { channel.connectSync(1, '127.0.0.1') } catch (e) { denied = e.code }
+                        assert.equal(denied, 'EACCES')
+                        for (let i = 0; i < 3; i++) {
+                          const received = once(channel, 'message')
+                          if (i !== 1) {
+                            const connected = once(channel, 'connect')
+                            channel.connectSync(port, '127.0.0.1')
+                            await connected
+                            channel.send(Buffer.of(i))
+                          } else channel.send(Buffer.of(i), port, '127.0.0.1')
+                          const [bytes, remote] = await received
+                          assert.equal(bytes[0], i)
+                          assert.equal(remote.port, port)
+                          if (i !== 1) channel.disconnect()
+                        }
+                        await new Promise(resolve => channel.close(resolve))
+                        local.port
+                        """.trimIndent(),
+                    ).toInt()
+                    assertEquals(List(3) { result }, echo.await())
+                }
+            }
+        }
+    }
+
+    // 首次发送按授权自动绑定，两个接收方看到同一源端口，且没有 connect 事件。
+    @Test
+    fun datagramSendWithoutConnect() = runBlocking {
+        DatagramSocket(0, local).use { first ->
+            DatagramSocket(0, local).use { second ->
+                val targets = listOf(first, second)
+                val access = SocketAccess(
+                    datagramListeners = setOf(ListenEndpoint(0)),
+                    endpoints = targets.map { SocketEndpoint("127.0.0.1", it.localPort, Transport.UDP) }.toSet(),
+                )
+                JavaScriptRuntime.connect(context).use { runtime ->
+                    runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                        val result = session.execute(
+                            """
+                            const socket = require('dgram').createSocket('udp4')
+                            const assert = require('assert/strict')
+                            const events = []
+                            socket.on('listening', () => events.push('listening'))
+                            socket.on('connect', () => events.push('connect'))
+                            for (const port of [${first.localPort}, ${second.localPort}]) {
+                              await new Promise((resolve, reject) => {
+                                socket.send('ping', port, '127.0.0.1', e => e ? reject(e) : resolve())
+                              })
+                            }
+                            assert.deepStrictEqual(events, ['listening'])
+                            assert.throws(() => socket.remoteAddress(), {code: 'ERR_SOCKET_DGRAM_NOT_CONNECTED'})
+                            const port = socket.address().port
+                            await new Promise(resolve => socket.close(resolve))
+                            port
+                            """.trimIndent(),
+                        ).toInt()
+                        for (target in targets) {
+                            target.soTimeout = 3000
+                            val packet = DatagramPacket(ByteArray(8), 8)
+                            target.receive(packet)
+                            assertEquals(result, packet.port)
+                            assertEquals("ping", String(packet.data, 0, packet.length))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // UDP 回环监听与出站目标独立授权，客户端来源端口可回传，未授权端口拒绝发送。
     @Test
     fun boundUdpRequiresBothPermissions() = runBlocking {

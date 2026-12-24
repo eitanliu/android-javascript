@@ -56,7 +56,7 @@ function listenOptions(args) {
     backlog: typeof second === 'number' ? second : third,
   }
   if (options.path != null || options.fd != null) {
-    throw error('ERR_INVALID_ARG_VALUE', 'Only loopback TCP listeners are supported')
+    throw error('ERR_INVALID_ARG_VALUE', 'Expected a TCP listen address')
   }
   if (options.signal != null && !(options.signal instanceof AbortSignal)) {
     throw error('ERR_INVALID_ARG_TYPE', 'Expected an AbortSignal', TypeError)
@@ -85,7 +85,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
         throw error('ERR_SOCKET_BAD_PORT', 'Invalid port', RangeError)
       }
       const index = reservations.findIndex(item => item.host === host && item.requestedPort === port)
-      if (index < 0) throw error('EACCES', 'No authorized loopback reservation')
+      if (index < 0) throw error('EACCES', 'No authorized TCP reservation')
       const { socket } = reservations.splice(index, 1)[0]
       const { id, address, family } = socket
       reserved.set(this, { id, address: { address, family, port: socket.port } })

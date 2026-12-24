@@ -242,6 +242,8 @@ private class Session(
                 put("constants", platformConstants)
                 put("dnsServers", JsonArray(options.socketAccess?.dnsServers?.keys.orEmpty().map { JsonPrimitive(it) }))
                 put("boundSockets", boundSockets)
+                put("udp4", options.socketAccess?.datagramAddress(ipv4 = true))
+                put("udp6", options.socketAccess?.datagramAddress(ipv4 = false))
                 val ssl = options.socketAccess?.tlsContext ?: SSLContext.getDefault()
                 put("tlsAlpn", Build.VERSION.SDK_INT >= 29)
                 put("tlsCiphers", JsonArray(ssl.supportedSSLParameters.cipherSuites.map { JsonPrimitive(it) }))

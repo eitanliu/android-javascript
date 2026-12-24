@@ -44,7 +44,7 @@ JavaScriptRuntime.connect(context).use { runtime ->
 
 示例默认用 `execute`，支持顶层 `await`，省略 `return` 时返回最后一条表达式语句的值。末尾是声明或控制语句时不会推测内部结果，仍可显式返回。对象字面量作为独立表达式时请加括号。`evaluate` 按普通脚本读取完成值。两者都等待返回的 Promise。字符串原样返回，对象按 JSON 返回，其他基本值转为文本。没有返回值时结果是 `"undefined"`。脚本应显式等待需要完成的异步任务，关闭不会等待后台定时器。
 
-默认不设求值时限，堆大小由系统引擎选择。需要时可通过 `SessionOptions(timeoutMillis = …, heapBytes = …)` 分别指定，显式设置堆大小需要提供程序支持。语法错误和 Promise 拒绝以异常返回。超时或主动取消当前求值会关闭该会话。宿主函数接收 JsonArray，返回 JsonElement，需配合协程取消。
+默认不设求值时限，堆大小由系统引擎选择。需要时可通过 `SessionOptions` 的 `timeoutMillis` 和 `heapBytes` 分别指定，显式设置堆大小需要提供程序支持。语法错误和 Promise 拒绝以异常返回。超时或主动取消当前求值会关闭该会话。宿主函数接收 JsonArray，返回 JsonElement，需配合协程取消。
 
 ### Node.js 与 npm
 
@@ -109,7 +109,7 @@ val sockets = SocketAccess(
 
 ### 回环服务
 
-创建服务对象不会自动监听。宿主通过 `SocketAccess.listeners` 授权允许绑定的回环地址和端口，出站与域名查询权限不包含监听权限。下面的示例只允许系统在 `127.0.0.1` 分配临时端口，脚本通过 `address()` 取得实际端口。
+创建服务对象不会自动监听。宿主通过 `SocketAccess.listeners` 授权允许绑定的本机 IP 和端口，出站与域名查询权限不包含监听权限。下面的示例只允许系统在 `127.0.0.1` 分配临时端口，脚本通过 `address()` 取得实际端口。
 
 ```kotlin
 val options = SessionOptions(
@@ -133,7 +133,7 @@ runtime.openSession(options).use { session ->
 }
 ```
 
-接入应用需要 INTERNET 权限。端口 0 不授权任意固定端口。为 `ListenEndpoint` 传入带服务端证书的 `tlsContext` 后，该项只允许 TLS 或 HTTPS。密钥保留在宿主端。回环地址仍可能被同一设备上的其他应用访问，涉及私有数据的服务应自行验证客户端身份。
+接入应用需要 INTERNET 权限。端口 0 不授权任意固定端口。为 `ListenEndpoint` 传入带服务端证书的 `tlsContext` 后，该项只允许 TLS 或 HTTPS。宿主密钥留在宿主，脚本也可为已授权的连接提供自有证书和密钥。回环地址仍可能被同一设备上的其他应用访问，授权通配地址还可能允许其他设备接入，涉及私有数据的服务应验证客户端身份。
 
 ### WebView 页面
 

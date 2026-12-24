@@ -424,7 +424,8 @@ export function socketModules(request, system) {
     }
 
     bind(port = 0, host, callback) {
-      if (this.pending || this.closed) throw new Error('Socket already used')
+      if (this.closed) throw Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' })
+      if (this.pending) throw Object.assign(new Error('Socket already bound'), { code: 'ERR_SOCKET_ALREADY_BOUND' })
       if (typeof port === 'function') {
         callback = port
         port = 0
@@ -448,6 +449,7 @@ export function socketModules(request, system) {
           return
         }
         this.peer = peer
+        this.binding = { localAddress: peer.localAddress, localPort: peer.localPort }
         this.emit('listening')
         this.receive(peer)
       }, error => {
@@ -464,20 +466,16 @@ export function socketModules(request, system) {
         callback = host
         host = undefined
       }
-      if (this.pending || this.closed) throw new Error('Socket already used')
+      if (this.closed) throw Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' })
+      if (this.pending && !this.bound) {
+        throw Object.assign(new Error('Socket already connected'), { code: 'ERR_SOCKET_DGRAM_IS_CONNECTED' })
+      }
       if (callback) this.once('connect', callback)
-      this.pending = call('connect', host ?? 'localhost', Number(port), 'UDP', this.type === 'udp4' ? 4 : 6)
-      this.pending.then(peer => {
-        if (this.closed) {
-          close(peer.id)
-          return
-        }
-        this.peer = peer
-        this.emit('listening')
-        this.emit('connect')
-        this.receive(peer)
-      }, error => this.emit('error', error))
-      return this
+      const local = this.type === 'udp4' ? '127.0.0.1' : '::1'
+      datagramReady(this, port, host || local, false, true).catch(error => {
+        if (callback) this.off('connect', callback)
+        this.emit('error', error)
+      })
     }
 
     async receive(peer) {
@@ -485,8 +483,8 @@ export function socketModules(request, system) {
         try {
           const data = await call('read', peer.id)
           if (this.closed || this.peer !== peer) return
-          const message = Buffer.from(this.bound ? data.data : data, 'base64')
-          const { address, family, port } = this.bound ? data : this.remoteAddress()
+          const message = Buffer.from(data.data, 'base64')
+          const { address, family, port } = data
           this.emit('message', message, { address, family, port, size: message.length })
         } catch (error) {
           if (!this.closed && this.peer === peer) this.emit('error', error)
@@ -502,8 +500,12 @@ export function socketModules(request, system) {
         const [offset, length] = args.splice(0, 2)
         message = message.subarray(offset, offset + length)
       }
-      if (!this.pending) this.connect(...args)
-      else if (!this.bound && args.length) throw new Error('Cannot change a connected UDP destination')
+      if (!this.pending) {
+        if (system[this.type]) this.bind(0, system[this.type])
+        else this.connect(...args)
+      } else if (!this.bound && args.length) {
+        throw Object.assign(new Error('Cannot change a connected UDP destination'), { code: 'ERR_SOCKET_DGRAM_IS_CONNECTED' })
+      }
       if (this.bound && !args.length) throw new TypeError('Expected a destination port')
       this.queued++
       this.queuedBytes += message.length
@@ -533,13 +535,15 @@ export function socketModules(request, system) {
       return this.queuedBytes
     }
     setOption(key, value) {
-      if (!this.peer) throw new Error('Socket not bound')
-      this.peer[key] = value
-      call('option', this.peer.id, key, value).catch(error => this.emit('error', error))
-      return this
+      const peer = this.peer
+      if (!peer) throw Object.assign(new Error('Socket not bound'), { code: 'EBADF' })
+      peer[key] = value
+      call('option', peer.id, key, value).then(current => {
+        if (current != null) peer[key] = current
+      }, error => this.emit('error', error))
     }
     setBroadcast(enabled) {
-      return this.setOption('broadcast', !!enabled)
+      this.setOption('broadcast', !!enabled)
     }
     setTTL(value) {
       return this.#ttl('ttl', value, 1)
@@ -564,36 +568,61 @@ export function socketModules(request, system) {
     setMulticastInterface(address) {
       if (typeof address !== 'string') throw Object.assign(new TypeError('Invalid interface'), { code: 'ERR_INVALID_ARG_TYPE' })
       if (!this.peer) throw Object.assign(new Error('Socket is not bound'), { code: 'EBADF' })
-      if (address !== (this.type === 'udp4' ? '127.0.0.1' : '::1')) {
-        throw Object.assign(new Error('Only a loopback interface is allowed'), { code: 'EACCES' })
-      }
+      if (isIP(address) !== (this.type === 'udp4' ? 4 : 6)) throw Object.assign(new Error('Invalid interface'), { code: 'EINVAL' })
       this.setOption('multicastInterface', address)
     }
     setRecvBufferSize(size) {
-      this.setOption('recvBufferSize', size)
+      this.#bufferSize('recvBufferSize', size)
     }
     setSendBufferSize(size) {
-      this.setOption('sendBufferSize', size)
+      this.#bufferSize('sendBufferSize', size)
+    }
+    #bufferSize(name, size) {
+      if (!Number.isInteger(size) || size < 0) {
+        throw Object.assign(new RangeError('Expected a non-negative buffer size'), { code: 'ERR_SOCKET_BAD_BUFFER_SIZE' })
+      }
+      if (!this.peer || size > 0x7fffffff) {
+        throw Object.assign(new Error('Cannot set socket buffer size'), { code: 'ERR_SOCKET_BUFFER_SIZE' })
+      }
+      if (size) this.setOption(name, size)
     }
     getRecvBufferSize() {
+      if (!this.peer) throw Object.assign(new Error('Socket not bound'), { code: 'ERR_SOCKET_BUFFER_SIZE' })
       return this.peer.recvBufferSize
     }
     getSendBufferSize() {
+      if (!this.peer) throw Object.assign(new Error('Socket not bound'), { code: 'ERR_SOCKET_BUFFER_SIZE' })
       return this.peer.sendBufferSize
     }
     disconnect() {
-      if (!this.peer || this.bound) throw new Error('Socket not connected')
-      close(this.peer.id)
-      this.pending = this.peer = null
+      if (!this.peer || this.bound) {
+        throw Object.assign(new Error('Socket not connected'), { code: 'ERR_SOCKET_DGRAM_NOT_CONNECTED' })
+      }
+      if (!this.binding) {
+        close(this.peer.id)
+        this.pending = this.peer = null
+        return
+      }
+      this.bound = true
+      Object.assign(this.peer, this.binding)
+      this.pending = this.pending.then(async peer => {
+        await call('disconnectDatagram', peer.id)
+        return peer
+      })
+      this.pending.catch(error => {
+        if (!this.closed) this.emit('error', error)
+      })
     }
 
     address() {
-      if (!this.peer) throw new Error('Socket not bound')
+      if (!this.peer) throw Object.assign(new Error('Socket not bound'), { code: 'EBADF' })
       return { address: this.peer.localAddress, port: this.peer.localPort, family: this.peer.family }
     }
 
     remoteAddress() {
-      if (!this.peer || this.bound) throw new Error('Socket not connected')
+      if (!this.peer || this.bound) {
+        throw Object.assign(new Error('Socket not connected'), { code: 'ERR_SOCKET_DGRAM_NOT_CONNECTED' })
+      }
       const { address, port, family } = this.peer
       return { address, port, family }
     }
@@ -608,23 +637,32 @@ export function socketModules(request, system) {
     }
   }
 
-  async function datagramReady(socket, port, address, bind) {
+  async function datagramReady(socket, port, address, bind, resolveHost = false) {
     const family = socket.type === 'udp4' ? 4 : 6
     const host = address || (family === 4 ? '127.0.0.1' : '::1')
     if (socket.closed) throw Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' })
-    if (socket.pending) {
+    if (socket.pending && (bind || !socket.bound)) {
       const code = bind ? 'ERR_SOCKET_ALREADY_BOUND' : 'ERR_SOCKET_DGRAM_IS_CONNECTED'
       throw Object.assign(new Error('Socket already in use'), { code })
     }
     if (typeof address !== 'string' && address != null) {
       throw Object.assign(new TypeError('Expected a numeric address'), { code: 'ERR_INVALID_ARG_TYPE' })
     }
-    if (isIP(host) !== family) throw Object.assign(new TypeError('Invalid address'), { code: 'ERR_INVALID_ARG_VALUE' })
+    if (!resolveHost && isIP(host) !== family) throw Object.assign(new TypeError('Invalid address'), { code: 'ERR_INVALID_ARG_VALUE' })
     if (!['number', 'string'].includes(typeof port) || !String(port).trim() ||
         !Number.isInteger(+port) || +port < (bind ? 0 : 1) || +port > 65535) {
       throw Object.assign(new RangeError('Invalid port'), { code: 'ERR_SOCKET_BAD_PORT' })
     }
-    socket.pending = bind ? call('bindDatagram', host, +port, family) : call('connect', host, +port, 'UDP', family)
+    const previous = socket.pending
+    if (previous) {
+      socket.bound = false
+      socket.pending = previous.then(async peer => {
+        const address = await call('connectDatagram', peer.id, host, +port)
+        return Object.assign(peer, address)
+      })
+    } else {
+      socket.pending = bind ? call('bindDatagram', host, +port, family) : call('connect', host, +port, 'UDP', family)
+    }
     try {
       const peer = await socket.pending
       if (socket.closed) {
@@ -633,15 +671,17 @@ export function socketModules(request, system) {
       }
       socket.peer = peer
       socket.bound = bind
+      if (bind) socket.binding = { localAddress: peer.localAddress, localPort: peer.localPort }
       setImmediate(() => {
         if (socket.closed || socket.peer !== peer) return
-        socket.emit('listening')
+        if (!previous) socket.emit('listening')
         if (!bind) socket.emit('connect')
-        socket.receive(peer)
+        if (!previous) socket.receive(peer)
       })
       if (bind) return socket.address()
     } catch (error) {
-      socket.pending = undefined
+      socket.pending = previous
+      socket.bound = !!previous
       throw error
     }
   }
@@ -660,14 +700,14 @@ export function socketModules(request, system) {
     for (const specific of [false, true]) {
       const name = action + (specific ? 'SourceSpecificMembership' : 'Membership')
       DatagramSocket.prototype[name] = hostMethod(name, async function (...args) {
-        const source = specific ? args.shift() : '127.0.0.1'
-        const [group, local = '127.0.0.1'] = args
-        if (source !== '127.0.0.1' || local !== '127.0.0.1') {
-          throw Object.assign(new Error('Only loopback multicast is allowed'), { code: 'EACCES' })
+        const source = specific ? args.shift() : null
+        const [group, local] = args
+        if (typeof group !== 'string' || (specific && typeof source !== 'string')) {
+          throw Object.assign(new TypeError('Expected a multicast address'), { code: 'ERR_INVALID_ARG_TYPE' })
         }
         if (!this.peer || this.closed) throw Object.assign(new Error('Socket not bound'), { code: 'EBADF' })
         try {
-          await call('membership', this.peer.id, group, specific, action === 'add')
+          await call('membership', this.peer.id, group, local, source, action === 'add')
         } catch (error) {
           if (/^E[A-Z]+$/.test(error.message)) error.code = error.message
           throw error

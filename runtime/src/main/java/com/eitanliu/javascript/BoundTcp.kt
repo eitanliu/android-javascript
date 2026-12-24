@@ -16,7 +16,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** 预留时只绑定回环地址。脚本接管后才监听，系统描述符不离开宿主。 */
+/** 预留时只绑定已授权的本机地址。脚本接管后才监听，系统描述符不离开宿主。 */
 class BoundTcp private constructor(private val descriptor: FileDescriptor, connected: Boolean) : Closeable {
     private val adopted = AtomicBoolean(connected)
     private val connected = AtomicBoolean(connected)
@@ -29,8 +29,7 @@ class BoundTcp private constructor(private val descriptor: FileDescriptor, conne
     companion object {
         fun bind(endpoint: ListenEndpoint): BoundTcp {
             require(endpoint.tlsContext == null)
-            val address = InetAddress.getByName(endpoint.host)
-            require(address.isLoopbackAddress)
+            val address = endpoint.address
             val family = if (address is Inet4Address) OsConstants.AF_INET else OsConstants.AF_INET6
             val fd = Os.socket(family, OsConstants.SOCK_STREAM, 0)
             try {
@@ -46,12 +45,11 @@ class BoundTcp private constructor(private val descriptor: FileDescriptor, conne
     fun details(id: Long) = buildJsonObject {
         val local = Os.getsockname(descriptor) as InetSocketAddress
         val remote = if (connected.get()) Os.getpeername(descriptor) as InetSocketAddress else local
-        check(remote.address.isLoopbackAddress)
         put("id", id)
-        put("address", if (remote.address is Inet4Address) remote.address.hostAddress else "::1")
+        put("address", remote.address.socketAddressText)
         put("port", remote.port)
         put("family", if (remote.address is Inet4Address) "IPv4" else "IPv6")
-        put("localAddress", if (local.address is Inet4Address) local.address.hostAddress else "::1")
+        put("localAddress", local.address.socketAddressText)
         put("localPort", local.port)
     }
 
@@ -65,8 +63,8 @@ class BoundTcp private constructor(private val descriptor: FileDescriptor, conne
         check(adopted.compareAndSet(false, true)) { "ERR_SOCKET_HANDLE_ADOPTED" }
         val local = Os.getsockname(descriptor) as InetSocketAddress
         val address = addresses.firstOrNull {
-            it.isLoopbackAddress && it.address.size == local.address.address.size
-        } ?: throw SecurityException("Expected a loopback peer of the same family")
+            it.address.size == local.address.address.size
+        } ?: error("EAFNOSUPPORT")
         Os.connect(descriptor, address, port)
         connected.set(true)
     }
