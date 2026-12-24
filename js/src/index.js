@@ -28,7 +28,7 @@ import { socketModules } from './sockets'
 import { dnsModules } from './dns'
 import { webSockets } from './websocket'
 import { execute } from './execute'
-import { accessors, lazy } from './properties'
+import { accessors, constructorNames, lazy } from './properties'
 import { MessageChannel, MessagePort } from './message-channel'
 
 function queueMicrotask(callback) {
@@ -36,7 +36,7 @@ function queueMicrotask(callback) {
 }
 
 function invalidCharacter() {
-  throw Object.assign(new Error('Invalid character'), { name: 'InvalidCharacterError' })
+  throw new DOMException('Invalid character', 'InvalidCharacterError')
 }
 
 function btoa(value) {
@@ -89,6 +89,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   globalThis.crypto ??= crypto.webcrypto
   const zlib = await compression(system.wasmCodecs)
   globalThis.performance ??= performance
+  constructorNames({ URL, URLSearchParams, FormData, Headers, Request, Response }, true)
   Object.assign(globalThis, {
     global: globalThis,
     self: globalThis,

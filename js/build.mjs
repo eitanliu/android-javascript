@@ -46,6 +46,7 @@ const result = await build({
     global: 'globalThis',
     'import.meta.url': '""',
     NODE_HTTP_STATUS_CODES: JSON.stringify(STATUS_CODES),
+    NODE_DOM_EXCEPTION_CODES: JSON.stringify({ ...DOMException }),
     NODE_TARGET_RELEASE: JSON.stringify(target),
     NODE_MAX_STRING_LENGTH: String(kStringMaxLength),
     NODE_STYLES: JSON.stringify(inspect.colors),

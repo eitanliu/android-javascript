@@ -1,3 +1,16 @@
+// 打包可缩短局部变量名，跨模块公开的构造器仍使用标准名称。
+export function constructorNames(types, web = false) {
+  for (const [name, type] of Object.entries(types)) {
+    if (typeof type !== 'function' || !type.prototype) continue
+    if (type.name !== name && Object.getOwnPropertyDescriptor(type, 'name')?.configurable) {
+      Object.defineProperty(type, 'name', { value: name })
+    }
+    if (web && !Object.hasOwn(type.prototype, Symbol.toStringTag)) {
+      Object.defineProperty(type.prototype, Symbol.toStringTag, { value: name, configurable: true })
+    }
+  }
+}
+
 // Node 的模块属性并非都能重新赋值。对可替换的流构造器和 Agent 保留单独的写入入口。
 export function accessors(target, names, { writable = false, enumerable = true, configurable = true } = {}) {
   for (const name of names) {
