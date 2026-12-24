@@ -1,5 +1,5 @@
 import EventEmitter from './events'
-import { applyIdentity, serverPolicy } from './tls-context'
+import { applyIdentity, serverPolicy, TicketKeys } from './tls-context'
 import { isIP } from './addresses'
 import { ResourceReference } from './resources'
 
@@ -72,6 +72,13 @@ function listenOptions(args) {
 
 export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
   const policies = new WeakMap()
+  const tickets = new WeakMap()
+  const renewable = new WeakMap()
+  function checkRotation(server, policy = policies.get(server)) {
+    if (server.listening && !policy?.identity && !renewable.get(server)) {
+      throw error('ERR_TLS_TICKET_KEYS_UNSUPPORTED', 'The supplied server TLS context cannot be rotated')
+    }
+  }
   class BoundSocket {
     constructor(options = {}) {
       if (!options || typeof options !== 'object' || Array.isArray(options)) {
@@ -170,7 +177,8 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       const { host, port, backlog, signal, callback, bound } = listenOptions(args)
       if (bound && this.secure) throw error('ENOTSUP', 'The reserved socket is not a TLS listener')
       if (callback) this.once('listening', callback)
-      const binding = bound ? adopt(bound, backlog) : call('listen', host, port, this.secure ? 'TLS' : 'TCP', backlog)
+      const requiresRotation = !!tickets.get(this)?.explicit && !policies.get(this)?.identity
+      const binding = bound ? adopt(bound, backlog) : call('listen', host, port, this.secure ? 'TLS' : 'TCP', backlog, requiresRotation)
       this.#binding = binding
       const abort = () => this.close()
       this.#detach = () => {
@@ -185,7 +193,14 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
           this.#release(listener)
           return
         }
+        if (tickets.get(this)?.explicit && !policies.get(this)?.identity && !listener.renewable) {
+          this.#detach()
+          call('close', listener.id).catch(() => {})
+          this.emit('error', error('ERR_TLS_TICKET_KEYS_UNSUPPORTED', 'The supplied server TLS context cannot be rotated'))
+          return
+        }
         this.#listener = listener
+        if (this.secure) renewable.set(this, !!listener.renewable)
         this.#resource.start()
         this.#accept(listener)
         this.emit('listening')
@@ -319,11 +334,27 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       this.#sni = settings.SNICallback
       this.requestCert = !!settings.requestCert
       this.secure = true
-      policies.set(this, serverPolicy(settings))
+      this.setSecureContext(settings)
       if (handler) this.on('secureConnection', handler)
     }
     setSecureContext(options) {
-      policies.set(this, serverPolicy(options))
+      const policy = serverPolicy(options)
+      const configured = options.ticketKeys
+      const selection = new TicketKeys(configured || this.ticketKeys)
+      if (selection.explicit) checkRotation(this, policy)
+      if (configured) this.ticketKeys = configured
+      tickets.set(this, selection)
+      policies.set(this, policy)
+    }
+    getTicketKeys() {
+      checkRotation(this)
+      return tickets.get(this).get()
+    }
+    setTicketKeys(keys) {
+      const selection = new TicketKeys()
+      selection.set(keys)
+      checkRotation(this)
+      tickets.set(this, selection)
     }
     addContext(hostname, context) {
       if (!hostname) throw error('ERR_TLS_REQUIRED_SERVER_NAME', 'Server name required', TypeError)
@@ -337,6 +368,9 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
     }
     async prepareHandshake(socket) {
       const policy = { ...policies.get(this), requestCert: this.requestCert }
+      const selection = tickets.get(this)
+      policy.ticketSelector = selection.selector()
+      policy.ticketConfigured = selection.explicit
       if (!this.#sni && !this.#alpn && !this.#contexts.size) return policy
       const { servername, protocols } = await call('clientHello', socket.peer.id)
       socket.servername = servername || false
@@ -367,5 +401,8 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       }
     }
   })
+  for (const name of ['getTicketKeys', 'setTicketKeys']) {
+    Object.defineProperty(tls.Server.prototype, name, { enumerable: true })
+  }
   return { net: { ...net, BoundSocket }, tls }
 }

@@ -29,7 +29,7 @@
 | events | EventEmitter、EventTarget、once、异步迭代的暂停和恢复、取消监听、errorMonitor、异步拒绝和 EventEmitterAsyncResource | 资源编号、生命周期和计时器作用域在会话内管理。系统引擎没有 Promise 钩子，只枚举运行库事件目标登记的监听器 |
 | fs | 两种模式均提供 44 个同步方法，支持文件编号、FileHandle、读写流、行迭代、Web 字节流、目录、链接、权限、时间、监听、statfs 和 Utf8Stream | 默认模式按可识别调用点等待宿主，可打开普通文件及只读目录。授权限制仍在宿主检查。内存卷直接同步操作，不回写项目 |
 | http | Agent 排队、异步建连、请求选项、头部校验、会话代理和 WebSocket。回环服务支持分块输入、提前发头、分段响应、尾部字段、HEAD 和空闲连接清理 | HTTP 与 WebSocket 分开授权。自建连接需要来源和套接字双重授权，每条连接只处理一次交换，默认客户端不支持请求尾部字段 |
-| https | 证书校验、带宿主证书的回环服务、协议和套件约束、独立 Agent 的 TLS 缓存及禁用缓存 | 不能扩大信任或注入票据密钥。仅使用受控回环测试，未验证公网请求 |
+| https | 证书校验、回环服务、协议和套件约束、独立 Agent 缓存及禁用缓存、服务端切换和恢复 TLS 上下文 | 不能扩大信任或注入真实票据密钥。仅使用受控回环测试，未验证公网请求 |
 | net | SocketAddress、BlockList、CIDR、地址选择、TCP 选项与超时、BoundSocket、监听和会话回收 | 预留端口仅限显式授权的明文 TCP。脚本编号不能作为原生描述符使用。地址回退为顺序尝试，BlockList 不能替代宿主权限 |
 | os | 平台、架构、系统版本、字节序、并行度、优先级查询和设置及常量组。授权后 userInfo 可读取应用用户名、用户和组 | 调度设置仅作用于获授权的宿主应用主线程，系统可能拒绝提高优先级。不披露设备账号、网卡和详细 CPU 信息。内存按沙箱配置报告，空闲量和系统负载为占位值 |
 | path | POSIX 与 Win32 路径拼接、格式化、命名空间和 matchesGlob | 默认根目录为 /。匹配使用 JS 实现，不保证全部扩展 glob 或驱动器工作目录语义 |
@@ -61,6 +61,12 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 `tls.connect({ session })` 与 `setSession()` 接受本会话内 `getSession()` 或 `session` 事件交付的 Buffer 副本。它引用 Android 系统缓存，不含可搬移的密钥，不能跨会话、跨进程或与桌面 Node.js 交换。TLS 1.3 的完整握手会先交付不可恢复的初始状态，应用应使用后续的 `session` 事件。系统可能合并多张票据，具体使用哪张由提供程序决定。
 
 默认配置和仅提供 `tlsTrustManager` 时，没有匹配凭据的连接使用新的客户端上下文。显式传入同一个 `tlsContext` 会保留该宿主对象自身的缓存行为。凭据不能扩大端点、SNI 或证书授权。`isSessionReused()` 检查已成功握手的实际结果，既不比较公开会话编号，也不根据是否传入凭据推断。
+
+服务端拒绝恢复并完成新握手后，客户端应保存新收到的凭据。Android 系统 Conscrypt 会按先后顺序选择同一目标的记录，运行库在自己的独立上下文收到新记录后淘汰被拒绝的旧记录，随后恢复原缓存设置。宿主显式传入的共享缓存不作调整，旧票据失效后可能再次完整握手。
+
+`tls.Server` 和 `https.Server` 的 `getTicketKeys()` 每次返回 48 字节 Buffer 副本。`setTicketKeys(view)` 与构造选项 `ticketKeys` 接受正好 48 字节的 Buffer、TypedArray 或 DataView。该值只选择本脚本会话中同一授权端点、同一认证配置的系统 SSLContext。换新标识后需要完整握手，切回原标识时仍有效的票据可以恢复，已经建立的连接保持原状态。证书、会话有效期及系统缓存也会影响恢复结果。
+
+服务须提供脚本证书与私钥，或由宿主传入 `ListenEndpoint(port = 0, tlsContextFactory = { createServerContext() })`，工厂每次返回具有相同服务身份的独立 SSLContext。仅有固定 `tlsContext` 时，监听前设置的轮换请求在绑定时报 `ERR_TLS_TICKET_KEYS_UNSUPPORTED`，监听成功后读写标识也会报此错误。工厂创建失败或重复返回旧对象时该次握手失败。Android 系统生成并管理真实密钥，与 [Node.js 票据密钥接口](https://nodejs.org/docs/latest-v24.x/api/tls.html#serversetticketkeyskeys) 的数据格式和可移植性不同，不能传入真实票据密钥以共享会话，也不能跨脚本会话、跨进程或与桌面 Node.js 交换此标识。
 
 服务创建与端口绑定分开处理。默认拒绝监听，宿主可按本机 IPv4 或 IPv6 地址、端口和传输方式分别授权。未传主机时选用 IPv4 回环。端口 0 仅匹配临时分配请求。明文与 TLS 授权互不替代。通配地址需要单独列入授权，可能让其他设备访问服务。实际接口可用性和网络访问由 Android 决定。
 

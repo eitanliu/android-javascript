@@ -29,12 +29,15 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
+val Provider.isAndroidConscrypt: Boolean
+    get() = name == "AndroidOpenSSL" && javaClass.name == "com.android.org.conscrypt.OpenSSLProvider"
+
 /**
  * 系统 Conscrypt 所用 BoringSSL 的 OpenSSL 兼容宏，按对应 Android 发行版的公开 base.h 取值。
  * 它不是提供程序的补丁版本。未核对的系统或其他 TLS 提供程序不推断数值。
  */
 fun boringSslCompatibilityVersion(provider: Provider, sdk: Int): Int? {
-    if (provider.name != "AndroidOpenSSL" || provider.javaClass.name != "com.android.org.conscrypt.OpenSSLProvider") return null
+    if (!provider.isAndroidConscrypt) return null
     return when (sdk) {
         26, 27 -> 0x100020af
         in 28..30 -> 0x1010007f

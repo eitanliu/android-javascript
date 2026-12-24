@@ -15,6 +15,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 
@@ -37,9 +38,9 @@ class TlsSessionTest {
         override fun accept() = TlsTransport(client = false) {}.also { implAccept(it) }
     }
 
-    private fun serve(server: Listener, version: String, greeting: Boolean = false): Boolean? {
+    private fun serve(server: Listener, version: String, greeting: Boolean = false, tls: SSLContext = serverContext): Boolean? {
         val wire = server.accept()
-        val socket = serverContext.socketFactory.createSocket(wire, "127.0.0.1", wire.port, true)
+        val socket = tls.socketFactory.createSocket(wire, "127.0.0.1", wire.port, true)
         return (socket as SSLSocket).use { peer ->
             peer.useClientMode = false
             peer.soTimeout = 5000
@@ -174,6 +175,53 @@ class TlsSessionTest {
         }
     }
 
+    // 使用宿主提供的共享客户端上下文时，单个服务轮换不能清除另一端点的记录或改变宿主缓存设置。
+    @Test
+    fun rotationPreservesHostCache() = runBlocking {
+        val script = context.assets.open("audit/tls-resume.cjs").bufferedReader().use { it.readText() }
+        val shared = trust.sslContext()
+        val cache = shared.clientSessionContext
+        val size = cache.sessionCacheSize
+        val replacement = HandshakeCertificates.Builder().heldCertificate(certificate).build().sslContext()
+        Listener(address).use { first ->
+            Listener(address).use { other ->
+                val endpoints = setOf(first, other).map { SocketEndpoint("127.0.0.1", it.localPort, Transport.TLS) }.toSet()
+                val options = SessionOptions(
+                    modules = mapOf("tls-resume.cjs" to script),
+                    socketAccess = SocketAccess(endpoints = endpoints, tlsContext = shared),
+                    timeoutMillis = 15000,
+                )
+                val unaffected = async(Dispatchers.IO) { List(2) { serve(other, "TLSv1.2") } }
+                val rotated = async(Dispatchers.IO) {
+                    List(2) { serve(first, "TLSv1.2") } + List(2) { serve(first, "TLSv1.2", tls = replacement) }
+                }
+                JavaScriptRuntime.connect(context).use { runtime ->
+                    runtime.openSession(options).use { session ->
+                        val result = session.execute(
+                            """
+                            const tls = require('node:tls')
+                            const { text } = require('node:stream/consumers')
+                            const visit = async () => {
+                              const socket = tls.connect({ host: '127.0.0.1', port: ${other.localPort}, maxVersion: 'TLSv1.2' })
+                              await text(socket)
+                            }
+                            await visit()
+                            const states = await require('./tls-resume.cjs').followRotation(${first.localPort}, 'TLSv1.2')
+                            await visit()
+                            states
+                            """.trimIndent(),
+                        )
+                        val actual = rotated.await()
+                        assertEquals(listOf(false, true, false), actual.take(3))
+                        assertEquals(actual.joinToString(",", "[", "]"), result)
+                    }
+                }
+                assertEquals(size, cache.sessionCacheSize)
+                assertEquals(listOf(false, true), unaffected.await())
+            }
+        }
+    }
+
     // 同一组脚本分别在原生 Node 和系统引擎上执行，另从服务端的真实握手核对是否复用。
     @Test
     fun sessionBufferReusesVerifiedConnections() = runBlocking {
@@ -193,8 +241,15 @@ class TlsSessionTest {
                     runtime.openSession(options).use { session ->
                         val result = session.evaluate("require('./tls-resume.cjs')(${server.localPort}, '$version')")
                         assertEquals(version, JsonArray(expected.map { JsonPrimitive(it) }).toString(), result)
+                        assertEquals(version, expected, peer.await())
+                        val replacement = HandshakeCertificates.Builder().heldCertificate(certificate).build().sslContext()
+                        val rotated = async(Dispatchers.IO) {
+                            List(2) { serve(server, version) } + List(2) { serve(server, version, tls = replacement) }
+                        }
+                        val after = session.evaluate("require('./tls-resume.cjs').followRotation(${server.localPort}, '$version')")
+                        assertEquals(version, "[false,true,false,true]", after)
+                        assertEquals(version, listOf(false, true, false, true), rotated.await())
                     }
-                    assertEquals(version, expected, peer.await())
                 }
             }
         }

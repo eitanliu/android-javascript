@@ -1,5 +1,6 @@
 import { X509Certificate } from './certificates'
 import { importKey, KeyObject } from './keys'
+import { sha256 } from '@noble/hashes/sha2.js'
 
 const versions = ['TLSv1.2', 'TLSv1.3']
 const groups = new Map([
@@ -17,6 +18,36 @@ let api
 
 function failure(code, message) {
   throw Object.assign(new TypeError(message), { code })
+}
+
+// 48 字节只选择本会话内的系统服务端上下文。Android 自行生成、保管和轮换真实票据密钥。
+export class TicketKeys {
+  #bytes
+  #selector
+  explicit = false
+  constructor(initial) {
+    if (initial) this.set(initial, true)
+  }
+  #current() {
+    this.#bytes ??= Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(48)))
+    return this.#bytes
+  }
+  get() {
+    return Buffer.from(this.#current())
+  }
+  set(value, option = false) {
+    if (!ArrayBuffer.isView(value)) failure('ERR_INVALID_ARG_TYPE', 'Expected a Buffer, TypedArray or DataView')
+    if (value.byteLength !== 48) {
+      if (option) failure('ERR_INVALID_ARG_VALUE', "The property 'options.ticketKeys' must be exactly 48 bytes. Received " + value.byteLength)
+      throw Object.assign(new Error('Session ticket keys must be a 48-byte buffer'), { code: 'ERR_INTERNAL_ASSERTION' })
+    }
+    this.#bytes = Buffer.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength))
+    this.#selector = undefined
+    this.explicit = true
+  }
+  selector() {
+    return this.#selector ??= Buffer.from(sha256(this.#current())).toString('base64')
+  }
 }
 
 export function convertALPNProtocols(protocols, target) {
@@ -158,10 +189,13 @@ function SecureContext(protocol, flags, minVersion, maxVersion) {
 
 function initialize(object, options) {
   const policy = select(options)
+  const tickets = new TicketKeys(options.ticketKeys)
   contexts.set(object, policy)
   object.context = Object.freeze({
     getMinProto: () => 0x0303 + versions.indexOf(policy.min),
     getMaxProto: () => 0x0303 + versions.indexOf(policy.max),
+    getTicketKeys: () => tickets.get(),
+    setTicketKeys: keys => tickets.set(keys),
   })
   return object
 }

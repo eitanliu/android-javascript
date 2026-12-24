@@ -59,3 +59,26 @@ module.exports = async function resume(port, version, options = {}) {
   assert.deepStrictEqual(trace, [false, version === 'TLSv1.2', true, true, false, false, true])
   return trace
 }
+
+// 服务端第 2 次握手后轮换。旧凭据失效时，客户端需要退回完整握手并收到新凭据。
+module.exports.followRotation = async function followRotation(port, version, options = {}) {
+  const tls = require('node:tls')
+  const assert = require('node:assert/strict')
+  const { once } = require('node:events')
+  const states = []
+  let session
+  for (let index = 0; index < 4; index++) {
+    const socket = tls.connect({ host: '127.0.0.1', port, minVersion: version, maxVersion: version, session, ...options })
+    const closed = once(socket, 'close')
+    const previous = session
+    socket.on('secureConnect', () => states.push(socket.isSessionReused()))
+    socket.on('session', value => { session = Buffer.from(value) })
+    let body = ''
+    socket.on('data', data => { body += data.toString() })
+    await closed
+    assert.equal(body, 'ok')
+    assert.ok(Buffer.isBuffer(session))
+    if (index === 2) assert.ok(!previous.equals(session))
+  }
+  return states
+}

@@ -1,10 +1,48 @@
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const tls = require('node:tls')
-const { execFile } = require('node:child_process')
+const { execFile, spawn } = require('node:child_process')
 const { once } = require('node:events')
+const { createInterface } = require('node:readline')
 const { promisify } = require('node:util')
 const { bundle } = require('./rsa-fixture.cjs')
+const verifyRotation = require('./ticket-rotation.cjs')
+
+async function testServer(serial, adb) {
+  const device = spawn('adb', [
+    '-s', serial, 'shell', 'am', 'instrument', '-w',
+    '-e', 'class', 'com.eitanliu.javascript.TlsServerSessionTest#rotateTicketContexts',
+    '-e', 'tlsPeer', 'node', 'com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner',
+  ], { stdio: ['ignore', 'pipe', 'inherit'], timeout: 90000 })
+  const result = once(device, 'close')
+  const cases = []
+  let done = false
+  for await (const line of createInterface({ input: device.stdout })) {
+    const match = /^TLS_PEER (tls|https) (TLSv1\.[23]) (\d+) ([a-zA-Z0-9+/=]+)$/.exec(line)
+    if (!match) {
+      if (line.includes('OK (1 test)')) done = true
+      if (line.includes('Error in ') || line.includes('Exception:')) console.error(line.slice(0, 180))
+      continue
+    }
+    const [, protocol, version, remote, base64] = match
+    const certificate = new crypto.X509Certificate(Buffer.from(base64, 'base64'))
+    const local = await adb('forward', '--no-rebind', 'tcp:0', 'tcp:' + remote)
+    assert.match(local, /^\d+$/)
+    try {
+      await verifyRotation(+local, certificate.toString(), version, protocol === 'https')
+      cases.push(protocol + ' ' + version)
+    } finally {
+      const rules = await adb('forward', '--list')
+      if (rules.split('\n').some(line => line.trim().split(/\s+/).join(' ') === serial + ' tcp:' + local + ' tcp:' + remote)) {
+        await adb('forward', '--remove', 'tcp:' + local)
+      }
+    }
+  }
+  assert.equal((await result)[0], 0)
+  assert.equal(done, true)
+  assert.deepEqual(cases, ['tls TLSv1.2', 'https TLSv1.2', 'tls TLSv1.3', 'https TLSv1.3'])
+  console.log('Node.js verified 24 handshakes with TLS and HTTPS servers in the Android system engine.')
+}
 
 // 只把一次性公开证书交给测试进程。私钥和握手状态各自留在原进程。
 async function testSession() {
@@ -46,6 +84,7 @@ async function testSession() {
     for (const socket of sockets) socket.destroy()
     server.close()
   }
+  await testServer(serial, adb)
 }
 
 testSession().catch(error => {

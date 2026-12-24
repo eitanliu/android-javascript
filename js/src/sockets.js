@@ -782,6 +782,9 @@ export function socketModules(request, system) {
     }
   }
 
+  for (const name of ['getSession', 'setSession']) {
+    Object.defineProperty(TLSSocket.prototype, name, { enumerable: true })
+  }
   const connect = (...args) => new Socket(typeof args[0] === 'object' ? args[0] : {}).connect(...args)
   const servers = createServerTypes(call, Socket, TLSSocket, system.boundSockets)
   return {

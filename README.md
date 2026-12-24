@@ -135,6 +135,8 @@ runtime.openSession(options).use { session ->
 
 接入应用需要 INTERNET 权限。端口 0 不授权任意固定端口。为 `ListenEndpoint` 传入带服务端证书的 `tlsContext` 后，该项只允许 TLS 或 HTTPS。宿主密钥留在宿主，脚本也可为已授权的连接提供自有证书和密钥。回环地址仍可能被同一设备上的其他应用访问，授权通配地址还可能允许其他设备接入，涉及私有数据的服务应验证客户端身份。
 
+需要让脚本切换和恢复 TLS 或 HTTPS 服务端会话时，可传入 `ListenEndpoint(port = 0, tlsContextFactory = { createServerContext() })`，由宿主的 `createServerContext()` 每次创建具有相同证书和信任策略的新 SSLContext。也可由脚本提供证书与私钥。`getTicketKeys()` 返回的 48 字节 Buffer 只在当前脚本会话内标识系统上下文，`setTicketKeys()` 只影响后续握手。系统票据密钥不会交给脚本。详见[监听与连接](docs/NODE_MODULES.md)。
+
 ### WebView 页面
 
 ```kotlin

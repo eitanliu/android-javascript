@@ -69,13 +69,19 @@ val InetAddress.socketAddressText: String
         else -> checkNotNull(hostAddress)
     }
 
-/** 精确授权本机 IP 和端口。通配地址会在所有对应接口监听，端口 0 只授权临时端口。提供证书上下文时只接受 TLS。 */
+/**
+ * 精确授权本机 IP 和端口。通配地址会在所有对应接口监听，端口 0 只授权临时端口。
+ * 提供 tlsContext 或 tlsContextFactory 时只接受 TLS。工厂在后台按需创建含同一服务身份的独立上下文。
+ * 工厂抛错会终止当前连接。脚本会话回收时释放缓存引用，不触碰宿主提供的其他上下文。
+ */
 data class ListenEndpoint(
     val port: Int,
     val host: String = "127.0.0.1",
     val tlsContext: SSLContext? = null,
+    val tlsContextFactory: (() -> SSLContext)? = null,
 ) {
     val address = requireNotNull(numericAddress(host)) { "Expected a numeric listen address" }
+    val secure: Boolean get() = tlsContext != null || tlsContextFactory != null
 
     init {
         require(port in 0..65535)
@@ -123,7 +129,7 @@ class SocketAccess(
     val dnsServers = dnsServers.toMap()
     val dnsRoutes = dnsRoutes.toMap()
     val boundSockets = boundSockets.toList().also { entries ->
-        require(entries.none { it.tlsContext != null }) { "Expected plain TCP reservations" }
+        require(entries.none { it.secure }) { "Expected plain TCP reservations" }
     }
     private val allowed = endpoints.map { it.copy(host = it.host.lowercase()) }.toSet()
     private val sni = tlsServerNames.entries.associate { (endpoint, names) ->
@@ -133,7 +139,7 @@ class SocketAccess(
     private val names = lookups.map { it.lowercase() }.toSet()
     private val bindings = listeners.toSet()
     private val datagrams = datagramListeners.toSet().also { entries ->
-        require(entries.none { it.tlsContext != null }) { "UDP listeners cannot use a TLS context" }
+        require(entries.none { it.secure }) { "UDP listeners cannot use a TLS context" }
     }
 
     fun allows(endpoint: SocketEndpoint): Boolean = endpoint.copy(host = endpoint.host.lowercase()) in allowed
@@ -149,7 +155,7 @@ class SocketAccess(
 
     fun listener(host: String, port: Int, secure: Boolean): ListenEndpoint {
         val address = numericAddress(host)
-        return bindings.singleOrNull { it.address == address && it.port == port && (it.tlsContext != null) == secure }
+        return bindings.singleOrNull { it.address == address && it.port == port && it.secure == secure }
             ?: throw SecurityException("Listener endpoint denied")
     }
 
@@ -206,11 +212,11 @@ class SessionSockets(
         }
     }
 
-    private class IncomingTls(val socket: TlsTransport, val context: SSLContext) : Closeable {
+    private class IncomingTls(val socket: TlsTransport, val endpoint: ListenEndpoint) : Closeable {
         override fun close() = socket.close()
     }
 
-    private inner class SecureListener(val ssl: SSLContext) : ServerSocket() {
+    private inner class SecureListener(val endpoint: ListenEndpoint) : ServerSocket() {
         override fun accept(): TlsTransport {
             val peer = TlsTransport(client = false, log = onTrace)
             try {
@@ -230,7 +236,9 @@ class SessionSockets(
             args[3].jsonPrimitive.content == "TLS",
         )
         val address = endpoint.address
-        val server = endpoint.tlsContext?.let { SecureListener(it) } ?: ServerSocket()
+        val renewable = endpoint.tlsContextFactory != null
+        if (args.getOrNull(5)?.jsonPrimitive?.booleanOrNull == true && !renewable) error("ERR_TLS_TICKET_KEYS_UNSUPPORTED")
+        val server = if (endpoint.secure) SecureListener(endpoint) else ServerSocket()
         try {
             register(id, server)
             server.reuseAddress = true
@@ -239,6 +247,7 @@ class SessionSockets(
                 put("id", id)
                 put("address", address.socketAddressText)
                 put("port", server.localPort)
+                if (endpoint.secure) put("renewable", renewable)
                 put("family", "IPv${address.family}")
             }
         } catch (error: Throwable) {
@@ -263,7 +272,7 @@ class SessionSockets(
         val server = listener as ServerSocket
         val socket = server.accept()
         try {
-            val connection = if (server is SecureListener) IncomingTls(socket as TlsTransport, server.ssl) else socket
+            val connection = if (server is SecureListener) IncomingTls(socket as TlsTransport, server.endpoint) else socket
             register(id, connection)
             return buildJsonObject {
                 put("id", id)
@@ -422,9 +431,10 @@ class SessionSockets(
         }
     }
 
-    private fun handshake(id: Long, accepted: IncomingTls, policy: TlsPolicy): JsonElement {
+    private fun handshake(id: Long, accepted: IncomingTls, settings: JsonObject?): JsonElement {
         val peer = accepted.socket
-        val context = policy.withIdentity(accepted.context, access.tlsTrustManager, server = true)
+        val policy = TlsPolicy(settings)
+        val context = sessions.server(accepted.endpoint, settings, policy)
         val socket = context.socketFactory.createSocket(peer, peer.inetAddress.hostAddress, peer.port, true) as SSLSocket
         try {
             socket.useClientMode = false
@@ -745,7 +755,7 @@ class SessionSockets(
                     "handshake" -> handshake(
                         args[1].jsonPrimitive.long,
                         connection as IncomingTls,
-                        TlsPolicy(args.getOrNull(2) as? JsonObject),
+                        args.getOrNull(2) as? JsonObject,
                     )
                     "exportKeyingMaterial" -> exportKeyingMaterial(connection, args)
                     "renegotiate" -> {

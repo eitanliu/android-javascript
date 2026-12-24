@@ -28,7 +28,7 @@ class BoundTcp private constructor(private val descriptor: FileDescriptor, conne
 
     companion object {
         fun bind(endpoint: ListenEndpoint): BoundTcp {
-            require(endpoint.tlsContext == null)
+            require(!endpoint.secure)
             val address = endpoint.address
             val family = if (address is Inet4Address) OsConstants.AF_INET else OsConstants.AF_INET6
             val fd = Os.socket(family, OsConstants.SOCK_STREAM, 0)

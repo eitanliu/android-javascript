@@ -5,7 +5,7 @@
 | 分类 | 起点缺少 | 本轮新增导出 | 仍缺少 |
 | --- | ---: | ---: | ---: |
 | 顶层名称 | 12 | 11 | 1 |
-| 成员路径 | 13 | 7 | 6 |
+| 成员路径 | 13 | 11 | 2 |
 | 子命名空间 | 6 | 2 | 4 |
 
 新增导出包含受限实现。身份与调度的验证见 [process-control](../js/test/audit/process-control.cjs)、[ProcessAccessTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ProcessAccessTest.kt)，握手见 [SocketTest](../runtime/src/androidTest/java/com/eitanliu/javascript/SocketTest.kt)、[ServerTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt)、[TlsTransportTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsTransportTest.kt)，异常终止见 [TerminationReportTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TerminationReportTest.kt)。
@@ -31,14 +31,14 @@
 
 | API | 当前状态 | 支持条件或未对齐原因 |
 | --- | --- | --- |
-| `https.Server.prototype.getTicketKeys` | 缺少 | 系统 SSLSessionContext 不提供读取服务端票据保护密钥的接口，公开会话编号不能代替票据密钥。 |
-| `https.Server.prototype.setTicketKeys` | 缺少 | 系统服务端证书上下文不接受自定义票据保护密钥，不能按 Node 的字节格式注入或轮换。 |
-| `tls.Server.prototype.getTicketKeys` | 缺少 | 系统 SSLSessionContext 不提供读取服务端票据保护密钥的接口，公开会话编号不能代替票据密钥。 |
-| `tls.Server.prototype.setTicketKeys` | 缺少 | 系统服务端证书上下文不接受自定义票据保护密钥，不能按 Node 的字节格式注入或轮换。 |
+| `https.Server.prototype.getTicketKeys` | 已导出 | 继承 TLS 服务的行为。每次返回 48 字节 Buffer 副本，在当前脚本会话内标识服务端 TLS 上下文。Android 保管实际票据密钥，标识不能导出密钥或跨进程使用。 |
+| `https.Server.prototype.setTicketKeys` | 已导出 | HTTPS 请求使用对应的 TLS 上下文。在同一授权监听端点和相同认证配置下，为后续握手切换或恢复上下文。需脚本证书和密钥或宿主工厂，仅有固定宿主上下文时报告 ERR_TLS_TICKET_KEYS_UNSUPPORTED。 |
+| `tls.Server.prototype.getTicketKeys` | 已导出 | 每次返回 48 字节 Buffer 副本，在当前脚本会话内标识服务端 TLS 上下文。Android 保管实际票据密钥，标识不能导出密钥或跨进程使用。 |
+| `tls.Server.prototype.setTicketKeys` | 已导出 | 在同一授权监听端点和相同认证配置下，为后续握手切换或恢复上下文。需脚本证书和密钥或宿主工厂，仅有固定宿主上下文时报告 ERR_TLS_TICKET_KEYS_UNSUPPORTED。 |
 | `tls.TLSSocket.prototype.enableTrace` | 已导出 | 对当前套接字启用记录跟踪。系统经过底层连接的记录会向 onConsole 交付方向、协议版本、类型与长度。不输出正文、私钥及完整的 OpenSSL 诊断文本。 |
 | `tls.TLSSocket.prototype.getEphemeralKeyInfo` | 已导出 | 在客户端按系统连接公开的 ServerHello 或 ServerKeyExchange 读取协商组，已核对 TLS 1.2 和 1.3。服务端返回 null，未知组不推测参数。 |
-| `tls.TLSSocket.prototype.getFinished` | 缺少 | 系统没有公开本端 Finished 的验证数据。使用其他应用协议导出值无法替代该报文。 |
-| `tls.TLSSocket.prototype.getPeerFinished` | 缺少 | 对端 Finished 由系统握手内部验证，公开接口不返回其验证数据。 |
+| `tls.TLSSocket.prototype.getFinished` | 缺少 | Node 握手前返回 undefined，握手成功后返回本端 Finished 验证数据的 Buffer 副本，关闭后为 null。Android 公开接口没有本端数据，应用协议导出值不能替代。 |
+| `tls.TLSSocket.prototype.getPeerFinished` | 缺少 | Node 握手后可读到与对端 getFinished 一致的 Buffer，握手前为 undefined，关闭后为 null。Android 由系统完成验证，不公开对端的验证数据。 |
 | `tls.TLSSocket.prototype.getSession` | 已导出 | 返回当前脚本会话持有的系统 TLS 上下文引用副本。握手前为 undefined，关闭后为 null。TLS 1.3 完整握手后须等系统接收票据。服务端引用只标识本连接。不能跨会话、跨进程或交给桌面 Node 解码。 |
 | `tls.TLSSocket.prototype.getTLSTicket` | 已导出 | 返回已验证连接实际收到的 TLS 1.2 NewSessionTicket 内容副本。没有票据时为 undefined。系统未公开 TLS 1.3 加密握手后的票据。 |
 | `tls.TLSSocket.prototype.renegotiate` | 已导出 | TLS 1.3 与原生一致，返回 false 并回调 ERR_SSL_WRONG_SSL_VERSION。TLS 1.2 提交系统握手请求，API 35 未产生二次握手，回调 ERR_TLS_RENEGOTIATION_UNSUPPORTED。 |

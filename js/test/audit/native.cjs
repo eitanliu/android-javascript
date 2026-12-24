@@ -9,6 +9,7 @@ const { once } = require('node:events')
 const compareTls = require('./tls-export.cjs')
 const checkIdentity = require('./tls-identity.cjs')
 const resume = require('./tls-resume.cjs')
+const verifyRotation = require('./ticket-rotation.cjs')
 const exchange = require('./http-exchange.cjs')
 const workspace = require('./workspace.cjs')
 const dnsWire = require('./dns-wire.cjs')
@@ -21,7 +22,71 @@ process.chdir(output)
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const exits = path.join(__dirname, '../process-exit')
 
+// 原生握手前后区分 undefined 和 null，连接期间只检查类型和两端对应关系。
+test('finishedBeforeAndAfterHandshake', async () => {
+  const socket = new tls.TLSSocket()
+  assert.equal(socket.getFinished(), undefined)
+  assert.equal(socket.getPeerFinished(), undefined)
+  const closed = once(socket, 'close')
+  socket.destroy()
+  await closed
+  assert.equal(socket.getFinished(), null)
+  assert.equal(socket.getPeerFinished(), null)
+})
+
 for (const version of ['TLSv1.2', 'TLSv1.3']) {
+  // 对照 Node.js 公开接口的真实返回值，不写入测试日志或跨进程传递。
+  test('finishedBetweenPeers ' + version, { timeout: 10000 }, async t => {
+    const { input } = require('./rsa-fixture.cjs').bundle()
+    const pair = crypto.parsePKCS12(Buffer.from(input.bundle, 'base64'), { passphrase: 'fixture' })
+    const cert = pair.certificate.toString()
+    const key = pair.privateKey.export({ type: 'pkcs8', format: 'pem' })
+    const options = { minVersion: version, maxVersion: version }
+    const server = tls.createServer({ key, cert, ...options })
+    t.after(() => server.close())
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const connected = once(server, 'secureConnection')
+    const client = tls.connect({ ...options, host: '127.0.0.1', port: server.address().port, servername: 'fixture.test', ca: cert })
+    t.after(() => client.destroy())
+    const [[peer]] = await Promise.all([connected, once(client, 'secureConnect')])
+    t.after(() => peer.destroy())
+    for (const [local, remote] of [[client, peer], [peer, client]]) {
+      const finished = local.getFinished()
+      const received = remote.getPeerFinished()
+      assert.ok(Buffer.isBuffer(finished) && Buffer.isBuffer(received))
+      assert.ok(version === 'TLSv1.2' ? finished.length === 12 : [32, 48].includes(finished.length))
+      assert.ok(finished.equals(received))
+      assert.notEqual(finished, local.getFinished())
+    }
+  })
+
+  // 同一原生客户端对照 TLS 和 HTTPS 各六次握手，覆盖轮换和切回。
+  test('serverTicketRotation ' + version, { timeout: 20000 }, async t => {
+    const { input } = require('./rsa-fixture.cjs').bundle()
+    const pair = crypto.parsePKCS12(Buffer.from(input.bundle, 'base64'), { passphrase: 'fixture' })
+    const cert = pair.certificate.toString()
+    const key = pair.privateKey.export({ type: 'pkcs8', format: 'pem' })
+    for (const https of [false, true]) {
+      const api = https ? require('node:https') : tls
+      const server = api.createServer({ key, cert, minVersion: version, maxVersion: version })
+      const first = server.getTicketKeys()
+      const states = []
+      server.on('secureConnection', socket => {
+        states.push(socket.isSessionReused())
+        if (states.length === 2) server.setTicketKeys(crypto.randomBytes(48))
+        if (states.length === 4) server.setTicketKeys(first)
+        if (!https) socket.once('data', () => socket.end('ok'))
+      })
+      if (https) server.on('request', (_, response) => response.end('ok'))
+      t.after(() => server.close())
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      const actual = await verifyRotation(server.address().port, cert, version, https, 'fixture.test')
+      assert.deepEqual(states, actual)
+    }
+  })
+
   // 对比同一服务的完整握手、两种恢复入口及无法使用的会话。
   test('tlsSessionReuse ' + version, { timeout: 15000 }, async t => {
     const { input } = require('./rsa-fixture.cjs').bundle()
@@ -39,6 +104,13 @@ for (const version of ['TLSv1.2', 'TLSv1.3']) {
     await once(server, 'listening')
     const clientStates = await resume(server.address().port, version, { ca: cert, servername: 'fixture.test' })
     assert.deepEqual(clientStates, serverStates)
+    serverStates.length = 0
+    server.on('secureConnection', () => {
+      if (serverStates.length === 2) server.setTicketKeys(crypto.randomBytes(48))
+    })
+    const after = await resume.followRotation(server.address().port, version, { ca: cert, servername: 'fixture.test' })
+    assert.deepEqual(after, [false, true, false, true])
+    assert.deepEqual(after, serverStates)
   })
 }
 

@@ -8,13 +8,13 @@
 
 | 清单 | 范围 | 原缺项 | 已补齐名称 | 仍缺少 |
 | --- | --- | ---: | ---: | ---: |
-| 原始成员 | 11 个模块的原缺失路径 | 178 | 172 | 6 |
+| 原始成员 | 11 个模块的原缺失路径 | 178 | 176 | 2 |
 | 函数属性 | 58 个普通函数属性 | 9 | 9 | 0 |
 | 命名空间 | 517 个成员 | 39 | 35 | 4 |
 
 “已导出”表示设备快照中有此名称，并在说明中列出实际支持范围。“缺少”表示没有足够的系统接口或对应数据。两种文件模式在以上清单中的名称状态一致。对行为的判断结合[通用脚本](../js/test/contracts/)、[授权目录及网络脚本](../js/test/host-contracts/)和[Android 测试](../runtime/src/androidTest/java/com/eitanliu/javascript/)，不会把名称存在当作全部参数、时间顺序和错误都已通过测试。
 
-内存卷初始共有 327 条缺失成员路径，其中 178 条属于文件模块。复用读写流、时间属性和目录读取逻辑后，文件模块缺失成员降至 0。两种模式现在各有 6 条缺失成员，集中在 HTTPS 与 TLS。动态创建的 FileHandle 另测资源编号、按行读取、字节流和取消，这些实例方法不计入 178 条基线。
+内存卷初始共有 327 条缺失成员路径，其中 178 条属于文件模块。复用读写流、时间属性和目录读取逻辑后，文件模块缺失成员降至 0。两种模式各缺少 2 条原型成员，均为读取 TLS Finished 的方法。动态创建的 FileHandle 另测资源编号、按行读取、字节流和取消，这些实例方法不计入 178 条基线。
 
 ## 原始成员
 
@@ -141,9 +141,9 @@
 | 87 | `https.Agent.prototype.removeSocket` | 已导出 | 从对应目标的活动及空闲列表移除套接字，更新计数。 |
 | 88 | `https.Agent.prototype.reuseSocket` | 已导出 | 标记复用并恢复引用。自建 HTTP/1.1 通道每条连接只处理一次交换。 |
 | 89 | `https.Server.prototype.addContext` | 已导出 | 保存按主机名或通配后缀选择的证书，允许在系统握手前选择身份。握手后继续核对协议与套件限制。 |
-| 90 | `https.Server.prototype.getTicketKeys` | 缺少 | 系统 SSLSessionContext 不提供读取服务端票据保护密钥的接口，公开会话编号不能代替票据密钥。 |
+| 90 | `https.Server.prototype.getTicketKeys` | 已导出 | 继承 TLS 服务的行为。每次返回 48 字节 Buffer 副本，在当前脚本会话内标识服务端 TLS 上下文。Android 保管实际票据密钥，标识不能导出密钥或跨进程使用。 |
 | 91 | `https.Server.prototype.setSecureContext` | 已导出 | 更新后续 TLS 握手的身份、版本和套件策略，空配置恢复宿主身份。已有连接不变。 |
-| 92 | `https.Server.prototype.setTicketKeys` | 缺少 | 系统服务端证书上下文不接受自定义票据保护密钥，不能按 Node 的字节格式注入或轮换。 |
+| 92 | `https.Server.prototype.setTicketKeys` | 已导出 | HTTPS 请求使用对应的 TLS 上下文。在同一授权监听端点和相同认证配置下，为后续握手切换或恢复上下文。需脚本证书和密钥或宿主工厂，仅有固定宿主上下文时报告 ERR_TLS_TICKET_KEYS_UNSUPPORTED。 |
 | 93 | `https.Server.prototype.ref` | 已导出 | 恢复该服务或连接在会话活动资源中的引用，不延长 Android 进程寿命。 |
 | 94 | `https.Server.prototype.unref` | 已导出 | 取消会话活动引用，连接仍保留到关闭或会话销毁。 |
 
@@ -208,17 +208,17 @@
 | 序号 | 访问路径 | 当前状态 | 行为、条件或缺少原因 |
 | ---: | --- | --- | --- |
 | 141 | `tls.Server.prototype.addContext` | 已导出 | 保存按主机名或通配后缀选择的证书，允许在系统握手前选择身份。握手后继续核对协议与套件限制。 |
-| 142 | `tls.Server.prototype.getTicketKeys` | 缺少 | 系统 SSLSessionContext 不提供读取服务端票据保护密钥的接口，公开会话编号不能代替票据密钥。 |
+| 142 | `tls.Server.prototype.getTicketKeys` | 已导出 | 每次返回 48 字节 Buffer 副本，在当前脚本会话内标识服务端 TLS 上下文。Android 保管实际票据密钥，标识不能导出密钥或跨进程使用。 |
 | 143 | `tls.Server.prototype.setSecureContext` | 已导出 | 更新后续 TLS 握手的身份、版本和套件策略，空配置恢复宿主身份。已有连接不变。 |
-| 144 | `tls.Server.prototype.setTicketKeys` | 缺少 | 系统服务端证书上下文不接受自定义票据保护密钥，不能按 Node 的字节格式注入或轮换。 |
+| 144 | `tls.Server.prototype.setTicketKeys` | 已导出 | 在同一授权监听端点和相同认证配置下，为后续握手切换或恢复上下文。需脚本证书和密钥或宿主工厂，仅有固定宿主上下文时报告 ERR_TLS_TICKET_KEYS_UNSUPPORTED。 |
 | 145 | `tls.Server.prototype.ref` | 已导出 | 恢复该服务或连接在会话活动资源中的引用，不延长 Android 进程寿命。 |
 | 146 | `tls.Server.prototype.unref` | 已导出 | 取消会话活动引用，连接仍保留到关闭或会话销毁。 |
 | 147 | `tls.TLSSocket.prototype.disableRenegotiation` | 已导出 | 在握手通知中检测再次握手并关闭连接。实际是否支持重新协商由 TLS 提供程序决定。 |
 | 148 | `tls.TLSSocket.prototype.enableTrace` | 已导出 | 对当前套接字启用记录跟踪。系统经过底层连接的记录会向 onConsole 交付方向、协议版本、类型与长度。不输出正文、私钥及完整的 OpenSSL 诊断文本。 |
 | 149 | `tls.TLSSocket.prototype.exportKeyingMaterial` | 已导出 | API 31 起通过系统接口按标签、长度和可选上下文导出应用协议数据。标签使用 ASCII，具体格式和支持范围由系统提供程序决定。已用 TLS 1.2 和 1.3 对照。 |
 | 150 | `tls.TLSSocket.prototype.getEphemeralKeyInfo` | 已导出 | 在客户端按系统连接公开的 ServerHello 或 ServerKeyExchange 读取协商组，已核对 TLS 1.2 和 1.3。服务端返回 null，未知组不推测参数。 |
-| 151 | `tls.TLSSocket.prototype.getFinished` | 缺少 | 系统没有公开本端 Finished 的验证数据。使用其他应用协议导出值无法替代该报文。 |
-| 152 | `tls.TLSSocket.prototype.getPeerFinished` | 缺少 | 对端 Finished 由系统握手内部验证，公开接口不返回其验证数据。 |
+| 151 | `tls.TLSSocket.prototype.getFinished` | 缺少 | Node 握手前返回 undefined，握手成功后返回本端 Finished 验证数据的 Buffer 副本，关闭后为 null。Android 公开接口没有本端数据，应用协议导出值不能替代。 |
+| 152 | `tls.TLSSocket.prototype.getPeerFinished` | 缺少 | Node 握手后可读到与对端 getFinished 一致的 Buffer，握手前为 undefined，关闭后为 null。Android 由系统完成验证，不公开对端的验证数据。 |
 | 153 | `tls.TLSSocket.prototype.getSession` | 已导出 | 返回当前脚本会话持有的系统 TLS 上下文引用副本。握手前为 undefined，关闭后为 null。TLS 1.3 完整握手后须等系统接收票据。服务端引用只标识本连接。不能跨会话、跨进程或交给桌面 Node 解码。 |
 | 154 | `tls.TLSSocket.prototype.getSharedSigalgs` | 已导出 | 当 ExtendedSSLSession 公开双方签名算法时取交集，不能查询时返回空列表。名称和顺序受提供程序影响。 |
 | 155 | `tls.TLSSocket.prototype.getTLSTicket` | 已导出 | 返回已验证连接实际收到的 TLS 1.2 NewSessionTicket 内容副本。没有票据时为 undefined。系统未公开 TLS 1.3 加密握手后的票据。 |
@@ -354,6 +354,7 @@
 - [Node 的平台常量定义](https://github.com/nodejs/node/blob/v24.24.0/src/node_constants.cc)按编译时宏导出版本和信号。[Conscrypt 提供程序](https://android.googlesource.com/platform/external/conscrypt/+/refs/heads/main/common/src/main/java/org/conscrypt/OpenSSLProvider.java)使用 BoringSSL。按发行版核对 [Android 8](https://android.googlesource.com/platform/external/boringssl/+/android-8.0.0_r1/src/include/openssl/base.h) 至 8.1 的 0x100020af、[Android 9](https://android.googlesource.com/platform/external/boringssl/+/android-9.0.0_r1/src/include/openssl/base.h) 至 11 的 0x1010007f，以及 [Android 12](https://android.googlesource.com/platform/external/boringssl/+/android-12.0.0_r1/src/include/openssl/base.h) 至 [Android 17](https://android.googlesource.com/platform/external/boringssl/+/android-17.0.0_r1/src/include/openssl/base.h) 的 0x1010107f。API 35 的[头文件](https://android.googlesource.com/platform/external/boringssl/+/android-15.0.0_r1/src/include/openssl/base.h)与设备导出一致。
 
 - [Android 系统 TLS 套接字](https://developer.android.com/reference/android/net/ssl/SSLSockets)提供已握手连接的应用数据导出接口。该接口不返回会话票据或握手报文。
+- [Node.js TLS 接口](https://nodejs.org/docs/latest-v24.x/api/tls.html)的 Finished 数据通过原生双端比对验证。[系统客户端缓存](https://android.googlesource.com/platform/external/conscrypt/+/android-15.0.0_r1/common/src/main/java/org/conscrypt/ClientSessionContext.java)按目标选择会话，[缓存容量调整](https://android.googlesource.com/platform/external/conscrypt/+/android-15.0.0_r1/common/src/main/java/org/conscrypt/AbstractSessionContext.java)会先淘汰旧记录。轮换、恢复及作用域见[客户端](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsSessionTest.kt)和[服务端](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsServerSessionTest.kt)测试。
 - [TLS 1.2 会话票据](https://www.rfc-editor.org/rfc/rfc5077.html)、[TLS 1.2 命名曲线](https://www.rfc-editor.org/rfc/rfc8422.html)和 [TLS 1.3 ServerHello](https://www.rfc-editor.org/rfc/rfc8446.html)定义了连接双方可见的握手字段。运行库只读取本连接的公开元数据和收到的票据，握手和证书验证由 Android 完成。
 - [AndroidX 异常终止回调](https://developer.android.com/reference/androidx/javascriptengine/JavaScriptIsolate)区分显式关闭与服务异常。致命错误报告使用最后一次同步的会话数据和实际终止原因。
 - [Android TLS 会话上下文](https://developer.android.com/reference/javax/net/ssl/SSLSessionContext)的缓存大小为 0 时没有数量上限。[Node.js HTTPS Agent](https://nodejs.org/api/https.html)的 0 表示禁用缓存，运行库为每次请求创建独立上下文。
