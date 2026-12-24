@@ -90,6 +90,10 @@ export class IncomingMessage extends Readable {
     this.socket = socket
     this.rawHeaders = []
     this.rawTrailers = []
+    this.complete = false
+    this.aborted = false
+    this.url = ''
+    this.method = null
     socket?.once('close', () => {
       if (!this.complete) this.#controller.abort()
     })
@@ -99,7 +103,6 @@ export class IncomingMessage extends Readable {
     this.httpVersionMajor = info.versionMajor
     this.httpVersionMinor = info.versionMinor
     this.httpVersion = info.versionMajor + '.' + info.versionMinor
-    this.complete = false
     this.rawHeaders = info.headers
     addHttpFields(this.rawHeaders, this.headers, joinDuplicates, true)
     if (this.httpVersion === '1.1' && !this.headers.host) throw new Error('Missing Host')
@@ -134,8 +137,18 @@ export class IncomingMessage extends Readable {
   }
   setTimeout(ms, callback) {
     if (callback) this.on('timeout', callback)
-    this.socket?.setTimeout(ms, () => this.emit('timeout'))
+    if (this.socket) this.socket.setTimeout(ms, () => this.emit('timeout'))
+    else this.req?.setTimeout(ms)
     return this
+  }
+
+  _destroy(error, done) {
+    if (this.req && !this.complete && !this.aborted) {
+      this.aborted = true
+      this.emit('aborted')
+      this.#controller.abort()
+    }
+    done(this.req && !this.listenerCount('error') ? null : error)
   }
 }
 

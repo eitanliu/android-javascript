@@ -29,8 +29,18 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
+import java.io.EOFException
+import java.io.IOException
 import java.net.BindException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.SecureRandom
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 /** 收包与任务表只在同一串行调度器操作，宿主函数可并发执行。 */
 class HostBridge(
@@ -137,7 +147,11 @@ class HostBridge(
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
                     "fetch" -> checkNotNull(network) { "Network access denied" }.fetch(args)
                     "fetchStream" -> checkNotNull(network) { "Network access denied" }.fetchStream(id, args)
-                    "fetchRead" -> checkNotNull(network) { "Network access denied" }.read(args.single().jsonPrimitive.long)
+                    "fetchRead" -> {
+                        val session = checkNotNull(network) { "Network access denied" }
+                        val handle = args.first().jsonPrimitive.long
+                        if (args.getOrNull(1) == JsonPrimitive(true)) session.readHttp(handle) else session.read(handle)
+                    }
                     "fetchClose" -> {
                         network?.cancel(args.single().jsonPrimitive.long)
                         null
@@ -167,12 +181,27 @@ class HostBridge(
                     is SecurityException -> "EACCES"
                     is BindException -> "EADDRINUSE"
                     else -> error.message?.takeIf { it.startsWith("ERR_TLS_") }
+                        ?: if (method == "fetchStream" || method == "fetchRead") networkError(error) else null
                 }
                 reply(id, error.message ?: "Host operation failed", code)
             } finally {
                 jobs.remove(id)
             }
         }
+    }
+
+    private fun networkError(error: Exception) = when (error) {
+        is UnknownHostException -> "ENOTFOUND"
+        is NoRouteToHostException -> "EHOSTUNREACH"
+        is SocketTimeoutException -> "ETIMEDOUT"
+        is ConnectException -> "ECONNREFUSED"
+        is SSLPeerUnverifiedException -> "ERR_TLS_CERT_ALTNAME_INVALID"
+        is SSLHandshakeException -> if (error.cause is EOFException) "ECONNRESET" else "ERR_TLS_HANDSHAKE"
+        is SSLException -> "ERR_SSL_PROTOCOL_ERROR"
+        is SocketException -> "ECONNRESET"
+        is EOFException -> "UND_ERR_SOCKET"
+        is IOException -> if (error.cause is EOFException) "UND_ERR_SOCKET" else "ERR_NETWORK_IO"
+        else -> null
     }
 
     private fun reply(id: Long, error: String, code: String? = null) {

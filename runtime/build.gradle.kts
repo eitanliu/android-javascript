@@ -77,6 +77,8 @@ androidComponents.onVariants { variant ->
             js.file("test/audit/addon.cjs"),
             js.file("test/audit/histograms.cjs"),
             js.file("test/audit/http-exchange.cjs"),
+            js.file("test/audit/http-stream.cjs"),
+            js.file("test/audit/fetch-failures.cjs"),
             js.file("test/audit/dns-wire.cjs"),
             js.file("test/audit/tls-export.cjs"),
             js.file("test/audit/tls-identity.cjs"),

@@ -2,6 +2,10 @@ package com.eitanliu.javascript
 
 import android.security.NetworkSecurityPolicy
 import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -38,9 +42,20 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 import kotlin.coroutines.resumeWithException
 
+fun Headers.httpFields() = buildJsonArray {
+    for ((name, value) in this@httpFields) {
+        addJsonArray {
+            add(name)
+            add(value)
+        }
+    }
+}
+
 /**
  * 目标和 HTTP(S) 代理分别授权，配置只包含来源。代理凭据由当前请求提供，HTTPS 目标仅在 CONNECT 时使用。
  * tlsTrustManager 和 proxyTlsContext 分别用于 HTTPS 目标与代理，默认各自使用系统证书。
+ * retryDefaultTlsSite 仅供直连 fetch 按需开启。握手被对端中断且未发出 HTTP 请求头时，可改用默认站点重连一次。
+ * 重连沿用原始目标和证书验证。经过代理、要求特定协商组或显式提供客户端身份时不切换站点。
  * 取消会关闭当前请求，不共享浏览器 Cookie。
  */
 class NetworkAccess(
@@ -48,6 +63,7 @@ class NetworkAccess(
     proxies: Set<String> = emptySet(),
     val tlsTrustManager: X509TrustManager? = null,
     private val proxyTlsContext: SSLContext? = null,
+    private val retryDefaultTlsSite: Boolean = false,
 ) {
     private val token = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
     private val allowed = origins.map { value ->
@@ -114,6 +130,8 @@ class NetworkAccess(
 
         suspend fun read(id: Long) = bodies.read(id)
 
+        suspend fun readHttp(id: Long) = bodies.readHttp(id)
+
         fun cancel(id: Long) = bodies.cancel(id)
 
         override fun close() {
@@ -123,15 +141,6 @@ class NetworkAccess(
     }
 
     suspend fun fetch(args: JsonArray) = submit(args, null)
-
-    private fun Headers.fields() = buildJsonArray {
-        for ((name, value) in this@fields) {
-            addJsonArray {
-                add(name)
-                add(value)
-            }
-        }
-    }
 
     private suspend fun submit(
         args: JsonArray,
@@ -214,7 +223,27 @@ class NetworkAccess(
                 chain.proceed(chain.request())
             }
         }
-        val call = builder.build().newCall(request.method(method, body).build())
+        val attempt = if (retryDefaultTlsSite && bodies != null && url.isHttps && proxySettings == null &&
+            policy?.get("identity") == null && policy?.get("groups") == null
+        ) DefaultSiteHandshake() else null
+        val prepared = request.method(method, body).build()
+        val transport = builder.build()
+        val first = if (attempt == null) transport else transport.newBuilder().eventListener(attempt).build()
+        val call = first.newCall(prepared)
+        return try {
+            execute(call, bodies, id)
+        } catch (error: IOException) {
+            currentCoroutineContext().ensureActive()
+            if (call.isCanceled() || attempt?.canRetry(error) != true) throw error
+            val fallback = transport.newBuilder()
+                .sslSocketFactory(DefaultSiteSocketFactory(transport.sslSocketFactory), checkNotNull(transport.x509TrustManager))
+                .build()
+            execute(fallback.newCall(prepared), bodies, id)
+        }
+    }
+
+    private suspend fun execute(call: Call, bodies: FetchBodies?, id: Long): JsonElement {
+        val method = call.request().method
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation {
                 call.cancel()
@@ -233,11 +262,11 @@ class NetworkAccess(
                             put("statusText", response.message)
                             put("url", response.request.url.toString())
                             put("version", if (response.protocol == Protocol.HTTP_1_0) "1.0" else "1.1")
-                            put("headers", response.headers.fields())
+                            put("headers", response.headers.httpFields())
                             if (bodies == null) {
-                                // Node HTTP 的完整响应仍要在读完正文后交付 trailers。
+                                // 保留直接调用宿主 fetch 时的整包响应。
                                 put("body", Base64.encodeToString(response.body.source().readByteArray(), Base64.NO_WRAP))
-                                put("trailers", response.trailers().fields())
+                                put("trailers", response.trailers().httpFields())
                             } else if (!empty) {
                                 put("stream", id)
                             }
@@ -280,10 +309,12 @@ class HttpsClients(private val source: OkHttpClient) : AutoCloseable {
         return client
     }
 
-    @Synchronized
     override fun close() {
-        closed = true
-        for (entry in agents.values) entry.client.connectionPool.evictAll()
-        agents.clear()
+        val pools = synchronized(this) {
+            closed = true
+            agents.values.map { it.client.connectionPool }.also { agents.clear() }
+        }
+        // 立即撤销会话访问，空闲 TLS 连接的关闭通知可能写网络，交给 I/O 线程。
+        for (pool in pools) Dispatchers.IO.asExecutor().execute(pool::evictAll)
     }
 }

@@ -1,7 +1,7 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
 import { IncomingMessage, OutgoingMessage, addHttpFields, httpInteger, maxHeaders, validateHeaderName } from './http-server'
 import { proxyOption } from './proxy'
-import { httpFields, socketOptions, transportOptions } from './fetch'
+import { createFetch, httpFields, socketOptions, transportOptions } from './fetch'
 import { tlsPolicy } from './tls-context'
 import { exchangeHttp } from './http-socket'
 
@@ -176,10 +176,12 @@ function parseOptions(protocol, input, options) {
 export function httpClient(protocol, hostRequest) {
   const Type = protocol === 'https:' ? SecureAgent : Agent
   const globalAgent = new Type({ keepAlive: true })
+  const fetch = createFetch(hostRequest)
   class ClientRequest extends OutgoingMessage {
     #controller = new AbortController()
     #chunks = []
     #timeout
+    #timeoutMillis = 0
     #url
     #tls
     #path
@@ -301,10 +303,20 @@ export function httpClient(protocol, hostRequest) {
     }
 
     setTimeout(delay, listener) {
-      clearTimeout(this.#timeout)
-      if (delay) this.#timeout = setTimeout(() => this.emit('timeout'), delay)
+      this.#timeoutMillis = delay
+      this.#activity()
       if (listener) this.once('timeout', listener)
       return this
+    }
+
+    #activity() {
+      clearTimeout(this.#timeout)
+      if (this.#timeoutMillis && !this.destroyed) {
+        this.#timeout = setTimeout(() => {
+          this.emit('timeout')
+          this.res?.emit('timeout')
+        }, this.#timeoutMillis)
+      }
     }
 
     clearTimeout() {
@@ -323,6 +335,9 @@ export function httpClient(protocol, hostRequest) {
       this.#resume = undefined
       this.#controller.abort()
       this.socket?.destroy()
+      if (this.res && !this.res.complete && !this.res.destroyed) {
+        this.res.destroy(Object.assign(new Error('aborted'), { code: 'ECONNRESET' }))
+      }
       done(error)
     }
 
@@ -352,7 +367,7 @@ export function httpClient(protocol, hostRequest) {
 
     async #send() {
       const body = this.#chunks.length ? Buffer.concat(this.#chunks) : null
-      if (this.socket) return exchangeHttp(hostRequest, this, this.#url, body, this.#tls)
+      if (this.socket) return exchangeHttp(hostRequest, this, this.#url, body, this.#tls, () => this.#activity())
       if (this._trailers.length) {
         throw Object.assign(new Error('Request trailers require an explicit socket'), { code: 'ERR_HTTP_TRAILER_INVALID' })
       }
@@ -367,13 +382,10 @@ export function httpClient(protocol, hostRequest) {
         [transportOptions]: policy,
         [socketOptions]: this.#options,
       })
-      const bytes = Buffer.from(await result.arrayBuffer())
       const response = new IncomingMessage(null)
       const fields = result[httpFields]
       response.rawHeaders = fields.headers
-      response.rawTrailers = fields.trailers
       addHttpFields(response.rawHeaders, response.headers, this.joinDuplicateHeaders)
-      addHttpFields(response.rawTrailers, response.trailers, this.joinDuplicateHeaders)
       response.httpVersion = fields.version
       ;[response.httpVersionMajor, response.httpVersionMinor] = fields.version.split('.').map(Number)
       if (response.rawHeaders.reduce((size, item) => size + Buffer.byteLength(item), 0) > (this.maxHeaderSize || maxHeaders)) {
@@ -381,20 +393,48 @@ export function httpClient(protocol, hostRequest) {
       }
       response.statusCode = result.status
       response.statusMessage = result.statusText
-      response.complete = true
-      response.push(bytes)
-      response.push(null)
+      const reader = result.body?.getReader()
+      // 由 Readable 的需求驱动下一次读取，避免慢消费者让宿主提前读完整个响应。
+      response._read = () => {
+        const next = reader ? reader.read() : Promise.resolve({ done: true })
+        next.then(({ done, value }) => {
+          if (response.destroyed) return
+          this.#activity()
+          if (!done) {
+            response.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+            return
+          }
+          response.rawTrailers = fields.trailers
+          addHttpFields(response.rawTrailers, response.trailers, this.joinDuplicateHeaders)
+          response.complete = true
+          response.push(null)
+        }).catch(error => {
+          if (!response.destroyed) {
+            response.destroy(Object.assign(new Error('aborted', { cause: error }), { code: 'ECONNRESET' }))
+          }
+        })
+      }
       return response
     }
 
     async _dispatch() {
       try {
         const response = await this.#send()
-        if (this.destroyed) return
+        if (this.destroyed) {
+          response.destroy()
+          return
+        }
         response.req = this
         this.res = response
-        response.once('close', () => this.destroy())
+        this.#activity()
+        const closed = new Promise(resolve => response.once('close', () => {
+          this.destroy()
+          resolve()
+        }))
         if (!this.emit('response', response)) response.resume()
+        else response.read(0)
+        // Agent 只有在消息结束或关闭后才可分配下一个请求。
+        await closed
       } catch (error) {
         if (!this.destroyed) this.destroy(error)
       } finally {

@@ -7,7 +7,7 @@ import { matchesDestination } from './sockets'
 import { proxyFor, proxyOption } from './proxy'
 
 // 显式传入的套接字同时受 SocketAccess 和 NetworkAccess 限制。每次只接收一个 HTTP/1.x 响应。
-export async function exchangeHttp(request, outgoing, target, body, policy) {
+export async function exchangeHttp(request, outgoing, target, body, policy, activity) {
   const socket = outgoing.socket
   const method = outgoing.method
   const url = new URL(target)
@@ -53,8 +53,9 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
     const parser = new HTTPParser(HTTPParser.RESPONSE)
     parser.maxHeaderSize = outgoing.maxHeaderSize || maxHeaders
     const response = new IncomingMessage(socket)
-    const parts = []
     let ended = false
+    let delivered = false
+    response._read = () => socket.resume()
     function finish(error) {
       if (ended) return
       ended = true
@@ -62,12 +63,12 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
       socket.off('end', eof)
       socket.off('error', finish)
       socket.off('close', closed)
-      if (error) reject(error)
-      else {
+      if (error) {
+        if (!delivered) reject(error)
+        else response.destroy(Object.assign(new Error('aborted', { cause: error }), { code: 'ECONNRESET' }))
+      } else {
         response.complete = true
-        response.push(Buffer.concat(parts))
         response.push(null)
-        resolve(response)
       }
     }
     function closed() {
@@ -84,6 +85,7 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
     }
     function receive(bytes) {
       try {
+        activity()
         const size = parser.execute(bytes)
         if (size instanceof Error) finish(size)
       } catch (error) {
@@ -103,6 +105,17 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
       if (info.statusCode >= 200) {
         response.rawHeaders = info.headers.slice()
         addHttpFields(response.rawHeaders, response.headers, outgoing.joinDuplicateHeaders)
+        delivered = true
+        resolve(response)
+      } else {
+        const headers = Object.create(null)
+        addHttpFields(info.headers, headers, outgoing.joinDuplicateHeaders)
+        if (info.statusCode === 100) outgoing.emit('continue')
+        outgoing.emit('information', {
+          statusCode: info.statusCode, statusMessage: info.statusMessage,
+          httpVersion: response.httpVersion, httpVersionMajor: info.versionMajor, httpVersionMinor: info.versionMinor,
+          headers, rawHeaders: info.headers.slice(),
+        })
       }
       return method === 'HEAD' || info.statusCode < 200
     }
@@ -111,7 +124,7 @@ export async function exchangeHttp(request, outgoing, target, body, policy) {
       addHttpFields(response.rawTrailers, response.trailers, outgoing.joinDuplicateHeaders)
     }
     parser[HTTPParser.kOnBody] = (chunk, offset, length) => {
-      parts.push(chunk.subarray(offset, offset + length))
+      if (!response.push(chunk.subarray(offset, offset + length))) socket.pause()
     }
     parser[HTTPParser.kOnMessageComplete] = () => {
       if (response.statusCode < 200) return

@@ -11,6 +11,8 @@ const checkIdentity = require('./tls-identity.cjs')
 const resume = require('./tls-resume.cjs')
 const verifyRotation = require('./ticket-rotation.cjs')
 const exchange = require('./http-exchange.cjs')
+const observeStream = require('./http-stream.cjs')
+const fetchFailures = require('./fetch-failures.cjs')
 const workspace = require('./workspace.cjs')
 const dnsWire = require('./dns-wire.cjs')
 
@@ -196,6 +198,68 @@ test('linkedWorkspace', () => {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// 错误发生在连接、响应头或者正文阶段时，原生 fetch 和 http.get 返回不同的错误。
+test('fetchFailures', { timeout: 10000 }, async t => {
+  const net = require('node:net')
+  const peer = net.createServer(socket => {
+    socket.on('error', () => socket.destroy())
+    socket.once('data', data => {
+      const path = data.toString().split(' ')[1]
+      if (path === '/truncated' || path === '/cancel') {
+        socket.write('HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 42\r\n\r\nabc')
+      }
+      if (path !== '/cancel') socket.end()
+    })
+  })
+  t.after(() => peer.close())
+  peer.listen(0, '127.0.0.1')
+  await once(peer, 'listening')
+  const closed = net.createServer().listen(0, '127.0.0.1')
+  await once(closed, 'listening')
+  const port = closed.address().port
+  closed.close()
+  await once(closed, 'close')
+  assert.equal(await fetchFailures('http://127.0.0.1:' + peer.address().port, 'http://127.0.0.1:' + port), 'ok')
+})
+
+for (const secure of [false, true]) {
+  // 验证分段交付、响应尾部、异常断流和取消在 HTTP 与 HTTPS 下的实际行为。
+  test(secure ? 'httpsStream' : 'httpStream', { timeout: 15000 }, async t => {
+    const settings = {}
+    const identity = {}
+    if (secure) {
+      const { input } = require('./rsa-fixture.cjs').bundle()
+      const pair = crypto.parsePKCS12(Buffer.from(input.bundle, 'base64'), { passphrase: 'fixture' })
+      identity.cert = pair.certificate.toString()
+      identity.key = pair.privateKey.export({ type: 'pkcs8', format: 'pem' })
+      settings.ca = identity.cert
+      settings.servername = 'fixture.test'
+    }
+    const transport = secure ? tls : require('node:net')
+    const server = transport.createServer(identity)
+    t.after(() => server.close())
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const origin = (secure ? 'https' : 'http') + '://127.0.0.1:' + server.address().port
+    for (const direct of [false, true]) {
+      for (const mode of ['normal', 'truncated', 'destroy', 'cancel']) {
+        const ready = Promise.withResolvers()
+        const peer = once(server, secure ? 'secureConnection' : 'connection').then(async ([socket]) => {
+          socket.on('error', () => socket.destroy())
+          await once(socket, 'data')
+          socket.write('HTTP/1.1 200 OK\r\nConnection: close\r\nX-Test: stream\r\n' +
+            'Transfer-Encoding: chunked\r\nTrailer: X-End\r\n\r\n2\r\nPi\r\n')
+          assert.equal(await ready.promise, 'Pi')
+          if (mode === 'normal') socket.end('6\r\n你好\r\n0\r\nX-End: one\r\nX-End: two\r\n\r\n')
+          else socket.end()
+        })
+        const [result] = await Promise.all([observeStream(origin, mode, direct, ready.resolve, settings), peer])
+        assert.equal(result, 'ok')
+      }
+    }
+  })
+}
 
 // 用回环 TCP 服务检查 Node 实际发送的代理凭据、请求行和重复字段。
 test('httpExchange', { timeout: 10000 }, async t => {

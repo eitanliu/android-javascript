@@ -2,7 +2,9 @@ package com.eitanliu.javascript
 
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
@@ -27,8 +29,14 @@ class FetchBodies : AutoCloseable {
         entries[id] = Entry(call, response)
     }
 
-    suspend fun read(id: Long): JsonPrimitive = withContext(Dispatchers.IO) {
+    suspend fun read(id: Long) = next(id, false) as JsonPrimitive
+
+    /** 普通分块为 Base64 字符串。只有流结束后才可读取 HTTP 尾部字段，空数组也表示正文已结束。 */
+    suspend fun readHttp(id: Long) = next(id, true)
+
+    private suspend fun next(id: Long, trailers: Boolean): JsonElement = withContext(Dispatchers.IO) {
         val entry = synchronized(this@FetchBodies) {
+            check(!closed) { "Session closed" }
             val current = checkNotNull(entries[id]) { "Response body closed" }
             check(!current.reading) { "Response body locked" }
             current.reading = true
@@ -38,8 +46,9 @@ class FetchBodies : AutoCloseable {
         try {
             val buffer = ByteArray(32 * 1024)
             val count = entry.response.body.source().read(buffer)
-            if (count < 0) JsonNull
-            else {
+            if (count < 0) {
+                if (trailers) entry.response.trailers().httpFields() else JsonNull
+            } else {
                 val chunk = JsonPrimitive(Base64.encodeToString(buffer, 0, count, Base64.NO_WRAP))
                 more = true
                 chunk
@@ -68,6 +77,6 @@ class FetchBodies : AutoCloseable {
             closed = true
             entries.keys.toList()
         }
-        pending.forEach(::cancel)
+        if (pending.isNotEmpty()) Dispatchers.IO.asExecutor().execute { pending.forEach(::cancel) }
     }
 }

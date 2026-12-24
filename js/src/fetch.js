@@ -7,6 +7,12 @@ import { tlsPolicy } from './tls-context'
 export const transportOptions = Symbol('transportOptions')
 export const socketOptions = Symbol('socketOptions')
 export const httpFields = Symbol('httpFields')
+const immutable = new WeakSet()
+const networkResponse = Symbol('networkResponse')
+
+function writable(headers) {
+  if (immutable.has(headers)) throw new TypeError('immutable')
+}
 
 function headerName(input) {
   const name = String(input)
@@ -33,6 +39,7 @@ export class Headers {
   }
 
   append(key, value) {
+    writable(this)
     const name = headerName(key)
     const field = headerValue(value)
     const entries = this.#entries.get(name)
@@ -42,6 +49,7 @@ export class Headers {
   }
 
   set(key, value) {
+    writable(this)
     this.#entries.set(headerName(key), [headerValue(value)])
   }
 
@@ -58,6 +66,7 @@ export class Headers {
   }
 
   delete(key) {
+    writable(this)
     this.#entries.delete(headerName(key))
   }
 
@@ -168,9 +177,14 @@ function track(stream) {
 
 class Body {
   #state
+  #headers
   constructor(body, headers) {
-    this.headers = new Headers(headers)
+    this.#headers = new Headers(headers)
     this.#state = track(bodyStream(body, this.headers))
+  }
+
+  get headers() {
+    return this.#headers
   }
 
   get body() {
@@ -248,7 +262,15 @@ class Body {
 export class Request extends Body {
   constructor(input, init = {}) {
     const source = input instanceof Request ? input : {}
-    const url = new URL(source.url ?? String(input)).href
+    const address = source.url ?? String(input)
+    let url
+    try {
+      url = new URL(address)
+    } catch (cause) {
+      cause.code = 'ERR_INVALID_URL'
+      throw new TypeError('Failed to parse URL from ' + address, { cause })
+    }
+    if (url.username || url.password) throw new TypeError('Request URL must not contain credentials')
     const method = String(init.method ?? source.method ?? 'GET')
     if (!isValidHeaderName(method)) throw new TypeError('Invalid HTTP method')
     const upper = method.toUpperCase()
@@ -258,10 +280,26 @@ export class Request extends Body {
     if (['GET', 'HEAD'].includes(upper) && (init.body ?? source.body) != null) {
       throw new TypeError('GET and HEAD cannot include a body')
     }
+    if (init.duplex !== undefined && init.duplex !== 'half') throw new TypeError('Expected duplex to be half')
+    if (init.body instanceof ReadableStream && !init.duplex) {
+      throw new TypeError('RequestInit: duplex option is required when sending a body.')
+    }
     super(init.body ?? source[moveBody]?.(), init.headers ?? source.headers)
-    this.url = url
+    this.url = url.href
     this.method = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'].includes(upper) ? upper : method
-    this.signal = init.signal ?? source.signal ?? new AbortController().signal
+    const signal = init.signal === undefined ? source.signal : init.signal
+    this.signal = signal == null ? new AbortController().signal : AbortSignal.any([signal])
+    this.destination = ''
+    this.referrer = init.referrer ?? source.referrer ?? 'about:client'
+    this.referrerPolicy = init.referrerPolicy ?? source.referrerPolicy ?? ''
+    this.mode = init.mode ?? source.mode ?? 'cors'
+    this.credentials = init.credentials ?? source.credentials ?? 'same-origin'
+    this.cache = init.cache ?? source.cache ?? 'default'
+    this.redirect = init.redirect ?? source.redirect ?? 'follow'
+    this.integrity = init.integrity ?? source.integrity ?? ''
+    this.keepalive = !!(init.keepalive ?? source.keepalive)
+    this.isReloadNavigation = false
+    this.isHistoryNavigation = false
   }
 
   get duplex() {
@@ -269,26 +307,60 @@ export class Request extends Body {
   }
 
   clone() {
-    return new Request(this, { body: this[copyBody]() })
+    return new Request(this, { body: this[copyBody](), duplex: 'half' })
   }
 }
 
 export class Response extends Body {
-  constructor(body, init = {}) {
+  constructor(body = null, init = {}) {
+    const meta = init[networkResponse]
+    const status = meta?.type === 'error' ? 0 : Number(init.status ?? 200)
+    if (meta?.type !== 'error' && (!Number.isInteger(status) || status < 200 || status > 599)) {
+      throw new RangeError('Invalid response status code ' + status)
+    }
+    const statusText = String(init.statusText ?? '')
+    if (/[^\t\x20-\x7e\x80-\xff]/.test(statusText)) throw new TypeError('Invalid statusText')
+    if (body != null && [204, 205, 304].includes(status)) throw new TypeError('Invalid response status code ' + status)
     super(body, init.headers)
-    this.url = init.url ?? ''
-    this.status = init.status ?? 200
-    this.statusText = init.statusText ?? ''
-    this.ok = this.status >= 200 && this.status < 300
+    this.url = meta?.url ?? ''
+    this.type = meta?.type ?? 'default'
+    this.redirected = false
+    this.status = status
+    this.statusText = statusText
+    this.ok = status >= 200 && status < 300
+    if (meta) immutable.add(this.headers)
+  }
+
+  static error() {
+    return new Response(null, { [networkResponse]: { type: 'error' } })
+  }
+
+  static json(value, init = {}) {
+    const text = JSON.stringify(value)
+    if (text === undefined) throw new TypeError('Value is not JSON serializable')
+    const headers = new Headers(init.headers)
+    if (!headers.has('content-type')) headers.set('content-type', 'application/json')
+    return new Response(text, { ...init, headers })
+  }
+
+  static redirect(location, status = 302) {
+    const url = new URL(location)
+    if (![301, 302, 303, 307, 308].includes(Number(status))) throw new RangeError('Invalid status code ' + status)
+    return new Response(null, { status, headers: { location: url.href }, [networkResponse]: {} })
   }
 
   clone() {
-    return new Response(this[copyBody](), this)
+    return new Response(this[copyBody](), {
+      status: this.status, statusText: this.statusText, headers: this.headers,
+      [networkResponse]: immutable.has(this.headers) ? this : undefined,
+    })
   }
 }
 
+for (const key of ['error', 'json', 'redirect']) Object.defineProperty(Response, key, { enumerable: true })
+
 // 收到响应头后即可交付 Response。按需向当前脚本会话读取下一块，取消和异常都会释放宿主连接。
-function receiveBody(request, id, signal, finish) {
+function receiveBody(request, id, signal, finish, fields, headers) {
   let complete = false
   let size = 0
   let abort
@@ -310,9 +382,10 @@ function receiveBody(request, id, signal, finish) {
     },
     async pull(controller) {
       try {
-        const part = await request('fetchRead', [id]).promise
+        const part = await request('fetchRead', [id, !!fields]).promise
         if (complete) return
-        if (part == null) {
+        if (part == null || Array.isArray(part)) {
+          if (fields && part) fields.trailers = part.flat()
           controller.close()
           end(false)
         } else {
@@ -322,7 +395,15 @@ function receiveBody(request, id, signal, finish) {
         }
       } catch (error) {
         if (complete) return
-        controller.error(error)
+        const expected = headers.get('content-length')
+        if (expected !== null && size < Number(expected)) {
+          error.name = 'ResponseContentLengthMismatchError'
+          error.code = 'UND_ERR_RES_CONTENT_LENGTH_MISMATCH'
+        } else if (headers.get('transfer-encoding')?.toLowerCase() === 'chunked') {
+          error.name = 'HTTPParserError'
+          delete error.code
+        }
+        controller.error(new TypeError('terminated', { cause: error }))
         await end(true)
       }
     },
@@ -347,7 +428,7 @@ export function createFetch(request) {
     }
     const data = await req[consume](signal)
     signal.throwIfAborted()
-    const task = request(init?.[socketOptions] ? 'fetch' : 'fetchStream', [
+    const task = request('fetchStream', [
       req.url, req.method, headers, data.toString('base64'), proxyFor(req.url, init), policy,
       init?.[socketOptions] ?? null,
     ])
@@ -362,21 +443,30 @@ export function createFetch(request) {
     try {
       const result = await Promise.race([task.promise, cancelled])
       const empty = req.method === 'HEAD' || [204, 205, 304].includes(result.status)
+      const fields = init?.[socketOptions]
+        ? { headers: result.headers.flat(), trailers: [], version: result.version } : undefined
+      const responseHeaders = new Headers(result.headers)
       const timing = size => performance.markResourceTiming({
         startTime, postRedirectStartTime: startTime, endTime: performance.now(), decodedBodySize: size,
-      }, req.url, 'fetch', globalThis, '', { contentType: new Headers(result.headers).get('content-type') }, result.status)
+      }, req.url, 'fetch', globalThis, '', { contentType: responseHeaders.get('content-type') }, result.status)
       let body = null
       if (result.stream != null) {
-        body = receiveBody(request, result.stream, signal, timing)
+        body = receiveBody(request, result.stream, signal, timing, fields, responseHeaders)
       } else {
         if (!empty) body = Buffer.from(result.body, 'base64')
         timing(body?.length ?? 0)
       }
-      const response = new Response(body, result)
-      if (init?.[socketOptions]) {
-        response[httpFields] = { headers: result.headers.flat(), trailers: result.trailers.flat(), version: result.version }
-      }
+      const response = new Response(body, { ...result, [networkResponse]: { type: 'basic', url: result.url } })
+      if (fields) response[httpFields] = fields
       return response
+    } catch (error) {
+      if (signal.aborted || !error.code || error.code === 'EACCES') throw error
+      if (init?.[socketOptions]) {
+        if (error.code === 'UND_ERR_SOCKET') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })
+        throw error
+      }
+      if (error.code === 'UND_ERR_SOCKET') error.name = 'SocketError'
+      throw new TypeError('fetch failed', { cause: error })
     } finally {
       signal.removeEventListener('abort', abort)
     }
