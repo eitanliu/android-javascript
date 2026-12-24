@@ -229,7 +229,7 @@
 | 158 | `tls.TLSSocket.prototype.setKeyCert` | 已导出 | 在服务端 ALPNCallback 中为当前握手选择证书和密钥，已验证真实对端证书。客户端身份应在连接选项中提供，不能替换已完成握手的身份。 |
 | 159 | `tls.TLSSocket.prototype.setMaxSendFragment` | 已导出 | 按 512 至 16384 字节限制应用层写入分块。系统仍可重新分割或合并 TLS 记录。 |
 | 160 | `tls.TLSSocket.prototype.setServername` | 已导出 | 仅在客户端开始连接前设置，实际 SNI 仍需通过目标端点的名称授权与主机名校验。 |
-| 161 | `tls.TLSSocket.prototype.setSession` | 已导出 | 握手前可传 Buffer、字节视图或 latin1 字符串，也可在 tls.connect 的 session 选项传入。只复用同一脚本会话、目标、服务名和认证策略下的系统状态，最终以握手结果为准。 |
+| 161 | `tls.TLSSocket.prototype.setSession` | 已导出 | 握手前可传 Buffer、字节视图或 latin1 字符串，tls.connect 和 TLSSocket 的 session 选项也接受凭据。直接传 null 报 ERR_INVALID_ARG_TYPE。只复用同一脚本会话、目标、服务名和认证策略下的系统状态，最终以握手结果为准。 |
 | 162 | `tls.TLSSocket.prototype.bytesRead` | 已导出 | 统计实际交付给脚本的接收字节数，TLS 计的是应用数据。 |
 | 163 | `tls.TLSSocket.prototype.bytesWritten` | 已导出 | 统计已写入及排队的应用字节数，不能推断对端已收到。 |
 | 164 | `tls.TLSSocket.prototype.localAddress` | 已导出 | 连接或预留成功后返回实际本地地址，尚未连接时为 undefined。 |

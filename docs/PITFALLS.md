@@ -14,6 +14,12 @@ AGP 9.5.3 拒绝把任务 Provider 直接传给 Android SourceSet。使用 Varia
 
 本机 Android CLI 1.1.17205650 的 apksim 在普通应用模式提供 Chromium WebView 145.0.7632.218，可渲染页面并回传 DOM 结果。系统沙箱基础探测可通过，但绑定外部 JsSandboxService0 返回 false。通过 apksim adbd 运行仪器测试时，测试进程报告 No WebView installed。遇到这两种情况分别记录提供程序、服务连接和页面结果，使用完整 AVD 补测系统能力。
 
+## 模拟器与本机的 TLS 互测
+
+本机 Platform Tools 37.0.3 在连续创建反向转发的测试中出现 ADB 进程退出，日志包含 `handle_packet disallowed connect`，仪器命令退出码为 255。命令中断不能计入握手结果。当前用例由模拟器通过[主机回环别名](https://developer.android.com/studio/run/emulator-networking-address)访问本机 Node.js，证书包含该 IP。反向角色由 Node.js 通过临时正向转发访问模拟器回环服务。完成后按设备和端口核对、移除本次创建的规则。
+
+若客户端等待会话事件超时，先区分本机收到的 TCP 连接数、完成的 TLS 握手数和请求数。虚拟网卡重传时可能出现连接已到达但尚未完成握手的情况。系统 TLS 1.3 的票据在握手后到达，客户端应在写入应用数据之前开始读取。
+
 ## 本地 HTML 被拦截
 
 加载本地 HTML 时对所有 shouldInterceptRequest 请求统一拒绝，会导致主文档加载失败。允许本地数据及本页基准地址，保留网络、文件和内容访问限制。用启动脚本、DOM 读写及外部请求拒绝用例共同回归。

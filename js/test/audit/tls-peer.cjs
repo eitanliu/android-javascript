@@ -50,7 +50,7 @@ async function testSession() {
   assert.ok(serial, 'Provide the target Android device serial')
   const run = promisify(execFile)
   async function adb(...args) {
-    return (await run('adb', ['-s', serial, ...args], { timeout: 30000 })).stdout.trim()
+    return (await run('adb', ['-s', serial, ...args], { timeout: 45000 })).stdout.trim()
   }
   const { input } = bundle({ loopback: true })
   const pair = crypto.parsePKCS12(Buffer.from(input.bundle, 'base64'), { passphrase: 'fixture' })
@@ -58,7 +58,10 @@ async function testSession() {
   const key = pair.privateKey.export({ type: 'pkcs8', format: 'pem' })
   const states = []
   const sockets = new Set()
+  let attempts = 0
+  let connected = 0
   const server = tls.createServer({ key, cert: cert.toString(), minVersion: 'TLSv1.3' }, peer => {
+    connected++
     sockets.add(peer)
     peer.once('close', () => sockets.delete(peer))
     peer.on('error', () => peer.destroy())
@@ -68,6 +71,7 @@ async function testSession() {
       peer.end('ok')
     })
   })
+  server.on('connection', () => { attempts++ })
   assert.equal(await adb('shell', 'getprop', 'ro.kernel.qemu'), '1', 'This test uses the Android emulator loopback alias')
   try {
     server.listen(0, '127.0.0.1')
@@ -77,7 +81,9 @@ async function testSession() {
       '-e', 'class', 'com.eitanliu.javascript.TlsSessionTest#waitForSessionBeforeSending',
       '-e', 'tlsPeerPort', port, '-e', 'tlsPeerCertificate', cert.raw.toString('base64'),
       'com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner')
-    assert.match(output, /OK \(1 test\)/, output.slice(0, 500))
+    const progress = 'TCP connections: ' + attempts + ', TLS handshakes: ' + connected + ', requests: ' + states.length
+    assert.match(output, /OK \(1 test\)/, progress + '\n' + output.slice(0, 500))
+    assert.equal(connected, 2)
     assert.deepEqual(states, [['TLSv1.3', false, '07'], ['TLSv1.3', true, '07']])
     console.log('Android and Node.js negotiated TLS 1.3 with a full handshake and a resumed handshake.')
   } finally {

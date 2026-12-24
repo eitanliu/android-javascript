@@ -129,7 +129,8 @@ class TlsSessionTest {
         val endpoint = SocketEndpoint(host, port, Transport.TLS)
         val options = SessionOptions(
             socketAccess = SocketAccess(endpoints = setOf(endpoint), tlsTrustManager = manager),
-            timeoutMillis = 12000,
+            // 模拟器通过主机回环别名访问 Node.js 时，虚拟网卡可能在建立 TCP 连接前重传。
+            timeoutMillis = if (host == "127.0.0.1") 12000 else 30000,
         )
         JavaScriptRuntime.connect(context).use { runtime ->
             runtime.openSession(options).use { session ->

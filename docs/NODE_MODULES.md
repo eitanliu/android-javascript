@@ -66,7 +66,7 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 
 ## 监听与连接
 
-`tls.connect({ session })` 与 `setSession()` 接受本会话内 `getSession()` 或 `session` 事件交付的 Buffer 副本。它引用 Android 系统缓存，不含可搬移的密钥，不能跨会话、跨进程或与桌面 Node.js 交换。TLS 1.3 的完整握手会先交付不可恢复的初始状态，应用应使用后续的 `session` 事件。系统可能合并多张票据，具体使用哪张由提供程序决定。
+`tls.connect({ session })`、`new tls.TLSSocket(null, { session })` 与 `setSession()` 接受本会话内 `getSession()` 或 `session` 事件交付的 Buffer 副本。它引用 Android 系统缓存，不含可搬移的密钥，不能跨会话、跨进程或与桌面 Node.js 交换。TLS 1.3 的完整握手会先交付不可恢复的初始状态，应用应使用后续的 `session` 事件。系统可能合并多张票据，具体使用哪张由提供程序决定。
 
 默认配置和仅提供 `tlsTrustManager` 时，没有匹配凭据的连接使用新的客户端上下文。显式传入同一个 `tlsContext` 会保留该宿主对象自身的缓存行为。凭据不能扩大端点、SNI 或证书授权。`isSessionReused()` 检查已成功握手的实际结果，既不比较公开会话编号，也不根据是否传入凭据推断。
 
