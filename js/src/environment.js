@@ -4,6 +4,7 @@ import { performance } from './diagnostics'
 import { umask } from './file-metadata'
 import { accessors, lazy } from './properties'
 import { processConfiguration } from './signals'
+import { queueCallback } from './bridge'
 
 function output(write) {
   return new Writable({
@@ -55,8 +56,7 @@ export function environment({
     },
     cwd: () => '/',
     nextTick(fn, ...args) {
-      if (typeof fn !== 'function') throw new TypeError('Expected a function')
-      queueMicrotask(() => fn(...args))
+      queueCallback('TickObject', fn, args)
     },
     hrtime, uptime, umask,
     memoryUsage: () => ({ heapTotal: heapBytes }),

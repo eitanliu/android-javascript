@@ -1,17 +1,30 @@
-function abortError() {
-  return Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
+function abortError(signal) {
+  return Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR', cause: signal.reason })
 }
 
-function wait(delay, value, { signal } = {}) {
+function validate(options) {
+  if (!options || typeof options !== 'object' || Array.isArray(options) ||
+      (options.ref !== undefined && typeof options.ref !== 'boolean') ||
+      (options.signal !== undefined && typeof options.signal?.aborted !== 'boolean')) {
+    throw Object.assign(new TypeError('Invalid timer options'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  if (options.signal?.aborted) throw abortError(options.signal)
+}
+
+function wait(delay, value, options = {}, immediate = false) {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) throw abortError()
-    const timer = setTimeout(() => {
+    validate(options)
+    const { signal, ref = true } = options
+    function complete() {
       signal?.removeEventListener('abort', cancel)
       resolve(value)
-    }, delay)
+    }
+    const timer = immediate ? setImmediate(complete) : setTimeout(complete, delay)
+    if (!ref) timer.unref()
     function cancel() {
-      clearTimeout(timer)
-      reject(abortError())
+      if (immediate) clearImmediate(timer)
+      else clearTimeout(timer)
+      reject(abortError(signal))
     }
     signal?.addEventListener('abort', cancel, { once: true })
   })
@@ -29,17 +42,44 @@ class Scheduler {
 
   yield() {
     if (this !== scheduler) throw Object.assign(new TypeError('Invalid receiver'), { code: 'ERR_INVALID_THIS' })
-    return wait(0)
+    return wait(0, undefined, {}, true)
   }
 }
 
 const scheduler = new Scheduler(Scheduler)
 
 export const timerPromises = {
-  setTimeout: wait,
-  setImmediate: (value, options) => wait(0, value, options),
-  async *setInterval(delay, value, options) {
-    while (true) yield await wait(delay, value, options)
+  setTimeout: (delay, value, options) => wait(delay, value, options),
+  setImmediate: (value, options) => wait(0, value, options, true),
+  async *setInterval(delay, value, options = {}) {
+    validate(options)
+    const { signal, ref = true } = options
+    let ticks = 0
+    let wake
+    const timer = setInterval(() => {
+      ticks++
+      wake?.()
+    }, delay)
+    if (!ref) timer.unref()
+    function cancel() {
+      clearInterval(timer)
+      wake?.()
+    }
+    signal?.addEventListener('abort', cancel, { once: true })
+    try {
+      while (!signal?.aborted || ticks) {
+        if (!ticks) await new Promise(resolve => { wake = resolve })
+        wake = undefined
+        if (ticks) {
+          ticks--
+          yield value
+        }
+      }
+      throw abortError(signal)
+    } finally {
+      clearInterval(timer)
+      signal?.removeEventListener('abort', cancel)
+    }
   },
   scheduler,
 }

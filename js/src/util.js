@@ -6,6 +6,23 @@ import util from '@jspm/core/nodelibs/util'
 import { transferableAbortController, transferableAbortSignal } from './transfer'
 import { setTraceSigInt } from './signals'
 
+const wrapCallback = util.promisify
+const customPromise = Symbol.for('nodejs.util.promisify.custom')
+
+function promisify(fn) {
+  if (typeof fn !== 'function') throw Object.assign(new TypeError('Expected a function'), { code: 'ERR_INVALID_ARG_TYPE' })
+  const custom = fn[customPromise]
+  if (custom && typeof custom !== 'function') {
+    throw Object.assign(new TypeError('Expected a custom promise function'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  const result = custom || wrapCallback(fn)
+  if (custom || !Object.hasOwn(fn, customPromise)) {
+    Object.defineProperty(result, customPromise, { configurable: true, value: result })
+  }
+  return result
+}
+promisify.custom = customPromise
+
 class MIMEParams {
   #mime
   constructor(mime = new Mime('text/plain')) {
@@ -183,7 +200,7 @@ export function utilityMethods(constants) {
     return errors.get(code) ?? Array(2).fill('Unknown system error ' + code)
   }
   return {
-    MIMEType, MIMEParams, parseArgs, parseEnv, diff, styleText, aborted, inspect, formatWithOptions,
+    MIMEType, MIMEParams, parseArgs, parseEnv, diff, styleText, aborted, inspect, formatWithOptions, promisify,
     transferableAbortController, transferableAbortSignal, setTraceSigInt,
     format: (...args) => args.length ? formatWithOptions({}, ...args) : '',
     debug: util.debuglog,

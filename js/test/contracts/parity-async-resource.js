@@ -27,4 +27,72 @@ class Named extends Resource {}
 assert.ok(new Named().asyncId > 0)
 assert.equal(emitter.emitDestroy(), undefined)
 assert.equal(child.asyncResource.emitDestroy(), child.asyncResource)
+const hooks = require('node:async_hooks')
+assert.ok(child.asyncResource instanceof hooks.AsyncResource)
+assert.throws(() => hooks.createHook({ init: true }), { code: 'ERR_ASYNC_CALLBACK' })
+assert.throws(() => new hooks.AsyncResource('x', -2), { code: 'ERR_INVALID_ASYNC_ID' })
+const store = new hooks.AsyncLocalStorage({ defaultValue: 'outside', name: 'request' })
+assert.equal(store.name, 'request')
+const trace = []
+let tracked
+const hook = hooks.createHook({
+  init(id, type, trigger) {
+    if (type !== 'SessionRequest') return
+    tracked = id
+    trace.push(['init', trigger])
+  },
+  before(id) {
+    if (id === tracked) trace.push('before')
+  },
+  after(id) {
+    if (id === tracked) trace.push('after')
+  },
+  destroy(id) {
+    if (id === tracked) trace.push('destroy')
+  },
+})
+assert.equal(hook.enable(), hook)
+try {
+  const target = store.run('request-1', () => new Resource({
+    name: 'SessionRequest', triggerAsyncId: 81, requireManualDestroy: true,
+  }))
+  assert.equal(target.asyncId, tracked)
+  assert.equal(store.getStore(), 'outside')
+  let pending
+  let restore
+  target.once('accept', () => {
+    assert.equal(hooks.executionAsyncResource(), target.asyncResource)
+    assert.equal(hooks.executionAsyncId(), tracked)
+    assert.equal(hooks.triggerAsyncId(), 81)
+    assert.equal(store.getStore(), 'request-1')
+    assert.equal(store.exit(() => store.getStore()), undefined)
+    restore = hooks.AsyncLocalStorage.snapshot()
+    pending = [queueMicrotask, process.nextTick, setTimeout, setImmediate].map(schedule => new Promise(resolve => {
+      schedule(function () {
+        const child = new Resource('timer-child')
+        resolve([store.getStore(), hooks.triggerAsyncId(), child.triggerAsyncId === hooks.executionAsyncId()])
+        child.emitDestroy()
+      })
+    }))
+  })
+  store.run('other', () => {
+    target.emit('accept')
+    assert.equal(store.getStore(), 'other')
+  })
+  assert.equal(restore(() => store.getStore()), 'request-1')
+  target.emitDestroy()
+  for (const entry of await Promise.all(pending)) assert.deepStrictEqual(entry, ['request-1', tracked, true])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepStrictEqual(trace, [['init', 81], 'before', 'after', 'destroy'])
+  assert.equal(store.getStore(), 'outside')
+  const scope = store.withScope('nested')
+  assert.equal(store.getStore(), 'nested')
+  const read = hooks.AsyncLocalStorage.bind(() => store.getStore())
+  scope[Symbol.dispose]()
+  assert.equal(store.getStore(), 'outside')
+  assert.equal(read(), 'nested')
+} finally {
+  assert.equal(hook.disable(), hook)
+  store.disable()
+}
 'ok'

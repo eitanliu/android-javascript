@@ -1,4 +1,5 @@
-import events, { nextResourceId } from './events'
+import events from './events'
+import { nextResourceId } from './async-hooks'
 
 class FileLines extends events.EventEmitter {
   #partial = ''

@@ -1,6 +1,7 @@
 import { uncaught } from './session-process'
 import { beginTurn, endTurn } from './diagnostics'
 import { ResourceReference } from './resources'
+import { ownedResource } from './async-hooks'
 
 export function connect(port) {
   let nextId = 0
@@ -27,7 +28,7 @@ export function connect(port) {
       const data = JSON.stringify({ id, method, args })
       port.postMessage(data)
       Promise.resolve().then(endTurn)
-      const tracked = method !== 'socket' || !['read', 'accept'].includes(args[0])
+      const tracked = method !== 'delay' && (method !== 'socket' || !['read', 'accept'].includes(args[0]))
       pending.set(id, { resolve, reject, method, tracked })
     })
     function cancel() {
@@ -40,7 +41,7 @@ export function connect(port) {
     port.postMessage(JSON.stringify({ id: ++nextId, method: 'exit', args: [code, signal, trace] }))
   }
   const names = {
-    delay: 'Timeout', fs: 'FSReqCallback', watch: 'FSEventWrap', file: 'FSReqCallback',
+    fs: 'FSReqCallback', watch: 'FSEventWrap', file: 'FSReqCallback',
     fetch: 'HTTPRequest', socket: 'Socket', random: 'RandomBytesRequest',
   }
   request.resources = () => ResourceReference.names().concat(
@@ -49,88 +50,133 @@ export function connect(port) {
   return request
 }
 
+export function queueCallback(type, fn, args = []) {
+  if (typeof fn !== 'function') {
+    throw Object.assign(new TypeError('Expected a function'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  const resource = ownedResource(type)
+  Promise.resolve().then(() => {
+    try {
+      resource.runInAsyncScope(fn, undefined, ...args)
+    } finally {
+      resource.emitDestroy()
+    }
+  }).catch(uncaught)
+}
+
 export function installTimers(request) {
-  let sequence = 0
-  const timers = new Map()
-  function schedule(repeat, fn, delay = 0, ...args) {
-    if (typeof fn !== 'function') throw new TypeError('Expected a function')
-    const id = ++sequence
-    const ms = Math.max(1, Math.min(Math.trunc(Number(delay)) || 0, 2147483647))
-    function start() {
-      const task = request('delay', [ms])
-      timers.set(id, task)
-      task.promise.then(() => {
-        if (!timers.has(id)) return
-        if (repeat) start()
-        else timers.delete(id)
-        fn(...args)
-      }).catch(error => {
-        clear(id)
-        uncaught(error)
-      })
-    }
-    start()
-    return id
+  const handles = new Map()
+  const timers = new WeakMap()
+
+  function stop(state) {
+    handles.delete(state.id)
+    state.task?.cancel()
+    state.task = null
+    state.reference.stop()
+    state.resource?.emitDestroy()
+    state.resource = null
   }
-  function clear(id) {
-    if (id instanceof Timeout) {
-      id.close()
-      return
+
+  function schedule(handle, state) {
+    state.task?.cancel()
+    if (!state.resource) {
+      state.resource = ownedResource(state.type, handle)
+      state.id = state.resource.asyncId()
+      state.reference.start()
+      handles.set(state.id, handle)
     }
-    if (typeof id === 'string') id = Number(id)
-    timers.get(id)?.cancel()
-    timers.delete(id)
+    const task = state.task = request('delay', [state.delay])
+    task.promise.then(() => {
+      if (state.task !== task) return
+      state.task = null
+      if (state.type === 'Immediate') handle.unref()
+      try {
+        state.resource.runInAsyncScope(state.fn, handle, ...state.args)
+      } finally {
+        if (!state.task && !state.cleared) {
+          if (state.repeat) schedule(handle, state)
+          else stop(state)
+        }
+      }
+    }).catch(error => {
+      stop(state)
+      uncaught(error)
+    })
   }
-  class Timeout {
-    #referenced = true
-    constructor(repeat, fn, delay, args) {
-      if (typeof fn !== 'function') throw new TypeError('Expected a callback')
-      this.start = () => schedule(repeat, () => fn.apply(this, args), delay)
-      this.id = this.start()
+
+  function clear(value) {
+    const handle = typeof value === 'number' || typeof value === 'string' ? handles.get(Number(value)) : value
+    const state = timers.get(handle)
+    if (!state || state.cleared) return
+    state.cleared = true
+    stop(state)
+  }
+
+  class Timer {
+    constructor(type, repeat, fn, delay, args) {
+      if (typeof fn !== 'function') {
+        throw Object.assign(new TypeError('Expected a callback'), { code: 'ERR_INVALID_ARG_TYPE' })
+      }
+      const ms = Number(delay)
+      const state = {
+        type, repeat, fn, args, delay: ms >= 1 && ms <= 2147483647 ? Math.trunc(ms) : 1,
+        reference: new ResourceReference(type), referenced: true,
+      }
+      timers.set(this, state)
+      schedule(this, state)
     }
     ref() {
-      this.#referenced = true
+      const state = timers.get(this)
+      state.referenced = true
+      state.reference.ref()
       return this
     }
     unref() {
-      this.#referenced = false
+      const state = timers.get(this)
+      state.referenced = false
+      state.reference.unref()
       return this
     }
     hasRef() {
-      return this.#referenced
+      return timers.get(this).referenced
+    }
+    [Symbol.dispose]() {
+      clear(this)
+    }
+  }
+
+  class Timeout extends Timer {
+    constructor(repeat, fn, delay, args) {
+      super('Timeout', repeat, fn, delay, args)
     }
     refresh() {
-      if (!this.cleared) {
-        clear(this.id)
-        this.id = this.start()
-      }
+      const state = timers.get(this)
+      if (!state.cleared) schedule(this, state)
       return this
     }
     close() {
-      clear(this.id)
-      this.cleared = true
+      clear(this)
       return this
     }
     [Symbol.toPrimitive]() {
-      return this.id
-    }
-    [Symbol.dispose]() {
-      this.close()
+      return timers.get(this).id
     }
   }
-  const timersApi = {
-    setTimeout: schedule.bind(null, false),
-    setInterval: schedule.bind(null, true),
-    setImmediate: (fn, ...args) => schedule(false, fn, 0, ...args),
+
+  class Immediate extends Timer {
+    constructor(fn, args) {
+      super('Immediate', false, fn, 1, args)
+    }
+  }
+
+  const api = {
+    setTimeout: (fn, delay, ...args) => new Timeout(false, fn, delay, args),
+    setInterval: (fn, delay, ...args) => new Timeout(true, fn, delay, args),
+    setImmediate: (fn, ...args) => new Immediate(fn, args),
     clearTimeout: clear,
     clearInterval: clear,
     clearImmediate: clear,
   }
-  Object.assign(globalThis, timersApi)
-  return {
-    ...timersApi,
-    setTimeout: (fn, delay, ...args) => new Timeout(false, fn, delay, args),
-    setInterval: (fn, delay, ...args) => new Timeout(true, fn, delay, args),
-    setImmediate: (fn, ...args) => new Timeout(false, fn, 0, args),
-  }
+  Object.assign(globalThis, api)
+  return api
 }

@@ -1,13 +1,40 @@
 const assert = require('node:assert/strict')
 const timers = require('node:timers')
 const promises = require('node:timers/promises')
+const { promisify } = require('node:util')
+assert.equal(setTimeout, timers.setTimeout)
+assert.equal(setInterval, timers.setInterval)
+assert.equal(promisify.custom, Symbol.for('nodejs.util.promisify.custom'))
+assert.equal(promisify(setTimeout), promises.setTimeout)
+assert.equal(promisify(setImmediate), promises.setImmediate)
+assert.throws(() => setTimeout(null, 1), { code: 'ERR_INVALID_ARG_TYPE' })
+await assert.rejects(promises.setTimeout(1, null, { ref: 1 }), { code: 'ERR_INVALID_ARG_TYPE' })
+const cancelled = new AbortController()
+const reason = Error('cancelled')
+cancelled.abort(reason)
+await assert.rejects(promises.setImmediate('value', { signal: cancelled.signal }), error =>
+  error.code === 'ABORT_ERR' && error.cause === reason)
 let fired = false
 const id = timers.setTimeout(() => { fired = true }, 5)
+const initial = Number(id)
 assert.equal(id.hasRef(), true)
 assert.equal(id.unref().hasRef(), false)
 assert.equal(id.ref().hasRef(), true)
 assert.equal(id.refresh(), id)
-timers.clearTimeout(id)
+assert.equal(Number(id), initial)
+timers.clearTimeout(String(initial))
+const receiver = await new Promise(resolve => {
+  const timer = setTimeout(function () {
+    resolve(this === timer && require('node:async_hooks').executionAsyncResource() === this)
+  }, 2)
+})
+assert.equal(receiver, true)
+const interval = promises.setInterval(2, 'next', { ref: false })
+try {
+  assert.deepStrictEqual(await interval.next(), { done: false, value: 'next' })
+} finally {
+  await interval.return()
+}
 const ctrl = new AbortController()
 const task = promises.setTimeout(50, 'done', { signal: ctrl.signal })
 ctrl.abort()

@@ -23,9 +23,9 @@
 | constants | 兼容标志、优先级、协议常量、默认套件、Android 文件标志、动态加载标志和错误号 | 数值按平台 ABI 取值。没有统一的 OpenSSL 版本或 SIGINFO，不提供动态库加载能力 |
 | crypto | UUID、81 个摘要名称及别名、HMAC、PBKDF2、HKDF、scrypt、Argon2、AES-GCM、AES-KW、KeyObject、JWK、Ed25519、X25519、ECDH、ECDSA、X.509、RSA、PKCS#12、SPKAC、标准 MODP 组、普通素数和 ML-KEM。WebCrypto 支持按用途派生、包装和封装密钥 | 大块同步随机数需可转换的调用点。GCM 可分块加密，解密在验证 16 字节标签后交付。算法、格式和用途组合有限。未提供 OpenSSL 引擎切换或 FIPS 提供程序，JS 比较不保证硬件级恒定时间 |
 | dgram | UDP 绑定、连接、队列计数、TTL、组播接口及来源过滤 | 监听与出站端点分别授权。组播需要宿主授权目标组和监听接口。同步形式依赖调用点转换 |
-| diagnostics_channel | 频道复用、订阅、发布、取消、store 绑定及同步、Promise 和回调跟踪 | 无订阅时返回 false。store 由调用方提供，未接入原生 async_hooks |
+| diagnostics_channel | 频道复用、订阅、发布、取消、store 绑定及同步、Promise 和回调跟踪 | 无订阅时返回 false。store 可由会话内的 AsyncLocalStorage 提供，不能观察系统引擎的全部 Promise |
 | dns | 地址查询、结果排序、Resolver、服务器切换、本地来源路由、取消、反向解析及 A、AAAA、MX、TXT、SRV、SOA 等记录 | 查询名必须获授权。系统记录查询需 API 29+ 或宿主提供报文。来源和解析器组合必须获准，使用本地应答验证 |
-| events | EventEmitter、once、异步迭代、取消监听、errorMonitor、异步拒绝和 EventEmitterAsyncResource | 资源编号与嵌套作用域在会话内管理，未接入原生 async_hooks。EventTarget 监听枚举有限 |
+| events | EventEmitter、once、异步迭代、取消监听、errorMonitor、异步拒绝和 EventEmitterAsyncResource | 资源编号、生命周期和计时器作用域在会话内管理。系统引擎没有 Promise 钩子，EventTarget 监听枚举有限 |
 | fs | 两种模式均提供 44 个同步方法，支持文件编号、FileHandle、读写流、行迭代、Web 字节流、目录、链接、权限、时间、监听、statfs 和 Utf8Stream | 默认模式按可识别调用点等待宿主，可打开普通文件及只读目录。授权限制仍在宿主检查。内存卷直接同步操作，不回写项目 |
 | http | Agent 排队、异步建连、请求选项、头部校验、会话代理和 WebSocket。回环服务支持分块输入、提前发头、分段响应、尾部字段、HEAD 和空闲连接清理 | HTTP 与 WebSocket 分开授权。自建连接需要来源和套接字双重授权，每条连接只处理一次交换，默认客户端不支持请求尾部字段 |
 | https | 证书校验、带宿主证书的回环服务、协议和套件约束、独立 Agent 的 TLS 缓存及禁用缓存 | 不能扩大信任或注入票据密钥。仅使用受控回环测试，未验证公网请求 |
@@ -39,13 +39,19 @@
 | stream/consumers | text、json、buffer、bytes、arrayBuffer 和 blob，验证跨块 UTF-8 | 先汇总内存数据，不适合无限流 |
 | stream/promises | pipeline、finished、结束通知 | 依赖 JS 流实现，未覆盖所有原生流选项 |
 | string_decoder | StringDecoder 分块解码，验证跨块中文字符 | 可用编码取决于兼容层的 Buffer |
-| timers | 模块提供可 refresh、close、ref、unref 的句柄，支持取消和参数传递 | 全局计时器保留数字句柄。ref 记录引用状态，不影响 Android 进程生命周期 |
-| timers/promises | 延迟值、立即值、异步迭代、scheduler、AbortSignal | interval 随消费者推进，未模拟事件循环的全部调度阶段 |
+| timers | 全局与模块共享 Timeout 和 Immediate，支持取消、刷新、活动引用与回调上下文 | Timeout 支持转换为数字后取消。ref 改变会话的活动资源列表，不影响 Android 进程生命周期 |
+| timers/promises | 延迟值、立即值、间隔计数、scheduler、AbortSignal 取消原因和 ref 选项 | 计时由系统消息驱动，未模拟 libuv 的全部调度阶段 |
 | tls | 系统 TLS、双向认证、SNI 与 ALPN 选证书、握手记录跟踪、协商组查询、TLS 1.2 票据与应用协议数据导出 | 应用协议协商需 API 29，应用协议数据导出需 API 31。TLS 1.3 握手后票据、Finished 和会话序列化数据未公开。API 35 不支持发起二次握手 |
 | trace_events | 多组类别启停、去重、状态与清空 | 仅管理会话内类别，不输出原生跟踪文件 |
 | url | WHATWG URL、URLPattern、域名编码、文件 URL 字节、HTTP 选项和旧式解析 | resolve 返回普通字符串，文件转换按 POSIX 路径 |
 | util | 自定义对象显示及默认选项、格式化、参数与环境解析、MIME、差异比较、防抖、限流、会话内取消信号转移、SIGINT 跟踪和错误查询 | MessageChannel 只在同一会话内传递。不能跨 Worker 或安装进程信号处理器，堆栈依赖引擎 |
 | zlib | gzip、deflate、raw、unzip、Brotli、Zstandard、CRC32、同步、回调和流式刷新 | Brotli 与 Zstandard 压缩需要 WebAssembly 和 ArrayBuffer 传输。中途刷新分别使用字面块或多帧，不保证压缩字节及参数与原生一致。可按调用指定 maxOutputLength |
+
+## 异步上下文
+
+为核对 [EventEmitterAsyncResource 的上下文](https://nodejs.org/api/events.html#class-eventseventemitterasyncresource-extends-eventemitter)，额外提供 `node:async_hooks` 的 AsyncResource、AsyncLocalStorage、createHook 和当前资源查询。它是 29 个基线模块之外的配套接口。显式资源、计时器、queueMicrotask 和 nextTick 支持 init、before、after、destroy，手动销毁按调用通知，自动销毁受垃圾回收时机影响。
+
+JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每个 Promise 的创建或完成。未提供 promiseResolve 通知和原生提供程序编号表。跨任意 await、宿主回包或第三方调度时，可在交出回调之前调用 `AsyncLocalStorage.bind` 或 `snapshot` 保存上下文。nextTick 与 queueMicrotask 共用系统微任务队列。
 
 ## 监听与连接
 

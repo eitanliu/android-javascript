@@ -2,6 +2,7 @@ import './web-globals'
 import { URL, URLSearchParams } from 'whatwg-url'
 import buffer from '@jspm/core/nodelibs/buffer'
 import events from './events'
+import { asyncHooks } from './async-hooks'
 import constants from '@jspm/core/nodelibs/constants'
 import { compression } from './compression'
 import { cryptoModule } from './crypto'
@@ -12,9 +13,9 @@ import { timerPromises } from './timers'
 import { beginTurn, endTurn, diagnosticModules, milestone, performance } from './diagnostics'
 import { environment } from './environment'
 import { structuredClone } from './transfer'
-import { hasExited, sessionProcess, uncaught } from './session-process'
+import { hasExited, sessionProcess } from './session-process'
 import { processInfo } from './process-info'
-import { connect, installTimers } from './bridge'
+import { connect, installTimers, queueCallback } from './bridge'
 import { createLoader } from './modules'
 import { fileSystem, memoryFiles } from './files'
 import { createFetch, Headers, Request, Response } from './fetch'
@@ -29,10 +30,7 @@ import { accessors, lazy } from './properties'
 import { MessageChannel, MessagePort } from './message-channel'
 
 function queueMicrotask(callback) {
-  if (typeof callback !== 'function') throw new TypeError('Expected a function')
-  Promise.resolve().then(() => {
-    callback()
-  }).catch(uncaught)
+  queueCallback('Microtask', callback)
 }
 
 function invalidCharacter() {
@@ -62,6 +60,10 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   }
   const timers = installTimers(request)
   timers.promises = timerPromises
+  const custom = Symbol.for('nodejs.util.promisify.custom')
+  for (const name of ['setTimeout', 'setImmediate']) {
+    Object.defineProperty(timers[name], custom, { configurable: true, get: () => timerPromises[name] })
+  }
   accessors(timers, ['promises'])
   Object.assign(constants, NODE_PORTABLE_CONSTANTS, system.constants)
   const { process, os } = environment(system, constants)
@@ -126,6 +128,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
       return dns.promises()
     },
     buffer, events, process, os, timers, crypto, zlib,
+    async_hooks: asyncHooks,
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,
     http, https,
