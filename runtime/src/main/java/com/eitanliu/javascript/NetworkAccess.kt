@@ -106,10 +106,20 @@ class NetworkAccess(
     /** 每个脚本会话独立持有 TLS 客户端，关闭后清理空闲连接，不改动宿主证书或进程默认上下文。 */
     inner class Session : AutoCloseable {
         private val clients = HttpsClients(client)
+        private val bodies = FetchBodies()
 
         suspend fun fetch(args: JsonArray) = submit(args, clients)
 
-        override fun close() = clients.close()
+        suspend fun fetchStream(id: Long, args: JsonArray) = submit(args, clients, bodies, id)
+
+        suspend fun read(id: Long) = bodies.read(id)
+
+        fun cancel(id: Long) = bodies.cancel(id)
+
+        override fun close() {
+            bodies.close()
+            clients.close()
+        }
     }
 
     suspend fun fetch(args: JsonArray) = submit(args, null)
@@ -123,7 +133,12 @@ class NetworkAccess(
         }
     }
 
-    private suspend fun submit(args: JsonArray, clients: HttpsClients?): JsonElement {
+    private suspend fun submit(
+        args: JsonArray,
+        clients: HttpsClients?,
+        bodies: FetchBodies? = null,
+        id: Long = 0,
+    ): JsonElement {
         val url = authorize(args)
         val method = args[1].jsonPrimitive.content
         val request = Request.Builder().url(url)
@@ -201,7 +216,10 @@ class NetworkAccess(
         }
         val call = builder.build().newCall(request.method(method, body).build())
         return suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation { call.cancel() }
+            continuation.invokeOnCancellation {
+                call.cancel()
+                bodies?.cancel(id)
+            }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     continuation.resumeWithException(e)
@@ -209,19 +227,25 @@ class NetworkAccess(
 
                 override fun onResponse(call: Call, response: Response) {
                     val result = runCatching {
-                        response.use {
-                            val source = it.body.source()
-                            buildJsonObject {
-                                put("status", it.code)
-                                put("statusText", it.message)
-                                put("url", it.request.url.toString())
-                                put("version", if (it.protocol == Protocol.HTTP_1_0) "1.0" else "1.1")
-                                put("headers", it.headers.fields())
-                                put("body", Base64.encodeToString(source.readByteArray(), Base64.NO_WRAP))
-                                put("trailers", it.trailers().fields())
+                        val empty = method == "HEAD" || response.code in setOf(204, 205, 304)
+                        val result = buildJsonObject {
+                            put("status", response.code)
+                            put("statusText", response.message)
+                            put("url", response.request.url.toString())
+                            put("version", if (response.protocol == Protocol.HTTP_1_0) "1.0" else "1.1")
+                            put("headers", response.headers.fields())
+                            if (bodies == null) {
+                                // Node HTTP 的完整响应仍要在读完正文后交付 trailers。
+                                put("body", Base64.encodeToString(response.body.source().readByteArray(), Base64.NO_WRAP))
+                                put("trailers", response.trailers().fields())
+                            } else if (!empty) {
+                                put("stream", id)
                             }
                         }
-                    }
+                        if (bodies != null && !empty) bodies.open(id, call, response)
+                        else response.close()
+                        result
+                    }.onFailure { response.close() }
                     continuation.resumeWith(result)
                 }
             })

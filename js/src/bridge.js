@@ -42,7 +42,8 @@ export function connect(port) {
   }
   const names = {
     fs: 'FSReqCallback', watch: 'FSEventWrap', file: 'FSReqCallback',
-    fetch: 'HTTPRequest', socket: 'Socket', random: 'RandomBytesRequest',
+    fetch: 'HTTPRequest', fetchStream: 'HTTPRequest', fetchRead: 'HTTPRequest', fetchClose: 'HTTPRequest',
+    socket: 'Socket', random: 'RandomBytesRequest',
   }
   request.resources = () => ResourceReference.names().concat(
     [...pending.values()].filter(task => task.tracked).map(task => names[task.method] ?? 'HostFunction'),

@@ -90,6 +90,8 @@ class HostBridge(
         val method = request.getValue("method").jsonPrimitive.content
         if (method == "cancel") {
             jobs.remove(id)?.cancel()
+            // 响应头可能已发出，脚本此时还没有拿到响应体编号。
+            network?.cancel(id)
             return
         }
         require(id > lastId)
@@ -134,6 +136,12 @@ class HostBridge(
                     "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
                     "fetch" -> checkNotNull(network) { "Network access denied" }.fetch(args)
+                    "fetchStream" -> checkNotNull(network) { "Network access denied" }.fetchStream(id, args)
+                    "fetchRead" -> checkNotNull(network) { "Network access denied" }.read(args.single().jsonPrimitive.long)
+                    "fetchClose" -> {
+                        network?.cancel(args.single().jsonPrimitive.long)
+                        null
+                    }
                     "authorizeHttp" -> {
                         checkNotNull(options.networkAccess) { "Network access denied" }.authorize(args)
                         null

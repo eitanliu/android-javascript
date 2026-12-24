@@ -20,6 +20,7 @@ import { connect, installTimers, queueCallback } from './bridge'
 import { createLoader } from './modules'
 import { fileSystem, memoryFiles } from './files'
 import { createFetch, Headers, Request, Response } from './fetch'
+import { FormData } from './form-data'
 import { httpClient } from './http'
 import { installProxy } from './proxy'
 import { httpServer } from './http-server'
@@ -92,7 +93,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     global: globalThis,
     self: globalThis,
     URL, URLSearchParams,
-    Headers, Request, Response, fetch: createFetch(request),
+    FormData, Headers, Request, Response, fetch: createFetch(request),
     btoa, atob,
     queueMicrotask, structuredClone, process,
     host: Object.freeze(host),

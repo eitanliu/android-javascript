@@ -556,6 +556,100 @@ class NetworkTest {
         }
     }
 
+    // 回显实际发送的多段表单和分隔符，验证重复字段、中文与非文本文件。
+    @Test
+    fun roundTripFormData() = runBlocking {
+        server().use { server ->
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val received = async(Dispatchers.IO) {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val input = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                    assertEquals("POST /upload HTTP/1.1", input.readLine())
+                    val headers = input.headers()
+                    val type = headers.getValue("content-type")
+                    assertTrue(type.startsWith("multipart/form-data; boundary="))
+                    val body = ByteArray(headers.getValue("content-length").toInt()) {
+                        input.read().also { check(it >= 0) }.toByte()
+                    }
+                    val wire = body.toString(Charsets.ISO_8859_1)
+                    assertTrue(wire.startsWith("--" + type.substringAfter("boundary=") + "\r\n"))
+                    assertTrue(wire.contains("name=\"upload\"; filename=\"image.bin\""))
+                    assertTrue(wire.contains("\r\n\r\n\u0000\u00ff*\r\n"))
+                    val head = "HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                    with(socket.getOutputStream()) {
+                        write(head.toByteArray())
+                        write(body)
+                    }
+                }
+            }
+            JavaScriptRuntime.connect(context).use { runtime ->
+                val options = SessionOptions(networkAccess = NetworkAccess(setOf(origin)), timeoutMillis = 10000)
+                runtime.openSession(options).use { session ->
+                    val result = session.execute(
+                        """
+                        const form = new FormData()
+                        form.append('part', '中文')
+                        form.append('part', 'Pi')
+                        form.append('upload', new Blob([Uint8Array.of(0, 255, 42)]), 'image.bin')
+                        const reply = await fetch('$origin/upload', { method: 'POST', body: form })
+                        const echoed = await reply.formData()
+                        const file = echoed.get('upload')
+                        ;[...echoed.getAll('part'), file.name, ...await file.bytes()]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""["中文","Pi","image.bin",0,255,42]""", result)
+                }
+            }
+            received.await()
+        }
+    }
+
+    // 在尚未交付下一块时，取消读者和直接销毁会话都会中断真实网络读取。
+    @Test
+    fun releaseStreamingResponse() = runBlocking {
+        server().use { server ->
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val options = SessionOptions(networkAccess = NetworkAccess(setOf(origin)), timeoutMillis = 10000)
+            JavaScriptRuntime.connect(context).use { runtime ->
+                for (cancelReader in listOf(true, false)) {
+                    val disconnected = async(Dispatchers.IO) {
+                        server.accept().use { peer ->
+                            peer.soTimeout = 5000
+                            val input = peer.getInputStream().bufferedReader()
+                            assertEquals("GET /stream HTTP/1.1", input.readLine())
+                            input.headers()
+                            val response = "HTTP/1.1 200 OK\r\nContent-Length: 42\r\nConnection: close\r\n\r\nx"
+                            peer.getOutputStream().write(response.toByteArray())
+                            try {
+                                input.read() == -1
+                            } catch (_: SocketException) {
+                                true
+                            }
+                        }
+                    }
+                    runtime.openSession(options).use { session ->
+                        val first = session.execute(
+                            """
+                            const reply = await fetch('$origin/stream')
+                            const reader = globalThis.reader = reply.body.getReader()
+                            const first = await reader.read()
+                            globalThis.pending = reader.read()
+                            ;[reply.bodyUsed, first.value[0]]
+                            """.trimIndent(),
+                        )
+                        assertEquals("[true,120]", first)
+                        if (cancelReader) {
+                            assertEquals("true", session.execute("await reader.cancel(); (await pending).done"))
+                            assertTrue(withTimeout(5000) { disconnected.await() })
+                        }
+                    }
+                    if (!cancelReader) assertTrue(withTimeout(5000) { disconnected.await() })
+                }
+            }
+        }
+    }
+
     // 等服务端收到完整请求后中断，验证实际连接断开且原会话仍可执行脚本。
     @Test
     fun abortInFlight() = runBlocking {

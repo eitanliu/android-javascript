@@ -12,6 +12,10 @@ function bytes(chunk) {
 class MemoryBlob {
   #data
 
+  get [Symbol.toStringTag]() {
+    return 'Blob'
+  }
+
   constructor(parts = [], options = {}) {
     this.#data = Buffer.concat(Array.from(parts, part => {
       if (part instanceof MemoryBlob) return part.#data
@@ -66,6 +70,10 @@ class MemoryBlob {
 class MemoryFile extends MemoryBlob {
   #name
   #lastModified
+
+  get [Symbol.toStringTag]() {
+    return 'File'
+  }
 
   constructor(parts, name, options = {}) {
     super(parts, options)
