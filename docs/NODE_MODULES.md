@@ -61,7 +61,7 @@
 - `SocketAccess` 的 TLS 端点与监听授权仍由宿主确定。客户端可在连接时附带证书，使用自定义 tlsContext 时一并提供原有的 tlsTrustManager。服务端可使用 addContext、setSecureContext 或在 ALPNCallback 中调用 setKeyCert。系统验证证书链和主机名，脚本身份不会覆盖应用默认上下文。
 - `SocketAccess.lookups` 控制查询名。默认使用系统地址解析，API 29 起可调用系统 DNS 记录接口，也可通过 `SocketAccess.records` 注入受控应答。`dnsServers` 把规范化的服务器地址映射到宿主解析器，脚本不能改变设备 DNS。
 - `SocketAccess(boundSockets = listOf(ListenEndpoint(0)))` 在创建会话时绑定一个回环地址，等待脚本调用 `new net.BoundSocket({ host: '127.0.0.1', port: 0 })` 领取。服务器用 `server.listen(handle)` 或 `server.listen({ handle })` 接管。客户端用 `new net.Socket({ handle })` 接管，连接目标仍需 endpoints 授权。一次预留只能接管一次，关闭会话会释放未使用的预留。
-- `FileAccess` 的 writable 允许写入和删除，links、changeMode、changeOwner 分别控制链接管理、所有者权限和文件归属。读取或更改链接自身元数据需要 links，宿主永不跟随软链接。监听在会话关闭时停止。
+- `FileAccess` 的 writable 允许写入和删除，links、changeMode、changeOwner 分别控制链接、文件权限位和文件归属。授权 links 后允许跟随根目录内的软链接。绝对目标以授权根为起点，循环链接和越界目标会报错。文件归属和硬链接结果由 Android 文件系统决定。
 - 文件句柄使用会话内编号，改名或同名重建后仍指向原对象，关闭会话后失效。实时授权目录支持可转换的同步方法。使用 `SessionOptions(memoryFileSystem = true)` 时直接操作内存卷，不能与宿主目录并用。两种模式的工作目录和环境变化均限当前会话。
 - `ProcessAccess(identity = true)` 允许访问应用自身的用户、组、补充组和应用所有文件的归属。`ProcessAccess(resources = true)` 允许按调用读取应用常驻内存、Java 堆、应用进程与应用主线程的资源计数。两项独立且默认关闭。
 - `process.exit()`、`process.reallyExit()`、`process.abort()` 和未处理的终止信号只关闭当前会话。宿主通过 `JavaScriptExitException.exitCode` 和 `signal` 读取退出信息。超时、取消和直接关闭会话不会等待脚本的退出回调。

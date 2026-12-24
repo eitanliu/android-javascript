@@ -136,6 +136,7 @@ export function hostSyncFiles(fs, descriptor) {
     const method = name + 'Sync'
     fs[method] = hostOperation(method, async (input, ...args) => {
       if (name === 'readdir') return io.readdir(input, args[0], false)
+      if (name === 'cp') return io.cp(input, args[0], args[1], true)
       if (typeof input === 'number') {
         if (name === 'readFile') return descriptor(input).readFile(...args)
         if (name === 'writeFile' || name === 'appendFile') return descriptor(input).writeFile(...args)

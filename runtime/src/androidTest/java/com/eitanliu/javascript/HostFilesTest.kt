@@ -47,7 +47,7 @@ class HostFilesTest {
         }
     }
 
-    // 所有权变更需独立授权，且只能保持原值或恢复到应用本身的用户和组。
+    // 文件归属变更需独立授权，已授权时返回 Android 对当前文件和目标身份的实际判断。
     @Test
     fun ownerChangesRequirePermission() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -72,7 +72,7 @@ class HostFilesTest {
                         ;[user, group]
                         """.trimIndent(),
                     )
-                    assertEquals("""["EACCES","EACCES"]""", result)
+                    assertEquals("""["EPERM","EPERM"]""", result)
                 }
             }
             val result = Os.lstat(file.path)
@@ -193,12 +193,13 @@ class HostFilesTest {
                         await fs.writeFile('item', 'new')
                         await fs.symlink('item', 'sym')
                         const errors = await Promise.all([
-                          fs.chmod('item', 0o777).catch(code),
+                          fs.chmod('item', 0o640).then(async () => (await fs.stat('item')).mode & 0o777),
                           fs.symlink('../escape', 'relative').catch(code),
-                          fs.symlink('/escape', 'absolute').catch(code),
+                          fs.symlink('/item', 'absolute').then(async () => fs.readlink('absolute')),
                           fs.link('item', 'outside/link').catch(code),
                           fs.readlink('outside').catch(code),
-                          fs.readFile('sym').catch(code),
+                          fs.readFile('outside/secret').catch(code),
+                          fs.readFile('sym', 'utf8'),
                           fs.lutimes('sym', 1, 2).then(async () => (await fs.lstat('sym')).mtimeMs),
                           file.utimes(3, 4),
                           file.chmod(0o400)
@@ -212,7 +213,7 @@ class HostFilesTest {
                         """.trimIndent(),
                     )
                     assertEquals(
-                        """["EACCES","EACCES","EACCES","EACCES","EACCES","EACCES",2000,null,null,4000,256,0,"new",true,384]""",
+                        """[416,"EACCES","/item","EACCES","EACCES","EACCES","new",2000,null,null,4000,256,0,"new",true,416]""",
                         result,
                     )
                 }

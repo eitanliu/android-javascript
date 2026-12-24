@@ -247,28 +247,64 @@ export function fileSystem(request) {
       const result = rawPath(prefix).startsWith('/') ? value : path.relative(cwd, value)
       return encoding(options) === 'buffer' ? Buffer.from(result) : result
     },
-    async cp(src, dest, options = {}) {
+    async cp(src, dest, options = {}, sync = false, ancestors = new Set()) {
       const from = filename(src)
       const to = filename(dest)
-      if (from.split('/').includes('..') || to.split('/').includes('..')) throw new Error('Outside authorized directory')
-      if (path.resolve(to) === path.resolve(from) || path.resolve(to).startsWith(path.resolve(from) + '/')) {
-        throw new Error('Cannot copy into the source')
+      const fail = code => {
+        throw Object.assign(new Error(code + ': ' + from + ' -> ' + to), { code, path: src, dest, syscall: 'cp' })
       }
+      if (options.dereference && options.verbatimSymlinks) fail('ERR_INCOMPATIBLE_OPTION_PAIR')
+      if (from.split('/').includes('..') || to.split('/').includes('..')) fail('EACCES')
       if (options.filter && !await options.filter(src, dest)) return
-      const stat = await promises.stat(from)
+      const entry = await promises.lstat(from)
+      const stat = options.dereference && entry.isSymbolicLink() ? await promises.stat(from) : entry
+      let target
+      try {
+        target = await promises.lstat(to)
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+      }
+      if (target && target.dev === stat.dev && target.ino === stat.ino) fail('ERR_FS_CP_EINVAL')
+      if (target && target.isDirectory() !== stat.isDirectory()) {
+        fail(stat.isDirectory() ? 'ERR_FS_CP_DIR_TO_NON_DIR' : 'ERR_FS_CP_NON_DIR_TO_DIR')
+      }
+      if (sync && entry.isSymbolicLink() && options.dereference && !options.recursive) fail('ERR_FS_EISDIR')
       if (stat.isDirectory()) {
-        if (!options.recursive || path.resolve(from) === '/') throw new Error('Cannot copy directory')
+        if (!options.recursive) fail('ERR_FS_EISDIR')
+        const source = await promises.realpath(from)
+        if (source === '/' || path.resolve(to).startsWith(source + '/')) fail('ERR_FS_CP_EINVAL')
+        if (ancestors.has(source)) fail('ELOOP')
+        const parents = new Set(ancestors).add(source)
+        let existing = path.dirname(to)
+        while (existing !== '/') {
+          try {
+            const real = await promises.realpath(existing)
+            if (real === source || real.startsWith(source + '/')) fail('ERR_FS_CP_EINVAL')
+            break
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error
+            existing = path.dirname(existing)
+          }
+        }
         await promises.mkdir(to, { recursive: true })
-        for (const entry of await promises.readdir(from)) {
-          await promises.cp(path.join(from, entry), path.join(to, entry), options)
+        for (const child of await promises.readdir(from)) {
+          await promises.cp(path.join(rawPath(src), child), path.join(rawPath(dest), child), options, sync, parents)
         }
       } else {
+        if (target && options.force === false) {
+          if (options.errorOnExist) fail('ERR_FS_CP_EEXIST')
+          return
+        }
         const parent = path.dirname(to)
         if (parent !== '.' && parent !== '/') await promises.mkdir(parent, { recursive: true })
-        try {
-          await promises.copyFile(from, to, options.force === false ? 1 : options.mode)
-        } catch (error) {
-          if (error.code !== 'EEXIST' || options.force !== false || options.errorOnExist) throw error
+        if (stat.isSymbolicLink()) {
+          const link = await promises.readlink(from)
+          if (target) await promises.unlink(to)
+          await promises.symlink(options.verbatimSymlinks ? link : path.resolve(path.dirname(from), link), to)
+        } else {
+          if (target?.isSymbolicLink()) await promises.unlink(to)
+          await promises.copyFile(from, to, options.mode)
+          if (options.preserveTimestamps) await promises.utimes(to, stat.atime, stat.mtime)
         }
       }
     },

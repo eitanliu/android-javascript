@@ -45,9 +45,8 @@ import java.security.SecureRandom
 
 /**
  * 仅授权宿主独占的应用私有目录。写入和删除需要开启 writable。
- * links 允许管理目录内的硬链接与安全相对链接，读写始终不跟随符号链接。
- * changeMode 允许修改所有者权限，不能授予组或其他用户权限。
- * changeOwner 只允许保留现有归属或恢复到应用自身的有效用户和组。
+ * links 允许在授权根内创建、查询和跟随链接。虚拟绝对路径从授权根开始，链接自身操作不跟随末级链接。
+ * changeMode 和 changeOwner 分别开放文件权限位与文件归属操作，最终结果由系统文件权限决定。
  */
 class FileAccess(
     directory: File,
@@ -68,51 +67,81 @@ class FileAccess(
 
     private fun resolve(name: String, allowLastLink: Boolean = false): File {
         require(name.isNotEmpty() && '\u0000' !in name)
-        var current = root
+        return resolveFrom(root, name, allowLastLink, mutableSetOf()).toFile()
+    }
+
+    private fun resolveFrom(base: Path, name: String, keepLast: Boolean, active: MutableSet<Path>): Path {
+        var current = base
         val parts = name.split('/').filterNot { it.isEmpty() || it == "." }
         for ((index, part) in parts.withIndex()) {
-            require(part != "..") { "Outside authorized directory" }
-            current = current.resolve(part)
-            if (!links || !allowLastLink || index < parts.lastIndex) {
-                require(!Files.isSymbolicLink(current)) { "Symbolic links are not allowed" }
+            if (part == "..") {
+                require(current != root) { "Outside authorized directory" }
+                current = current.parent
+                continue
             }
+            current = current.resolve(part)
+            if (!Files.isSymbolicLink(current)) continue
+            check(links) { "EACCES" }
+            if (keepLast && index == parts.lastIndex) continue
+            val link = current
+            check(active.add(link)) { "ELOOP" }
+            val target = readTarget(link)
+            val start = if (target.isAbsolute) root else link.parent
+            current = resolveFrom(start, target.toString(), false, active)
+            active.remove(link)
         }
-        return current.toFile()
+        return current
     }
 
-    private fun relativeTarget(target: String): Path {
+    private fun targetPath(link: Path, target: String): Path {
+        require(target.isNotEmpty() && '\u0000' !in target) { "EINVAL" }
         val path = Paths.get(target)
-        require(target.isNotEmpty() && !path.isAbsolute && ".." !in target.split('/')) { "EACCES" }
-        return path
+        val base = if (path.isAbsolute) root else link.parent
+        val physical = base.resolve(target.trimStart('/'))
+        require(physical.normalize().startsWith(root)) { "EACCES" }
+        return if (path.isAbsolute) physical else path
     }
 
-    private fun ownerPermissions(mode: Int) = buildSet {
+    private fun readTarget(link: Path): Path {
+        val target = Files.readSymbolicLink(link)
+        require(link.parent.resolve(target).normalize().startsWith(root)) { "EACCES" }
+        if (!target.isAbsolute) return target
+        require(target.startsWith(root)) { "EACCES" }
+        return Paths.get("/").resolve(root.relativize(target))
+    }
+
+    private fun permissions(mode: Int) = buildSet {
         if (mode and OsConstants.S_IRUSR != 0) add(PosixFilePermission.OWNER_READ)
         if (mode and OsConstants.S_IWUSR != 0) add(PosixFilePermission.OWNER_WRITE)
         if (mode and OsConstants.S_IXUSR != 0) add(PosixFilePermission.OWNER_EXECUTE)
+        if (mode and OsConstants.S_IRGRP != 0) add(PosixFilePermission.GROUP_READ)
+        if (mode and OsConstants.S_IWGRP != 0) add(PosixFilePermission.GROUP_WRITE)
+        if (mode and OsConstants.S_IXGRP != 0) add(PosixFilePermission.GROUP_EXECUTE)
+        if (mode and OsConstants.S_IROTH != 0) add(PosixFilePermission.OTHERS_READ)
+        if (mode and OsConstants.S_IWOTH != 0) add(PosixFilePermission.OTHERS_WRITE)
+        if (mode and OsConstants.S_IXOTH != 0) add(PosixFilePermission.OTHERS_EXECUTE)
     }
 
     private fun creationMode(value: JsonElement?, directory: Boolean = false): FileAttribute<Set<PosixFilePermission>> {
         val default = if (directory) OsConstants.S_IRWXU else OsConstants.S_IRUSR or OsConstants.S_IWUSR
-        return PosixFilePermissions.asFileAttribute(ownerPermissions(value?.jsonPrimitive?.int ?: default))
+        return PosixFilePermissions.asFileAttribute(permissions(value?.jsonPrimitive?.int ?: default))
     }
 
-    private fun checkMode(mode: Int) {
-        check(writable && changeMode && mode and OsConstants.S_IRWXU == mode) { "EACCES" }
+    private fun checkMode() {
+        check(writable && changeMode) { "EACCES" }
     }
 
     private fun chmod(path: Path, mode: Int) {
-        checkMode(mode)
+        checkMode()
         require(!Files.isSymbolicLink(path)) { "ENOTSUP" }
-        Files.setPosixFilePermissions(path, ownerPermissions(mode))
+        Os.chmod(path.toString(), mode)
     }
 
     private fun owner(args: JsonArray): Pair<Int, Int> {
         check(writable && changeOwner) { "EACCES" }
         val uid = args[2].jsonPrimitive.long
         val gid = args[3].jsonPrimitive.long
-        check(uid == -1L || uid == Os.geteuid().toLong()) { "EACCES" }
-        check(gid == -1L || gid == Os.getegid().toLong()) { "EACCES" }
+        require(uid in -1L..0xffffffffL && gid in -1L..0xffffffffL) { "ERR_OUT_OF_RANGE" }
         return uid.toInt() to gid.toInt()
     }
 
@@ -198,7 +227,7 @@ class FileAccess(
         val requested = args[1].jsonPrimitive.content
         val file = resolve(
             requested,
-            operation in setOf("lstat", "readlink", "lchmod", "lchown", "lutimes", "unlink"),
+            operation in setOf("lstat", "readlink", "lchmod", "lchown", "lutimes", "unlink", "rm", "rmdir", "rename", "symlink", "link"),
         )
         val path = file.toPath()
         val childTemp = operation == "mkdtemp" && requested.endsWith('/')
@@ -263,18 +292,18 @@ class FileAccess(
                     JsonNull
                 }
                 "link" -> {
-                    val target = resolve(args[2].jsonPrimitive.content).toPath()
-                    require(target != root && file.isFile) { "EACCES" }
+                    val target = resolve(args[2].jsonPrimitive.content, allowLastLink = true).toPath()
+                    require(target != root && (Files.isSymbolicLink(path) || file.isFile)) { "EACCES" }
                     Files.createLink(target, path)
                     JsonNull
                 }
                 "symlink" -> {
-                    Files.createSymbolicLink(path, relativeTarget(args[2].jsonPrimitive.content))
+                    Files.createSymbolicLink(path, targetPath(path, args[2].jsonPrimitive.content))
                     JsonNull
                 }
                 "readlink" -> {
                     require(Files.isSymbolicLink(path)) { "EINVAL" }
-                    JsonPrimitive(relativeTarget(Files.readSymbolicLink(path).toString()).toString())
+                    JsonPrimitive(readTarget(path).toString())
                 }
                 "chmod", "lchmod" -> {
                     chmod(path, args[2].jsonPrimitive.int)
@@ -294,13 +323,15 @@ class FileAccess(
                     JsonPrimitive("/" + root.relativize(created))
                 }
                 "copyFile", "rename" -> {
-                    val target = resolve(args[2].jsonPrimitive.content).toPath()
-                    require(target != root && target != path) { "EINVAL" }
+                    val target = resolve(args[2].jsonPrimitive.content, allowLastLink = operation == "rename").toPath()
+                    require(target != root) { "EINVAL" }
                     if (operation == "rename") {
                         Files.move(path, target, StandardCopyOption.REPLACE_EXISTING)
                     } else {
                         require(file.isFile) { if (file.isDirectory) "EISDIR" else "EINVAL" }
                         val flags = args[3].jsonPrimitive.int
+                        if (flags and 1 != 0 && Files.exists(target, LinkOption.NOFOLLOW_LINKS)) error("EEXIST")
+                        if (path == target) return JsonNull
                         require(flags and 4 == 0) { "ENOTSUP" }
                         if (flags and 1 != 0) Files.copy(path, target, LinkOption.NOFOLLOW_LINKS)
                         else Files.copy(path, target, LinkOption.NOFOLLOW_LINKS, StandardCopyOption.REPLACE_EXISTING)
@@ -316,15 +347,15 @@ class FileAccess(
                 }
                 "rmdir", "rm" -> {
                     if (operation == "rmdir") {
-                        check(file.isDirectory) { "ENOTDIR" }
+                        check(Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) { "ENOTDIR" }
                         Files.delete(path)
-                    } else if (file.isDirectory) {
+                    } else if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
                         check(args[2].jsonPrimitive.boolean) { "ERR_FS_EISDIR" }
                         // 先检查整棵树再删除。Files.walk 默认不跟随符号链接。
                         val paths = Files.walk(path).use { stream ->
                             stream.iterator().asSequence().toList()
                         }
-                        require(paths.none(Files::isSymbolicLink)) { "EACCES" }
+                        if (!links) require(paths.none(Files::isSymbolicLink)) { "EACCES" }
                         paths.asReversed().forEach(Files::delete)
                     } else {
                         Files.delete(path)
@@ -345,7 +376,7 @@ class FileAccess(
                     }
                 }
                 "unlink" -> {
-                    require(Files.isSymbolicLink(path) || file.isFile) { "Not a regular file" }
+                    require(!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) { "EISDIR" }
                     Files.delete(path)
                     JsonNull
                 }
@@ -428,10 +459,11 @@ class FileAccess(
         private var closed = false
 
         private fun open(name: String, value: JsonPrimitive, mode: JsonElement?): JsonPrimitive {
-            val file = resolve(name)
             val flags = openFlags(value)
+            val noFollow = !value.isString && value.int and OsConstants.O_NOFOLLOW != 0
+            val file = resolve(name, noFollow || flags and OsConstants.O_EXCL != 0)
             require(!file.exists() || file.isFile || file.isDirectory) { "EINVAL" }
-            val permissions = (mode?.jsonPrimitive?.int ?: (OsConstants.S_IRUSR or OsConstants.S_IWUSR)) and OsConstants.S_IRWXU
+            val permissions = mode?.jsonPrimitive?.int ?: (OsConstants.S_IRUSR or OsConstants.S_IWUSR)
             return synchronized(files) {
                 check(!closed) { "EBADF" }
                 val descriptor = Os.open(file.path, flags, permissions)
@@ -464,7 +496,7 @@ class FileAccess(
                         "close" -> handle.close()
                         "chmod" -> {
                             val mode = args[2].jsonPrimitive.int
-                            checkMode(mode)
+                            checkMode()
                             Os.fchmod(fd, mode)
                         }
                         "chown" -> {
