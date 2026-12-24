@@ -4,6 +4,11 @@ const { X509Certificate } = require('node:crypto')
 assert.equal(tls.CLIENT_RENEG_LIMIT, 3)
 assert.equal(tls.CLIENT_RENEG_WINDOW, 600)
 assert.equal(tls.DEFAULT_ECDH_CURVE, 'auto')
+for (const ecdhCurve of ['prime256v1', 'P-256:P-384', 'secp521r1', 'X25519', 'X448', 'X25519:P-256:X25519']) {
+  assert.ok(tls.createSecureContext({ ecdhCurve }) instanceof tls.SecureContext)
+}
+assert.throws(() => tls.createSecureContext({ ecdhCurve: true }), { code: 'ERR_INVALID_ARG_TYPE' })
+assert.throws(() => tls.createSecureContext({ ecdhCurve: 'absent' }), { code: 'ERR_CRYPTO_OPERATION_FAILED' })
 assert.equal(require('constants').defaultCoreCipherList, tls.DEFAULT_CIPHERS)
 assert.ok(Array.isArray(tls.getCertificateCompressionAlgorithms()))
 assert.notEqual(tls.getCertificateCompressionAlgorithms(), tls.getCertificateCompressionAlgorithms())

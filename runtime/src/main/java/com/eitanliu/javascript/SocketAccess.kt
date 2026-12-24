@@ -95,7 +95,7 @@ data class ListenEndpoint(
 class SocketAccess(
     endpoints: Set<SocketEndpoint> = emptySet(),
     lookups: Set<String> = emptySet(),
-    val tlsContext: SSLContext = SSLContext.getDefault(),
+    tlsContext: SSLContext? = null,
     listeners: Set<ListenEndpoint> = emptySet(),
     val records: DnsRecords? = null,
     datagramListeners: Set<ListenEndpoint> = emptySet(),
@@ -106,6 +106,9 @@ class SocketAccess(
     tlsServerNames: Map<SocketEndpoint, Set<String>> = emptyMap(),
     val tlsTrustManager: X509TrustManager? = null,
 ) {
+    val tlsContext: SSLContext = tlsContext ?: tlsTrustManager?.let { manager ->
+        SSLContext.getInstance("TLS").apply { init(null, arrayOf(manager), null) }
+    } ?: SSLContext.getDefault()
     private val groups = multicastGroups.toSet().also { entries ->
         require(entries.all { it.isMulticastAddress }) { "Expected a multicast address" }
     }
@@ -423,6 +426,7 @@ class SessionSockets(
             synchronized(transports) { transports[socket] = peer }
             configureTls(socket, policy)
             socket.startHandshake()
+            policy.verifyGroup(peer)
             if (policy.requestCert) policy.verify(socket.session, client = true)
             synchronized(connections) {
                 check(!closed && connections[id] === accepted) { "Socket closed" }
@@ -576,16 +580,18 @@ class SessionSockets(
                 socket.connect(peer, timeout)
                 local = socket.localSocketAddress as InetSocketAddress
                 if (transport == Transport.TLS) {
+                    val connection = socket as TlsTransport
                     val policy = TlsPolicy(settings)
                     val client = policy.withIdentity(access.tlsContext, access.tlsTrustManager, server = false)
                     val tls = client.socketFactory.createSocket(socket, tlsHost, port, true) as SSLSocket
-                    synchronized(transports) { transports[tls] = socket as TlsTransport }
+                    synchronized(transports) { transports[tls] = connection }
                     configureTls(tls, policy)
                     tls.sslParameters = tls.sslParameters.apply {
                         endpointIdentificationAlgorithm = "HTTPS"
                         if (tlsHost != host) serverNames = listOf(SNIHostName(tlsHost))
                     }
                     tls.startHandshake()
+                    policy.verifyGroup(connection)
                     policy.verify(tls.session)
                     encrypted = tls
                     synchronized(connections) {

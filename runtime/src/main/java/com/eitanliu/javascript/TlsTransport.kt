@@ -97,7 +97,9 @@ class TlsTransport(private val client: Boolean = true, private val log: (String)
         if (hello == null) network else SequenceInputStream(ByteArrayInputStream(hello), network)
     }
 
-    override fun getInputStream(): InputStream = object : FilterInputStream(source) {
+    override fun getInputStream() = observeInput(source)
+
+    fun observeInput(stream: InputStream): InputStream = object : FilterInputStream(stream) {
         override fun read(): Int = super.read().also { value ->
             if (value >= 0) received.observe(byteArrayOf(value.toByte()), 0, 1)
         }
@@ -146,7 +148,7 @@ class TlsTransport(private val client: Boolean = true, private val log: (String)
                     if (trace) traceRecord()
                 }
                 val count = minOf(remaining, end - offset)
-                if (client && inbound && !encrypted && header[0].toInt() == 22) {
+                if (client == inbound && !encrypted && header[0].toInt() == 22) {
                     handshake.write(data, offset, count)
                     consumeHandshake()
                 }
@@ -184,7 +186,7 @@ class TlsTransport(private val client: Boolean = true, private val log: (String)
                     4 -> {
                         val bytes = handshake.readByteArray(length.toLong())
                         // 仅 TLS 1.2 在切换加密状态之前传递 RFC 5077 票据。
-                        if (bytes.size > 6 && bytes.unsignedShort(4) == bytes.size - 6) {
+                        if (client && bytes.size > 6 && bytes.unsignedShort(4) == bytes.size - 6) {
                             ticket = bytes.copyOfRange(6, bytes.size)
                         }
                     }

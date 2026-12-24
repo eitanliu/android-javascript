@@ -46,7 +46,7 @@ import kotlin.coroutines.resumeWithException
 class NetworkAccess(
     origins: Set<String>,
     proxies: Set<String> = emptySet(),
-    tlsTrustManager: X509TrustManager? = null,
+    val tlsTrustManager: X509TrustManager? = null,
     private val proxyTlsContext: SSLContext? = null,
 ) {
     private val token = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")

@@ -66,7 +66,14 @@ class SocketTest {
                           key: ${JsonPrimitive(identity.privateKeyPkcs8Pem())},
                           cert: ${JsonPrimitive(identity.certificatePem())}
                         }
-                        const actual = await require('./tls-identity.cjs')(${server.localPort}, {}, identity)
+                        const tls = require('tls')
+                        const { X509Certificate } = require('crypto')
+                        const roots = tls.getCACertificates()
+                        require('assert').equal(roots.length, 1)
+                        require('assert').equal(new X509Certificate(roots[0]).fingerprint256,
+                          new X509Certificate(${JsonPrimitive(serverKey.certificatePem())}).fingerprint256)
+                        const settings = { ecdhCurve: 'X25519:P-256:P-384:P-521:X25519MLKEM768' }
+                        const actual = await require('./tls-identity.cjs')(${server.localPort}, settings, identity)
                         const expected = new (require('crypto').X509Certificate)(identity.cert)
                         actual === expected.fingerprint256
                         """.trimIndent(),

@@ -2,6 +2,11 @@ import { X509Certificate } from './certificates'
 import { importKey, KeyObject } from './keys'
 
 const versions = ['TLSv1.2', 'TLSv1.3']
+const groups = new Map([
+  ['p-256', 23], ['prime256v1', 23], ['secp256r1', 23],
+  ['p-384', 24], ['secp384r1', 24], ['p-521', 25], ['secp521r1', 25],
+  ['x25519', 29], ['x448', 30], ['secp256r1mlkem768', 4587], ['x25519mlkem768', 4588], ['secp384r1mlkem1024', 4589],
+])
 const contexts = new WeakMap()
 const identities = new WeakMap()
 const empty = Object.freeze([])
@@ -117,15 +122,19 @@ function select(options) {
   if (options.rejectUnauthorized === false) {
     failure('ERR_INVALID_ARG_VALUE', 'Host trust verification is required')
   }
-  if ((options.ecdhCurve ?? api.DEFAULT_ECDH_CURVE) !== 'auto') {
-    failure('ERR_CRYPTO_OPERATION_FAILED', 'Android selects the supported curves')
-  }
+  const curve = options.ecdhCurve ?? api.DEFAULT_ECDH_CURVE
+  if (typeof curve !== 'string') failure('ERR_INVALID_ARG_TYPE', 'Expected a curve name')
   const min = options.minVersion ?? api.DEFAULT_MIN_VERSION
   const max = options.maxVersion ?? api.DEFAULT_MAX_VERSION
   if (!versions.includes(min) || !versions.includes(max)) {
     failure('ERR_TLS_INVALID_PROTOCOL_VERSION', 'Expected TLSv1.2 or TLSv1.3')
   }
   const policy = { min, max }
+  if (curve && curve !== 'auto') {
+    const selected = curve.toLowerCase().split(':').map(name => groups.get(name))
+    if (selected.includes(undefined)) failure('ERR_CRYPTO_OPERATION_FAILED', 'Unsupported named group')
+    policy.groups = [...new Set(selected)]
+  }
   const keys = identity(options)
   if (keys) policy.identity = keys
   if (options.secureOptions != null) policy.tickets = !(options.secureOptions & NODE_CRYPTO_CONSTANTS.SSL_OP_NO_TICKET)
@@ -180,15 +189,16 @@ export function applyIdentity(socket, policy) {
 
 export function serverPolicy(options) {
   if (!options || typeof options !== 'object') failure('ERR_INVALID_ARG_TYPE', 'Expected TLS options')
-  const { min, max, ciphers, alpn, tickets, trace, identity, ca } = contexts.get(options) ?? tlsPolicy(options)
+  const { min, max, ciphers, groups, alpn, tickets, trace, identity, ca } = contexts.get(options) ?? tlsPolicy(options)
   return {
-    min, max, ciphers, alpn, tickets, trace, identity, ca,
+    min, max, ciphers, groups, alpn, tickets, trace, identity, ca,
     limit: api.CLIENT_RENEG_LIMIT, window: api.CLIENT_RENEG_WINDOW,
   }
 }
 
 export function tlsContext(system) {
   const roots = Object.freeze(system.tlsSystemRoots ?? [])
+  const trusted = Object.freeze(system.tlsTrustedRoots ?? (system.tlsCustomContext ? empty : roots))
   defaults = system.tlsDefaultCiphers ?? system.tlsCiphers ?? []
   api = {
     SecureContext,
@@ -205,7 +215,7 @@ export function tlsContext(system) {
       if (type === 'bundled') return bundled
       if (type === 'system') return roots
       if (type === 'extra') return empty
-      if (type === 'default') return selectedRoots ?? (system.tlsCustomContext ? empty : roots)
+      if (type === 'default') return selectedRoots ?? trusted
       failure('ERR_INVALID_ARG_VALUE', 'Unknown certificate store')
     },
     setDefaultCACertificates(values) {

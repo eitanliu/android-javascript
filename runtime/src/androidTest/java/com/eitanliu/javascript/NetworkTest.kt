@@ -382,6 +382,7 @@ class NetworkTest {
                         const proxy = 'https://user:p%40ss@$relay'
                         const restore = require('http').setGlobalProxyFromEnv({ HTTP_PROXY: proxy, HTTPS_PROXY: proxy })
                         const plain = await fetch('http://origin.test/plain')
+                        require('tls').DEFAULT_ECDH_CURVE = 'X25519:P-256:P-384:P-521:X25519MLKEM768'
                         const secure = await fetch('https://origin.test/secure')
                         restore()
                         ;[await plain.text(), await secure.text()]
@@ -391,6 +392,56 @@ class NetworkTest {
                 }
             }
             peer.await()
+        }
+    }
+
+    // HTTPS 在发送任何 HTTP 数据前核对实际协商组，配置不匹配时对端只能收到握手。
+    @Test
+    fun checkHttpsNamedGroupsBeforeSending() = runBlocking {
+        val key = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+        val service = HandshakeCertificates.Builder().heldCertificate(key).build()
+        val trust = HandshakeCertificates.Builder().addTrustedCertificate(key.certificate).build()
+        val address = InetAddress.getByName("127.0.0.1")
+        service.sslContext().serverSocketFactory.createServerSocket(0, 2, address).use { server ->
+            server.soTimeout = 7000
+            val peer = async(Dispatchers.IO) {
+                List(2) { index ->
+                    (server.accept() as SSLSocket).use { socket ->
+                        socket.soTimeout = 5000
+                        socket.enabledProtocols = arrayOf("TLSv1.2")
+                        socket.startHandshake()
+                        val input = socket.inputStream.bufferedReader()
+                        if (index == 1) return@use input.readLine()
+                        val line = input.readLine()
+                        input.headers()
+                        val response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        socket.outputStream.write(response.toByteArray())
+                        line
+                    }
+                }
+            }
+            val origin = "https://127.0.0.1:${server.localPort}"
+            val access = NetworkAccess(setOf(origin), tlsTrustManager = trust.trustManager)
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(networkAccess = access, timeoutMillis = 15000)).use { session ->
+                    val result = session.execute(
+                        """
+                        const tls = require('tls')
+                        const https = require('https')
+                        const call = ecdhCurve => new Promise((resolve, reject) => {
+                          https.get('$origin/test', { ecdhCurve, agent: false }, response => {
+                            require('stream/consumers').text(response).then(resolve, reject)
+                          }).on('error', reject)
+                        })
+                        const ok = await call('X25519:P-256:P-384:P-521')
+                        const denied = await call('X448').catch(error => error.code)
+                        ;[tls.getCACertificates().length, ok, denied]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""[1,"ok","ERR_TLS_NO_SUITABLE_GROUP"]""", result)
+                }
+            }
+            assertEquals(listOf("GET /test HTTP/1.1", null), peer.await())
         }
     }
 

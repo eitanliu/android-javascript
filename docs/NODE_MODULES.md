@@ -71,6 +71,8 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 - HTTPS 代理与 HTTPS 目标分别通过系统 TLS 握手和主机名检查。宿主可用 `proxyTlsContext` 和 `tlsTrustManager` 分别指定代理和目标的信任链。代理认证在建立 HTTPS 隧道时交付，直连和隧道内请求不会自动携带代理凭据。显式套接字不代替代理连接。
 - HTTP(S) 客户端接受有效方法名和与目标匹配的 Host，HTTP/1.1 保留原始响应头、重复字段及响应尾部。重复的 Set-Cookie 通过数组或 `Headers.getSetCookie()` 读取，不自动保存到下次请求。普通请求体和响应体仍整段缓冲。
 - `SocketAccess` 的 TLS 端点与监听授权仍由宿主确定。客户端可在连接时附带证书，使用自定义 tlsContext 时一并提供原有的 tlsTrustManager。服务端可使用 addContext、setSecureContext 或在 ALPNCallback 中调用 setKeyCert。系统验证证书链和主机名，脚本身份不会覆盖应用默认上下文。
+- `tls.getCACertificates('default')` 可读取宿主为 SocketAccess 提供的 [信任管理器公开签发者](https://developer.android.com/reference/javax/net/ssl/X509TrustManager)。会话只配置 NetworkAccess 时读取该客户端提供的签发者。该列表不包含私钥，设置会话默认 CA 不改变宿主上下文。
+- `ecdhCurve` 支持常用命名组和冒号分隔的列表。API 37 起使用 [SSLParameters.setNamedGroups](https://developer.android.com/reference/javax/net/ssl/SSLParameters) 传递优先顺序。提供程序可能忽略设置，旧版本没有设置接口。TLS 和 HTTPS 按公开的实际握手组核对，无法确认或不匹配时拒绝交付。系统不支持的组无法仅靠脚本开启。
 - `SocketAccess.lookups` 控制查询名。默认使用系统地址解析，API 29 起可调用系统 DNS 记录接口，也可通过 `SocketAccess.records` 注入受控应答。`dnsServers` 把规范化的服务器地址映射到宿主解析器，脚本不能改变设备 DNS。
 - `SocketAccess(boundSockets = listOf(ListenEndpoint(0)))` 在创建会话时绑定一个回环地址，等待脚本调用 `new net.BoundSocket({ host: '127.0.0.1', port: 0 })` 领取。服务器用 `server.listen(handle)` 或 `server.listen({ handle })` 接管。客户端用 `new net.Socket({ handle })` 接管，连接目标仍需 endpoints 授权。一次预留只能接管一次，关闭会话会释放未使用的预留。
 - `FileAccess` 的 writable 允许写入和删除，links、changeMode、changeOwner 分别控制链接、文件权限位和文件归属。授权 links 后允许跟随根目录内的软链接。绝对目标以授权根为起点，循环链接和越界目标会报错。文件归属和硬链接结果由 Android 文件系统决定。

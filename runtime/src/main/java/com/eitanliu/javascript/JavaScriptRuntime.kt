@@ -252,6 +252,10 @@ private class Session(
                 put("tlsDefaultCiphers", JsonArray(ssl.defaultSSLParameters.cipherSuites.map { JsonPrimitive(it) }))
                 put("tlsProtocols", JsonArray(ssl.defaultSSLParameters.protocols.map { JsonPrimitive(it) }))
                 put("tlsSystemRoots", systemRoots)
+                val manager = if (options.socketAccess != null) {
+                    options.socketAccess.tlsTrustManager
+                } else options.networkAccess?.tlsTrustManager
+                if (manager != null) put("tlsTrustedRoots", trustedRoots(manager))
                 put("tlsCustomContext", ssl !== SSLContext.getDefault())
                 put("memoryFileSystem", options.memoryFileSystem)
                 put("wasmCodecs", wasmCodecs)

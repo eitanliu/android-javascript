@@ -213,10 +213,10 @@
 | ---: | --- | --- | --- | --- | --- |
 | 133 | `tls.CLIENT_RENEG_LIMIT` | 受限 | 受限 | 受限 | 默认 3，可为新建服务配置。按系统握手完成通知限制后续握手，不能强制提供程序支持重新协商。 |
 | 134 | `tls.CLIENT_RENEG_WINDOW` | 受限 | 受限 | 受限 | 默认 600 秒，可为新建服务配置。使用 Android 单调时钟统计，未在设备上触发重复协商。 |
-| 135 | `tls.DEFAULT_ECDH_CURVE` | 受限 | 受限 | 受限 | 默认 auto，由 Android 提供程序协商曲线，不接受脚本指定任意曲线列表。 |
-| 136 | `tls.SecureContext` | 受限 | 受限 | 受限 | 保存协议、套件、附加 CA 及脚本提供的身份。SNI 和 ALPN 回调可按连接选择证书，底层仍由系统 TLS 完成握手。context 可查询版本范围，不是 OpenSSL 句柄。 |
+| 135 | `tls.DEFAULT_ECDH_CURVE` | 受限 | 受限 | 受限 | 默认 auto。支持常用曲线名、别名及冒号分隔的组列表。API 37 可设置系统命名组，实测 TLS 1.2 和 1.3 均选到指定的 P-256。API 35 没有设置接口，按实际协商组核对，不匹配时拒绝交付。 |
+| 136 | `tls.SecureContext` | 受限 | 受限 | 受限 | 保存协议、套件、命名组、附加 CA 及脚本提供的身份。SNI 和 ALPN 回调可按连接选择证书，系统 TLS 完成握手。context 可查询版本范围，没有 OpenSSL 句柄。 |
 | 137 | `tls.createSecureContext` | 受限 | 受限 | 受限 | 支持 PEM 密钥、证书链和已支持的 PKCS#12 格式。脚本身份在内存中装入新上下文，不读取宿主私钥。自定义客户端信任上下文需提供原信任管理器。 |
-| 138 | `tls.getCACertificates` | 受限 | 受限 | 受限 | 区分 bundled、system、default、extra。只枚举 Android 预装公共根，不导出用户信任项。自定义宿主上下文没有可枚举的默认证书时返回空数组。 |
+| 138 | `tls.getCACertificates` | 受限 | 受限 | 受限 | 区分 bundled、system、default 和 extra。系统列表是 Android 预装公共根，自定义信任管理器可返回其公开的签发者。单独传入的 SSLContext 没有枚举接口时默认列表为空。 |
 | 139 | `tls.getCertificateCompressionAlgorithms` | 受限 | 受限 | 受限 | 每次返回独立数组。Android 的公开套接字接口没有供脚本选择的证书压缩算法，因此能力列表为空。通用 zlib 支持不能代表 TLS 支持。 |
 | 140 | `tls.rootCertificates` | 可用 | 可用 | 可用 | 返回构建机 Node 随附的冻结公共根列表，与 bundled 查询一致。该列表不会替换 Android 信任库。 |
 | 141 | `tls.setDefaultCACertificates` | 受限 | 受限 | 受限 | 设置当前会话后续 TLS 与 HTTPS 连接的附加证书检查。脚本能进一步限制信任，不能绕过宿主证书链或主机名校验。 |

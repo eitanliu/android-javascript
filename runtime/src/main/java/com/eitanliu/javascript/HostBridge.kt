@@ -158,7 +158,7 @@ class HostBridge(
                 val code = when (error) {
                     is SecurityException -> "EACCES"
                     is BindException -> "EADDRINUSE"
-                    else -> null
+                    else -> error.message?.takeIf { it.startsWith("ERR_TLS_") }
                 }
                 reply(id, error.message ?: "Host operation failed", code)
             } finally {

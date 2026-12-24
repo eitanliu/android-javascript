@@ -1,10 +1,15 @@
 package com.eitanliu.javascript
 
+import android.app.Instrumentation
 import android.net.ssl.SSLSockets
 import android.os.Build
+import android.os.Bundle
+import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
@@ -50,6 +55,8 @@ class TlsTransportTest {
                             SSLSockets.setUseSessionTickets(it, true)
                         }
                         it.sslParameters = it.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                        val policy = TlsPolicy(Json.parseToJsonElement("""{"groups":[23]}""").jsonObject)
+                        policy.configure(it)
                         it.startHandshake()
                         val received = it.inputStream.readBytes()
                         assertTrue(data.contentEquals(received))
@@ -57,6 +64,14 @@ class TlsTransportTest {
                         assertTrue(trace.any { line -> line.startsWith("Sent Record") })
                         assertTrue(trace.none { line -> line.contains("private-payload") })
                         assertTrue("$version group ${transport.group}", transport.group != null)
+                        val match = runCatching { policy.verifyGroup(transport) }
+                        assertEquals(transport.group == 23, match.isSuccess)
+                        if (match.isFailure) assertEquals("ERR_TLS_NO_SUITABLE_GROUP", match.exceptionOrNull()?.message)
+                        val actual = TlsPolicy(Json.parseToJsonElement("""{"groups":[${transport.group}]}""").jsonObject)
+                        actual.verifyGroup(transport)
+                        InstrumentationRegistry.getInstrumentation().sendStatus(0, Bundle().apply {
+                            putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\n$version requested 23 negotiated ${transport.group}\n")
+                        })
                         if (version == "TLSv1.2") {
                             assertTrue("Missing TLS 1.2 ticket", transport.ticket?.isNotEmpty() == true)
                         }

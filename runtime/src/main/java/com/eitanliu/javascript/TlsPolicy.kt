@@ -28,14 +28,21 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
-// 只读取 Android 预装的公开 CA，不枚举用户证书内容或应用私有密钥。
+private fun X509Certificate.pem(): JsonPrimitive {
+    val body = Base64.encodeToString(encoded, Base64.NO_WRAP).chunked(64).joinToString("\n")
+    return JsonPrimitive("-----BEGIN CERTIFICATE-----\n$body\n-----END CERTIFICATE-----\n")
+}
+
+/** 仅使用宿主信任管理器公开的签发者，不读取其密钥或应用凭据存储。 */
+fun trustedRoots(manager: X509TrustManager) = JsonArray(manager.acceptedIssuers.distinct().map { it.pem() })
+
+// Android 预装的公开 CA 与单个会话的信任管理器分别列出。
 val systemRoots: JsonArray by lazy {
     try {
         val store = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
         val certificates = store.aliases().asSequence().filter { it.startsWith("system:") }.mapNotNull { alias ->
             val certificate = store.getCertificate(alias) as? X509Certificate ?: return@mapNotNull null
-            val body = Base64.encodeToString(certificate.encoded, Base64.NO_WRAP).chunked(64).joinToString("\n")
-            JsonPrimitive("-----BEGIN CERTIFICATE-----\n$body\n-----END CERTIFICATE-----\n")
+            certificate.pem()
         }
         JsonArray(certificates.toList())
     } catch (_: GeneralSecurityException) {
@@ -47,6 +54,7 @@ val systemRoots: JsonArray by lazy {
 
 /** 脚本可为当前连接提供自己的身份。附加根证书校验不会取代宿主信任链和主机名校验。 */
 class TlsPolicy(settings: JsonObject?) {
+    private val groups = settings?.get("groups")?.jsonArray?.map { it.jsonPrimitive.int }
     private var identity = settings?.get("identity") as? JsonObject
     val trace = settings?.get("trace")?.jsonPrimitive?.boolean ?: false
     val requestCert = settings?.get("requestCert")?.jsonPrimitive?.boolean ?: false
@@ -108,6 +116,22 @@ class TlsPolicy(settings: JsonObject?) {
         if (!socket.useClientMode && requestCert) socket.needClientAuth = true
         socket.enabledProtocols = select(socket.enabledProtocols, protocols)
         socket.enabledCipherSuites = select(socket.enabledCipherSuites, ciphers)
+        if (groups != null && Build.VERSION.SDK_INT >= 37) {
+            val names = groups.map { id ->
+                when (id) {
+                    23 -> "secp256r1"
+                    24 -> "secp384r1"
+                    25 -> "secp521r1"
+                    29 -> "x25519"
+                    30 -> "x448"
+                    4587 -> "SecP256r1MLKEM768"
+                    4588 -> "X25519MLKEM768"
+                    4589 -> "SecP384r1MLKEM1024"
+                    else -> error("ERR_CRYPTO_OPERATION_FAILED")
+                }
+            }
+            socket.sslParameters = socket.sslParameters.apply { namedGroups = names.toTypedArray() }
+        }
         if (Build.VERSION.SDK_INT >= 29 && SSLSockets.isSupportedSocket(socket)) {
             SSLSockets.setUseSessionTickets(socket, tickets)
         }
@@ -117,6 +141,11 @@ class TlsPolicy(settings: JsonObject?) {
                 applicationProtocols = alpn.toTypedArray()
             }
         }
+    }
+
+    // 旧版接口没有优先级设置，新版提供程序也可能忽略请求。交付连接前以实际协商结果为准。
+    fun verifyGroup(transport: TlsTransport) {
+        if (groups != null && transport.group !in groups) throw IOException("ERR_TLS_NO_SUITABLE_GROUP")
     }
 
     @Volatile
@@ -188,10 +217,19 @@ class TlsPolicy(settings: JsonObject?) {
     }
 
     fun configure(client: OkHttpClient, builder: OkHttpClient.Builder) {
-        if (identity != null) {
+        if (identity != null || groups != null) {
             val manager = checkNotNull(client.x509TrustManager)
-            val context = withIdentity(SSLContext.getDefault(), manager, server = false)
-            builder.sslSocketFactory(context.socketFactory, manager)
+            val sockets = if (identity == null) client.sslSocketFactory
+                else withIdentity(SSLContext.getDefault(), manager, server = false).socketFactory
+            if (groups == null) builder.sslSocketFactory(sockets, manager)
+            else {
+                val factory = HttpsGroupSocketFactory(sockets, this)
+                builder.sslSocketFactory(factory, manager)
+                builder.addNetworkInterceptor { chain ->
+                    factory.verify(checkNotNull(chain.connection()).socket())
+                    chain.proceed(chain.request())
+                }
+            }
         }
         if (!alpn.isNullOrEmpty()) {
             require("http/1.1" in alpn && alpn.all { it == "h2" || it == "http/1.1" }) { "Expected HTTPS ALPN protocols" }
