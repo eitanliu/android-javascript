@@ -14,6 +14,14 @@ test('fileStreamsInMemory', async t => {
   assert.equal(await run(script, true), 'ok')
 })
 
+// 内存卷直接执行间接文件调用，不进入目录端口。
+test('indirectFilesInMemory', async t => {
+  const run = await sandbox({}, {}, { memoryFileSystem: true })
+  t.after(run.close)
+  const script = fs.readFileSync(path.join(__dirname, 'host-contracts/indirect-files.js'), 'utf8')
+  assert.equal(await run(script, true), 'ok')
+})
+
 for (const file of fs.readdirSync(exits).filter(name => name.endsWith('.js'))) {
   for (const memoryFileSystem of [false, true]) {
     // 退出码和会话终止不能由脚本的 catch 改写。

@@ -1,6 +1,7 @@
 // 默认模式的同步调用只能由编译后的调用点进入。未转换的代码在发起 I/O 前失败。
 const entry = Object.freeze({})
 const operations = new WeakSet()
+const boundOperations = new WeakSet()
 const methods = new WeakSet()
 const alternates = new WeakMap()
 
@@ -25,7 +26,7 @@ export function operationTarget(fn) {
 }
 
 export function isHostOperation(value) {
-  return operations.has(value)
+  return operations.has(value) || boundOperations.has(value)
 }
 
 export function alternateCall(fn, implementation) {
@@ -58,14 +59,70 @@ operationTarget.receiver = value => new Proxy(Object.create(null), {
   get(_, key) {
     const method = value[key]
     if (methods.has(method)) return method.bind(value, entry)
+    if (isHostOperation(method)) return operationTarget(method)
     return typeof method === 'function' ? method.bind(value) : method
   },
 })
 
-operationTarget.assert = value => ({
-  throws: value.rejects.bind(value),
-  doesNotThrow: value.doesNotReject.bind(value),
+// 保留普通绑定函数的接收者和预填参数。只有可等待的调用点可以进入宿主版本。
+operationTarget.binding = value => ({
+  bind(receiver, ...args) {
+    const fn = value.bind(receiver, ...args)
+    if (isHostOperation(value) || alternates.has(value)) {
+      boundOperations.add(fn)
+      alternateCall(fn, operationTarget(value).bind(receiver, ...args))
+    }
+    return fn
+  },
 })
+
+operationTarget.assert = value => ({
+  throws: (fn, ...args) => value.rejects(operationTarget(fn), ...args),
+  doesNotThrow: (fn, ...args) => value.doesNotReject(operationTarget(fn), ...args),
+})
+
+operationTarget.from = Type => ({
+  async from(source, fn, receiver) {
+    const items = typeof source?.[Symbol.iterator] === 'function' ? source : Type.from(source)
+    const callback = operationTarget(fn)
+    const result = []
+    for (const item of items) result.push(await callback.call(receiver, item, result.length))
+    return result
+  },
+})
+
+// 先收集已定义的元素，再稳定合并。比较失败时不提前改写源数组。
+async function sortEntries(values, compare, copy) {
+  const length = values.length
+  let items = []
+  let undefinedCount = 0
+  for (let i = 0; i < length; i++) {
+    if (!copy && !(i in values)) continue
+    const value = values[i]
+    if (value === undefined) undefinedCount++
+    else items.push(value)
+  }
+  for (let width = 1; width < items.length; width *= 2) {
+    const result = []
+    for (let left = 0; left < items.length; left += width * 2) {
+      const mid = Math.min(left + width, items.length)
+      const end = Math.min(mid + width, items.length)
+      let i = left
+      let j = mid
+      while (i < mid || j < end) {
+        if (i === mid || (j < end && +(await compare(items[i], items[j])) > 0)) result.push(items[j++])
+        else result.push(items[i++])
+      }
+    }
+    items = result
+  }
+  const output = copy ? new Array(length) : values
+  let index = 0
+  for (const item of items) output[index++] = item
+  while (undefinedCount-- > 0) output[index++] = undefined
+  while (index < length) delete output[index++]
+  return output
+}
 
 // 按数组原顺序执行需要宿主结果的同步回调。保留稀疏位置、短路和初始累加值语义。
 operationTarget.array = values => new Proxy(Object.create(null), {
@@ -74,6 +131,8 @@ operationTarget.array = values => new Proxy(Object.create(null), {
       throw Object.assign(new Error('Expected a native Array method'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
     }
     return async (fn, ...args) => {
+      fn = operationTarget(fn)
+      if (name === 'sort' || name === 'toSorted') return sortEntries(values, fn, name === 'toSorted')
       const length = values.length
       const result = name === 'map' ? new Array(length) : []
       const reverse = name === 'reduceRight' || name === 'findLast' || name === 'findLastIndex'

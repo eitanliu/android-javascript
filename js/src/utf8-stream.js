@@ -35,8 +35,14 @@ export function utf8Stream(fs, host = false) {
       this.#options = { sync, fsync, append, minLength, maxLength, periodicFlush, mkdir, mode, contentMode }
       if (host && sync) {
         if (modeToken !== prepared) invalid('Unsupported synchronous log call site', 'ERR_SYNC_CALL_UNSUPPORTED')
+        if (typeof fd === 'string') this.#file = fd
+        else this.#fd = fd
         return
       }
+      if (host) this.flushSync = hostOperation('flushSync', () => {
+        if (this.#fd < 0) throw Object.assign(new Error('Invalid file descriptor'), { code: 'ERR_INVALID_STATE' })
+        return this.#persist()
+      })
       this.#open(fd)
       if (periodicFlush > 0) this.#timer = setInterval(() => this.flush(), periodicFlush)
     }
@@ -52,7 +58,7 @@ export function utf8Stream(fs, host = false) {
     static async #openHost(options) {
       const stream = new Utf8Stream(options, prepared)
       if (!stream.sync) return stream
-      await stream.#openFile(options.fd ?? options.dest)
+      await stream.#openFile(stream.#file ?? stream.#fd)
       stream.write = hostOperation('write', async value => {
         const ready = stream.#buffer(value)
         if (stream.#length >= stream.minLength) await stream.#persist()
@@ -207,7 +213,7 @@ export function utf8Stream(fs, host = false) {
 
     flushSync() {
       if (!fs.writeSync) invalid('Synchronous host writes unavailable', 'ERR_METHOD_NOT_IMPLEMENTED')
-      if (this.#fd < 0) throw new Error('Invalid file descriptor')
+      if (this.#fd < 0) throw Object.assign(new Error('Invalid file descriptor'), { code: 'ERR_INVALID_STATE' })
       if (!this.#length) return
       const data = this.#take()
       let written = 0

@@ -6,7 +6,7 @@ const functions = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFu
 const processCalls = new Set(['chdir', 'loadEnvFile'])
 const arrayCallbacks = new Set([
   'forEach', 'map', 'flatMap', 'filter', 'some', 'every',
-  'find', 'findIndex', 'findLast', 'findLastIndex', 'reduce', 'reduceRight',
+  'find', 'findIndex', 'findLast', 'findLastIndex', 'reduce', 'reduceRight', 'sort', 'toSorted',
 ])
 const datagramCalls = new Set([
   'bindSync', 'connectSync', 'addMembership', 'dropMembership',
@@ -71,7 +71,8 @@ function member(kind, key) {
   if (kind === 'process' && processCalls.has(key)) return 'operation'
   if (kind === 'fs' && key === 'mkdtempDisposableSync') return 'temporary'
   if (kind === 'fs' && key === 'Utf8Stream') return 'logClass'
-  if (kind === 'log' && ['write', 'reopen', 'flushSync', 'end', 'destroy'].includes(key)) return 'operation'
+  if (kind === 'log' && ['write', 'reopen', 'flushSync', 'end', 'destroy'].includes(key)) return 'hostMethod'
+  if (kind === 'asyncLog' && key === 'flushSync') return 'hostMethod'
   if (kind === 'fs' && fileNames.has(key)) return 'operation'
   if (kind === 'directory' && (key === 'remove' || key === 'dispose')) return 'operation'
   if (kind === 'operation' && key === 'native') return 'operation'
@@ -103,7 +104,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   const root = { node: program, callable: true, active: false, calls: [] }
   const globals = new Map([
     ['process', 'process'], ['globalThis', 'global'], ['global', 'global'], ['require', 'require'],
-    ['Array', 'arrayConstructor'], ['Object', 'objectConstructor'],
+    ['Array', 'arrayConstructor'], ['Object', 'objectConstructor'], ['Reflect', 'reflect'],
   ])
   const assigned = new Map()
   root.scope = { names: new Map() }
@@ -179,7 +180,10 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (node.type === 'ExpressionStatement' && ['Program', 'BlockStatement', 'SwitchCase'].includes(parent.type)) {
       statements.add(node.start)
     }
-    if (node.type === 'VariableDeclarator') bind(node.id, parent.kind === 'var' ? owner.scope : scope, node.init)
+    if (node.type === 'VariableDeclarator') {
+      bind(node.id, parent.kind === 'var' ? owner.scope : scope, node.init)
+      if (parent.kind === 'const' && node.id.type === 'Identifier') scope.names.get(node.id.name).constant = true
+    }
     if (owner === root && node.type === 'AssignmentExpression' && node.operator === '=' &&
         parent.type === 'ExpressionStatement' && scope === root.scope && node.left.type === 'MemberExpression' &&
         ['globalThis', 'global'].includes(node.left.object.name) && typeof property(node.left) === 'string') {
@@ -210,6 +214,45 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (value && value.end <= node.start) return kind(value)
     return globals.get(name) ?? globalKind?.(name)
   }
+  // 只读取字面量、字符串拼接和词法常量。访问器与可变属性留给原脚本求值。
+  const texts = new WeakMap()
+  function staticText(node) {
+    if (!node) return
+    if (texts.has(node)) return texts.get(node)
+    texts.set(node, undefined)
+    let value
+    if (node.type === 'Literal' && typeof node.value === 'string') value = node.value
+    if (node.type === 'Identifier') {
+      for (let scope = scopes.get(node); scope; scope = scope.parent) {
+        const binding = scope.names.get(node.name)
+        if (!binding) continue
+        if (binding.constant) value = staticText(binding.value)
+        break
+      }
+    }
+    if (node.type === 'BinaryExpression' && node.operator === '+') {
+      const left = staticText(node.left)
+      const right = staticText(node.right)
+      if (left !== undefined && right !== undefined) value = left + right
+    }
+    if (node.type === 'TemplateLiteral') {
+      value = node.quasis[0].value.cooked
+      for (const [index, part] of node.expressions.entries()) {
+        const text = staticText(part)
+        if (text === undefined) return
+        value += text + node.quasis[index + 1].value.cooked
+      }
+    }
+    texts.set(node, value)
+    return value
+  }
+  function methodName(node) {
+    return property(node) ?? (node.computed ? staticText(node.property) : undefined)
+  }
+  function indirect(kind) {
+    return ['usage', 'memoryUsage', 'control', 'reportCall', 'published', 'random'].includes(kind) ||
+      (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(kind))
+  }
   // 跟踪实际递归链，循环别名在重入时停止，合法别名不设层数上限。
   const resolving = new WeakSet()
   function kind(node) {
@@ -235,27 +278,36 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     }
     if (node.type === 'MemberExpression') {
       const owner = kind(node.object)
-      const key = property(node)
+      const key = methodName(node)
       if (owner === 'global' && typeof key === 'string') return globalBinding(key, node)
       return member(owner, key)
     }
     if (node.type === 'AssignmentExpression' && node.operator === '=') return kind(node.right)
     if (node.type === 'ChainExpression' || node.type === 'AwaitExpression') return kind(node.expression ?? node.argument)
-    if (node.type === 'ImportExpression') return dependency(node.source.value, 'import')
+    if (node.type === 'ImportExpression') return dependency(staticText(node.source), 'import')
     if (node.type === 'NewExpression' && kind(node.callee) === 'udpFactory') return 'udp'
     if (node.type === 'NewExpression' && kind(node.callee) === 'tlsFactory') return 'tlsSocket'
     if (node.type === 'NewExpression' && kind(node.callee) === 'logClass') {
       const options = node.arguments[0]
-      if (options?.type === 'ObjectExpression' && options.properties.some(item =>
-        item.type === 'Property' && property(item) === 'sync' && item.value.value === true)) return 'log'
+      if (!options) return 'asyncLog'
+      if (options.type !== 'ObjectExpression') return 'log'
+      for (const item of options.properties) {
+        if (item.type === 'SpreadElement' || item.computed) return 'log'
+        if (property(item) === 'sync' && item.value.value !== false) return 'log'
+      }
+      return 'asyncLog'
     }
     if (node.type === 'CallExpression') {
+      if (node.callee.type === 'MemberExpression' && methodName(node.callee) === 'bind') {
+        const target = kind(node.callee.object)
+        if (indirect(target)) return target
+      }
       const callee = kind(node.callee)
       if (callee === 'filesArray' || callee === 'asyncArray') return 'array'
       if (callee === 'udpFactory') return 'udp'
       if (callee === 'tlsFactory') return 'tlsSocket'
       if (callee === 'openDir' || callee === 'openDirSync') return 'dir'
-      if (callee === 'require') return dependency(node.arguments[0]?.value)
+      if (callee === 'require') return dependency(staticText(node.arguments[0]))
       if (callee === 'temporary') return 'directory'
     }
     return frames.get(node)
@@ -278,14 +330,20 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   for (const call of calls) {
     const { node } = call
     if (node.type !== 'CallExpression' || node.callee.type !== 'MemberExpression') continue
-    const fn = node.arguments[0]
-    const frame = kind(fn)
-    if (!frame?.node || frame.node.async || frame.node.generator) continue
     const target = kind(node.callee.object)
-    const method = property(node.callee)
+    const method = methodName(node.callee)
     if (target === 'array' && arrayCallbacks.has(method)) call.adapter = 'array'
+    else if (target === 'arrayConstructor' && method === 'from') call.adapter = 'from'
     else if (target === 'assert' && ['throws', 'doesNotThrow'].includes(method)) call.adapter = 'assert'
     else continue
+    const fn = node.arguments[call.adapter === 'from' ? 1 : 0]
+    const frame = kind(fn)
+    if (indirect(frame)) {
+      call.receiver = node.callee.object
+      call.owner.active = true
+      continue
+    }
+    if (!frame?.node || frame.node.async || frame.node.generator) continue
     frame.callable = true
     frame.calls.push(call)
     callbackReferences.add(fn)
@@ -312,7 +370,26 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       callee.calls.push(call)
       continue
     }
-    const name = node.arguments[0]?.value
+    if (node.callee.type === 'MemberExpression') {
+      const fn = node.callee.object
+      const target = kind(fn)
+      const method = methodName(node.callee)
+      if (method === 'bind' && indirect(target)) {
+        call.binding = fn
+        continue
+      }
+      if ((method === 'call' || method === 'apply') && indirect(target)) {
+        call.target = fn
+      } else if (target === 'reflect' && method === 'apply' && indirect(kind(node.arguments[0]))) {
+        call.target = node.arguments[0]
+      }
+      if (call.target) {
+        call.operation = true
+        owner.active = true
+        continue
+      }
+    }
+    const name = callee === 'require' ? staticText(node.arguments[0]) : undefined
     if (callee === 'hostMethod' && node.callee.type === 'MemberExpression' &&
         (!memory || ['udp', 'tlsSocket'].includes(kind(node.callee.object)))) {
       call.receiver = node.callee.object
@@ -361,7 +438,12 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     const existing = edits.get(index) ?? ''
     edits.set(index, before ? text + existing : existing + text)
   }
-  for (const { node, owner, operation, wait, receiver, adapter } of calls) {
+  for (const { node, owner, operation, wait, receiver, adapter, binding, target } of calls) {
+    if (binding) {
+      insert(binding.start, name + '.binding(')
+      insert(binding.end, ')')
+      continue
+    }
     if (!owner.callable || (!operation && !wait && !receiver)) continue
     insert(node.start, '(await ')
     if (receiver) {
@@ -370,8 +452,9 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     }
     if (operation) {
       const construct = node.type === 'NewExpression'
-      insert(node.callee.start, (construct ? '(' : '') + name + '(')
-      insert(node.callee.end, construct ? '))' : ')')
+      const fn = target ?? node.callee
+      insert(fn.start, (construct ? '(' : '') + name + '(')
+      insert(fn.end, construct ? '))' : ')')
     }
     insert(node.end, ')', true)
   }
