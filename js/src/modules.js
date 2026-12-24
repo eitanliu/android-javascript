@@ -64,6 +64,7 @@ export function createLoader(sources, builtins, memory, resources = false) {
     [builtins.crypto, 'crypto'], [builtins.crypto.webcrypto, 'webcrypto'],
     [builtins.crypto.randomBytes, 'randomBytes'], [builtins.crypto.randomFillSync, 'random'],
     [builtins.crypto.checkPrimeSync, 'random'], [builtins.crypto.generatePrimeSync, 'random'],
+    [builtins.crypto.createDiffieHellman, 'random'], [builtins.crypto.DiffieHellman, 'dhClass'],
     [builtins.crypto.getRandomValues, 'random'],
     [builtins.dgram, 'dgram'], [builtins.tls, 'tls'], [builtins.assert, 'assert'], [builtins.assert.strict, 'assert'],
   ])

@@ -13,7 +13,7 @@ const datagramCalls = new Set([
   'addSourceSpecificMembership', 'dropSourceSpecificMembership',
 ])
 export const socketPattern = /\b(?:bindSync|connectSync|(?:add|drop)(?:SourceSpecific)?Membership|exportKeyingMaterial)\b/
-export const randomPattern = /\b(?:randomBytes|prng|pseudoRandomBytes|rng|randomFillSync|getRandomValues|checkPrimeSync|generatePrimeSync)\b/
+export const randomPattern = /\b(?:randomBytes|prng|pseudoRandomBytes|rng|randomFillSync|getRandomValues|checkPrimeSync|generatePrimeSync|createDiffieHellman|DiffieHellman)\b/
 export const processPattern = /\b(?:setuid|seteuid|setgid|setegid|setgroups|initgroups|setPriority|getPriority)\b/
 
 function property(node) {
@@ -47,7 +47,8 @@ function member(kind, key) {
   if (kind === 'process' && (key === 'argv' || key === 'execArgv')) return 'array'
   if (kind === 'crypto' && key === 'webcrypto') return 'webcrypto'
   if ((kind === 'crypto' || kind === 'webcrypto') && key === 'getRandomValues') return 'random'
-  if (kind === 'crypto' && ['randomFillSync', 'generatePrimeSync', 'checkPrimeSync'].includes(key)) return 'random'
+  if (kind === 'crypto' && ['randomFillSync', 'generatePrimeSync', 'checkPrimeSync', 'createDiffieHellman'].includes(key)) return 'random'
+  if (kind === 'crypto' && key === 'DiffieHellman') return 'dhClass'
   if (kind === 'crypto' && ['randomBytes', 'prng', 'pseudoRandomBytes', 'rng'].includes(key)) return 'randomBytes'
   if (kind === 'global' && key === 'process') return 'process'
   if (kind === 'dgram' && (key === 'createSocket' || key === 'Socket')) return 'udpFactory'
@@ -360,7 +361,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     const { node, owner } = call
     const callee = kind(node.callee)
     if (node.type === 'NewExpression') {
-      if (!memory && kind(node) === 'log') {
+      if (callee === 'dhClass' || (!memory && kind(node) === 'log')) {
         call.operation = true
         owner.active = true
       }

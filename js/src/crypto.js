@@ -237,13 +237,23 @@ export async function cryptoModule(request) {
   const refill = async size => Buffer.from(await request('random', [size]).promise, 'base64')
   const capacity = 65536
   let pool = await refill(capacity)
-  let replenishing = false
+  let replenishing
   const depleted = new WeakSet()
+  function replenish() {
+    replenishing ??= refill(capacity).then(next => {
+      if (pool.length < capacity / 2) pool = next
+      else next.fill(0)
+    }).finally(() => { replenishing = undefined })
+    return replenishing
+  }
   async function withEntropy(task) {
     let size = capacity
     for (;;) {
+      if (pool.length < capacity / 2) await replenish()
       try {
-        return task()
+        const value = task()
+        if (replenishing) await replenishing
+        return value
       } catch (error) {
         if (!depleted.has(error)) throw error
         pool = await refill(size)
@@ -269,12 +279,9 @@ export async function cryptoModule(request) {
     pool.fill(0, 0, size)
     pool = pool.subarray(size)
     if (pool.length < capacity / 2 && !replenishing) {
-      replenishing = true
-      refill(capacity).then(next => {
-        pool = next
-      }, () => {
+      replenish().catch(() => {
         // 后续读取仍只使用系统成功交付的随机字节。
-      }).finally(() => { replenishing = false })
+      })
     }
     return result
   }

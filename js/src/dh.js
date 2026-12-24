@@ -203,11 +203,17 @@ export function dhMethods(randomBytes, withEntropy) {
   }
   const checkPrimeSync = (input, options) => check(input, options)()
   const generatePrimeSync = (size, options) => generate(size, options)()
+  const createDiffieHellman = (...args) => new DiffieHellman(...args)
+  function prepareExchange(...args) {
+    return withEntropy(() => createDiffieHellman(...args))
+  }
   alternateCall(checkPrimeSync, (input, options) => withEntropy(check(input, options)))
   alternateCall(generatePrimeSync, (size, options) => withEntropy(generate(size, options)))
+  alternateCall(createDiffieHellman, prepareExchange)
+  alternateCall(DiffieHellman, prepareExchange)
   return {
     DiffieHellman, DiffieHellmanGroup, getDiffieHellman: group, createDiffieHellmanGroup: group,
-    createDiffieHellman: (...args) => new DiffieHellman(...args),
+    createDiffieHellman,
     checkPrimeSync, checkPrime: asynchronous(check, withEntropy),
     generatePrimeSync, generatePrime: asynchronous(generate, withEntropy),
   }
