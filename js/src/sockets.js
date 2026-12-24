@@ -98,7 +98,8 @@ export function socketModules(request, system) {
       }
       const policy = this.encrypted ? tlsPolicy(options) : undefined
       if (policy) {
-        if (options.session != null) this.setSession(options.session)
+        const session = options.session
+        if (session) this.setSession(session)
         applyIdentity(this, policy)
         if (this.options.get('trace')) policy.trace = true
       }
@@ -301,14 +302,16 @@ export function socketModules(request, system) {
 
   class TLSSocket extends Socket {
     #fragment = 16384
-    constructor(options) {
-      if (options?.handle) throw Object.assign(new Error('A TCP reservation cannot provide TLS'), { code: 'ENOTSUP' })
+    constructor(socket, options) {
+      options ??= socket ?? {}
+      if (options.handle) throw Object.assign(new Error('A TCP reservation cannot provide TLS'), { code: 'ENOTSUP' })
       super(options)
       this.encrypted = true
       this.authorized = false
       this.servername = null
       this.alpnProtocol = null
-      if (options?.session != null) this.setSession(options.session)
+      const session = options.session
+      if (session) this.setSession(session)
       this.on('newListener', name => {
         if (name === 'session' && this.peer?.tls) queueMicrotask(() => sessionEvents(this))
       })
@@ -396,11 +399,13 @@ export function socketModules(request, system) {
       return Buffer.from(session, 'base64')
     }
     setSession(session) {
-      if (session === undefined || this.destroyed || this.peer) return
+      if (session === undefined) return
       if (typeof session === 'string') session = Buffer.from(session, 'latin1')
       if (!ArrayBuffer.isView(session)) {
-        throw Object.assign(new TypeError('Expected a TLS session buffer'), { code: 'ERR_INVALID_ARG_TYPE' })
+        if (this.destroyed) throw new TypeError('Cannot set a session on a closed TLS socket')
+        throw Object.assign(new TypeError('Session must be a buffer'), { code: 'ERR_INVALID_ARG_TYPE' })
       }
+      if (this.destroyed || this.peer) return
       offered.set(this, Buffer.from(session.buffer, session.byteOffset, session.byteLength).toString('base64'))
     }
     isSessionReused() {

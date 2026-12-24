@@ -1,5 +1,6 @@
 import { X509Certificate } from './certificates'
 import { importKey, KeyObject } from './keys'
+import { invalidArgumentType } from './platform-operations'
 import { sha256 } from '@noble/hashes/sha2.js'
 
 const versions = ['TLSv1.2', 'TLSv1.3']
@@ -26,7 +27,7 @@ export class TicketKeys {
   #selector
   explicit = false
   constructor(initial) {
-    if (initial) this.set(initial, true)
+    if (initial != null) this.set(initial, true)
   }
   #current() {
     this.#bytes ??= Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(48)))
@@ -36,7 +37,9 @@ export class TicketKeys {
     return Buffer.from(this.#current())
   }
   set(value, option = false) {
-    if (!ArrayBuffer.isView(value)) failure('ERR_INVALID_ARG_TYPE', 'Expected a Buffer, TypedArray or DataView')
+    if (!ArrayBuffer.isView(value)) {
+      invalidArgumentType(option ? 'options.ticketKeys' : 'buffer', 'an instance of Buffer, TypedArray, or DataView', value)
+    }
     if (value.byteLength !== 48) {
       if (option) failure('ERR_INVALID_ARG_VALUE', "The property 'options.ticketKeys' must be exactly 48 bytes. Received " + value.byteLength)
       throw Object.assign(new Error('Session ticket keys must be a 48-byte buffer'), { code: 'ERR_INTERNAL_ASSERTION' })

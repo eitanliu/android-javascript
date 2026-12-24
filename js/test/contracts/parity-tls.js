@@ -24,6 +24,21 @@ assert.equal(server.setSecureContext({ minVersion: 'TLSv1.2' }), undefined)
 assert.throws(() => server.addContext('', context), { code: 'ERR_TLS_REQUIRED_SERVER_NAME' })
 assert.throws(() => server.setSecureContext({ minVersion: 'invalid' }), { code: 'ERR_TLS_INVALID_PROTOCOL_VERSION' })
 const client = new tls.TLSSocket()
+assert.equal(tls.TLSSocket.length, 2)
+assert.equal(client.setSession.length, 1)
+assert.equal(client.getSession.length, 0)
+const invalidSession = { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'Session must be a buffer' }
+for (const value of [null, 0, false, {}, new ArrayBuffer(12)]) {
+  assert.throws(() => client.setSession(value), invalidSession)
+}
+for (const session of [undefined, null, false, 0, '', new DataView(new ArrayBuffer(8))]) {
+  const socket = new tls.TLSSocket(null, { session })
+  assert.equal(socket.getSession(), undefined)
+  socket.destroy()
+}
+assert.throws(() => new tls.TLSSocket(null, { session: true }), invalidSession)
+assert.equal(client.setSession(), undefined)
+assert.equal(client.setSession(new DataView(new ArrayBuffer(5))), undefined)
 assert.equal(client.getSession(), undefined)
 assert.equal(client.setSession(Buffer.from('invalid')), undefined)
 assert.equal(client.setSession('invalid'), undefined)

@@ -31,12 +31,21 @@ for (const api of [tls, https]) {
   const copy = service.getTicketKeys()
   copy.fill(0)
   assert.deepStrictEqual(service.getTicketKeys(), snapshot)
-  assert.throws(() => service.setTicketKeys('invalid'), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.throws(() => service.setTicketKeys('invalid'), {
+    code: 'ERR_INVALID_ARG_TYPE',
+    message: 'The "buffer" argument must be an instance of Buffer, TypedArray, or DataView. Received type string (\'invalid\')',
+  })
   assert.throws(() => service.setTicketKeys(new ArrayBuffer(48)), { code: 'ERR_INVALID_ARG_TYPE' })
   assert.throws(() => service.setTicketKeys(Buffer.alloc(47)), { code: 'ERR_INTERNAL_ASSERTION' })
   assert.deepStrictEqual(service.getTicketKeys(), snapshot)
   assert.throws(() => api.createServer({ ticketKeys: Buffer.alloc(49) }), { code: 'ERR_INVALID_ARG_VALUE' })
-  assert.throws(() => api.createServer({ ticketKeys: 'bad' }), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.throws(() => api.createServer({ ticketKeys: 'bad' }), {
+    code: 'ERR_INVALID_ARG_TYPE',
+    message: 'The "options.ticketKeys" property must be an instance of Buffer, TypedArray, or DataView. Received type string (\'bad\')',
+  })
+  for (const ticketKeys of [false, 0, '', null]) {
+    assert.equal(api.createServer({ ticketKeys }).getTicketKeys().length, 48)
+  }
   service.setSecureContext({})
   assert.deepStrictEqual(service.getTicketKeys(), original)
   service.setSecureContext({ ticketKeys: snapshot })
@@ -51,5 +60,9 @@ for (const api of [tls, https]) {
 const preset = crypto.randomBytes(48)
 const context = tls.createSecureContext({ ticketKeys: preset })
 assert.deepStrictEqual(context.context.getTicketKeys(), preset)
+for (const ticketKeys of [false, 0, '', NaN]) {
+  assert.throws(() => tls.createSecureContext({ ticketKeys }), { code: 'ERR_INVALID_ARG_TYPE' })
+}
+assert.equal(tls.createSecureContext({ ticketKeys: null }).context.getTicketKeys().length, 48)
 assert.throws(() => tls.createSecureContext({ ticketKeys: Buffer.alloc(1) }), { code: 'ERR_INVALID_ARG_VALUE' })
 'ok'

@@ -72,9 +72,10 @@ class TlsSessionTest {
                 val script = """
                     const tls = require('node:tls')
                     const { once } = require('node:events')
-                    module.exports = async (token, port = ${first.localPort}, servername = 'one.test', extra = {}) => {
-                      const socket = new tls.TLSSocket()
-                      if (token) socket.setSession(Buffer.from(token, 'base64'))
+                    module.exports = async (token, port = ${first.localPort}, servername = 'one.test', extra = {}, preset = false) => {
+                      const session = token && Buffer.from(token, 'base64')
+                      const socket = preset ? new tls.TLSSocket(null, { session }) : new tls.TLSSocket()
+                      if (session && !preset) socket.setSession(session)
                       const connected = once(socket, 'secureConnect')
                       socket.connect({ host: '127.0.0.1', port, servername, maxVersion: 'TLSv1.2', ...extra })
                       await connected
@@ -90,7 +91,7 @@ class TlsSessionTest {
                     modules = mapOf("connect.cjs" to script),
                     timeoutMillis = 15000,
                 )
-                val peer = async(Dispatchers.IO) { List(5) { serve(first, "TLSv1.2") } }
+                val peer = async(Dispatchers.IO) { List(6) { serve(first, "TLSv1.2") } }
                 val alternate = async(Dispatchers.IO) { serve(second, "TLSv1.2") }
                 JavaScriptRuntime.connect(context).use { runtime ->
                     val token = runtime.openSession(options).use { session ->
@@ -108,6 +109,7 @@ class TlsSessionTest {
                             assert.equal(options.reused, false)
                             await assert.rejects(connect(token, undefined, 'not-granted.test'), { code: 'EACCES' })
                             assert.equal((await connect(token)).reused, true)
+                            assert.equal((await connect(token, undefined, undefined, {}, true)).reused, true)
                             token
                             """.trimIndent(),
                         )
@@ -117,7 +119,7 @@ class TlsSessionTest {
                         assertEquals("false", value)
                     }
                 }
-                assertEquals(listOf(false, false, false, true, false), peer.await())
+                assertEquals(listOf(false, false, false, true, true, false), peer.await())
                 assertEquals(false, alternate.await())
             }
         }

@@ -11,19 +11,22 @@ function failure(Type, code, message) {
   return error
 }
 
-function invalid(name, type, value) {
+export function invalidArgumentType(name, expected, value) {
   let received
   if (value == null) received = String(value)
   else if (typeof value === 'function') received = 'function ' + value.name
-  else if (typeof value === 'object') received = 'an instance of ' + (value.constructor?.name ?? 'Object')
-  else received = 'type ' + typeof value + ' (' + inspect(value) + ')'
-  throw failure(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "' + name + '" argument must be of type ' + type + '. Received ' + received)
+  else if (typeof value === 'object') {
+    const type = value.constructor?.name
+    received = type ? 'an instance of ' + type : inspect(value)
+  } else received = 'type ' + typeof value + ' (' + inspect(value) + ')'
+  const kind = name.includes('.') ? 'property' : 'argument'
+  throw failure(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "' + name + '" ' + kind + ' must be ' + expected + '. Received ' + received)
 }
 
 // 对应 Node 没有编译自定义 ENGINE 的分支。系统 TLS 提供程序不能作为 OpenSSL 引擎注册。
 export function setEngine(id, flags) {
-  if (typeof id !== 'string') invalid('id', 'string', id)
-  if (flags && typeof flags !== 'number') invalid('flags', 'number', flags)
+  if (typeof id !== 'string') invalidArgumentType('id', 'of type string', id)
+  if (flags && typeof flags !== 'number') invalidArgumentType('flags', 'of type number', flags)
   // 与原生参数转换一致，0n 在转换无符号标志时仍会抛出 TypeError。
   flags >>>= 0
   throw failure(Error, 'ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED', 'Custom engines not supported by this OpenSSL')
