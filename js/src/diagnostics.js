@@ -47,7 +47,12 @@ let idleTime = 0
 let idleStart
 const milestones = { nodeStart: -1, v8Start: -1, environment: -1, bootstrapComplete: -1, loopStart: -1, loopExit: -1 }
 export function milestone(name) {
-  if (milestones[name] < 0) milestones[name] = now()
+  if (milestones[name] >= 0) return
+  milestones[name] = now()
+  if (name === 'loopStart') {
+    idleTime = 0
+    idleStart = undefined
+  }
 }
 export function beginTurn() {
   if (idleStart == null) return
@@ -60,9 +65,10 @@ export function endTurn() {
 }
 
 function eventLoopUtilization(first, second) {
+  if (milestones.loopStart < 0) return { idle: 0, active: 0, utilization: 0 }
   const current = now()
   const total = idleTime + (idleStart == null ? 0 : current - idleStart)
-  const newer = second ? first : { idle: total, active: current - total }
+  const newer = second ? first : { idle: total, active: current - milestones.loopStart - total }
   const prior = second || first || { idle: 0, active: 0 }
   const idle = newer.idle - prior.idle
   const active = newer.active - prior.active
