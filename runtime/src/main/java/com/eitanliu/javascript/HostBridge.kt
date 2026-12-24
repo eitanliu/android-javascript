@@ -147,6 +147,11 @@ class HostBridge(
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
                     "fetch" -> checkNotNull(network) { "Network access denied" }.fetch(args)
                     "fetchStream" -> checkNotNull(network) { "Network access denied" }.fetchStream(id, args)
+                    "fetchWrite" -> {
+                        val session = checkNotNull(network) { "Network access denied" }
+                        session.write(args.first().jsonPrimitive.long, args[1].jsonPrimitive.contentOrNull)
+                        null
+                    }
                     "fetchRead" -> {
                         val session = checkNotNull(network) { "Network access denied" }
                         val handle = args.first().jsonPrimitive.long

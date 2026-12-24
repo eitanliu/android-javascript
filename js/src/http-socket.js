@@ -37,18 +37,39 @@ export async function exchangeHttp(request, outgoing, target, body, policy, acti
     }
   }
   const trailers = outgoing._trailers
-  const chunked = trailers.length || outgoing.hasHeader('transfer-encoding')
+  const streaming = body instanceof ReadableStream
+  const chunked = trailers.length || outgoing.hasHeader('transfer-encoding') || (streaming && !outgoing.hasHeader('content-length'))
   if (outgoing.hasHeader('content-length')) {
-    if (chunked || Number(headers['content-length']) !== (body?.length ?? 0)) {
+    if (chunked || !/^\d+$/.test(headers['content-length']) || (!streaming && Number(headers['content-length']) !== (body?.length ?? 0))) {
       throw Object.assign(new Error('Invalid Content-Length'), { code: 'ERR_HTTP_CONTENT_LENGTH_MISMATCH' })
     }
   } else if (chunked) {
     if (!outgoing.hasHeader('transfer-encoding')) lines.push('Transfer-Encoding: chunked')
   } else if (body) lines.push('Content-Length: ' + body.length)
   const head = Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1')
-  const payload = [head]
-  if (body?.length) payload.push(chunked ? chunkFrame(body) : body)
-  if (chunked) payload.push(trailerFrame(trailers))
+  const write = bytes => new Promise((resolve, reject) => {
+    socket.write(bytes, error => error ? reject(error) : resolve())
+  })
+  async function transmit() {
+    if (!streaming) {
+      const payload = [head]
+      if (body?.length) payload.push(chunked ? chunkFrame(body) : body)
+      if (chunked) payload.push(trailerFrame(trailers))
+      return write(Buffer.concat(payload))
+    }
+    await write(head)
+    let sent = 0
+    const expected = Number(headers['content-length'])
+    const mismatch = () => Object.assign(new Error('Invalid Content-Length'), { code: 'ERR_HTTP_CONTENT_LENGTH_MISMATCH' })
+    for await (const part of body) {
+      if (!part.length) continue
+      sent += part.byteLength
+      if (!chunked && sent > expected) throw mismatch()
+      await write(chunked ? chunkFrame(part) : part)
+    }
+    if (chunked) await write(trailerFrame(outgoing._trailers))
+    else if (sent !== expected) throw mismatch()
+  }
   return new Promise((resolve, reject) => {
     const parser = new HTTPParser(HTTPParser.RESPONSE)
     parser.maxHeaderSize = outgoing.maxHeaderSize || maxHeaders
@@ -135,8 +156,6 @@ export async function exchangeHttp(request, outgoing, target, body, policy, acti
     socket.once('end', eof)
     socket.once('close', closed)
     socket.once('error', finish)
-    socket.write(Buffer.concat(payload), error => {
-      if (error) finish(error)
-    })
+    transmit().catch(finish)
   })
 }

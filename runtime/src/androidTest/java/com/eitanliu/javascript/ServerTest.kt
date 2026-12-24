@@ -321,7 +321,10 @@ class ServerTest {
                         assertTrue(response, response.contains("x-reply: test\r\n", ignoreCase = true))
                         assertTrue(response, response.contains("x-trailer: done\r\n", ignoreCase = true))
                         assertTrue(response, response.contains("x-repeat: a-b\r\n", ignoreCase = true))
-                        assertEquals("POST /echo?q=1 00ff2a", response.substringAfter("\r\n\r\n"))
+                        assertTrue(response.contains("transfer-encoding: chunked\r\n", ignoreCase = true))
+                        val prefix = "POST /echo?q=1 "
+                        val expected = "${prefix.length.toString(16)}\r\n$prefix\r\n6\r\n00ff2a\r\n0\r\n\r\n"
+                        assertEquals(expected, response.substringAfter("\r\n\r\n"))
                     }
                     session.stopServer()
                 }
@@ -463,6 +466,37 @@ class ServerTest {
                         """.trimIndent(),
                     ),
                 )
+            }
+        }
+    }
+
+    // 不显式发头时，第一次 write 也必须在 end 前将正文交给真实客户端。
+    @Test
+    fun firstWriteFlushes() = runBlocking {
+        val access = SocketAccess(listeners = setOf(ListenEndpoint(0)))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                val port = session.startServer(
+                    "http",
+                    """
+                    (req, res) => {
+                      res.write('first')
+                      globalThis.finishResponse = () => res.end('last')
+                    }
+                    """.trimIndent(),
+                )
+                connect(port, null).use { peer ->
+                    peer.soTimeout = 5000
+                    peer.getOutputStream().write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".toByteArray())
+                    val input = peer.getInputStream().bufferedReader()
+                    val lines = generateSequence(input::readLine).takeWhile { it.isNotEmpty() }.toList()
+                    assertTrue(lines.any { it.equals("transfer-encoding: chunked", ignoreCase = true) })
+                    assertEquals("5", input.readLine())
+                    assertEquals("first", input.readLine())
+                    session.execute("finishResponse(); true")
+                    assertEquals("4\r\nlast\r\n0\r\n\r\n", input.readText())
+                }
+                session.stopServer()
             }
         }
     }

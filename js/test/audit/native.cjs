@@ -12,6 +12,7 @@ const resume = require('./tls-resume.cjs')
 const verifyRotation = require('./ticket-rotation.cjs')
 const exchange = require('./http-exchange.cjs')
 const observeStream = require('./http-stream.cjs')
+const upload = require('./http-upload.cjs')
 const fetchFailures = require('./fetch-failures.cjs')
 const workspace = require('./workspace.cjs')
 const dnsWire = require('./dns-wire.cjs')
@@ -196,6 +197,45 @@ test('linkedWorkspace', () => {
     assert.equal(require(dir), 'ok')
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// 检查 Node 客户端在写入结束之前真实发出头部和首段正文。
+test('streamUploads', { timeout: 15000 }, async t => {
+  const server = require('node:http').createServer()
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const origin = 'http://127.0.0.1:' + server.address().port
+  for (const mode of ['stream', 'iterable', 'node', 'direct', 'flush', 'fixed', 'cancel']) {
+    const head = Promise.withResolvers()
+    const body = Promise.withResolvers()
+    const exchange = once(server, 'request').then(async ([req, res]) => {
+      head.resolve()
+      assert.equal(req.url, '/' + mode)
+      if (mode === 'fixed') assert.equal(req.headers['content-length'], '8')
+      else assert.equal(req.headers['transfer-encoding'], 'chunked')
+      const ended = once(req, 'close')
+      const [first] = await once(req, 'data')
+      assert.equal(first.toString(), 'Pi')
+      const rest = []
+      req.on('data', data => rest.push(data))
+      body.resolve()
+      if (mode === 'cancel') {
+        await ended.catch(error => assert.equal(error.code, 'ECONNRESET'))
+        assert.equal(req.aborted, true)
+      } else {
+        await once(req, 'end')
+        assert.equal(Buffer.concat(rest).toString(), '你好')
+        res.end('ok')
+      }
+    })
+    const task = upload(origin, mode, stage => stage === 'headers' ? head.promise : body.promise)
+    const [result] = await Promise.all([task, exchange])
+    assert.equal(result, mode === 'cancel' ? 'cancelled' : 'ok')
   }
 })
 

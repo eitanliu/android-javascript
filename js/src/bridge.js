@@ -34,7 +34,7 @@ export function connect(port) {
     function cancel() {
       if (pending.delete(id)) port.postMessage(JSON.stringify({ id, method: 'cancel' }))
     }
-    return { promise, cancel }
+    return { id, promise, cancel }
   }
   request.exit = (code, signal, trace) => {
     terminated = true
@@ -42,7 +42,7 @@ export function connect(port) {
   }
   const names = {
     fs: 'FSReqCallback', watch: 'FSEventWrap', file: 'FSReqCallback',
-    fetch: 'HTTPRequest', fetchStream: 'HTTPRequest', fetchRead: 'HTTPRequest', fetchClose: 'HTTPRequest',
+    fetch: 'HTTPRequest', fetchStream: 'HTTPRequest', fetchRead: 'HTTPRequest', fetchWrite: 'HTTPRequest', fetchClose: 'HTTPRequest',
     socket: 'Socket', random: 'RandomBytesRequest',
   }
   request.resources = () => ResourceReference.names().concat(

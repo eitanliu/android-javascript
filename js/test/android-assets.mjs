@@ -34,6 +34,7 @@ await cp('test/audit/tls-identity.cjs', join(process.argv[2], 'audit/tls-identit
 await cp('test/audit/tls-resume.cjs', join(process.argv[2], 'audit/tls-resume.cjs'))
 await cp('test/audit/http-exchange.cjs', join(process.argv[2], 'audit/http-exchange.cjs'))
 await cp('test/audit/http-stream.cjs', join(process.argv[2], 'audit/http-stream.cjs'))
+await cp('test/audit/http-upload.cjs', join(process.argv[2], 'audit/http-upload.cjs'))
 await cp('test/audit/fetch-failures.cjs', join(process.argv[2], 'audit/fetch-failures.cjs'))
 await cp('test/audit/dns-wire.cjs', join(process.argv[2], 'audit/dns-wire.cjs'))
 await cp('test/audit/process-control.cjs', join(process.argv[2], 'audit/process-control.cjs'))

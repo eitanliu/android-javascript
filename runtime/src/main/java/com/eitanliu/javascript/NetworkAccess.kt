@@ -9,6 +9,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonArray
@@ -37,6 +38,7 @@ import okio.BufferedSink
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
@@ -123,18 +125,36 @@ class NetworkAccess(
     inner class Session : AutoCloseable {
         private val clients = HttpsClients(client)
         private val bodies = FetchBodies()
+        private val uploads = ConcurrentHashMap<Long, RequestUpload>()
 
         suspend fun fetch(args: JsonArray) = submit(args, clients)
 
-        suspend fun fetchStream(id: Long, args: JsonArray) = submit(args, clients, bodies, id)
+        suspend fun fetchStream(id: Long, args: JsonArray): JsonElement {
+            if (args[3] != JsonNull) return submit(args, clients, bodies, id)
+            val length = args[2].jsonObject["content-length"]?.jsonPrimitive?.long ?: -1L
+            val upload = RequestUpload(length)
+            check(uploads.putIfAbsent(id, upload) == null)
+            return try {
+                submit(args, clients, bodies, id, upload)
+            } finally {
+                uploads.remove(id)?.cancel()
+            }
+        }
+
+        suspend fun write(id: Long, data: String?) = checkNotNull(uploads[id]) { "Upload closed" }.write(data)
 
         suspend fun read(id: Long) = bodies.read(id)
 
         suspend fun readHttp(id: Long) = bodies.readHttp(id)
 
-        fun cancel(id: Long) = bodies.cancel(id)
+        fun cancel(id: Long) {
+            uploads.remove(id)?.cancel()
+            bodies.cancel(id)
+        }
 
         override fun close() {
+            uploads.values.forEach(RequestUpload::cancel)
+            uploads.clear()
             bodies.close()
             clients.close()
         }
@@ -147,6 +167,7 @@ class NetworkAccess(
         clients: HttpsClients?,
         bodies: FetchBodies? = null,
         id: Long = 0,
+        upload: RequestUpload? = null,
     ): JsonElement {
         val url = authorize(args)
         val method = args[1].jsonPrimitive.content
@@ -158,16 +179,17 @@ class NetworkAccess(
                 for (item in value) request.addHeader(key, item.jsonPrimitive.content)
             } else request.header(key, value.jsonPrimitive.content)
         }
-        val payload = Base64.decode(args[3].jsonPrimitive.content, Base64.DEFAULT)
+        val payload = if (upload == null) Base64.decode(args[3].jsonPrimitive.content, Base64.DEFAULT) else ByteArray(0)
         val chunked = "transfer-encoding" in headers
         headers["content-length"]?.let {
-            require(!chunked && it.jsonPrimitive.long == payload.size.toLong()) { "Content-Length mismatch" }
+            require(!chunked && (upload != null || it.jsonPrimitive.long == payload.size.toLong())) { "Content-Length mismatch" }
         }
         val body = when {
             method in setOf("HEAD", "GET") -> {
-                require(!chunked && payload.isEmpty()) { "GET and HEAD cannot include a body" }
+                require(!chunked && upload == null && payload.isEmpty()) { "GET and HEAD cannot include a body" }
                 null
             }
+            upload != null -> upload
             chunked -> object : RequestBody() {
                 override fun contentType() = null
                 override fun writeTo(sink: BufferedSink) {

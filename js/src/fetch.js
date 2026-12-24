@@ -96,6 +96,22 @@ export class Headers {
 const copyBody = Symbol('copyBody')
 const moveBody = Symbol('moveBody')
 const consume = Symbol('consume')
+const streaming = Symbol('streaming')
+const uploadReader = Symbol('uploadReader')
+
+function iterableBody(source) {
+  const iterator = source[Symbol.asyncIterator]()
+  return new ReadableStream({
+    async pull(controller) {
+      const { done, value } = await iterator.next()
+      if (done) controller.close()
+      else controller.enqueue(typeof value === 'string' ? new TextEncoder().encode(value) : value)
+    },
+    async cancel() {
+      await iterator.return?.()
+    },
+  }, { highWaterMark: 0 })
+}
 
 function bodyStream(body, headers) {
   if (body == null) return null
@@ -103,6 +119,7 @@ function bodyStream(body, headers) {
     if (body.locked) throw new TypeError('Body is locked')
     return body
   }
+  if (typeof body[Symbol.asyncIterator] === 'function') return iterableBody(body)
   if (body instanceof FormData) body = multipart(body)
   let type
   if (body instanceof URLSearchParams) {
@@ -135,9 +152,10 @@ function track(stream) {
           controller.byobRequest?.respond(0)
           return
         }
-        if (!(value instanceof Uint8Array)) throw new TypeError('Expected a byte stream')
-        if (value.byteLength) {
-          controller.enqueue(value)
+        const bytes = state.encodeText && typeof value === 'string' ? new TextEncoder().encode(value) : value
+        if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected a byte stream')
+        if (bytes.byteLength) {
+          controller.enqueue(bytes)
           return
         }
       }
@@ -214,6 +232,13 @@ class Body {
     return this.body.pipeThrough(new TransformStream())
   }
 
+  [uploadReader]() {
+    this.#available()
+    this.#state.used = true
+    this.#state.encodeText = true
+    return this.body.getReader()
+  }
+
   async [consume](signal) {
     this.#available()
     if (!this.body) return Buffer.alloc(0)
@@ -281,10 +306,13 @@ export class Request extends Body {
       throw new TypeError('GET and HEAD cannot include a body')
     }
     if (init.duplex !== undefined && init.duplex !== 'half') throw new TypeError('Expected duplex to be half')
-    if (init.body instanceof ReadableStream && !init.duplex) {
+    const isStream = init.body instanceof ReadableStream || typeof init.body?.[Symbol.asyncIterator] === 'function'
+    if (isStream && !init.duplex) {
       throw new TypeError('RequestInit: duplex option is required when sending a body.')
     }
+    if (isStream && init.keepalive) throw new TypeError('keepalive')
     super(init.body ?? source[moveBody]?.(), init.headers ?? source.headers)
+    this[streaming] = init[streaming] ?? (init.body == null ? source[streaming] : isStream)
     this.url = url.href
     this.method = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'].includes(upper) ? upper : method
     const signal = init.signal === undefined ? source.signal : init.signal
@@ -307,7 +335,7 @@ export class Request extends Body {
   }
 
   clone() {
-    return new Request(this, { body: this[copyBody](), duplex: 'half' })
+    return new Request(this, { body: this[copyBody](), duplex: 'half', [streaming]: this[streaming] })
   }
 }
 
@@ -413,6 +441,15 @@ function receiveBody(request, id, signal, finish, fields, headers) {
   }, { highWaterMark: 0 })
 }
 
+async function writeUpload(request, id, reader) {
+  while (true) {
+    const { done, value } = await reader.read()
+    const data = done ? null : Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64')
+    await request('fetchWrite', [id, data]).promise
+    if (done) return
+  }
+}
+
 export function createFetch(request) {
   return async function fetch(input, init) {
     const req = new Request(input, init)
@@ -426,10 +463,11 @@ export function createFetch(request) {
         if (Array.isArray(value)) headers[key] = key === 'cookie' ? value.join('; ') : value.map(String)
       }
     }
-    const data = await req[consume](signal)
+    const reader = req[streaming] ? req[uploadReader]() : null
+    const data = reader ? null : (await req[consume](signal)).toString('base64')
     signal.throwIfAborted()
     const task = request('fetchStream', [
-      req.url, req.method, headers, data.toString('base64'), proxyFor(req.url, init), policy,
+      req.url, req.method, headers, data, proxyFor(req.url, init), policy,
       init?.[socketOptions] ?? null,
     ])
     let abort
@@ -441,7 +479,10 @@ export function createFetch(request) {
       signal.addEventListener('abort', abort, { once: true })
     })
     try {
-      const result = await Promise.race([task.promise, cancelled])
+      const pending = reader
+        ? Promise.all([task.promise, writeUpload(request, task.id, reader)]).then(([head]) => head)
+        : task.promise
+      const result = await Promise.race([pending, cancelled])
       const empty = req.method === 'HEAD' || [204, 205, 304].includes(result.status)
       const fields = init?.[socketOptions]
         ? { headers: result.headers.flat(), trailers: [], version: result.version } : undefined
@@ -460,6 +501,10 @@ export function createFetch(request) {
       if (fields) response[httpFields] = fields
       return response
     } catch (error) {
+      if (reader) {
+        task.cancel()
+        reader.cancel(error).catch(() => {})
+      }
       if (signal.aborted || !error.code || error.code === 'EACCES') throw error
       if (init?.[socketOptions]) {
         if (error.code === 'UND_ERR_SOCKET') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })

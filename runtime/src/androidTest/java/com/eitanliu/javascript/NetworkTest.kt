@@ -494,8 +494,24 @@ class NetworkTest {
                         val line = input.readLine()
                         val headers = input.headers()
                         assertFalse("cookie" in headers)
-                        val body = ByteArray(headers.getValue("content-length").toInt()) {
-                            input.read().also { check(it >= 0) }.toByte()
+                        val body = if (line.startsWith("POST /node")) {
+                            assertEquals("chunked", headers["transfer-encoding"])
+                            assertFalse("content-length" in headers)
+                            val chunks = buildList {
+                                while (true) {
+                                    val size = input.readLine().toInt(16)
+                                    if (size == 0) break
+                                    add(ByteArray(size) { input.read().also { check(it >= 0) }.toByte() }.decodeToString())
+                                    assertEquals("", input.readLine())
+                                }
+                            }
+                            assertEquals("", input.readLine())
+                            assertEquals(listOf("hello ", "world"), chunks)
+                            chunks.joinToString("").toByteArray()
+                        } else {
+                            ByteArray(headers.getValue("content-length").toInt()) {
+                                input.read().also { check(it >= 0) }.toByte()
+                            }
                         }
                         val response = "HTTP/1.1 201 Created\r\nContent-Length: ${body.size}\r\n" +
                             "X-Reply: ok\r\nSet-Cookie: private=1\r\nConnection: close\r\n\r\n"

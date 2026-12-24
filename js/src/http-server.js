@@ -272,6 +272,7 @@ export function trailerFrame(fields) {
 
 class ServerResponse extends OutgoingMessage {
   #chunks = []
+  #ending = false
   #size = 0
   #flushed = false
   #chunked = false
@@ -323,6 +324,8 @@ class ServerResponse extends OutgoingMessage {
   }
 
   _write(chunk, encoding, done) {
+    // 单次 end(data) 可以计算长度。先调用 write 或 writeHead 时应立即把首块交给套接字。
+    if (!this.#flushed && (!this.#ending || this.headersSent)) this._implicitHeader()
     if (!this.headersSent) this.writeHead(this.statusCode)
     this.#size += chunk.length
     if (this.#flushed) {
@@ -333,6 +336,11 @@ class ServerResponse extends OutgoingMessage {
     }
     this.#chunks.push(Buffer.from(chunk))
     done()
+  }
+
+  end(...args) {
+    this.#ending = true
+    return super.end(...args)
   }
 
   _implicitHeader() {

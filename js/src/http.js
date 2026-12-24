@@ -180,6 +180,9 @@ export function httpClient(protocol, hostRequest) {
   class ClientRequest extends OutgoingMessage {
     #controller = new AbortController()
     #chunks = []
+    #upload
+    #writer
+    #ending = false
     #timeout
     #timeoutMillis = 0
     #url
@@ -300,6 +303,14 @@ export function httpClient(protocol, hostRequest) {
     _implicitHeader() {
       this.headersSent = true
       if (this.method === 'GET' || this.method === 'HEAD') this.#dispatch()
+      else if (!this.#started) this.#startUpload()
+    }
+
+    #startUpload() {
+      if (this.#upload) return
+      this.#upload = new TransformStream()
+      this.#writer = this.#upload.writable.getWriter()
+      this.#dispatch()
     }
 
     setTimeout(delay, listener) {
@@ -334,6 +345,7 @@ export function httpClient(protocol, hostRequest) {
       clearTimeout(this.#timeout)
       this.#resume = undefined
       this.#controller.abort()
+      this.#writer?.abort(error).catch(() => {})
       this.socket?.destroy()
       if (this.res && !this.res.complete && !this.res.destroyed) {
         this.res.destroy(Object.assign(new Error('aborted'), { code: 'ECONNRESET' }))
@@ -343,8 +355,21 @@ export function httpClient(protocol, hostRequest) {
 
     _write(chunk, encoding, done) {
       this.headersSent = true
+      if (this.#writer || (!this.#ending && this.method !== 'GET' && this.method !== 'HEAD')) {
+        this.#startUpload()
+        this.#writer.write(Buffer.from(chunk)).then(() => {
+          this.#activity()
+          done()
+        }, done)
+        return
+      }
       this.#chunks.push(Buffer.from(chunk))
       done()
+    }
+
+    end(...args) {
+      this.#ending = true
+      return super.end(...args)
     }
 
     #dispatch(done) {
@@ -362,11 +387,12 @@ export function httpClient(protocol, hostRequest) {
       done?.()
     }
     _final(done) {
-      this.#dispatch(done)
+      if (this.#writer) this.#writer.close().then(() => done(), done)
+      else this.#dispatch(done)
     }
 
     async #send() {
-      const body = this.#chunks.length ? Buffer.concat(this.#chunks) : null
+      const body = this.#upload?.readable ?? (this.#chunks.length ? Buffer.concat(this.#chunks) : null)
       if (this.socket) return exchangeHttp(hostRequest, this, this.#url, body, this.#tls, () => this.#activity())
       if (this._trailers.length) {
         throw Object.assign(new Error('Request trailers require an explicit socket'), { code: 'ERR_HTTP_TRAILER_INVALID' })
@@ -377,6 +403,7 @@ export function httpClient(protocol, hostRequest) {
         method: this.method,
         headers: this.getHeaders(),
         body,
+        duplex: 'half',
         signal: this.#controller.signal,
         [proxyOption]: this.agent?.options?.proxyEnv,
         [transportOptions]: policy,
