@@ -1,3 +1,4 @@
+import com.android.build.api.variant.ApplicationAndroidComponentsExtension
 import com.android.build.api.variant.LibraryAndroidComponentsExtension
 
 plugins {
@@ -19,6 +20,43 @@ val testJavaScript = tasks.register<Exec>("testJavaScript") {
     commandLine("npm", "test")
 }
 
+val piAi = layout.projectDirectory.dir("js/examples/pi-ai")
+val installPiAi = tasks.register<Exec>("installPiAi") {
+    workingDir(piAi)
+    inputs.files(piAi.file("package.json"), piAi.file("package-lock.json"))
+    outputs.dir(piAi.dir("node_modules"))
+    commandLine("npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund")
+}
+
+val testPiAi = tasks.register<Exec>("testPiAi") {
+    dependsOn(installPiAi, testJavaScript)
+    workingDir(piAi)
+    commandLine("npm", "test")
+}
+
+abstract class PiAiAssets : Exec() {
+    @get:Input
+    abstract val profile: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    override fun exec() {
+        commandLine("node", "prepare.mjs", outputDirectory.get().asFile, profile.get())
+        super.exec()
+    }
+}
+
+fun Project.piAiAssets(variantName: String, target: String) =
+    tasks.register<PiAiAssets>("prepare${variantName}PiAiAssets") {
+        dependsOn(installPiAi)
+        workingDir(piAi)
+        profile.set(target)
+        inputs.files(piAi.file("package-lock.json"), piAi.file("prepare.mjs"), piAi.file("lookup.mjs"), piAi.file("LICENSE.pi"))
+        if (target == "test") inputs.dir(piAi.dir("test"))
+    }
+
 abstract class BundleJavaScript : Exec() {
     @get:Input
     abstract val moduleName: Property<String>
@@ -34,6 +72,14 @@ abstract class BundleJavaScript : Exec() {
 }
 
 subprojects {
+    pluginManager.withPlugin("com.android.application") {
+        if (project.name != "app") return@withPlugin
+        extensions.getByType<ApplicationAndroidComponentsExtension>().onVariants { variant ->
+            val bundle = piAiAssets(variant.name.replaceFirstChar { it.uppercase() }, "sample")
+            variant.sources.assets?.addGeneratedSourceDirectory(bundle, PiAiAssets::outputDirectory)
+        }
+        tasks.named("check").configure { dependsOn(testPiAi) }
+    }
     pluginManager.withPlugin("com.android.library") {
         val js = rootProject.layout.projectDirectory.dir("js")
         val module = project.name
@@ -49,6 +95,12 @@ subprojects {
                 inputs.dir(js.dir("src"))
             }
             variant.sources.assets?.addGeneratedSourceDirectory(bundle, BundleJavaScript::outputDirectory)
+            if (module == "runtime") {
+                variant.androidTest?.sources?.assets?.addGeneratedSourceDirectory(
+                    piAiAssets(variantName, "test"),
+                    PiAiAssets::outputDirectory,
+                )
+            }
         }
 
         val architectureCheck = tasks.register("architectureCheck") {

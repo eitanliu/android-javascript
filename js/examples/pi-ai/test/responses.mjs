@@ -1,0 +1,67 @@
+const delta = 'Pi '
+const tail = '你好'
+const usage = { input_tokens: 5, output_tokens: 3, total_tokens: 8 }
+const item = { type: 'message', role: 'assistant', id: 'msg_1', content: [] }
+const done = { ...item, content: [{ type: 'output_text', text: delta + tail }] }
+
+function event(type, fields) {
+  return 'event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n'
+}
+
+function chat(content, finish = false) {
+  const choice = { index: 0, delta: { content }, finish_reason: finish ? 'stop' : null }
+  const data = { id: 'chat_1', object: 'chat.completion.chunk', choices: [choice] }
+  if (finish) data.usage = { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 }
+  return 'data: ' + JSON.stringify(data) + '\n\n'
+}
+
+// 首段之后必须等脚本确认才能发送末段，防止整包缓冲被误判为流式传输。
+export const replies = {
+  responses: {
+    path: '/v1/responses',
+    first: event('response.created', { response: { id: 'resp_1' } }) +
+      event('response.output_item.added', { output_index: 0, item }) +
+      event('response.output_text.delta', { output_index: 0, delta }),
+    last: event('response.output_text.delta', { output_index: 0, delta: tail }) +
+      event('response.output_item.done', { output_index: 0, item: done }) +
+      event('response.completed', { response: { id: 'resp_1', status: 'completed', output: [done], usage } }),
+  },
+  completions: {
+    path: '/v1/chat/completions',
+    first: chat(delta),
+    last: chat(tail, true) + 'data: [DONE]\n\n',
+  },
+  messages: {
+    path: '/v1/messages?beta=true',
+    first: event('message_start', { message: { ...item, usage: { input_tokens: 5, output_tokens: 0 } } }) +
+      event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }) +
+      event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: delta } }),
+    last: event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: tail } }) +
+      event('content_block_stop', { index: 0 }) +
+      event('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 3 } }) +
+      event('message_stop', {}),
+  },
+}
+
+const streamed = {
+  events: ['start', 'text_start', 'text_delta', 'text_delta', 'text_end', 'done'],
+  deltas: [delta, tail], stop: 'stop', text: delta + tail, usage: [5, 3, 8],
+}
+
+const error = { message: 'Local credential refused', type: 'authentication_error' }
+export const refusal = JSON.stringify({ type: 'error', error })
+const messages = {
+  responses: 'OpenAI API error (401): ' + JSON.stringify(error),
+  completions: '401: ' + JSON.stringify(error),
+  messages: '401 ' + refusal,
+}
+
+// 提供程序对中断时已开放的文本块、首段用量及 401 信息有不同约定。
+export const expected = Object.fromEntries(Object.keys(replies).map(name => [name, {
+  stream: streamed,
+  cancel: {
+    events: ['start', 'text_start', 'text_delta', ...(name === 'completions' ? ['text_end'] : []), 'error'],
+    deltas: [delta], stop: 'aborted', text: delta, usage: name === 'messages' ? [5, 0, 5] : [0, 0, 0],
+  },
+  refused: { events: ['error'], deltas: [], stop: 'error', usage: [0, 0, 0], error: messages[name] },
+}]))

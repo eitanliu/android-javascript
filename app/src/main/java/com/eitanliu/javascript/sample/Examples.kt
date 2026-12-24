@@ -8,6 +8,9 @@ import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.SessionOptions
 import com.eitanliu.javascript.webview.PageEngine
 import com.eitanliu.javascript.webview.WebPage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 
 enum class Example(val title: Int, val hint: Int, val code: String) {
     Sandbox(
@@ -36,6 +39,20 @@ enum class Example(val title: Int, val hint: Int, val code: String) {
         result
         """.trimIndent(),
     ),
+    PiAi(
+        R.string.pi_ai,
+        R.string.pi_ai_hint,
+        """
+        import { fauxProvider } from
+          '@earendil-works/pi-ai'
+        import { lookup } from
+          './lookup.mjs'
+
+        const local = fauxProvider()
+        await lookup(local,
+          'openai', 'gpt-4o-mini')
+        """.trimIndent(),
+    ),
     Dom(
         R.string.dom,
         R.string.dom_hint,
@@ -57,6 +74,10 @@ suspend fun runExample(context: Context, example: Example, code: String): String
                 "node_modules/math-demo/lib/sum.js" to "module.exports = (a, b) => a + b",
             ),
         )
+        Example.PiAi -> withContext(Dispatchers.IO) {
+            val source = context.assets.open("pi-ai/project.json").bufferedReader().use { it.readText() }
+            SessionOptions(modules = Json.decodeFromString<Map<String, String>>(source))
+        }
         Example.Dom -> error("DOM requires a page")
     }
     return JavaScriptRuntime.connect(context).use { runtime ->

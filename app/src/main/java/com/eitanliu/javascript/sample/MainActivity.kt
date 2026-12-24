@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -252,13 +253,19 @@ private fun Editor(
                 Example.entries.forEach { item ->
                     Tab(
                         selected = item == example,
+                        modifier = Modifier.heightIn(min = 48.dp),
                         enabled = !running,
                         onClick = {
                             focus.clearFocus()
                             onSelect(item)
                         },
-                        text = { Text(stringResource(item.title)) },
-                    )
+                    ) {
+                        Text(
+                            text = stringResource(item.title),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
+                            style = type.titleSmall,
+                        )
+                    }
                 }
             }
             Text(stringResource(example.hint), style = type.bodyMedium, color = colors.onSurfaceVariant)
@@ -332,6 +339,19 @@ private fun EditorPreview() {
 private fun RunningPreview() {
     SampleTheme {
         Editor("159", Example.Node, Example.Node.code, running = true)
+    }
+}
+
+@Preview
+@Composable
+private fun PiAiPreview() {
+    SampleTheme {
+        Editor(
+            version = "159",
+            example = Example.PiAi,
+            code = Example.PiAi.code,
+            output = "Pi AI 1.11.0 · faux · stop\nlookup_model → gpt-4o-mini\nopenai-responses · 128000 tokens",
+        )
     }
 }
 

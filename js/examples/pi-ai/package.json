@@ -1,0 +1,11 @@
+{
+  "name": "android-javascript-pi-ai-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.11.0"
+  }
+}

@@ -217,3 +217,17 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 确认仪器测试输出成功后读取 `build/node-audit/android.md` 和 `build/node-audit/android.json`。设备清点还会用原生 Node.js 导入设备回传的直方图与测试密文，校验逐项说明的名称、模式、前后状态和汇总数，并检查是否有未记录的新缺项。顶层和成员结果分别写入 `build/node-audit/remaining.json` 与 `build/node-audit/members.json`。原始 31 个缺项、128 个受限项和本轮 18 个路径另写入 `build/node-audit/followup.md` 和 `build/node-audit/followup.json`。不传序列号时只清点本机隔离上下文，结果写入 vm.md 和 vm.json。清点不采集环境变量、用户密钥或用户文件。
 
 在已安装测试 APK 的完整 Android 模拟器上，另执行 `npm --prefix js run test:tls-device -- "$ANDROID_SERIAL"`。测试需要系统 JavaScriptEngine、TLS 1.2、TLS 1.3 和可用的主机回环别名。双端使用临时证书并核对对端身份，不向测试进程传递私钥。
+
+## 2026-12-24 Pi AI 示例与流式响应
+
+[Pi AI 的运行和复测方法](PI_AI.md)区分离线工具调用、实际 SDK 的回环请求与尚未验证的云端行为。使用 Node.js 24.24.0 和 API 35 arm64 完整模拟器的系统 WebView 159.0.8154.107。
+
+| 检查 | 结果 |
+| --- | --- |
+| 构建 | 工程 check、assembleRelease、示例 Debug 和测试 APK 构建通过。独立目录关闭构建和配置缓存后 534 个任务执行通过。两次构建的示例模块表、许可、运行库脚本及三个发布 AAR 的 classes.jar 分别一致 |
+| 正式测试 | 本机隔离上下文 164 项、原生 Node.js 90 项、Pi AI 专项 11 项、Android 运行库 231 项和 WebView 5 项通过。设备接口清单和逐项复核表与上阶段一致，双向 TLS 另验 26 次握手 |
+| 加载 | 保留原始模块和 JSON 导入。普通模式和内存卷分别开关 Node.js 发行信息，四组模型目录、凭据查找、工具参数和流式结果与原生一致 |
+| SDK | 3 种协议各验证正常结束、中途取消和 401。Node 端 9 组请求，设备端两种身份共 18 组请求。真实 SDK 只连接回环服务，未使用用户密钥 |
+| 资源 | Debug 和 Release 示例包含相同的 247 个模块表条目，均无联网权限。运行库测试包使用 631 个条目，三个发布 AAR 不含 Pi AI 资源 |
+| 界面 | 360 dp 宽度下检查明暗主题、切换模型、恢复示例和重复运行。Release 示例实测无效模型报错、慢速回复中途停止、恢复和四个页签运行。WebView 124 缺消息端口，apksim 的 WebView 145 无法绑定沙箱，这两处只记录环境限制 |
+| 检查提示 | 运行库无 Lint 问题，其他模块沿用上阶段的 9 条提示。安装 Pi AI 的间接依赖时 npm 提示 node-domexception 已弃用，发布的示例模块表不含该包 |

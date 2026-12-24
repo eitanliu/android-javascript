@@ -109,6 +109,12 @@ val sockets = SocketAccess(
 )
 ```
 
+### Pi AI 示例
+
+在示例应用选择「Pi AI」并运行。脚本从 [Pi AI](https://docs.earendil.com/pi/latest/ai) 的 npm 包加载模型目录，离线执行工具调用、参数校验和流式回复。可将最后两个参数改为 `'anthropic', 'claude-haiku-4-5'` 后再运行。示例无需密钥，不访问云端。
+
+执行 `./gradlew testPiAi` 可重跑 Node.js 与隔离环境对照。Android 系统引擎另用实际 SDK 请求本地测试服务，覆盖分段响应、取消和 401。详见[示例源码](js/examples/pi-ai/lookup.mjs)与[验证结果及范围](docs/PI_AI.md)。
+
 ### 回环服务
 
 创建服务对象不会自动监听。宿主通过 `SocketAccess.listeners` 授权允许绑定的本机 IP 和端口，出站与域名查询权限不包含监听权限。下面的示例只允许系统在 `127.0.0.1` 分配临时端口，脚本通过 `address()` 取得实际端口。
