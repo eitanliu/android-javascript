@@ -67,7 +67,7 @@ export function resolver(files, builtins) {
   const real = files.real ?? (file => file)
   const isDirectory = files.directory ?? (dir => directories.has(real(dir)))
   function metadata(dir) {
-    if (files.directory || !manifests.has(dir)) {
+    if (!manifests.has(dir)) {
       const source = files.get(path.join(dir, 'package.json'))
       manifests.set(dir, source === undefined ? {} : JSON.parse(source))
     }
@@ -149,6 +149,7 @@ export function resolver(files, builtins) {
     }
     throw failure('MODULE_NOT_FOUND', 'Cannot find module ' + name)
   }
+  resolve.clearManifests = () => manifests.clear()
   resolve.isModule = file => {
     if (file.endsWith('.mjs')) return true
     if (!file.endsWith('.js')) return false

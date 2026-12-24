@@ -7,6 +7,13 @@ import { directoryListing } from './volumes'
 import { installGlob } from './glob'
 import { pathModules } from './paths'
 
+const volumeChanges = new WeakMap()
+
+// 与卷同生命周期，模块加载器由底层事件获知文件、链接和目录的变化。
+export function onVolumeChange(fs, listener) {
+  volumeChanges.get(fs).listen(listener)
+}
+
 // 内存卷使用 Date 存储时间。只给本次设置的日期对象保留精度，后续写入替换日期时自动失效。
 function preciseTimes(fs, store) {
   const fields = new WeakMap()
@@ -113,6 +120,7 @@ export function memoryVolume(heapBytes = 0) {
   } })
   const volume = new Volume(store)
   const fs = createFsFromVolume(volume)
+  volumeChanges.set(fs, store.changes)
   const { FileHandle } = fs.promises
   attachFileStreams(fs, FileHandle, fd => new FileHandle(volume, fd))
   volume.ReadStream = fs.ReadStream

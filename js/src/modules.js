@@ -2,6 +2,7 @@ import path from 'path-browserify'
 import { canonical, resolver, builtinKey, modulePaths } from './resolver'
 import { compileCommonJs, executeModule, moduleRequirements } from './esm'
 import { registerMap } from './source-maps'
+import { onVolumeChange } from './memory-volume'
 import { bindings } from './bindings'
 import { prepareCalls, processPattern, randomPattern, socketPattern } from './host-calls'
 import { alternateCall, exposedOperation, hostOperation, isHostOperation, operationTarget } from './host-sync'
@@ -84,6 +85,12 @@ export function createLoader(sources, builtins, memory, resources = false, links
   }
   const resolve = resolver(files, builtins)
   const plans = new Map()
+  // 同一个依赖可能由许多入口和重导出重复引用。卷变化时丢弃静态分析，已加载的模块仍遵守自身缓存规则。
+  if (memory) onVolumeChange(builtins.fs, () => {
+    plans.clear()
+    resolve.clearManifests()
+    for (const file of requirements.keys()) if (!completed.has(file)) requirements.delete(file)
+  })
   const aliases = new Map([
     [builtins.fs, 'fs'], [builtins.fs.promises, 'promises'], [builtins.process, 'process'],
     [builtins.process.report, 'report'], [builtins.process.memoryUsage, 'memoryUsage'],
@@ -130,8 +137,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   }
   function plan(file) {
     if (!hasHostCalls || file.endsWith('.json') || file.endsWith('.node') || file.startsWith('node:')) return
-    if (plans.has(file) && !memory) return plans.get(file)
-    if (plans.get(file) === null) return
+    if (plans.has(file)) return plans.get(file) ?? undefined
     plans.set(file, null)
     try {
       const compiled = prepare(files.get(file), path.dirname(file), resolve.isModule(file))
@@ -149,7 +155,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   }
 
   function requiredGraph(file) {
-    if (requirements.has(file) && (!memory || completed.has(file))) return requirements.get(file)
+    if (requirements.has(file)) return requirements.get(file)
     const pending = new Set([file])
     const result = { asynchronous: false, suspends: false }
     for (const next of pending) {

@@ -227,6 +227,64 @@ test('memoryFiles', async t => {
   assert.equal(await other("require('fs').existsSync('/lib/a.js')"), 'false')
 })
 
+// 同一依赖的导出被反复引用时，共享叶子模块的分析次数不随依赖路径数量增加。
+test('sharedMemoryModuleAnalysis', async t => {
+  const sources = {
+    'level0.mjs': "import { randomBytes } from 'node:crypto'; export const value = randomBytes(1).length",
+  }
+  for (let level = 1; level <= 7; level++) {
+    sources['level' + level + '.mjs'] = `
+      import { value as a } from './level${level - 1}.mjs'
+      import { value as b } from './level${level - 1}.mjs'
+      export const value = a + b
+    `
+  }
+  const run = await sandbox(sources, {}, { memoryFileSystem: true })
+  t.after(run.close)
+  await run(`
+    const fs = require('node:fs')
+    const read = fs.readFileSync
+    globalThis.counts = {}
+    fs.readFileSync = function (file, ...args) {
+      counts[file] = (counts[file] ?? 0) + 1
+      return read.call(this, file, ...args)
+    }
+  `, true)
+  assert.equal(await run("import { value } from './level7.mjs'; value", true), '128')
+  const counts = JSON.parse(await run('counts'))
+  assert.ok(counts['/level7.mjs'] > 0)
+  assert.ok(counts['/level0.mjs'] <= counts['/level7.mjs'])
+})
+
+// 内存卷改写文件、替换包入口或修复未成功加载的模块后，后续加载使用新源码。
+test('invalidateMemoryModuleAnalysis', async t => {
+  const run = await sandbox({
+    'node_modules/demo/package.json': '{"main":"first.cjs"}',
+    'node_modules/demo/first.cjs': "module.exports = require('node:crypto').randomBytes(3).length",
+    'node_modules/demo/second.cjs': 'module.exports = 7',
+    'waiting.mjs': 'export default await Promise.resolve(42)',
+  }, {}, { memoryFileSystem: true })
+  t.after(run.close)
+  assert.equal(await run("require('demo')", true), '3')
+  await run(`
+    const fs = require('node:fs')
+    const key = require.resolve('demo')
+    fs.writeFileSync(key, 'module.exports = 42')
+    require('node:assert/strict').equal(require('demo'), 3)
+    delete require.cache[key]
+  `, true)
+  assert.equal(await run("require('demo')", true), '42')
+  await run(`
+    const fs = require('node:fs/promises')
+    await fs.writeFile('/next.json', '{"main":"second.cjs"}')
+    await fs.rename('/next.json', '/node_modules/demo/package.json')
+  `, true)
+  assert.equal(await run("require('demo')", true), '7')
+  await assert.rejects(run("require('./waiting.mjs')", true), { code: 'ERR_REQUIRE_ASYNC_MODULE' })
+  await run("require('node:fs').writeFileSync('/waiting.mjs', 'export default 19')", true)
+  assert.equal(await run("require('./waiting.mjs').default", true), '19')
+})
+
 // 虚拟卷按数据块和独立 inode 计数，硬链接共享占用，最后一个链接删除后归还空间。
 test('memoryVolumeAccounting', async t => {
   const run = await sandbox({}, {}, { memoryFileSystem: true, heapBytes: 64 * 1024 * 1024 })
