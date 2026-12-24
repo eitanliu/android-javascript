@@ -1,0 +1,28 @@
+{
+  "version": "v24.24.0",
+  "platform": "darwin",
+  "missing": [
+    "constants.OPENSSL_VERSION_NUMBER",
+    "constants.SIGINFO",
+    "crypto.setEngine",
+    "process.dlopen",
+    "process.execve"
+  ],
+  "members": [
+    "https.Server.prototype.getTicketKeys",
+    "https.Server.prototype.setTicketKeys",
+    "tls.Server.prototype.getTicketKeys",
+    "tls.Server.prototype.setTicketKeys",
+    "tls.TLSSocket.prototype.getFinished",
+    "tls.TLSSocket.prototype.getPeerFinished",
+    "tls.TLSSocket.prototype.getSession",
+    "tls.TLSSocket.prototype.setSession"
+  ],
+  "namespaces": [
+    "crypto.constants.OPENSSL_VERSION_NUMBER",
+    "os.constants.signals.SIGINFO",
+    "process.release.headersUrl",
+    "process.release.lts",
+    "process.release.sourceUrl"
+  ]
+}

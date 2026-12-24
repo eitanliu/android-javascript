@@ -150,7 +150,7 @@ async function report() {
     )
     verifyCoverage('host', normal, hostExtra, review, members)
     verifyCoverage('memory', memory, memoryExtra, review, members)
-    const current = followup(review, members)
+    const current = followup(review, members, release)
     fs.writeFileSync(path.join(folder, 'followup.json'), JSON.stringify(current.data, null, 2) + '\n')
     fs.writeFileSync(path.join(folder, 'followup.md'), current.text)
     fs.writeFileSync(path.join(folder, 'remaining.json'), JSON.stringify(review, null, 2) + '\n')

@@ -2,6 +2,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const initial = require('./review-initial.json')
+const platform = require('./platform-initial.json')
 
 const device = 'runtime/src/androidTest/java/com/eitanliu/javascript/'
 const script = name => 'js/test/contracts/parity-' + name + '.js'
@@ -71,7 +72,73 @@ function links(files) {
   }).join('、')
 }
 
-module.exports = function followup(top, members) {
+// 以本次变更前的设备快照为分母。将成功操作、仅错误分支和显式开启的字段分别标明。
+function platformReview(results, release) {
+  assert.equal(platform.version, initial.version)
+  assert.equal(platform.platform, initial.platform)
+  const checks = [
+    ['平台兼容宏', ['constants.OPENSSL_VERSION_NUMBER', 'crypto.constants.OPENSSL_VERSION_NUMBER'], android('NodeApi')],
+    ['系统无此信号', ['constants.SIGINFO', 'os.constants.signals.SIGINFO'], script('signals'), android('NodeApi')],
+    ['仅错误分支', ['crypto.setEngine', 'process.execve'], script('platform'), audit('native')],
+    ['仅错误分支', ['process.dlopen'], script('platform'), audit('addon'), android('Node')],
+    ['会话内轮换', ['tls', 'https'].flatMap(name => ['getTicketKeys', 'setTicketKeys'].map(method =>
+      name + '.Server.prototype.' + method)), script('ticket-keys'), audit('ticket-rotation'), android('TlsServerSession')],
+    ['会话内复用', ['tls.TLSSocket.prototype.getSession', 'tls.TLSSocket.prototype.setSession'],
+      audit('tls-resume'), android('TlsSession'), audit('tls-peer')],
+    ['系统未公开', ['tls.TLSSocket.prototype.getFinished', 'tls.TLSSocket.prototype.getPeerFinished'],
+      audit('native'), android('NodeApi')],
+    ['可选发行信息', ['headersUrl', 'lts', 'sourceUrl'].map(key => 'process.release.' + key),
+      audit('release'), android('NodeApi'), android('Node')],
+  ]
+  const lookup = new Map()
+  for (const [behavior, names, ...files] of checks) {
+    for (const name of names) {
+      assert.ok(!lookup.has(name), 'Repeated platform check ' + name)
+      lookup.set(name, { behavior, files })
+    }
+  }
+  const entries = {}
+  const summary = {}
+  const rows = []
+  const totals = []
+  const groups = [['missing', '顶层名称', 5], ['members', '成员路径', 8], ['namespaces', '子命名空间', 5]]
+  for (const [key, label, count] of groups) {
+    assert.equal(platform[key].length, count)
+    let restored = 0
+    let optional = 0
+    for (const name of platform[key]) {
+      const item = results[key][name]
+      assert.ok(item && lookup.has(name), 'Unexpected platform API ' + name)
+      const { behavior, files } = lookup.get(name)
+      lookup.delete(name)
+      const standard = item.status !== '缺少'
+      const enabled = key === 'namespaces' ? !release.host.missing.includes(name) : standard
+      if (key === 'namespaces') assert.equal(enabled, !release.memory.missing.includes(name), name)
+      assert.equal(standard, !['系统无此信号', '系统未公开', '可选发行信息'].includes(behavior), name)
+      assert.equal(enabled, standard || behavior === '可选发行信息', name)
+      if (standard) restored++
+      else if (enabled) optional++
+      entries[name] = { group: key, ...item, behavior, enabled, files }
+      rows.push('| `' + name + '` | ' + behavior + ' | ' + item.reason + ' | ' + links(files) + ' |')
+    }
+    const missing = count - restored - optional
+    summary[key] = { total: count, restored, optional, missing }
+    totals.push('| ' + [label, count, restored, count - restored, optional, missing].join(' | ') + ' |')
+  }
+  assert.deepEqual([...lookup.keys()], [], 'Unmatched platform checks')
+  const lines = [
+    '## 本轮 18 个路径', '',
+    '按[本轮起始名单](../js/test/audit/platform-initial.json)复核。默认和内存卷两种文件模式的名称结果一致。顶层与子命名空间分别计数，同一系统差异可能出现两次。', '',
+    '| 分类 | 起点缺少 | 默认新增 | 默认仍缺 | 开启发行信息后另增 | 开启后仍缺 |',
+    '| --- | ---: | ---: | ---: | ---: | ---: |', ...totals, '',
+    '默认新增中有 3 项仅支持平台禁用时的错误行为。客户端 Buffer 和服务端 48 字节标识只在当前脚本会话内生效，不能与桌面 Node.js 交换或跨进程使用。系统保管真实票据密钥。', '',
+    '发行字段只在 `SessionOptions(useNodeReleaseMetadata = true)` 时按目标版本提供。实测值、信号别名和两种配置的清点见[设备快照](NODE_API_AUDIT.md)，双向握手见[测试记录](TESTING.md)。', '',
+    '| API | 实际支持 | 支持条件或未对齐原因 | 主要用例 |', '| --- | --- | --- | --- |', ...rows,
+  ]
+  return { data: { summary, entries }, lines }
+}
+
+module.exports = function followup(top, members, release) {
   assert.equal(initial.version, top.initialVersion)
   assert.equal(initial.platform, top.initialPlatform)
   const prior = new Set(initial.limited)
@@ -102,7 +169,7 @@ module.exports = function followup(top, members) {
     assert.equal(initial[key].length, count)
     const entries = {}
     let restored = 0
-    details.push('', '## ' + label, '', '| API | 当前状态 | 支持条件或未对齐原因 |', '| --- | --- | --- |')
+    details.push('', '### ' + label, '', '| API | 当前状态 | 支持条件或未对齐原因 |', '| --- | --- | --- |')
     for (const name of initial[key]) {
       assert.ok(!titles.has(name), 'Repeated starting API ' + name)
       titles.add(name)
@@ -114,15 +181,19 @@ module.exports = function followup(top, members) {
       const status = item.host ?? item.status
       if (status !== '缺少') restored++
       entries[name] = { status, reason: item.reason }
-      details.push('| `' + name + '` | ' + status + ' | ' + item.reason + ' |')
+      if (!platform[key].includes(name)) {
+        details.push('| `' + name + '` | ' + status + ' | ' + item.reason + ' |')
+      }
     }
     summary.push('| ' + [label, count, restored, count - restored].join(' | ') + ' |')
     results[key] = entries
   }
+  const current = platformReview(results, release)
   const lines = [
     '# Node.js 剩余接口复核', '',
-    '按[本轮起始名单](../js/test/audit/review-initial.json)追踪 31 个缺项和 128 个受限的顶层 API。默认模式与内存卷分别核验，以下缺项的导出状态在两种模式一致。成员按访问路径计数，同一平台差异可能同时出现在顶层和子命名空间。', '',
-    '| 分类 | 起点缺少 | 本轮新增导出 | 仍缺少 |', '| --- | ---: | ---: | ---: |', ...summary, '',
+    ...current.lines, '', '## 原始 31 个缺项的累计结果', '',
+    '按[上轮起始名单](../js/test/audit/review-initial.json)累计核对，表中采用默认 Android 身份。上面的 18 个路径已在此表中计数，后面逐项列出其余 13 个路径。', '',
+    '| 分类 | 起点缺少 | 累计新增导出 | 默认仍缺 |', '| --- | ---: | ---: | ---: |', ...summary, '',
     '新增导出包含受限实现。身份与调度的验证见 ' + links([audit('process-control'), android('ProcessAccess')]) +
       '，握手见 ' + links([android('Socket'), android('Server'), android('TlsTransport')]) +
       '，异常终止见 ' + links([android('TerminationReport')]) + '。',
@@ -130,5 +201,5 @@ module.exports = function followup(top, members) {
     '每个名称只列一次。下表给出主要验证入口，逐项限制、数据归属和保留原因见[顶层复核](NODE_API_144.md)。具体运行结果见[测试记录](TESTING.md)。用例覆盖表中条件，不代表已验证全部参数、设备和系统版本。', '',
     '| 模块 | 受限名称 | 复核内容 | 主要用例 |', '| --- | --- | --- | --- |', ...rows,
   ]
-  return { data: { ...results, limited: coverage }, text: lines.join('\n') + '\n' }
+  return { data: { ...results, platformReview: current.data, limited: coverage }, text: lines.join('\n') + '\n' }
 }

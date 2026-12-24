@@ -1,8 +1,45 @@
 # Node.js 剩余接口复核
 
-按[本轮起始名单](../js/test/audit/review-initial.json)追踪 31 个缺项和 128 个受限的顶层 API。默认模式与内存卷分别核验，以下缺项的导出状态在两种模式一致。成员按访问路径计数，同一平台差异可能同时出现在顶层和子命名空间。
+## 本轮 18 个路径
 
-| 分类 | 起点缺少 | 本轮新增导出 | 仍缺少 |
+按[本轮起始名单](../js/test/audit/platform-initial.json)复核。默认和内存卷两种文件模式的名称结果一致。顶层与子命名空间分别计数，同一系统差异可能出现两次。
+
+| 分类 | 起点缺少 | 默认新增 | 默认仍缺 | 开启发行信息后另增 | 开启后仍缺 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 顶层名称 | 5 | 4 | 1 | 0 | 1 |
+| 成员路径 | 8 | 6 | 2 | 0 | 2 |
+| 子命名空间 | 5 | 1 | 4 | 3 | 1 |
+
+默认新增中有 3 项仅支持平台禁用时的错误行为。客户端 Buffer 和服务端 48 字节标识只在当前脚本会话内生效，不能与桌面 Node.js 交换或跨进程使用。系统保管真实票据密钥。
+
+发行字段只在 `SessionOptions(useNodeReleaseMetadata = true)` 时按目标版本提供。实测值、信号别名和两种配置的清点见[设备快照](NODE_API_AUDIT.md)，双向握手见[测试记录](TESTING.md)。
+
+| API | 实际支持 | 支持条件或未对齐原因 | 主要用例 |
+| --- | --- | --- | --- |
+| `constants.OPENSSL_VERSION_NUMBER` | 平台兼容宏 | 已识别的 Android 系统 Conscrypt 使用对应 AOSP 发行版 BoringSSL 的 OpenSSL 兼容宏。API 35 实测为 0x1010107f。该常量不表示提供程序的更新版本，其他实现和未知版本不推断。 | [NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt) |
+| `constants.SIGINFO` | 系统无此信号 | Node 按系统宏导出信号。macOS 的 SIGINFO 编号为 29，四种 Android ABI 的 29 均为 SIGIO 和 SIGPOLL。Android 不提供 SIGINFO，按名称发送时报告 ERR_UNKNOWN_SIGNAL。 | [parity-signals](../js/test/contracts/parity-signals.js)、[NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt) |
+| `crypto.setEngine` | 仅错误分支 | 仅支持参数校验和未编入自定义引擎的分支。类型错误为 ERR_INVALID_ARG_TYPE，其他调用为 ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED。本机启用了 ENGINE 的 Node 对不存在的引擎报 ERR_CRYPTO_ENGINE_UNKNOWN，Android 没有可切换的 OpenSSL ENGINE。 | [parity-platform](../js/test/contracts/parity-platform.js)、[native](../js/test/audit/native.cjs) |
+| `process.dlopen` | 仅错误分支 | 按 Node 禁用扩展的行为，在读取参数前抛出 ERR_DLOPEN_DISABLED。已验证 .node 路径解析、动态导入、失败缓存清理和包的脚本回退。系统引擎没有 Node-API 装载环境，不能执行原生扩展。 | [parity-platform](../js/test/contracts/parity-platform.js)、[addon](../js/test/audit/addon.cjs)、[NodeTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeTest.kt) |
+| `process.execve` | 仅错误分支 | 脚本 isolate 与其他会话共享进程，按原生 Worker 行为在参数校验前抛出 ERR_WORKER_UNSUPPORTED_OPERATION，并在首次调用时发出实验性警告。没有可独立替换的进程映像。 | [parity-platform](../js/test/contracts/parity-platform.js)、[native](../js/test/audit/native.cjs) |
+| `https.Server.prototype.getTicketKeys` | 会话内轮换 | 继承 TLS 服务的行为。每次返回 48 字节 Buffer 副本，在当前脚本会话内标识服务端 TLS 上下文。Android 保管实际票据密钥，标识不能导出密钥或跨进程使用。 | [parity-ticket-keys](../js/test/contracts/parity-ticket-keys.js)、[ticket-rotation](../js/test/audit/ticket-rotation.cjs)、[TlsServerSessionTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsServerSessionTest.kt) |
+| `https.Server.prototype.setTicketKeys` | 会话内轮换 | HTTPS 请求使用对应的 TLS 上下文。在同一授权监听端点和相同认证配置下，为后续握手切换或恢复上下文。需脚本证书和密钥或宿主工厂，仅有固定宿主上下文时报告 ERR_TLS_TICKET_KEYS_UNSUPPORTED。 | [parity-ticket-keys](../js/test/contracts/parity-ticket-keys.js)、[ticket-rotation](../js/test/audit/ticket-rotation.cjs)、[TlsServerSessionTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsServerSessionTest.kt) |
+| `tls.Server.prototype.getTicketKeys` | 会话内轮换 | 每次返回 48 字节 Buffer 副本，在当前脚本会话内标识服务端 TLS 上下文。Android 保管实际票据密钥，标识不能导出密钥或跨进程使用。 | [parity-ticket-keys](../js/test/contracts/parity-ticket-keys.js)、[ticket-rotation](../js/test/audit/ticket-rotation.cjs)、[TlsServerSessionTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsServerSessionTest.kt) |
+| `tls.Server.prototype.setTicketKeys` | 会话内轮换 | 在同一授权监听端点和相同认证配置下，为后续握手切换或恢复上下文。需脚本证书和密钥或宿主工厂，仅有固定宿主上下文时报告 ERR_TLS_TICKET_KEYS_UNSUPPORTED。 | [parity-ticket-keys](../js/test/contracts/parity-ticket-keys.js)、[ticket-rotation](../js/test/audit/ticket-rotation.cjs)、[TlsServerSessionTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsServerSessionTest.kt) |
+| `tls.TLSSocket.prototype.getFinished` | 系统未公开 | Node 握手前返回 undefined，握手成功后返回本端 Finished 验证数据的 Buffer 副本，关闭后为 null。Android 公开接口没有本端数据，应用协议导出值不能替代。 | [native](../js/test/audit/native.cjs)、[NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt) |
+| `tls.TLSSocket.prototype.getPeerFinished` | 系统未公开 | Node 握手后可读到与对端 getFinished 一致的 Buffer，握手前为 undefined，关闭后为 null。Android 由系统完成验证，不公开对端的验证数据。 | [native](../js/test/audit/native.cjs)、[NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt) |
+| `tls.TLSSocket.prototype.getSession` | 会话内复用 | 返回当前脚本会话持有的系统 TLS 上下文引用副本。握手前为 undefined，关闭后为 null。TLS 1.3 完整握手后须等系统接收票据。服务端引用只标识本连接。不能跨会话、跨进程或交给桌面 Node 解码。 | [tls-resume](../js/test/audit/tls-resume.cjs)、[TlsSessionTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsSessionTest.kt)、[tls-peer](../js/test/audit/tls-peer.cjs) |
+| `tls.TLSSocket.prototype.setSession` | 会话内复用 | 握手前可传 Buffer、字节视图或 latin1 字符串，tls.connect 和 TLSSocket 的 session 选项也接受凭据。直接传 null 报 ERR_INVALID_ARG_TYPE。只复用同一脚本会话、目标、服务名和认证策略下的系统状态，最终以握手结果为准。 | [tls-resume](../js/test/audit/tls-resume.cjs)、[TlsSessionTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsSessionTest.kt)、[tls-peer](../js/test/audit/tls-peer.cjs) |
+| `crypto.constants.OPENSSL_VERSION_NUMBER` | 平台兼容宏 | 与 constants.OPENSSL_VERSION_NUMBER 使用同一平台兼容宏。两个入口及 constants 绑定均为只读数值，不代表设备安全补丁版本。 | [NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt) |
+| `os.constants.signals.SIGINFO` | 系统无此信号 | Android 系统未定义 SIGINFO。信号表只读，编号 29 对应 SIGIO 与 SIGPOLL。将 SIGINFO 用作退出码转换参数时报告 ERR_INVALID_ARG_VALUE，设置报告信号时报告 ERR_UNKNOWN_SIGNAL。 | [parity-signals](../js/test/contracts/parity-signals.js)、[NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt) |
+| `process.release.headersUrl` | 可选发行信息 | 默认 Android 身份没有 Node 原生扩展头文件。启用 useNodeReleaseMetadata 时给出目标 Node.js 版本的官方头文件地址，不提供在 Android 加载原生扩展的能力。 | [release](../js/test/audit/release.cjs)、[NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt)、[NodeTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeTest.kt) |
+| `process.release.lts` | 可选发行信息 | Android 运行库没有 Node 的 LTS 代号。启用 useNodeReleaseMetadata 后，目标版本属于 LTS 时读取其真实代号。本次为 Krypton。 | [release](../js/test/audit/release.cjs)、[NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt)、[NodeTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeTest.kt) |
+| `process.release.sourceUrl` | 可选发行信息 | 默认 Android 身份没有对应的 Node 源码发行包。启用 useNodeReleaseMetadata 后指向构建运行库时目标 Node.js 版本的官方源码地址。 | [release](../js/test/audit/release.cjs)、[NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt)、[NodeTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeTest.kt) |
+
+## 原始 31 个缺项的累计结果
+
+按[上轮起始名单](../js/test/audit/review-initial.json)累计核对，表中采用默认 Android 身份。上面的 18 个路径已在此表中计数，后面逐项列出其余 13 个路径。
+
+| 分类 | 起点缺少 | 累计新增导出 | 默认仍缺 |
 | --- | ---: | ---: | ---: |
 | 顶层名称 | 12 | 11 | 1 |
 | 成员路径 | 13 | 11 | 2 |
@@ -10,16 +47,11 @@
 
 新增导出包含受限实现。身份与调度的验证见 [process-control](../js/test/audit/process-control.cjs)、[ProcessAccessTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ProcessAccessTest.kt)，握手见 [SocketTest](../runtime/src/androidTest/java/com/eitanliu/javascript/SocketTest.kt)、[ServerTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt)、[TlsTransportTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsTransportTest.kt)，异常终止见 [TerminationReportTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TerminationReportTest.kt)。
 
-## 顶层名称
+### 顶层名称
 
 | API | 当前状态 | 支持条件或未对齐原因 |
 | --- | --- | --- |
-| `constants.OPENSSL_VERSION_NUMBER` | 受限 | 已识别的 Android 系统 Conscrypt 使用对应 AOSP 发行版 BoringSSL 的 OpenSSL 兼容宏。API 35 实测为 0x1010107f。该常量不表示提供程序的更新版本，其他实现和未知版本不推断。 |
-| `constants.SIGINFO` | 缺少 | Node 按系统宏导出信号。macOS 的 SIGINFO 编号为 29，四种 Android ABI 的 29 均为 SIGIO 和 SIGPOLL。Android 不提供 SIGINFO，按名称发送时报告 ERR_UNKNOWN_SIGNAL。 |
-| `crypto.setEngine` | 受限 | 仅支持参数校验和未编入自定义引擎的分支。类型错误为 ERR_INVALID_ARG_TYPE，其他调用为 ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED。本机启用了 ENGINE 的 Node 对不存在的引擎报 ERR_CRYPTO_ENGINE_UNKNOWN，Android 没有可切换的 OpenSSL ENGINE。 |
 | `os.setPriority` | 受限 | 需 changePriority。单参数、PID 0 和当前逻辑 PID 作用于 Android 应用主线程。使用系统 setpriority 并回读，已验证 nice 值实际增加 1。其他 PID 不会传给系统，提高优先级仍受内核权限限制。 |
-| `process.dlopen` | 受限 | 按 Node 禁用扩展的行为，在读取参数前抛出 ERR_DLOPEN_DISABLED。已验证 .node 路径解析、动态导入、失败缓存清理和包的脚本回退。系统引擎没有 Node-API 装载环境，不能执行原生扩展。 |
-| `process.execve` | 受限 | 脚本 isolate 与其他会话共享进程，按原生 Worker 行为在参数校验前抛出 ERR_WORKER_UNSUPPORTED_OPERATION，并在首次调用时发出实验性警告。没有可独立替换的进程映像。 |
 | `process.initgroups` | 受限 | 需 changeIdentity。按用户名或用户 ID 和附加组调用系统 initgroups。Android 的实现依赖 setgroups，普通应用策略禁止此调用，返回 EPERM。 |
 | `process.setegid` | 受限 | 需 changeIdentity。支持组名和数字，设置当前有效组成功。普通应用的系统调用过滤生效时请求其他有效组返回 EPERM，原组保持不变。 |
 | `process.seteuid` | 受限 | 需 changeIdentity。校验用户标识，设置当前有效用户成功。普通应用的系统调用过滤生效时请求其他有效用户返回 EPERM，原用户保持不变。 |
@@ -27,33 +59,20 @@
 | `process.setgroups` | 受限 | 需 changeIdentity。校验数组、逐项解析组标识，系统允许时调用 setgroups。普通应用即使传入当前补充组仍收到 EPERM，已核对原生子进程与 Android。 |
 | `process.setuid` | 受限 | 需 changeIdentity。按数字和当前 Android 应用用户名验证同值成功。切换实际用户需系统允许 setuid，API 35 普通应用返回 EPERM，原身份保持不变。 |
 
-## 成员路径
+### 成员路径
 
 | API | 当前状态 | 支持条件或未对齐原因 |
 | --- | --- | --- |
-| `https.Server.prototype.getTicketKeys` | 已导出 | 继承 TLS 服务的行为。每次返回 48 字节 Buffer 副本，在当前脚本会话内标识服务端 TLS 上下文。Android 保管实际票据密钥，标识不能导出密钥或跨进程使用。 |
-| `https.Server.prototype.setTicketKeys` | 已导出 | HTTPS 请求使用对应的 TLS 上下文。在同一授权监听端点和相同认证配置下，为后续握手切换或恢复上下文。需脚本证书和密钥或宿主工厂，仅有固定宿主上下文时报告 ERR_TLS_TICKET_KEYS_UNSUPPORTED。 |
-| `tls.Server.prototype.getTicketKeys` | 已导出 | 每次返回 48 字节 Buffer 副本，在当前脚本会话内标识服务端 TLS 上下文。Android 保管实际票据密钥，标识不能导出密钥或跨进程使用。 |
-| `tls.Server.prototype.setTicketKeys` | 已导出 | 在同一授权监听端点和相同认证配置下，为后续握手切换或恢复上下文。需脚本证书和密钥或宿主工厂，仅有固定宿主上下文时报告 ERR_TLS_TICKET_KEYS_UNSUPPORTED。 |
 | `tls.TLSSocket.prototype.enableTrace` | 已导出 | 对当前套接字启用记录跟踪。系统经过底层连接的记录会向 onConsole 交付方向、协议版本、类型与长度。不输出正文、私钥及完整的 OpenSSL 诊断文本。 |
 | `tls.TLSSocket.prototype.getEphemeralKeyInfo` | 已导出 | 在客户端按系统连接公开的 ServerHello 或 ServerKeyExchange 读取协商组，已核对 TLS 1.2 和 1.3。服务端返回 null，未知组不推测参数。 |
-| `tls.TLSSocket.prototype.getFinished` | 缺少 | Node 握手前返回 undefined，握手成功后返回本端 Finished 验证数据的 Buffer 副本，关闭后为 null。Android 公开接口没有本端数据，应用协议导出值不能替代。 |
-| `tls.TLSSocket.prototype.getPeerFinished` | 缺少 | Node 握手后可读到与对端 getFinished 一致的 Buffer，握手前为 undefined，关闭后为 null。Android 由系统完成验证，不公开对端的验证数据。 |
-| `tls.TLSSocket.prototype.getSession` | 已导出 | 返回当前脚本会话持有的系统 TLS 上下文引用副本。握手前为 undefined，关闭后为 null。TLS 1.3 完整握手后须等系统接收票据。服务端引用只标识本连接。不能跨会话、跨进程或交给桌面 Node 解码。 |
 | `tls.TLSSocket.prototype.getTLSTicket` | 已导出 | 返回已验证连接实际收到的 TLS 1.2 NewSessionTicket 内容副本。没有票据时为 undefined。系统未公开 TLS 1.3 加密握手后的票据。 |
 | `tls.TLSSocket.prototype.renegotiate` | 已导出 | TLS 1.3 与原生一致，返回 false 并回调 ERR_SSL_WRONG_SSL_VERSION。TLS 1.2 提交系统握手请求，API 35 未产生二次握手，回调 ERR_TLS_RENEGOTIATION_UNSUPPORTED。 |
 | `tls.TLSSocket.prototype.setKeyCert` | 已导出 | 在服务端 ALPNCallback 中为当前握手选择证书和密钥，已验证真实对端证书。客户端身份应在连接选项中提供，不能替换已完成握手的身份。 |
-| `tls.TLSSocket.prototype.setSession` | 已导出 | 握手前可传 Buffer、字节视图或 latin1 字符串，也可在 tls.connect 的 session 选项传入。只复用同一脚本会话、目标、服务名和认证策略下的系统状态，最终以握手结果为准。 |
 
-## 子命名空间
+### 子命名空间
 
 | API | 当前状态 | 支持条件或未对齐原因 |
 | --- | --- | --- |
-| `crypto.constants.OPENSSL_VERSION_NUMBER` | 已导出 | 与 constants.OPENSSL_VERSION_NUMBER 使用同一平台兼容宏。两个入口及 constants 绑定均为只读数值，不代表设备安全补丁版本。 |
-| `os.constants.signals.SIGINFO` | 缺少 | Android 系统未定义 SIGINFO。信号表只读，编号 29 对应 SIGIO 与 SIGPOLL。将 SIGINFO 用作退出码转换参数时报告 ERR_INVALID_ARG_VALUE，设置报告信号时报告 ERR_UNKNOWN_SIGNAL。 |
-| `process.release.headersUrl` | 缺少 | 默认 Android 身份没有 Node 原生扩展头文件。启用 useNodeReleaseMetadata 时给出目标 Node.js 版本的官方头文件地址，不提供在 Android 加载原生扩展的能力。 |
-| `process.release.lts` | 缺少 | Android 运行库没有 Node 的 LTS 代号。启用 useNodeReleaseMetadata 后，目标版本属于 LTS 时读取其真实代号。本次为 Krypton。 |
-| `process.release.sourceUrl` | 缺少 | 默认 Android 身份没有对应的 Node 源码发行包。启用 useNodeReleaseMetadata 后指向构建运行库时目标 Node.js 版本的官方源码地址。 |
 | `process.report.reportOnFatalError` | 已导出 | 默认关闭，开启后在求值和配置变化时同步报告快照。系统异常终止回调可向授权目录或指定标准流写出 FatalError。不能在已终止的 isolate 内重取栈，纯内存卷无法保留崩溃后的文件。 |
 
 ## 原有的 128 个受限顶层 API
