@@ -80,6 +80,11 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   accessors(crypto, ['prng', 'pseudoRandomBytes', 'rng'], { enumerable: false, writable: true })
   Object.defineProperty(crypto, 'fips', { get: crypto.getFips, set: crypto.setFips })
   crypto.constants = NODE_CRYPTO_CONSTANTS
+  if (system.tlsBoringSslVersion !== undefined) {
+    const version = { value: system.tlsBoringSslVersion, enumerable: true, writable: false, configurable: false }
+    Object.defineProperty(constants, 'OPENSSL_VERSION_NUMBER', version)
+    Object.defineProperty(crypto.constants, 'OPENSSL_VERSION_NUMBER', version)
+  }
   globalThis.crypto ??= crypto.webcrypto
   const zlib = await compression(system.wasmCodecs)
   globalThis.performance ??= performance

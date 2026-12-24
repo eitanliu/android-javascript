@@ -2,6 +2,17 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const sandbox = require('./sandbox.cjs')
 
+// 不向缺少平台数据的会话复制构建机常量，已确认的提供程序使用同一个兼容宏。
+test('tlsProviderVersion', async () => {
+  const query = `[require('node:constants').OPENSSL_VERSION_NUMBER,
+    require('node:crypto').constants.OPENSSL_VERSION_NUMBER, process.features.openssl_is_boringssl]`
+  assert.equal(await (await sandbox())(query), '[null,null,false]')
+  for (const version of [0x100020af, 0x1010007f, 0x1010107f]) {
+    const run = await sandbox({}, {}, { tlsBoringSslVersion: version })
+    assert.equal(await run(query), JSON.stringify([version, version, true]))
+  }
+})
+
 // 验证打包产物在无 DOM、无 Node 环境中初始化。
 test('isolatedValues', async () => {
   const run = await sandbox()

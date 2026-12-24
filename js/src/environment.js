@@ -24,7 +24,7 @@ function hrtime(since = [0, 0]) {
 hrtime.bigint = () => BigInt(Math.floor(performance.now() * 1e6))
 
 export function environment({
-  arch = 'unknown', release = '', parallelism = 1, heapBytes = 0, priority = 0, sessionId = 1, tlsAlpn = false,
+  arch = 'unknown', release = '', parallelism = 1, heapBytes = 0, priority = 0, sessionId = 1, tlsAlpn = false, tlsBoringSslVersion,
 }, constants) {
   const uptime = () => performance.now() / 1000
   const process = Object.assign(processConfiguration(new EventEmitter()), {
@@ -40,7 +40,7 @@ export function environment({
     release: { name: 'android-javascript' },
     features: {
       inspector: false, debug: false, uv: false, ipv6: true,
-      tls: true, tls_alpn: tlsAlpn, tls_sni: true, tls_ocsp: false, openssl_is_boringssl: false,
+      tls: true, tls_alpn: tlsAlpn, tls_sni: true, tls_ocsp: false, openssl_is_boringssl: tlsBoringSslVersion !== undefined,
       cached_builtins: false, require_module: true, quic: false, typescript: false,
     },
     constrainedMemory: () => heapBytes,

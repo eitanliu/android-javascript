@@ -10,7 +10,7 @@
 | --- | --- | ---: | ---: | ---: |
 | 原始成员 | 11 个模块的原缺失路径 | 178 | 172 | 6 |
 | 函数属性 | 58 个普通函数属性 | 9 | 9 | 0 |
-| 命名空间 | 517 个成员 | 39 | 34 | 5 |
+| 命名空间 | 517 个成员 | 39 | 35 | 4 |
 
 “已导出”表示设备快照中有此名称，并在说明中列出实际支持范围。“缺少”表示没有足够的系统接口或对应数据。两种文件模式在以上清单中的名称状态一致。对行为的判断结合[通用脚本](../js/test/contracts/)、[授权目录及网络脚本](../js/test/host-contracts/)和[Android 测试](../runtime/src/androidTest/java/com/eitanliu/javascript/)，不会把名称存在当作全部参数、时间顺序和错误都已通过测试。
 
@@ -271,7 +271,7 @@
 
 | 序号 | 访问路径 | 当前状态 | 行为、条件或缺少原因 |
 | ---: | --- | --- | --- |
-| 188 | `crypto.constants.OPENSSL_VERSION_NUMBER` | 缺少 | 应用使用多种库和系统 TLS 实现，没有可用于整个会话的 OpenSSL 数字版本。 |
+| 188 | `crypto.constants.OPENSSL_VERSION_NUMBER` | 已导出 | 与 constants.OPENSSL_VERSION_NUMBER 使用同一平台兼容宏。两个入口及 constants 绑定均为只读数值，不代表设备安全补丁版本。 |
 | 189 | `crypto.subtle.decapsulateBits` | 已导出 | 三种 ML-KEM 规格均可解封标准密文并返回 ArrayBuffer，错误长度报告 OperationError。 |
 | 190 | `crypto.subtle.decapsulateKey` | 已导出 | 解封为指定用途的对称密钥，保留可导出标志。验证 AES-GCM 与用于解包的 AES-KW。 |
 | 191 | `crypto.subtle.deriveKey` | 已导出 | 支持 ECDH、X25519、HKDF、PBKDF2 派生至已实现的 AES 或 HMAC 密钥。按用途校验，长度需字节对齐。 |
@@ -293,10 +293,10 @@
 | 207 | `os.constants.dlopen.RTLD_LAZY` | 已导出 | 返回延迟绑定标志。Android 保留该值但不承诺延迟解析。 |
 | 208 | `os.constants.dlopen.RTLD_LOCAL` | 已导出 | 公开 Android 的局部符号标志 0。 |
 | 209 | `os.constants.dlopen.RTLD_NOW` | 已导出 | 按 ABI 返回立即解析的标志值，设备验证覆盖 64 位。 |
-| 210 | `os.constants.signals.SIGINFO` | 缺少 | Android 没有 macOS 的同名信号，无法返回具有相同语义的编号。 |
+| 210 | `os.constants.signals.SIGINFO` | 缺少 | Android 没有 SIGINFO。实测 macOS 的编号 29 在 Android 上对应 SIGIO，保留平台差异。 |
 | 211 | `process.features.cached_builtins` | 已导出 | 返回 false。运行库没有 Node 启动快照中的内置模块代码缓存。 |
 | 212 | `process.features.ipv6` | 已导出 | 表示运行库具备 IPv6 地址和回环能力。实际端点仍受授权与设备网络限制。 |
-| 213 | `process.features.openssl_is_boringssl` | 已导出 | 返回 false。脚本运行库没有链接 Node 的 OpenSSL 构建，不能据此识别 Android 系统提供程序。 |
+| 213 | `process.features.openssl_is_boringssl` | 已导出 | 已识别为系统 Conscrypt 且有对应 AOSP 宏时为 true，不以构建机 Node 的链接库代替设备提供程序。 |
 | 214 | `process.features.quic` | 已导出 | 返回 false，未提供 QUIC 传输。 |
 | 215 | `process.features.tls` | 已导出 | 返回 true，使用宿主授权的系统 TLS 套接字。 |
 | 216 | `process.features.tls_alpn` | 已导出 | 根据 Android API 29 的协商接口报告能力。两端已核对选中的应用协议，实际协议名限 ASCII。 |
@@ -338,17 +338,20 @@
 
 ## 数字常量
 
-[设备快照](NODE_API_AUDIT.md)逐项给出 68 个数值在原生与 Android 的取值。平台常量保留 Android 实际语义。
+[设备快照](NODE_API_AUDIT.md)逐项给出 69 个数值在原生与 Android 的取值。平台常量保留 Android 实际语义。
 
 | 项目 | 数量 | 仍有差异的原因 |
 | --- | ---: | --- |
 | buffer.kMaxLength | 1 | 原生为 9007199254740991，当前 Buffer 实现上限为 2147483647。可分配大小还受会话堆约束。 |
+| constants.OPENSSL_VERSION_NUMBER | 1 | 原生使用构建时的版本宏，系统 Conscrypt 使用对应平台的 BoringSSL 兼容值。单独更新的系统组件或厂商分支可能与 AOSP 基线不同。 |
 | constants 的 E 开头错误号 | 46 | Darwin 与 Android/Linux 的系统错误编号分配不同，脚本应按错误名称处理。 |
 | constants 的 O_ 打开标志 | 9 | 路径与句柄操作传给 Android 系统，组合标志使用目标平台的位值。 |
 | constants.RTLD_GLOBAL 和 RTLD_LOCAL | 2 | 加载标志取决于目标 ABI。只公开常量，不提供装载任意原生代码的权限。 |
 | constants 的 SIG 开头信号 | 10 | Android/Linux 的信号编号与 macOS 不同，会话信号和退出码按 Android 表解释。 |
 
 ## 系统接口依据
+
+- [Node 的平台常量定义](https://github.com/nodejs/node/blob/v24.24.0/src/node_constants.cc)按编译时宏导出版本和信号。[Conscrypt 提供程序](https://android.googlesource.com/platform/external/conscrypt/+/refs/heads/main/common/src/main/java/org/conscrypt/OpenSSLProvider.java)使用 BoringSSL。按发行版核对 [Android 8](https://android.googlesource.com/platform/external/boringssl/+/android-8.0.0_r1/src/include/openssl/base.h) 至 8.1 的 0x100020af、[Android 9](https://android.googlesource.com/platform/external/boringssl/+/android-9.0.0_r1/src/include/openssl/base.h) 至 11 的 0x1010007f，以及 [Android 12](https://android.googlesource.com/platform/external/boringssl/+/android-12.0.0_r1/src/include/openssl/base.h) 至 [Android 17](https://android.googlesource.com/platform/external/boringssl/+/android-17.0.0_r1/src/include/openssl/base.h) 的 0x1010107f。API 35 的[头文件](https://android.googlesource.com/platform/external/boringssl/+/android-15.0.0_r1/src/include/openssl/base.h)与设备导出一致。
 
 - [Android 系统 TLS 套接字](https://developer.android.com/reference/android/net/ssl/SSLSockets)提供已握手连接的应用数据导出接口。该接口不返回会话票据或握手报文。
 - [TLS 1.2 会话票据](https://www.rfc-editor.org/rfc/rfc5077.html)、[TLS 1.2 命名曲线](https://www.rfc-editor.org/rfc/rfc8422.html)和 [TLS 1.3 ServerHello](https://www.rfc-editor.org/rfc/rfc8446.html)定义了连接双方可见的握手字段。运行库只读取本连接的公开元数据和收到的票据，握手和证书验证由 Android 完成。

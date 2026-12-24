@@ -2,7 +2,7 @@
 
 以 29 个共有模块为基线。每个模块可用普通名称或 `node:` 前缀加载。下表按行为说明适配范围与限制。[公开 API 差异清单](NODE_API_AUDIT.md) 列出与 Node.js 24.24.0 对照时缺少的顶层名称、类成员、属性描述符及常量数值差异。行为用例和计数口径见 [测试记录](TESTING.md)。
 
-[顶层逐项复核](NODE_API_144.md)列出初始默认模式 144 项和内存卷 86 项的用途、状态及限制。复核名单中缺少的 71 个名称现已导出 69 个，其中 3 个仅支持原生禁用或不可用时的错误分支。两种模式各缺 2 个顶层常量。成员与命名空间的导出状态见[成员复核](NODE_MEMBER_REVIEW.md)。
+[顶层逐项复核](NODE_API_144.md)列出初始默认模式 144 项和内存卷 86 项的用途、状态及限制。复核名单中缺少的 71 个名称现已导出 70 个，其中 3 个仅支持原生禁用或不可用时的错误分支。两种模式各缺 SIGINFO 一个顶层常量。成员与命名空间的导出状态见[成员复核](NODE_MEMBER_REVIEW.md)。
 
 ## 加载规则
 
@@ -21,7 +21,7 @@
 | assert | Assert 严格与宽松模式、部分深比较、CallTracker、异常和异步拒绝断言 | 对象原型选项、嵌套集合、跨引擎异常及错误文本仍有差异 |
 | buffer | Base64URL、字节复制、编码转换、BigInt 别名、Blob、File、对象 URL | 不共享原生内存池。transcode 限 UTF-8、UTF-16LE、Latin-1 和 ASCII。对象 URL 只在当前会话内解析 |
 | console | 自定义 Console 输出流、格式化、分组、计数、计时、trace、dirxml 和断言 | 表格以文本呈现，clear 只作用于声明为 TTY 的输出流，无调试器录制 |
-| constants | 兼容标志、优先级、协议常量、默认套件、Android 文件标志、动态加载标志和错误号 | 数值按平台 ABI 取值。没有统一的 OpenSSL 版本或 SIGINFO，不提供动态库加载能力 |
+| constants | 兼容标志、优先级、协议常量、默认套件、Android 文件标志、动态加载标志和错误号 | 版本号为已识别的系统 Conscrypt 对应的 AOSP 兼容宏，不表示补丁级别。没有 SIGINFO，不提供动态库加载能力 |
 | crypto | UUID、81 个摘要名称及别名、HMAC、PBKDF2、HKDF、scrypt、Argon2、AES-GCM、AES-KW、KeyObject、JWK、Ed25519、X25519、X448、ECDH、ECDSA、X.509、RSA、PKCS#12、SPKAC、MODP 和已校验的自定义参数、安全素数、DHKEM、RSA-SVE 和 ML-KEM | 大块同步随机数需可转换的调用点。GCM 可分块加密，解密在验证 16 字节标签后交付。算法、格式和用途组合有限。未提供 OpenSSL 引擎切换或 FIPS 提供程序，JS 比较不保证硬件级恒定时间 |
 | dgram | UDP 绑定、连接、队列计数、TTL、组播接口及来源过滤 | 监听与出站端点分别授权。组播需要宿主授权目标组和监听接口。同步形式依赖调用点转换 |
 | diagnostics_channel | 频道复用、订阅、发布、取消、store 绑定及同步、Promise 和回调跟踪 | 无订阅时返回 false。store 可由会话内的 AsyncLocalStorage 提供，不能观察系统引擎的全部 Promise |

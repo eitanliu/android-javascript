@@ -18,6 +18,7 @@ import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyFactory
 import java.security.KeyStore
+import java.security.Provider
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
@@ -27,6 +28,20 @@ import javax.net.ssl.SSLSession
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
+
+/**
+ * 系统 Conscrypt 所用 BoringSSL 的 OpenSSL 兼容宏，按对应 Android 发行版的公开 base.h 取值。
+ * 它不是提供程序的补丁版本。未核对的系统或其他 TLS 提供程序不推断数值。
+ */
+fun boringSslCompatibilityVersion(provider: Provider, sdk: Int): Int? {
+    if (provider.name != "AndroidOpenSSL" || provider.javaClass.name != "com.android.org.conscrypt.OpenSSLProvider") return null
+    return when (sdk) {
+        26, 27 -> 0x100020af
+        in 28..30 -> 0x1010007f
+        in 31..37 -> 0x1010107f
+        else -> null
+    }
+}
 
 private fun X509Certificate.pem(): JsonPrimitive {
     val body = Base64.encodeToString(encoded, Base64.NO_WRAP).chunked(64).joinToString("\n")

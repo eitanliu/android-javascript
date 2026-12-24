@@ -4,9 +4,9 @@
 
 | 分类 | 起点缺少 | 本轮新增导出 | 仍缺少 |
 | --- | ---: | ---: | ---: |
-| 顶层名称 | 12 | 10 | 2 |
+| 顶层名称 | 12 | 11 | 1 |
 | 成员路径 | 13 | 7 | 6 |
-| 子命名空间 | 6 | 1 | 5 |
+| 子命名空间 | 6 | 2 | 4 |
 
 新增导出包含受限实现。身份与调度的验证见 [process-control](../js/test/audit/process-control.cjs)、[ProcessAccessTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ProcessAccessTest.kt)，握手见 [SocketTest](../runtime/src/androidTest/java/com/eitanliu/javascript/SocketTest.kt)、[ServerTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt)、[TlsTransportTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsTransportTest.kt)，异常终止见 [TerminationReportTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TerminationReportTest.kt)。
 
@@ -14,8 +14,8 @@
 
 | API | 当前状态 | 支持条件或未对齐原因 |
 | --- | --- | --- |
-| `constants.OPENSSL_VERSION_NUMBER` | 缺少 | Node 返回链接的 OpenSSL 数字版本。脚本密码库与 Android TLS 提供程序没有同一个 OpenSSL 构建版本，不能套用构建机的值。 |
-| `constants.SIGINFO` | 缺少 | macOS 提供状态查询信号，Android/Linux 没有对应信号。复用同一数字会指向不同操作。 |
+| `constants.OPENSSL_VERSION_NUMBER` | 受限 | 已识别的 Android 系统 Conscrypt 使用对应 AOSP 发行版 BoringSSL 的 OpenSSL 兼容宏。API 35 实测为 0x1010107f。该常量不表示提供程序的更新版本，其他实现和未知版本不推断。 |
+| `constants.SIGINFO` | 缺少 | Node 仅在系统定义 SIGINFO 时才导出。macOS 的编号 29 在实测 Android 上属于 SIGIO，不能作为同一信号使用。 |
 | `crypto.setEngine` | 受限 | 仅支持参数校验和未编入自定义引擎的分支。类型错误为 ERR_INVALID_ARG_TYPE，其他调用为 ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED。本机启用了 ENGINE 的 Node 对不存在的引擎报 ERR_CRYPTO_ENGINE_UNKNOWN，Android 没有可切换的 OpenSSL ENGINE。 |
 | `os.setPriority` | 受限 | 需 changePriority。单参数、PID 0 和当前逻辑 PID 作用于 Android 应用主线程。使用系统 setpriority 并回读，已验证 nice 值实际增加 1。其他 PID 不会传给系统，提高优先级仍受内核权限限制。 |
 | `process.dlopen` | 受限 | 按 Node 禁用扩展的行为，在读取参数前抛出 ERR_DLOPEN_DISABLED。已验证 .node 路径解析、动态导入、失败缓存清理和包的脚本回退。系统引擎没有 Node-API 装载环境，不能执行原生扩展。 |
@@ -49,8 +49,8 @@
 
 | API | 当前状态 | 支持条件或未对齐原因 |
 | --- | --- | --- |
-| `crypto.constants.OPENSSL_VERSION_NUMBER` | 缺少 | 应用使用多种库和系统 TLS 实现，没有可用于整个会话的 OpenSSL 数字版本。 |
-| `os.constants.signals.SIGINFO` | 缺少 | Android 没有 macOS 的同名信号，无法返回具有相同语义的编号。 |
+| `crypto.constants.OPENSSL_VERSION_NUMBER` | 已导出 | 与 constants.OPENSSL_VERSION_NUMBER 使用同一平台兼容宏。两个入口及 constants 绑定均为只读数值，不代表设备安全补丁版本。 |
+| `os.constants.signals.SIGINFO` | 缺少 | Android 没有 SIGINFO。实测 macOS 的编号 29 在 Android 上对应 SIGIO，保留平台差异。 |
 | `process.release.headersUrl` | 缺少 | 没有 Node 原生扩展 ABI 或对应的头文件发布包，不能提供下载地址。 |
 | `process.release.lts` | 缺少 | 运行库没有 Node 发行线的长期支持代号。构建机版本不能用作运行库的支持承诺。 |
 | `process.release.sourceUrl` | 缺少 | 没有与当前系统沙箱等同的 Node 源码发行包，不能返回构建机的源码下载地址。 |

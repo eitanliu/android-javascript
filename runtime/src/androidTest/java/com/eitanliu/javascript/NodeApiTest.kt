@@ -10,8 +10,49 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.io.File
+import javax.net.ssl.SSLContext
 
 class NodeApiTest {
+    // 按系统提供程序检查 BoringSSL 兼容常量。三种读取路径的数值及只读描述符都要相同。
+    @Test
+    fun systemTlsVersionConstants() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val provider = SSLContext.getDefault().provider
+        val system = provider.name == "AndroidOpenSSL" && provider.javaClass.name == "com.android.org.conscrypt.OpenSSLProvider"
+        val number = boringSslCompatibilityVersion(provider, Build.VERSION.SDK_INT)
+        if (system) {
+            assertEquals(0x100020af, boringSslCompatibilityVersion(provider, 26))
+            assertEquals(0x1010007f, boringSslCompatibilityVersion(provider, 30))
+            assertEquals(0x1010107f, boringSslCompatibilityVersion(provider, 35))
+            assertEquals(null, boringSslCompatibilityVersion(provider, 38))
+        }
+        JavaScriptRuntime.connect(context).use { runtime ->
+            for (memory in listOf(false, true)) {
+                runtime.openSession(SessionOptions(memoryFileSystem = memory)).use { session ->
+                    val value = session.execute(
+                        """
+                        const key = 'OPENSSL_VERSION_NUMBER'
+                        const assert = require('assert/strict')
+                        const api = require('node:constants')
+                        for (const owner of [api, require('node:crypto').constants, process.binding('constants').crypto]) {
+                          assert.equal(owner[key], api[key])
+                          if (Object.hasOwn(api, key)) {
+                            const d = Object.getOwnPropertyDescriptor(owner, key)
+                            assert.equal(d.configurable || d.writable, false)
+                            assert.equal(d.enumerable, true)
+                          }
+                        }
+                        assert.equal(process.features.openssl_is_boringssl, Object.hasOwn(api, key))
+                        assert.equal(process.versions.openssl, undefined)
+                        api[key]
+                        """.trimIndent(),
+                    )
+                    assertEquals(provider.name, number?.toString() ?: "undefined", value)
+                }
+            }
+        }
+    }
+
     // 校验三种 ML-KEM 和五种 DHKEM 的原生输入，返回反向验证需要的密文与摘要。
     @Test
     fun exchangeKemFixtures() = runBlocking {

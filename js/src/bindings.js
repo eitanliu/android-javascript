@@ -7,7 +7,7 @@ export function bindings({ constants, fs, os, zlib, crypto, buffer, util }) {
   const groups = table({
     fs: table({ ...select(/^(?:O_|S_I|UV_FS_|UV_DIRENT_|COPYFILE_)/), ...fs.constants }),
     os: table({ ...os.constants, ...select(/^UV_UDP_/), dlopen: table(select(/^RTLD_/)) }),
-    crypto: table(crypto.constants),
+    crypto: Object.defineProperties(Object.create(null), Object.getOwnPropertyDescriptors(crypto.constants)),
     zlib: table(zlib.constants),
   })
   const predicates = [

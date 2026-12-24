@@ -249,6 +249,7 @@ private class Session(
                 put("udp4", options.socketAccess?.datagramAddress(ipv4 = true))
                 put("udp6", options.socketAccess?.datagramAddress(ipv4 = false))
                 val ssl = options.socketAccess?.tlsContext ?: SSLContext.getDefault()
+                boringSslCompatibilityVersion(ssl.provider, Build.VERSION.SDK_INT)?.let { put("tlsBoringSslVersion", it) }
                 put("tlsAlpn", Build.VERSION.SDK_INT >= 29)
                 put("tlsCiphers", JsonArray(ssl.supportedSSLParameters.cipherSuites.map { JsonPrimitive(it) }))
                 put("tlsDefaultCiphers", JsonArray(ssl.defaultSSLParameters.cipherSuites.map { JsonPrimitive(it) }))
