@@ -8,6 +8,7 @@ import { createHash, createHmac, generateKeyPairSync, getHashes, sign } from 'no
 import exchange from './audit/key-exchange.cjs'
 import { request as signedRequest } from './audit/rsa-fixture.cjs'
 import synchronousModules from './audit/module-sync.cjs'
+import workspace from './audit/workspace.cjs'
 
 const root = join(process.argv[2], 'npm-fixture')
 await mkdir(root, { recursive: true })
@@ -28,6 +29,7 @@ await cp('test/audit/tls-export.cjs', join(process.argv[2], 'audit/tls-export.cj
 await cp('test/audit/tls-identity.cjs', join(process.argv[2], 'audit/tls-identity.cjs'))
 await cp('test/audit/http-exchange.cjs', join(process.argv[2], 'audit/http-exchange.cjs'))
 await cp('test/audit/process-control.cjs', join(process.argv[2], 'audit/process-control.cjs'))
+await writeFile(join(process.argv[2], 'audit/workspace.json'), JSON.stringify(workspace))
 await writeFile(join(process.argv[2], 'audit/request.json'), JSON.stringify(signedRequest()))
 const fixtures = await exchange(createRequire(import.meta.url))
 await writeFile(join(process.argv[2], 'audit/key-exchange.json'), JSON.stringify(fixtures))

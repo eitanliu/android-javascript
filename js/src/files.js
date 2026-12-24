@@ -9,7 +9,7 @@ import { fileWatches } from './file-watch'
 import { utf8Stream } from './utf8-stream'
 import { hostOperation } from './host-sync'
 
-export function memoryFiles(sources, heapBytes) {
+export function memoryFiles(sources, heapBytes, links = {}) {
   // 仅选择内存模式时创建虚拟卷，不调用宿主文件端口。
   const fs = memoryVolume(heapBytes)
   const paths = new Set()
@@ -19,6 +19,13 @@ export function memoryFiles(sources, heapBytes) {
     paths.add(file)
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, source)
+  }
+  for (const [alias, destination] of Object.entries(links)) {
+    const file = canonical(alias)
+    const target = canonical(destination)
+    if (!fs.existsSync(target)) continue
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.symlinkSync(target, file)
   }
   return fs
 }

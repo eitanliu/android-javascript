@@ -91,7 +91,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     queueMicrotask, structuredClone, process,
     host: Object.freeze(host),
   })
-  const fs = system.memoryFileSystem ? memoryFiles(sources, system.heapBytes) : fileSystem(request)
+  const fs = system.memoryFileSystem ? memoryFiles(sources, system.heapBytes, system.moduleLinks) : fileSystem(request)
   for (const [name, value] of Object.entries(constants)) {
     if (/^(?:O_|S_I|UV_FS_|UV_DIRENT_)/.test(name)) fs.constants[name] ??= value
   }
@@ -133,7 +133,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     fs, 'fs/promises': fs.promises,
     http, https,
     'timers/promises': timerPromises,
-  }, system.memoryFileSystem, system.resources)
+  }, system.memoryFileSystem, system.resources, system.moduleLinks)
   lazy(crypto.constants, 'defaultCipherList', () => constants.defaultCoreCipherList, true)
   globalThis.require = loader.require
   globalThis.evaluateScript = async (source, body = false) => {

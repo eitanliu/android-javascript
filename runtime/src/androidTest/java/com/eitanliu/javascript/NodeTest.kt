@@ -18,6 +18,53 @@ import java.nio.file.Files
 class NodeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 实际导入带链接的工作区包。项目外目标、失效和循环链接不产生模块，也不递归清理目标。
+    @Test
+    fun linkedWorkspaceAndSourceMaps() = runBlocking {
+        val fixture = context.assets.open("audit/workspace.json").bufferedReader().use {
+            Json.parseToJsonElement(it.readText()).jsonObject
+        }
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "workspace")
+        val links = mutableListOf<File>()
+        fun link(name: String, target: String) {
+            val file = root.resolve(name)
+            Files.createDirectories(file.parent)
+            val destination = file.parent.relativize(root.resolve(target))
+            Files.createSymbolicLink(file, destination)
+            links.add(file.toFile())
+        }
+        try {
+            val sources = fixture.getValue("sources").jsonObject
+            for ((name, text) in sources) {
+                val file = root.resolve(name)
+                Files.createDirectories(file.parent)
+                file.toFile().writeText(text.jsonPrimitive.content)
+            }
+            for ((name, destination) in fixture.getValue("links").jsonObject) link(name, destination.jsonPrimitive.content)
+            link("node_modules/outside", "..")
+            link("missing.js", "absent.js")
+            link("loop.js", "loop.js")
+            val modules = NodeProject.load(root.toFile())
+            assertEquals(sources.size, modules.size)
+            assertEquals(2, (modules as NodeProject.Sources).links.size)
+            JavaScriptRuntime.connect(context).use { runtime ->
+                for (memory in listOf(false, true)) {
+                    val options = SessionOptions(modules = modules, memoryFileSystem = memory)
+                    runtime.openSession(options).use { session ->
+                        assertEquals("ok", session.runModule())
+                        assertEquals(
+                            "MODULE_NOT_FOUND",
+                            session.execute("try { require('outside') } catch (error) { return error.code }"),
+                        )
+                    }
+                }
+            }
+        } finally {
+            for (link in links) Files.deleteIfExists(link.toPath())
+            root.toFile().deleteRecursively()
+        }
+    }
+
     // 复用原生测试项目，验证同步模块条件、导出缓存、异步依赖拒绝和两种文件模式。
     @Test
     fun requireSynchronousModules() = runBlocking {

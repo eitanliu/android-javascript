@@ -74,6 +74,7 @@ androidComponents.onVariants { variant ->
             js.file("test/audit/process-control.cjs"),
             js.file("test/audit/supplement.cjs"),
             js.file("test/audit/module-sync.cjs"),
+            js.file("test/audit/workspace.cjs"),
             js.file("test/audit/key-exchange.cjs"),
             js.file("test/audit/rsa.cjs"),
             js.file("test/audit/rsa-fixture.cjs"),

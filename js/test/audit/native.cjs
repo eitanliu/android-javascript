@@ -9,6 +9,7 @@ const { once } = require('node:events')
 const compareTls = require('./tls-export.cjs')
 const checkIdentity = require('./tls-identity.cjs')
 const exchange = require('./http-exchange.cjs')
+const workspace = require('./workspace.cjs')
 
 const folder = path.join(__dirname, '../contracts')
 // trace_events 在原生 Node 退出时生成日志，放到构建目录。
@@ -17,6 +18,26 @@ fs.mkdirSync(output, { recursive: true })
 process.chdir(output)
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const exits = path.join(__dirname, '../process-exit')
+
+// 原生 Node 按真实路径命中工作区包的缓存、嵌套依赖和源码映射。
+test('linkedWorkspace', () => {
+  const dir = fs.mkdtempSync(path.join(output, 'workspace-'))
+  try {
+    for (const [name, text] of Object.entries(workspace.sources)) {
+      const file = path.join(dir, name)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, text)
+    }
+    for (const [alias, destination] of Object.entries(workspace.links)) {
+      const file = path.join(dir, alias)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.symlinkSync(path.relative(path.dirname(file), path.join(dir, destination)), file)
+    }
+    assert.equal(require(dir), 'ok')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 // 用回环 TCP 服务检查 Node 实际发送的代理凭据、请求行和重复字段。
 test('httpExchange', { timeout: 10000 }, async t => {

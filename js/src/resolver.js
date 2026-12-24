@@ -64,7 +64,8 @@ export function resolver(files, builtins) {
       directories.add(dir)
     }
   }
-  const isDirectory = files.directory ?? (dir => directories.has(dir))
+  const real = files.real ?? (file => file)
+  const isDirectory = files.directory ?? (dir => directories.has(real(dir)))
   function metadata(dir) {
     if (files.directory || !manifests.has(dir)) {
       const source = files.get(path.join(dir, 'package.json'))
@@ -79,7 +80,8 @@ export function resolver(files, builtins) {
     }
   }
   function asFile(base) {
-    return ['', '.js', '.json', '.cjs', '.mjs'].map(ext => base + ext).find(file => files.has(file))
+    const file = ['', '.js', '.json', '.cjs', '.mjs'].map(ext => base + ext).find(file => files.has(file))
+    if (file) return real(file)
   }
   function lookup(base) {
     const file = asFile(base)
@@ -99,7 +101,7 @@ export function resolver(files, builtins) {
       throw failure('ERR_PACKAGE_PATH_NOT_EXPORTED', 'Package path not exported: ' + name)
     }
     const entry = path.join(root, target)
-    if (files.has(entry)) return entry
+    if (files.has(entry)) return real(entry)
     throw failure('MODULE_NOT_FOUND', 'Missing package export: ' + name)
   }
 

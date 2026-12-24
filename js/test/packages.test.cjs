@@ -4,6 +4,16 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const sandbox = require('./sandbox.cjs')
+const workspace = require('./audit/workspace.cjs')
+
+// 两种模式下的工作区包都按真实模块位置解析依赖和源码栈。
+test('linkedWorkspace', async t => {
+  for (const memoryFileSystem of [false, true]) {
+    const run = await sandbox(workspace.sources, {}, { memoryFileSystem, moduleLinks: workspace.links })
+    t.after(run.close)
+    assert.equal(await run("require('.')"), 'ok')
+  }
+})
 
 // 直接装入 npm 安装的 ms 包及其清单。
 test('installedPackage', async () => {

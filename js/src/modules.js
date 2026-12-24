@@ -7,12 +7,13 @@ import { prepareCalls, processPattern, randomPattern, socketPattern } from './ho
 import { alternateCall, exposedOperation, hostOperation, isHostOperation, operationTarget } from './host-sync'
 import { identityChanges, usageQueries } from './process-info'
 
-function moduleFiles(sources, fs) {
+function moduleFiles(sources, fs, links = {}) {
   if (fs) {
     return {
       has: file => fs.existsSync(file) && fs.statSync(file).isFile(),
       get: file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '') : undefined,
       directory: dir => fs.existsSync(dir) && fs.statSync(dir).isDirectory(),
+      real: file => fs.realpathSync(file),
     }
   }
   const files = new Map()
@@ -21,7 +22,25 @@ function moduleFiles(sources, fs) {
     if (files.has(file)) throw new Error('Duplicate module ' + file)
     files.set(file, source.replace(/^\uFEFF/, ''))
   }
-  return files
+  const aliases = new Map(Object.entries(links).map(([from, to]) => [canonical(from), canonical(to)]))
+  if (!aliases.size) return files
+  // 导入阶段已把每个链接解析到项目内的真实目标。按路径片段替换，包的相对依赖仍从真实目录开始查找。
+  function real(file) {
+    let result = ''
+    for (const part of file.split('/')) {
+      if (!part) continue
+      const candidate = result + '/' + part
+      result = aliases.get(candidate) ?? candidate
+      if (result === '/') result = ''
+    }
+    return result || '/'
+  }
+  return {
+    keys: () => files.keys(),
+    has: file => files.has(real(file)),
+    get: file => files.get(real(file)),
+    real,
+  }
 }
 
 function validateAttributes(file, attributes = {}) {
@@ -41,8 +60,8 @@ function validateAttributes(file, attributes = {}) {
   }
 }
 
-export function createLoader(sources, builtins, memory, resources = false) {
-  const files = moduleFiles(sources, memory ? builtins.fs : null)
+export function createLoader(sources, builtins, memory, resources = false, links) {
+  const files = moduleFiles(sources, memory ? builtins.fs : null, links)
   const cache = Object.create(null)
   const namespaces = new Map()
   const completed = new Map()
