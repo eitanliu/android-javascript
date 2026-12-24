@@ -153,6 +153,36 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.webview.
 | url.resolve，根路径跳转 | URL 前有双引号 | 直接返回 https://example.com/b |
 | util.format，仅传入 `100%%` | `100%` | `100%%` |
 
+## 2026-12-24 剩余名称与受限行为复核
+
+以本轮开始前的 Android 快照为起点。原生端为 macOS 上的 Node.js 24.24.0，脚本端为 arm64 API 35 完整 AVD 的系统 WebView 159.0.8154.107。未使用物理设备。API 37 的 apksim 另行验证系统 TLS，它的仪器进程无法连接 JavaScript 沙箱，不计入脚本通过数。
+
+| 检查 | 实测结果 |
+| --- | --- |
+| 接口 | [本轮清单](NODE_FOLLOWUP.md)逐项核对 12 个顶层名称、13 个成员、6 个子命名空间成员，新增导出分别为 7、5、1。另对照原有 128 个受限顶层 API 的说明和用例。当前默认与内存卷各有 986/991 个顶层名称、8 个成员缺项和 5 个子命名空间缺项。1 个描述符差异及 68 个数值差异见[设备快照](NODE_API_AUDIT.md) |
+| 构建 | 根工程检查、Release 构建、示例 Debug、两个测试 APK 和示例调用方编译通过。独立目录关闭构建缓存与配置缓存，526 个任务全部执行通过。运行库 lint 无问题，页面库、示例、Gecko 组件和提供程序分别有 1、1、5、2 条警告，均无错误。运行库 Release AAR 和测试 APK 中的四种 ABI 加载段均按 16 KiB 对齐 |
+| 正式测试 | 本机隔离上下文 151 项、原生 Node.js 78 项、Android 系统 JavaScriptEngine 运行库 206 项、WebView 页面库 5 项通过。原始用例重放和额外的 API 37 握手不计入这些数字 |
+| 容量 | [容量测试](../runtime/src/androidTest/java/com/eitanliu/javascript/CapacityTest.kt)执行 10002 个模块的项目，最大模块正文超过 8 MiB，删除含 10001 个文件的目录。验证 300 个并发调用、5 MiB 以上消息、21 MiB 以上返回结果、10.2 秒求值、40 个打开文件、20 个监听器、20 个预留端口和 130 个目录。文件、HTTP 请求及响应和 WebSocket 均验证超过 4 MiB 的内容。Brotli、Zstandard 验证超过 8 MiB 的输出，随机字节超过 1 MiB。显式设置的限额另测失败路径 |
+| 工作区与文件 | [工作区用例](../js/test/audit/workspace.cjs)验证项目内目录链接和文件别名共享真实模块缓存、嵌套依赖及外部源码映射。项目外、循环和失效链接不导入。两种文件模式均核对间接调用、日志流、通配查询和纳秒时间。实时目录继续按调用读写，硬链接按系统结果返回 |
+| 应用身份与调度 | 同值设置用户、有效用户、组及有效组成功。API 35 应用的系统调用过滤生效，四项切换及 setgroups、initgroups 均收到 EPERM，未切换身份。专用测试进程中实际将应用主线程 nice 值增加 1，脚本和系统回读一致，主测试进程未改变。未向其他系统进程发出设置请求 |
+| 异常与事件 | 使用小堆测试会话触发系统实际终止，核对授权目录中的致命错误报告，普通异常和关闭没有误报。另测域、异步资源编号与作用域、计时器取消、组合信号、事件迭代暂停及恢复、转移后的错误类型与原因 |
+| 网络 | 使用本机回环服务对比代理排除、Basic 认证、HTTPS 代理、CONNECT 隧道、重复响应头与尾部字段，确认目标请求没有代理凭据。核对 TCP 预留、另一个回环 IP、UDP 切换对端和源端口复用，执行 IPv4 与 IPv6 组播及来源过滤。未对外部接口开放服务 |
+| DNS | 同一组查询在原生与 Android 端均验证 UDP、截断后经相同端点 TCP 重查、TTL、查询错误及主动取消。无响应时按指定次数实际发送两次。仅使用回环网络，未测试公网解析服务 |
+| TLS | 系统套接字执行 TLS 1.2、1.3，验证临时密钥组、记录跟踪、TLS 1.2 票据、双向证书和服务端 ALPN 证书选择。API 35 的 TLS 1.2 未产生第二次握手。单独指定 P-256 时，API 37 apksim 两个版本均实际选到 P-256，API 35 两个版本均选到 X25519，运行库在交付前识别不匹配。另测 HTTPS 直连在组不匹配时未发送请求 |
+| 数据互通 | 8 份原生直方图由系统引擎导入、追加并重新导出，Node.js 读回统计值一致。三种 ML-KEM、五种曲线 DHKEM 的密文由 Node.js 与系统引擎双向交换。RSA-SVE 和多种 OAEP 摘要在本机原生与隔离上下文间双向验证，设备另用临时 RSA 身份验证往返。RSA、三种 EC 和 Ed25519 的签名请求验证通过 |
+
+### 本轮参考行为重放
+
+两端输入逐段相同，保留 252 个用例的全部 256 段表达式和原始断言。本机与设备各通过 247 项，另选 16 段脚本各有 16 项与原生输出一致。保留的 5 项原断言差异如下。
+
+| 场景 | 原断言 | Node.js 24.24.0 与当前运行库 |
+| --- | --- | --- |
+| `crypto.getHashes().length` | 5 | 81，包含别名 |
+| `diagnostics_channel.hasSubscribers` 查询无订阅频道 | undefined | false |
+| 加载 `async_hooks` | 要求加载失败 | 均能加载。运行库已验证显式资源及受控回调，不提供引擎内部的 Promise 全量钩子 |
+| `url.resolve` 解析根路径 | 结果前带双引号 | 返回普通字符串 `https://example.com/b` |
+| `util.format('100%%')` | `100%` | `100%%` |
+
 ### 重跑接口清点
 
 选定一台具有可用系统沙箱的设备并设置 ANDROID_SERIAL。以下命令从工程根目录执行，复现本轮原生密钥、证书和直方图接口请使用 Node.js 24.24.0。先核对设备和安装签名，测试 APK 与示例包相互独立。
@@ -165,4 +195,4 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.test/and
 npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 ```
 
-确认仪器测试输出成功后读取 `build/node-audit/android.md` 和 `build/node-audit/android.json`。设备清点还会用原生 Node.js 导入设备回传的直方图与测试密文，校验逐项说明的名称、模式、前后状态和汇总数，并检查是否有未记录的新缺项。顶层和成员结果分别写入 `build/node-audit/remaining.json` 与 `build/node-audit/members.json`。不传序列号时只清点本机隔离上下文，结果写入 vm.md 和 vm.json。清点不采集环境变量、用户密钥或用户文件。
+确认仪器测试输出成功后读取 `build/node-audit/android.md` 和 `build/node-audit/android.json`。设备清点还会用原生 Node.js 导入设备回传的直方图与测试密文，校验逐项说明的名称、模式、前后状态和汇总数，并检查是否有未记录的新缺项。顶层和成员结果分别写入 `build/node-audit/remaining.json` 与 `build/node-audit/members.json`。本轮起点的 31 个缺项和 128 个受限项另写入 `build/node-audit/followup.md` 和 `build/node-audit/followup.json`。不传序列号时只清点本机隔离上下文，结果写入 vm.md 和 vm.json。清点不采集环境变量、用户密钥或用户文件。

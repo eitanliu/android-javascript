@@ -1,0 +1,112 @@
+# Node.js 剩余接口复核
+
+按[本轮起始名单](../js/test/audit/review-initial.json)追踪 31 个缺项和 128 个受限的顶层 API。默认模式与内存卷分别核验，以下缺项的导出状态在两种模式一致。成员按访问路径计数，同一平台差异可能同时出现在顶层和子命名空间。
+
+| 分类 | 起点缺少 | 本轮新增导出 | 仍缺少 |
+| --- | ---: | ---: | ---: |
+| 顶层名称 | 12 | 7 | 5 |
+| 成员路径 | 13 | 5 | 8 |
+| 子命名空间 | 6 | 1 | 5 |
+
+新增导出包含受限实现。身份与调度的验证见 [process-control](../js/test/audit/process-control.cjs)、[ProcessAccessTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ProcessAccessTest.kt)，握手见 [SocketTest](../runtime/src/androidTest/java/com/eitanliu/javascript/SocketTest.kt)、[ServerTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt)、[TlsTransportTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsTransportTest.kt)，异常终止见 [TerminationReportTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TerminationReportTest.kt)。
+
+## 顶层名称
+
+| API | 当前状态 | 支持条件或未对齐原因 |
+| --- | --- | --- |
+| `constants.OPENSSL_VERSION_NUMBER` | 缺少 | Node 返回链接的 OpenSSL 数字版本。脚本密码库与 Android TLS 提供程序没有同一个 OpenSSL 构建版本，不能套用构建机的值。 |
+| `constants.SIGINFO` | 缺少 | macOS 提供状态查询信号，Android/Linux 没有对应信号。复用同一数字会指向不同操作。 |
+| `crypto.setEngine` | 缺少 | Node 调用进程里的 OpenSSL ENGINE 注册机制。隔离运行库没有该注册表或原生插件加载入口，不能选择外部引擎。 |
+| `os.setPriority` | 受限 | 需 changePriority。单参数、PID 0 和当前逻辑 PID 作用于 Android 应用主线程。使用系统 setpriority 并回读，已验证 nice 值实际增加 1。其他 PID 不会传给系统，提高优先级仍受内核权限限制。 |
+| `process.dlopen` | 缺少 | 需要在 Node 进程中装载有 ABI 约定的原生扩展。Android 沙箱没有 Node-API 注册环境或动态库授权。 |
+| `process.execve` | 缺少 | 需要用可执行文件、参数和环境替换当前进程映像。脚本会话没有可替换的独立操作系统进程。 |
+| `process.initgroups` | 受限 | 需 changeIdentity。按用户名或用户 ID 和附加组调用系统 initgroups。Android 的实现依赖 setgroups，普通应用策略禁止此调用，返回 EPERM。 |
+| `process.setegid` | 受限 | 需 changeIdentity。支持组名和数字，设置当前有效组成功。普通应用的系统调用过滤生效时请求其他有效组返回 EPERM，原组保持不变。 |
+| `process.seteuid` | 受限 | 需 changeIdentity。校验用户标识，设置当前有效用户成功。普通应用的系统调用过滤生效时请求其他有效用户返回 EPERM，原用户保持不变。 |
+| `process.setgid` | 受限 | 需 changeIdentity。设置当前实际组成功。普通应用的系统调用过滤生效时请求其他实际组返回 EPERM，原组保持不变。 |
+| `process.setgroups` | 受限 | 需 changeIdentity。校验数组、逐项解析组标识，系统允许时调用 setgroups。普通应用即使传入当前补充组仍收到 EPERM，已核对原生子进程与 Android。 |
+| `process.setuid` | 受限 | 需 changeIdentity。按数字和当前 Android 应用用户名验证同值成功。切换实际用户需系统允许 setuid，API 35 普通应用返回 EPERM，原身份保持不变。 |
+
+## 成员路径
+
+| API | 当前状态 | 支持条件或未对齐原因 |
+| --- | --- | --- |
+| `https.Server.prototype.getTicketKeys` | 缺少 | 系统 SSLSessionContext 不提供读取服务端票据保护密钥的接口，公开会话编号不能代替票据密钥。 |
+| `https.Server.prototype.setTicketKeys` | 缺少 | 系统服务端证书上下文不接受自定义票据保护密钥，不能按 Node 的字节格式注入或轮换。 |
+| `tls.Server.prototype.getTicketKeys` | 缺少 | 系统 SSLSessionContext 不提供读取服务端票据保护密钥的接口，公开会话编号不能代替票据密钥。 |
+| `tls.Server.prototype.setTicketKeys` | 缺少 | 系统服务端证书上下文不接受自定义票据保护密钥，不能按 Node 的字节格式注入或轮换。 |
+| `tls.TLSSocket.prototype.enableTrace` | 已导出 | 对当前套接字启用记录跟踪。系统经过底层连接的记录会向 onConsole 交付方向、协议版本、类型与长度。不输出正文、私钥及完整的 OpenSSL 诊断文本。 |
+| `tls.TLSSocket.prototype.getEphemeralKeyInfo` | 已导出 | 在客户端按系统连接公开的 ServerHello 或 ServerKeyExchange 读取协商组，已核对 TLS 1.2 和 1.3。服务端返回 null，未知组不推测参数。 |
+| `tls.TLSSocket.prototype.getFinished` | 缺少 | 系统没有公开本端 Finished 的验证数据。使用其他应用协议导出值无法替代该报文。 |
+| `tls.TLSSocket.prototype.getPeerFinished` | 缺少 | 对端 Finished 由系统握手内部验证，公开接口不返回其验证数据。 |
+| `tls.TLSSocket.prototype.getSession` | 缺少 | Node 需要可复用的序列化 TLS 会话。Android 仅公开当前会话对象和编号，不提供兼容的序列化内容。 |
+| `tls.TLSSocket.prototype.getTLSTicket` | 已导出 | 返回已验证连接实际收到的 TLS 1.2 NewSessionTicket 内容副本。没有票据时为 undefined。系统未公开 TLS 1.3 加密握手后的票据。 |
+| `tls.TLSSocket.prototype.renegotiate` | 已导出 | TLS 1.3 与原生一致，返回 false 并回调 ERR_SSL_WRONG_SSL_VERSION。TLS 1.2 提交系统握手请求，API 35 未产生二次握手，回调 ERR_TLS_RENEGOTIATION_UNSUPPORTED。 |
+| `tls.TLSSocket.prototype.setKeyCert` | 已导出 | 在服务端 ALPNCallback 中为当前握手选择证书和密钥，已验证真实对端证书。客户端身份应在连接选项中提供，不能替换已完成握手的身份。 |
+| `tls.TLSSocket.prototype.setSession` | 缺少 | Android 客户端只允许提供程序管理自己的会话缓存，不能导入 Node 序列化会话或指定下一次握手必须使用它。 |
+
+## 子命名空间
+
+| API | 当前状态 | 支持条件或未对齐原因 |
+| --- | --- | --- |
+| `crypto.constants.OPENSSL_VERSION_NUMBER` | 缺少 | 应用使用多种库和系统 TLS 实现，没有可用于整个会话的 OpenSSL 数字版本。 |
+| `os.constants.signals.SIGINFO` | 缺少 | Android 没有 macOS 的同名信号，无法返回具有相同语义的编号。 |
+| `process.release.headersUrl` | 缺少 | 没有 Node 原生扩展 ABI 或对应的头文件发布包，不能提供下载地址。 |
+| `process.release.lts` | 缺少 | 运行库没有 Node 发行线的长期支持代号。构建机版本不能用作运行库的支持承诺。 |
+| `process.release.sourceUrl` | 缺少 | 没有与当前系统沙箱等同的 Node 源码发行包，不能返回构建机的源码下载地址。 |
+| `process.report.reportOnFatalError` | 已导出 | 默认关闭，开启后在求值和配置变化时同步报告快照。系统异常终止回调可向授权目录或指定标准流写出 FatalError。不能在已终止的 isolate 内重取栈，纯内存卷无法保留崩溃后的文件。 |
+
+## 原有的 128 个受限顶层 API
+
+每个名称只列一次。下表给出主要验证入口，逐项限制、数据归属和保留原因见[顶层复核](NODE_API_144.md)。具体运行结果见[测试记录](TESTING.md)。用例覆盖表中条件，不代表已验证全部参数、设备和系统版本。
+
+| 模块 | 受限名称 | 复核内容 | 主要用例 |
+| --- | --- | --- | --- |
+| constants | `RTLD_GLOBAL`、`RTLD_LAZY`、`RTLD_LOCAL`、`RTLD_NOW` | 平台标志及别名 | [parity-namespaces](../js/test/contracts/parity-namespaces.js) |
+| constants | `defaultCoreCipherList` | 默认套件来源 | [parity-tls](../js/test/contracts/parity-tls.js) |
+| crypto | `Certificate`、`parsePKCS12` | 签名请求、公钥、口令及证书链 | [rsa](../js/test/audit/rsa.cjs)、[CertificateTest](../runtime/src/androidTest/java/com/eitanliu/javascript/CertificateTest.kt) |
+| crypto | `DiffieHellman`、`DiffieHellmanGroup`、`createDiffieHellman`、`createDiffieHellmanGroup`、`getDiffieHellman` | 命名组、自定义参数和双向结果 | [parity-dh](../js/test/contracts/parity-dh.js) |
+| crypto | `checkPrime`、`checkPrimeSync`、`generatePrime`、`generatePrimeSync` | 大小、类型、余数与回调错误 | [parity-dh](../js/test/contracts/parity-dh.js) |
+| crypto | `fips`、`secureHeapUsed`、`setFips` | 未启用状态、关闭请求及堆统计 | [parity-dh](../js/test/contracts/parity-dh.js) |
+| crypto | `encapsulate`、`decapsulate` | 密文与共享结果跨端互验 | [parity-kem](../js/test/contracts/parity-kem.js)、[key-exchange](../js/test/audit/key-exchange.cjs)、[rsa](../js/test/audit/rsa.cjs) |
+| crypto | `privateDecrypt`、`privateEncrypt`、`publicDecrypt`、`publicEncrypt` | 密钥格式、摘要、标签和往返 | [rsa.test](../js/test/rsa.test.cjs)、[CertificateTest](../runtime/src/androidTest/java/com/eitanliu/javascript/CertificateTest.kt) |
+| dns | `getServers`、`setServers` | 地址规范化、真实服务器、来源和重试 | [parity-dns-servers](../js/test/contracts/parity-dns-servers.js)、[dns-wire](../js/test/audit/dns-wire.cjs)、[DnsTest](../runtime/src/androidTest/java/com/eitanliu/javascript/DnsTest.kt) |
+| events | `EventEmitterAsyncResource` | 资源编号、回调作用域与销毁 | [parity-async-resource](../js/test/contracts/parity-async-resource.js) |
+| fs | `Utf8Stream` | 同步选项、缓冲、重新打开和结束 | [utf8-log](../js/test/host-contracts/utf8-log.js)、[indirect-files](../js/test/host-contracts/indirect-files.js) |
+| fs | `accessSync`、`existsSync`、`readFileSync`、`writeFileSync`、`appendFileSync` | 实时文件、错误及变体调用 | [synchronous](../js/test/host-contracts/synchronous.js)、[indirect-files](../js/test/host-contracts/indirect-files.js)、[HostCallsTest](../runtime/src/androidTest/java/com/eitanliu/javascript/HostCallsTest.kt) |
+| fs | `chmod`、`chmodSync`、`chown`、`chownSync`、`lchmod`、`lchmodSync`、`lchown`、`lchownSync` | 权限位、归属与链接自身 | [metadata](../js/test/host-contracts/metadata.js)、[synchronous](../js/test/host-contracts/synchronous.js)、[HostFilesTest](../runtime/src/androidTest/java/com/eitanliu/javascript/HostFilesTest.kt) |
+| fs | `fchmod`、`fchmodSync`、`fchown`、`fchownSync`、`fstatSync` | 改名和同名替换后的句柄归属 | [descriptor](../js/test/host-contracts/descriptor.js)、[metadata](../js/test/host-contracts/metadata.js) |
+| fs | `closeSync`、`openSync`、`readSync`、`readvSync`、`writeSync`、`writevSync` | 定位读写、多缓冲区和关闭 | [synchronous](../js/test/host-contracts/synchronous.js)、[descriptor](../js/test/host-contracts/descriptor.js) |
+| fs | `fdatasyncSync`、`fsyncSync`、`ftruncateSync`、`truncateSync` | 刷盘与长度变化 | [synchronous](../js/test/host-contracts/synchronous.js) |
+| fs | `futimes`、`futimesSync`、`lutimes`、`lutimesSync`、`utimesSync` | 小数秒、句柄和链接时间 | [timestamps](../js/test/host-contracts/timestamps.js)、[metadata](../js/test/host-contracts/metadata.js) |
+| fs | `copyFileSync`、`cpSync`、`renameSync` | 复制选项、冲突和目标替换 | [links-copy](../js/test/host-contracts/links-copy.js)、[synchronous](../js/test/host-contracts/synchronous.js) |
+| fs | `globSync` | 目录排除、文件 URL、链接和循环 | [glob](../js/test/host-contracts/glob.js) |
+| fs | `link`、`linkSync` | 硬链接或系统拒绝的错误号 | [synchronous](../js/test/host-contracts/synchronous.js)、[HostFilesTest](../runtime/src/androidTest/java/com/eitanliu/javascript/HostFilesTest.kt) |
+| fs | `lstatSync`、`statSync`、`readlink`、`readlinkSync`、`realpathSync`、`symlink`、`symlinkSync` | 链接解析、路径边界及元数据 | [links-copy](../js/test/host-contracts/links-copy.js)、[metadata](../js/test/host-contracts/metadata.js) |
+| fs | `mkdirSync`、`mkdtempDisposableSync`、`mkdtempSync`、`rmSync`、`rmdirSync`、`unlinkSync` | 目录创建、自动清理和递归删除 | [synchronous](../js/test/host-contracts/synchronous.js)、[CapacityTest](../runtime/src/androidTest/java/com/eitanliu/javascript/CapacityTest.kt) |
+| fs | `opendirSync`、`readdirSync` | 目录项、递归与关闭 | [file-streams](../js/test/host-contracts/file-streams.js)、[synchronous](../js/test/host-contracts/synchronous.js) |
+| fs | `statfs`、`statfsSync` | 块数、inode 和整数类型 | [metadata](../js/test/host-contracts/metadata.js)、[synchronous](../js/test/host-contracts/synchronous.js) |
+| fs | `unwatchFile`、`watch`、`watchFile` | 递归注册、变动、取消和关闭 | [watch](../js/test/host-contracts/watch.js)、[HostFilesTest](../runtime/src/androidTest/java/com/eitanliu/javascript/HostFilesTest.kt) |
+| http | `setGlobalProxyFromEnv` | 排除规则、认证、代理与目标双重验证 | [http-exchange](../js/test/audit/http-exchange.cjs)、[NetworkTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NetworkTest.kt) |
+| net | `BoundSocket` | 预留、接管、源端口和释放 | [bound-socket](../js/test/host-contracts/bound-socket.js)、[SocketTest](../runtime/src/androidTest/java/com/eitanliu/javascript/SocketTest.kt)、[ServerTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt) |
+| perf_hooks | `eventLoopUtilization` | 累计与两次采样差值 | [parity-histogram](../js/test/contracts/parity-histogram.js) |
+| perf_hooks | `importHistogram` | 64 位计数、加权状态与跨端导出 | [histograms](../js/test/audit/histograms.cjs)、[parity-histogram](../js/test/contracts/parity-histogram.js) |
+| process | `abort` | 仅终止当前会话及退出码 | [RuntimeTest](../runtime/src/androidTest/java/com/eitanliu/javascript/RuntimeTest.kt) |
+| process | `allowedNodeEnvironmentFlags`、`config` | 启动选项和构建信息 | [parity-process-state](../js/test/contracts/parity-process-state.js) |
+| process | `domain` | 默认值、进入与退出、绑定和错误交付 | [parity-process-state](../js/test/contracts/parity-process-state.js)、[parity-domain](../js/test/contracts/parity-domain.js) |
+| process | `availableMemory`、`cpuUsage`、`resourceUsage`、`threadCpuUsage` | 数据来源、计数及差值 | [process-query](../js/test/host-contracts/process-query.js)、[ProcessAccessTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ProcessAccessTest.kt) |
+| process | `binding` | 常量、类型、字节和错误表 | [parity-bindings](../js/test/contracts/parity-bindings.js) |
+| process | `chdir`、`loadEnvFile` | 工作目录及环境隔离 | [synchronous](../js/test/host-contracts/synchronous.js)、[HostCallsTest](../runtime/src/androidTest/java/com/eitanliu/javascript/HostCallsTest.kt) |
+| process | `debugPort` | 值域和赋值语义 | [parity-debug-port](../js/test/contracts/parity-debug-port.js) |
+| process | `exit`、`reallyExit`、`finalization` | 退出事件、顺序及终止通知 | [exit-19](../js/test/process-exit/exit-19.js)、[immediate-11](../js/test/process-exit/immediate-11.js)、[finalization-17](../js/test/process-exit/finalization-17.js) |
+| process | `getegid`、`geteuid`、`getgid`、`getgroups`、`getuid` | 宿主用户、组与应用归属 | [process-query](../js/test/host-contracts/process-query.js)、[ProcessAccessTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ProcessAccessTest.kt) |
+| process | `kill` | 信号 0、监听和默认动作 | [handled-33](../js/test/process-exit/handled-33.js)、[terminate-143](../js/test/process-exit/terminate-143.js)、[RuntimeTest](../runtime/src/androidTest/java/com/eitanliu/javascript/RuntimeTest.kt) |
+| process | `report` | 标准流、授权卷、报告信号和异常终止 | [report-signal](../js/test/host-contracts/report-signal.js)、[parity-memory-report](../js/test/contracts/parity-memory-report.js)、[TerminationReportTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TerminationReportTest.kt) |
+| process | `setSourceMapsEnabled` | 映射开关和原文件栈位置 | [parity-memory-source-maps](../js/test/contracts/parity-memory-source-maps.js)、[workspace](../js/test/audit/workspace.cjs)、[NodeTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeTest.kt) |
+| process | `setUncaughtExceptionCaptureCallback` | 注册、冲突和错误交付 | [parity-process-state](../js/test/contracts/parity-process-state.js)、[capture-23](../js/test/process-exit/capture-23.js) |
+| process | `umask` | 掩码与新建文件权限 | [metadata](../js/test/host-contracts/metadata.js) |
+| tls | `CLIENT_RENEG_LIMIT`、`CLIENT_RENEG_WINDOW`、`DEFAULT_ECDH_CURVE` | 默认值和系统握手能力 | [parity-tls](../js/test/contracts/parity-tls.js)、[SocketTest](../runtime/src/androidTest/java/com/eitanliu/javascript/SocketTest.kt) |
+| tls | `SecureContext`、`createSecureContext` | 配置、身份和服务端握手 | [parity-tls](../js/test/contracts/parity-tls.js)、[ServerTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt) |
+| tls | `getCACertificates`、`getCertificateCompressionAlgorithms`、`setDefaultCACertificates` | 来源、能力、更新与错误 | [parity-tls](../js/test/contracts/parity-tls.js)、[SocketTest](../runtime/src/androidTest/java/com/eitanliu/javascript/SocketTest.kt) |
+| util | `setTraceSigInt` | 信号中断和堆栈 | [interrupt-130](../js/test/process-exit/interrupt-130.js)、[RuntimeTest](../runtime/src/androidTest/java/com/eitanliu/javascript/RuntimeTest.kt) |
+| util | `transferableAbortController`、`transferableAbortSignal` | 信号转移、原因及多接收者 | [parity-transfer](../js/test/contracts/parity-transfer.js)、[parity-event-target](../js/test/contracts/parity-event-target.js) |

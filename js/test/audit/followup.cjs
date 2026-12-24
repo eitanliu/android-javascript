@@ -1,0 +1,134 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const initial = require('./review-initial.json')
+
+const device = 'runtime/src/androidTest/java/com/eitanliu/javascript/'
+const script = name => 'js/test/contracts/parity-' + name + '.js'
+const host = name => 'js/test/host-contracts/' + name + '.js'
+const android = name => device + name + 'Test.kt'
+const exit = name => 'js/test/process-exit/' + name + '.js'
+const audit = name => 'js/test/audit/' + name + '.cjs'
+
+// 保留起点的名称集合。每组只描述用例覆盖的条件，实际可用范围和未对齐原因以对应 API 行为准。
+const checks = [
+  ['constants', 'RTLD_GLOBAL RTLD_LAZY RTLD_LOCAL RTLD_NOW', '平台标志及别名', script('namespaces')],
+  ['constants', 'defaultCoreCipherList', '默认套件来源', script('tls')],
+  ['crypto', 'Certificate parsePKCS12', '签名请求、公钥、口令及证书链', audit('rsa'), android('Certificate')],
+  ['crypto', 'DiffieHellman DiffieHellmanGroup createDiffieHellman createDiffieHellmanGroup getDiffieHellman',
+    '命名组、自定义参数和双向结果', script('dh')],
+  ['crypto', 'checkPrime checkPrimeSync generatePrime generatePrimeSync', '大小、类型、余数与回调错误', script('dh')],
+  ['crypto', 'fips secureHeapUsed setFips', '未启用状态、关闭请求及堆统计', script('dh')],
+  ['crypto', 'encapsulate decapsulate', '密文与共享结果跨端互验', script('kem'), audit('key-exchange'), audit('rsa')],
+  ['crypto', 'privateDecrypt privateEncrypt publicDecrypt publicEncrypt', '密钥格式、摘要、标签和往返', 'js/test/rsa.test.cjs', android('Certificate')],
+  ['dns', 'getServers setServers', '地址规范化、真实服务器、来源和重试', script('dns-servers'), audit('dns-wire'), android('Dns')],
+  ['events', 'EventEmitterAsyncResource', '资源编号、回调作用域与销毁', script('async-resource')],
+  ['fs', 'Utf8Stream', '同步选项、缓冲、重新打开和结束', host('utf8-log'), host('indirect-files')],
+  ['fs', 'accessSync existsSync readFileSync writeFileSync appendFileSync', '实时文件、错误及变体调用', host('synchronous'), host('indirect-files'), android('HostCalls')],
+  ['fs', 'chmod chmodSync chown chownSync lchmod lchmodSync lchown lchownSync', '权限位、归属与链接自身', host('metadata'), host('synchronous'), android('HostFiles')],
+  ['fs', 'fchmod fchmodSync fchown fchownSync fstatSync', '改名和同名替换后的句柄归属', host('descriptor'), host('metadata')],
+  ['fs', 'closeSync openSync readSync readvSync writeSync writevSync', '定位读写、多缓冲区和关闭', host('synchronous'), host('descriptor')],
+  ['fs', 'fdatasyncSync fsyncSync ftruncateSync truncateSync', '刷盘与长度变化', host('synchronous')],
+  ['fs', 'futimes futimesSync lutimes lutimesSync utimesSync', '小数秒、句柄和链接时间', host('timestamps'), host('metadata')],
+  ['fs', 'copyFileSync cpSync renameSync', '复制选项、冲突和目标替换', host('links-copy'), host('synchronous')],
+  ['fs', 'globSync', '目录排除、文件 URL、链接和循环', host('glob')],
+  ['fs', 'link linkSync', '硬链接或系统拒绝的错误号', host('synchronous'), android('HostFiles')],
+  ['fs', 'lstatSync statSync readlink readlinkSync realpathSync symlink symlinkSync',
+    '链接解析、路径边界及元数据', host('links-copy'), host('metadata')],
+  ['fs', 'mkdirSync mkdtempDisposableSync mkdtempSync rmSync rmdirSync unlinkSync', '目录创建、自动清理和递归删除', host('synchronous'), android('Capacity')],
+  ['fs', 'opendirSync readdirSync', '目录项、递归与关闭', host('file-streams'), host('synchronous')],
+  ['fs', 'statfs statfsSync', '块数、inode 和整数类型', host('metadata'), host('synchronous')],
+  ['fs', 'unwatchFile watch watchFile', '递归注册、变动、取消和关闭', host('watch'), android('HostFiles')],
+  ['http', 'setGlobalProxyFromEnv', '排除规则、认证、代理与目标双重验证', audit('http-exchange'), android('Network')],
+  ['net', 'BoundSocket', '预留、接管、源端口和释放', host('bound-socket'), android('Socket'), android('Server')],
+  ['perf_hooks', 'eventLoopUtilization', '累计与两次采样差值', script('histogram')],
+  ['perf_hooks', 'importHistogram', '64 位计数、加权状态与跨端导出', audit('histograms'), script('histogram')],
+  ['process', 'abort', '仅终止当前会话及退出码', android('Runtime')],
+  ['process', 'allowedNodeEnvironmentFlags config', '启动选项和构建信息', script('process-state')],
+  ['process', 'domain', '默认值、进入与退出、绑定和错误交付', script('process-state'), script('domain')],
+  ['process', 'availableMemory cpuUsage resourceUsage threadCpuUsage', '数据来源、计数及差值', host('process-query'), android('ProcessAccess')],
+  ['process', 'binding', '常量、类型、字节和错误表', script('bindings')],
+  ['process', 'chdir loadEnvFile', '工作目录及环境隔离', host('synchronous'), android('HostCalls')],
+  ['process', 'debugPort', '值域和赋值语义', script('debug-port')],
+  ['process', 'exit reallyExit finalization', '退出事件、顺序及终止通知', exit('exit-19'), exit('immediate-11'), exit('finalization-17')],
+  ['process', 'getegid geteuid getgid getgroups getuid', '宿主用户、组与应用归属', host('process-query'), android('ProcessAccess')],
+  ['process', 'kill', '信号 0、监听和默认动作', exit('handled-33'), exit('terminate-143'), android('Runtime')],
+  ['process', 'report', '标准流、授权卷、报告信号和异常终止', host('report-signal'), script('memory-report'), android('TerminationReport')],
+  ['process', 'setSourceMapsEnabled', '映射开关和原文件栈位置', script('memory-source-maps'), audit('workspace'), android('Node')],
+  ['process', 'setUncaughtExceptionCaptureCallback', '注册、冲突和错误交付', script('process-state'), exit('capture-23')],
+  ['process', 'umask', '掩码与新建文件权限', host('metadata')],
+  ['tls', 'CLIENT_RENEG_LIMIT CLIENT_RENEG_WINDOW DEFAULT_ECDH_CURVE', '默认值和系统握手能力', script('tls'), android('Socket')],
+  ['tls', 'SecureContext createSecureContext', '配置、身份和服务端握手', script('tls'), android('Server')],
+  ['tls', 'getCACertificates getCertificateCompressionAlgorithms setDefaultCACertificates', '来源、能力、更新与错误', script('tls'), android('Socket')],
+  ['util', 'setTraceSigInt', '信号中断和堆栈', exit('interrupt-130'), android('Runtime')],
+  ['util', 'transferableAbortController transferableAbortSignal', '信号转移、原因及多接收者', script('transfer'), script('event-target')],
+]
+
+function links(files) {
+  return files.map(file => {
+    assert.ok(fs.existsSync(path.resolve(__dirname, '../../..', file)), 'Missing review evidence ' + file)
+    return '[' + path.basename(file, path.extname(file)) + '](../' + file + ')'
+  }).join('、')
+}
+
+module.exports = function followup(top, members) {
+  assert.equal(initial.version, top.initialVersion)
+  assert.equal(initial.platform, top.initialPlatform)
+  const prior = new Set(initial.limited)
+  assert.equal(prior.size, 128)
+  assert.equal(initial.limited.length, 128)
+  const rows = []
+  const coverage = {}
+  for (const [module, keys, description, ...files] of checks) {
+    const names = keys.split(' ').map(key => module + '.' + key)
+    for (const name of names) {
+      assert.ok(prior.delete(name), 'Unexpected or repeated limited API ' + name)
+      const entry = top.entries[name]
+      assert.ok(entry && entry.host !== '缺少' && entry.reason, 'Unreviewed API ' + name)
+      coverage[name] = { ...entry, files }
+    }
+    rows.push('| ' + module + ' | ' + keys.split(' ').map(key => '`' + key + '`').join('、') +
+      ' | ' + description + ' | ' + links(files) + ' |')
+  }
+  assert.deepEqual([...prior], [], 'Unreviewed limited APIs')
+  const groups = [
+    ['missing', '顶层名称', 12], ['members', '成员路径', 13], ['namespaces', '子命名空间', 6],
+  ]
+  const summary = []
+  const details = []
+  const results = {}
+  const titles = new Set(initial.limited)
+  for (const [key, label, count] of groups) {
+    assert.equal(initial[key].length, count)
+    const entries = {}
+    let restored = 0
+    details.push('', '## ' + label, '', '| API | 当前状态 | 支持条件或未对齐原因 |', '| --- | --- | --- |')
+    for (const name of initial[key]) {
+      assert.ok(!titles.has(name), 'Repeated starting API ' + name)
+      titles.add(name)
+      const item = key === 'missing' ? top.entries[name] : members.entries[name]
+      assert.ok(item?.reason, 'Missing reason for ' + name)
+      if (key === 'missing') {
+        assert.equal(item.host === '缺少', item.memory === '缺少', 'Different export status ' + name)
+      } else assert.equal(item.group, key)
+      const status = item.host ?? item.status
+      if (status !== '缺少') restored++
+      entries[name] = { status, reason: item.reason }
+      details.push('| `' + name + '` | ' + status + ' | ' + item.reason + ' |')
+    }
+    summary.push('| ' + [label, count, restored, count - restored].join(' | ') + ' |')
+    results[key] = entries
+  }
+  const lines = [
+    '# Node.js 剩余接口复核', '',
+    '按[本轮起始名单](../js/test/audit/review-initial.json)追踪 31 个缺项和 128 个受限的顶层 API。默认模式与内存卷分别核验，以下缺项的导出状态在两种模式一致。成员按访问路径计数，同一平台差异可能同时出现在顶层和子命名空间。', '',
+    '| 分类 | 起点缺少 | 本轮新增导出 | 仍缺少 |', '| --- | ---: | ---: | ---: |', ...summary, '',
+    '新增导出包含受限实现。身份与调度的验证见 ' + links([audit('process-control'), android('ProcessAccess')]) +
+      '，握手见 ' + links([android('Socket'), android('Server'), android('TlsTransport')]) +
+      '，异常终止见 ' + links([android('TerminationReport')]) + '。',
+    ...details, '', '## 原有的 128 个受限顶层 API', '',
+    '每个名称只列一次。下表给出主要验证入口，逐项限制、数据归属和保留原因见[顶层复核](NODE_API_144.md)。具体运行结果见[测试记录](TESTING.md)。用例覆盖表中条件，不代表已验证全部参数、设备和系统版本。', '',
+    '| 模块 | 受限名称 | 复核内容 | 主要用例 |', '| --- | --- | --- | --- |', ...rows,
+  ]
+  return { data: { ...results, limited: coverage }, text: lines.join('\n') + '\n' }
+}

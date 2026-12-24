@@ -7,6 +7,7 @@ const histograms = require('./histograms.cjs')
 const exchange = require('./key-exchange.cjs')
 const remaining = require('./remaining.cjs')
 const memberReview = require('./member-review.cjs')
+const followup = require('./followup.cjs')
 const assert = require('node:assert/strict')
 const { importHistogram } = require('node:perf_hooks')
 const native = snapshot(require)
@@ -120,6 +121,9 @@ async function report() {
     )
     verifyCoverage('host', normal, hostExtra, review, members)
     verifyCoverage('memory', memory, memoryExtra, review, members)
+    const current = followup(review, members)
+    fs.writeFileSync(path.join(folder, 'followup.json'), JSON.stringify(current.data, null, 2) + '\n')
+    fs.writeFileSync(path.join(folder, 'followup.md'), current.text)
     fs.writeFileSync(path.join(folder, 'remaining.json'), JSON.stringify(review, null, 2) + '\n')
     fs.writeFileSync(path.join(folder, 'members.json'), JSON.stringify(members, null, 2) + '\n')
     console.log('Initial API review', Object.keys(review.entries).length, 'host missing', review.hostMissing,
@@ -137,7 +141,7 @@ async function report() {
     '29 个模块共 ' + sum(normal, 'total') + ' 个顶层名称，默认模式未导出 ' + sum(normal, 'missing') +
       ' 个，内存卷模式未导出 ' + sum(memory, 'missing') + ' 个。两种模式独立统计，不将结果合并为覆盖率。',
     '',
-    '初始默认模式的 144 项和内存卷的 86 项见[顶层复核](NODE_API_144.md)。成员路径、函数附加属性、子命名空间及平台差异的原因见[成员复核](NODE_MEMBER_REVIEW.md)。',
+    '初始默认模式的 144 项和内存卷的 86 项见[顶层复核](NODE_API_144.md)。成员路径、函数附加属性、子命名空间及平台差异的原因见[成员复核](NODE_MEMBER_REVIEW.md)。本轮缺项和受限项的验证入口见[剩余接口复核](NODE_FOLLOWUP.md)。',
     '',
     '默认模式剩余 ' + sum(normal, 'members') + ' 个成员缺项、' + sum(normal, 'types') + ' 个描述符差异和 ' +
       sum(normal, 'values') + ' 个数值差异。内存卷模式分别为 ' + sum(memory, 'members') + '、' +
