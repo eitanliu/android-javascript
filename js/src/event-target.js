@@ -1,0 +1,183 @@
+import { Event as BaseEvent, EventTarget as Base, defineEventAttribute } from 'event-target-shim'
+
+const registrations = new WeakMap()
+const targets = new WeakMap()
+const protectedAbort = Symbol('protectedAbort')
+const createSignal = Symbol('createSignal')
+const states = new WeakMap()
+
+function invalid(name) {
+  throw Object.assign(new TypeError('Invalid ' + name), { code: 'ERR_INVALID_ARG_TYPE' })
+}
+
+function capture(options) {
+  return typeof options === 'boolean' ? options : !!options?.capture
+}
+
+export class Event extends BaseEvent {
+  get target() {
+    return super.target ?? targets.get(this) ?? null
+  }
+}
+
+export function targetListeners(target, type) {
+  if (!(target instanceof EventTarget)) invalid('event target')
+  return registrations.get(target)?.get(String(type))?.map(item => item.listener) ?? []
+}
+
+export class EventTarget extends Base {
+  addEventListener(type, listener, options) {
+    if (listener == null) return
+    if (typeof listener !== 'function' && typeof listener !== 'object') invalid('listener')
+    const signal = options?.signal
+    if (signal?.aborted) return
+    const name = String(type)
+    let events = registrations.get(this)
+    if (!events) registrations.set(this, events = new Map())
+    let list = events.get(name)
+    if (!list) events.set(name, list = [])
+    const useCapture = capture(options)
+    if (list.some(item => item.listener === listener && item.capture === useCapture)) return
+    const remove = () => this.removeEventListener(name, listener, useCapture)
+    const once = !!options?.once
+    const invoke = event => {
+      if (once) remove()
+      if (typeof listener === 'function') listener.call(this, event)
+      else listener.handleEvent?.(event)
+    }
+    const item = { listener, invoke, capture: useCapture, protected: !!options?.[protectedAbort] }
+    if (signal) item.abort = addAbortListener(signal, remove)
+    list.push(item)
+    super.addEventListener(name, invoke, { capture: useCapture, passive: !!options?.passive })
+  }
+
+  removeEventListener(type, listener, options) {
+    const list = registrations.get(this)?.get(String(type))
+    if (!list) return
+    const useCapture = capture(options)
+    const index = list.findIndex(item => item.listener === listener && item.capture === useCapture)
+    if (index < 0) return
+    const [item] = list.splice(index, 1)
+    super.removeEventListener(type, item.invoke, useCapture)
+    item.abort?.[Symbol.dispose]()
+    if (!list.length) registrations.get(this).delete(String(type))
+  }
+
+  dispatchEvent(event) {
+    if (event instanceof Event) targets.set(event, this)
+    const list = registrations.get(this)?.get(event.type)
+    const pending = event.type === 'abort' && list?.filter(item => item.protected)
+    const result = super.dispatchEvent(event)
+    // addAbortListener 的一次性监听不受其他监听器 stopImmediatePropagation 的影响。
+    if (pending) {
+      for (const item of pending) {
+        if (!list.includes(item)) continue
+        try {
+          item.invoke(event)
+        } catch (failure) {
+          queueMicrotask(() => { throw failure })
+        }
+      }
+    }
+    return result
+  }
+}
+
+export function addAbortListener(signal, listener) {
+  if (typeof signal?.aborted !== 'boolean' || typeof signal.addEventListener !== 'function') invalid('signal')
+  if (typeof listener !== 'function') invalid('listener')
+  if (signal.aborted) queueMicrotask(listener)
+  else signal.addEventListener('abort', listener, { once: true, [protectedAbort]: true })
+  return { [Symbol.dispose]() { signal.removeEventListener('abort', listener) } }
+}
+
+function failure(message, name, code) {
+  return typeof DOMException === 'function' ? new DOMException(message, name) : Object.assign(new Error(message), { name, code })
+}
+
+function abort(signal, reason = failure('This operation was aborted', 'AbortError', 20)) {
+  const pending = [signal]
+  const changed = []
+  // 先更新整条依赖链的状态，再依次派发事件，监听器可以直接读取组合信号的原因。
+  for (const target of pending) {
+    const state = states.get(target)
+    if (state.aborted) continue
+    state.aborted = true
+    state.reason = reason
+    changed.push(target)
+    for (const ref of state.dependents) {
+      const next = ref.deref()
+      if (next) pending.push(next)
+    }
+    for (const cleanup of state.cleanup) cleanup()
+    state.cleanup.length = 0
+    state.dependents.clear()
+  }
+  for (const target of changed) target.dispatchEvent(new Event('abort'))
+}
+
+export class AbortSignal extends EventTarget {
+  constructor(token) {
+    super()
+    if (token !== createSignal) throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
+    states.set(this, { aborted: false, dependents: new Set(), cleanup: [] })
+  }
+  get [Symbol.toStringTag]() {
+    return 'AbortSignal'
+  }
+  get aborted() {
+    return states.get(this).aborted
+  }
+  get reason() {
+    return states.get(this).reason
+  }
+  throwIfAborted() {
+    if (this.aborted) throw this.reason
+  }
+  static abort(reason) {
+    const signal = new AbortSignal(createSignal)
+    abort(signal, reason)
+    return signal
+  }
+  static timeout(delay) {
+    if (typeof delay !== 'number') invalid('delay')
+    if (!Number.isInteger(delay) || delay < 0 || delay > 0xffffffff) {
+      throw Object.assign(new RangeError('Invalid timeout'), { code: 'ERR_OUT_OF_RANGE' })
+    }
+    const signal = new AbortSignal(createSignal)
+    setTimeout(() => abort(signal, failure('The operation was aborted due to timeout', 'TimeoutError', 23)), delay).unref?.()
+    return signal
+  }
+  static any(signals) {
+    if (typeof signals?.[Symbol.iterator] !== 'function') invalid('signals')
+    const sources = new Set(signals)
+    for (const source of sources) if (!states.has(source)) invalid('signal')
+    const result = new AbortSignal(createSignal)
+    for (const source of sources) {
+      if (source.aborted) {
+        abort(result, source.reason)
+        break
+      }
+      const children = states.get(source).dependents
+      const ref = new WeakRef(result)
+      children.add(ref)
+      states.get(result).cleanup.push(() => children.delete(ref))
+    }
+    return result
+  }
+}
+
+defineEventAttribute(AbortSignal.prototype, 'abort')
+
+export class AbortController {
+  #signal = new AbortSignal(createSignal)
+  get [Symbol.toStringTag]() {
+    return 'AbortController'
+  }
+  get signal() {
+    return this.#signal
+  }
+  abort(reason) {
+    abort(this.#signal, reason)
+  }
+}

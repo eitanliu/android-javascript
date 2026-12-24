@@ -1,5 +1,6 @@
 import { diagnostics } from './channels'
-import { Event, EventTarget, defineEventAttribute } from 'event-target-shim'
+import { defineEventAttribute } from 'event-target-shim'
+import { Event, EventTarget } from './event-target'
 import { createHistogram, importHistogram } from './histogram'
 
 const tracers = new Set()

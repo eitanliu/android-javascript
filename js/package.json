@@ -25,7 +25,6 @@
     "@peculiar/x509": "3.1.0",
     "@pkgjs/parseargs": "0.11.0",
     "@stablelib/constant-time": "2.0.1",
-    "abort-controller": "3.0.0",
     "acorn": "8.19.2",
     "bigint-crypto-utils": "3.3.0",
     "brotli-wasm": "3.0.1",

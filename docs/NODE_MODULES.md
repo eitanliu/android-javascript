@@ -25,7 +25,7 @@
 | dgram | UDP 绑定、连接、队列计数、TTL、组播接口及来源过滤 | 监听与出站端点分别授权。组播需要宿主授权目标组和监听接口。同步形式依赖调用点转换 |
 | diagnostics_channel | 频道复用、订阅、发布、取消、store 绑定及同步、Promise 和回调跟踪 | 无订阅时返回 false。store 可由会话内的 AsyncLocalStorage 提供，不能观察系统引擎的全部 Promise |
 | dns | 地址查询、结果排序、Resolver、服务器切换、本地来源路由、取消、反向解析及 A、AAAA、MX、TXT、SRV、SOA 等记录 | 查询名必须获授权。系统记录查询需 API 29+ 或宿主提供报文。来源和解析器组合必须获准，使用本地应答验证 |
-| events | EventEmitter、once、异步迭代、取消监听、errorMonitor、异步拒绝和 EventEmitterAsyncResource | 资源编号、生命周期和计时器作用域在会话内管理。系统引擎没有 Promise 钩子，EventTarget 监听枚举有限 |
+| events | EventEmitter、EventTarget、once、异步迭代的暂停和恢复、取消监听、errorMonitor、异步拒绝和 EventEmitterAsyncResource | 资源编号、生命周期和计时器作用域在会话内管理。系统引擎没有 Promise 钩子，只枚举运行库事件目标登记的监听器 |
 | fs | 两种模式均提供 44 个同步方法，支持文件编号、FileHandle、读写流、行迭代、Web 字节流、目录、链接、权限、时间、监听、statfs 和 Utf8Stream | 默认模式按可识别调用点等待宿主，可打开普通文件及只读目录。授权限制仍在宿主检查。内存卷直接同步操作，不回写项目 |
 | http | Agent 排队、异步建连、请求选项、头部校验、会话代理和 WebSocket。回环服务支持分块输入、提前发头、分段响应、尾部字段、HEAD 和空闲连接清理 | HTTP 与 WebSocket 分开授权。自建连接需要来源和套接字双重授权，每条连接只处理一次交换，默认客户端不支持请求尾部字段 |
 | https | 证书校验、带宿主证书的回环服务、协议和套件约束、独立 Agent 的 TLS 缓存及禁用缓存 | 不能扩大信任或注入票据密钥。仅使用受控回环测试，未验证公网请求 |

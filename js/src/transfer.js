@@ -1,6 +1,8 @@
 const marked = new WeakSet()
 const controllers = new WeakMap()
 const nativeClone = globalThis.structuredClone
+const errorTypes = new Map([Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError]
+  .map(Type => [Type.name, Type]))
 
 function invalidType() {
   throw Object.assign(new TypeError('Expected an AbortSignal or transferable object'), { code: 'ERR_INVALID_ARG_TYPE' })
@@ -79,13 +81,20 @@ function clone(input, options) {
       target = new Set()
       seen.set(value, target)
       for (const item of value) target.add(copy(item))
+    } else if (typeof DOMException === 'function' && value instanceof DOMException) {
+      target = new DOMException(value.message, value.name)
     } else if (value instanceof Error) {
-      target = new Error(value.message)
+      const Type = errorTypes.get(value.name) ?? Error
+      target = new Type(value.message)
       seen.set(value, target)
-      target.name = value.name
       target.stack = value.stack
-      if ('cause' in value) target.cause = copy(value.cause)
-      if (value.name === 'AbortError') target.code = value.code
+      if (Object.hasOwn(value, 'cause')) Object.defineProperty(target, 'cause', {
+        value: copy(value.cause), writable: true, configurable: true,
+      })
+      if (value.name === 'AbortError' || value.name === 'TimeoutError') {
+        target.name = value.name
+        target.code = value.code
+      }
     } else if (value instanceof WeakMap || value instanceof WeakSet || value instanceof Promise) cloneError()
     else {
       target = Array.isArray(value) ? new Array(value.length) : {}

@@ -1,3 +1,5 @@
+import { addAbortListener } from './event-target'
+
 function abortError(signal) {
   return Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR', cause: signal.reason })
 }
@@ -26,7 +28,7 @@ function wait(delay, value, options = {}, immediate = false) {
       else clearTimeout(timer)
       reject(abortError(signal))
     }
-    signal?.addEventListener('abort', cancel, { once: true })
+    if (signal) addAbortListener(signal, cancel)
   })
 }
 
@@ -65,7 +67,7 @@ export const timerPromises = {
       clearInterval(timer)
       wake?.()
     }
-    signal?.addEventListener('abort', cancel, { once: true })
+    if (signal) addAbortListener(signal, cancel)
     try {
       while (!signal?.aborted || ticks) {
         if (!ticks) await new Promise(resolve => { wake = resolve })

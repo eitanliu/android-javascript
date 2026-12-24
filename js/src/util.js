@@ -5,6 +5,7 @@ import { MIMEType as Mime } from 'whatwg-mimetype'
 import util from '@jspm/core/nodelibs/util'
 import { transferableAbortController, transferableAbortSignal } from './transfer'
 import { setTraceSigInt } from './signals'
+import { addAbortListener } from './event-target'
 
 const wrapCallback = util.promisify
 const customPromise = Symbol.for('nodejs.util.promisify.custom')
@@ -92,13 +93,19 @@ function parseEnv(input) {
   return result
 }
 
-function aborted(signal, resource) {
-  if (!signal?.addEventListener || !resource || !['object', 'function'].includes(typeof resource)) {
-    throw new TypeError('Expected AbortSignal and resource')
+const abortSubscriptions = new FinalizationRegistry(subscription => subscription[Symbol.dispose]())
+
+async function aborted(signal, resource) {
+  if (!(signal instanceof AbortSignal) || !resource || !['object', 'function'].includes(typeof resource)) {
+    throw Object.assign(new TypeError('Expected AbortSignal and resource'), { code: 'ERR_INVALID_ARG_TYPE' })
   }
+  if (signal.aborted) return
   return new Promise(resolve => {
-    if (signal.aborted) resolve()
-    else signal.addEventListener('abort', () => resolve(), { once: true })
+    const subscription = addAbortListener(signal, event => {
+      abortSubscriptions.unregister(subscription)
+      resolve(event)
+    })
+    abortSubscriptions.register(resource, subscription, subscription)
   })
 }
 

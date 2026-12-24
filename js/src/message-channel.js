@@ -1,4 +1,5 @@
-import { Event, EventTarget, defineEventAttribute, getEventAttributeValue, setEventAttributeValue } from 'event-target-shim'
+import { defineEventAttribute, getEventAttributeValue, setEventAttributeValue } from 'event-target-shim'
+import { Event, EventTarget } from './event-target'
 import EventEmitter from './events'
 import { ResourceReference } from './resources'
 import { structuredClone } from './transfer'

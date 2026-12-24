@@ -1,4 +1,5 @@
-import { Event, EventTarget, defineEventAttribute } from 'event-target-shim'
+import { defineEventAttribute } from 'event-target-shim'
+import { Event, EventTarget } from './event-target'
 
 for (const name of ['NONE', 'CAPTURING_PHASE', 'AT_TARGET', 'BUBBLING_PHASE']) {
   Object.defineProperty(Event, name, { enumerable: true, value: Event[name], configurable: false, writable: false })

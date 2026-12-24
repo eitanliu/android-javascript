@@ -218,8 +218,8 @@
 | 140 | `tls.rootCertificates` | 可用 | 可用 | 可用 | 返回构建机 Node 随附的冻结公共根列表，与 bundled 查询一致。该列表不会替换 Android 信任库。 |
 | 141 | `tls.setDefaultCACertificates` | 受限 | 受限 | 受限 | 设置当前会话后续 TLS 与 HTTPS 连接的附加证书检查。脚本能进一步限制信任，不能绕过宿主证书链或主机名校验。 |
 | 142 | `util.setTraceSigInt` | 缺少 | 受限 | 受限 | 启用后，当前会话无处理器的 SIGINT 终止会向宿主日志回传中断栈。不会安装 Android 系统信号处理器，也不能中断其他执行线程。 |
-| 143 | `util.transferableAbortController` | 受限 | 受限 | 受限 | 创建可转移的取消信号，同一会话可通过 structuredClone 和 MessageChannel 投递，保留后续取消通知。不能跨独立 Worker 或进程传递。 |
-| 144 | `util.transferableAbortSignal` | 受限 | 受限 | 受限 | 标记并返回原信号，转移时保留重复引用，已取消原因立即复制，后续取消经异步通知。仅支持当前会话和可复制的值类型。 |
+| 143 | `util.transferableAbortController` | 受限 | 受限 | 受限 | 创建可转移的取消信号。本会话内可通过 structuredClone 和 MessageChannel 多次投递，各接收者独立复制原因和错误类型。系统引擎没有 Worker 传输通道。 |
+| 144 | `util.transferableAbortSignal` | 受限 | 受限 | 受限 | 标记并返回原信号。保留重复引用、已取消状态和可复制的嵌套 cause，后续取消异步交付。普通转发监听与原生行为一致，可能被更早的 stopImmediatePropagation 阻止。 |
 
 ## 验证范围
 

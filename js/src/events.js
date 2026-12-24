@@ -1,5 +1,6 @@
 import Base from '@jspm/core/nodelibs/events'
 import { AsyncResource } from './async-hooks'
+import { addAbortListener, targetListeners } from './event-target'
 
 const capture = Symbol('captureRejections')
 const rejection = Symbol.for('nodejs.rejection')
@@ -74,7 +75,7 @@ Object.assign(EventEmitter, {
   kMaxEventTargetListeners: Symbol('events.maxListeners'),
   kMaxEventTargetListenersWarned: Symbol('events.warned'),
   getEventListeners(emitter, name) {
-    return emitter.listeners(name)
+    return typeof emitter?.listeners === 'function' ? emitter.listeners(name) : targetListeners(emitter, name)
   },
   getMaxListeners(emitter) {
     return emitter.getMaxListeners?.() ?? limits.get(emitter) ?? EventEmitter.defaultMaxListeners
@@ -88,12 +89,7 @@ Object.assign(EventEmitter, {
       else throw new TypeError('Expected an event emitter or target')
     }
   },
-  addAbortListener(signal, listener) {
-    if (typeof listener !== 'function') throw new TypeError('Expected a listener')
-    if (signal.aborted) queueMicrotask(listener)
-    else signal.addEventListener('abort', listener, { once: true })
-    return { [Symbol.dispose]() { signal.removeEventListener('abort', listener) } }
-  },
+  addAbortListener,
 })
 
 function abortError(signal) {
@@ -129,23 +125,41 @@ EventEmitter.prototype.emit = function (name, ...args) {
 }
 
 // 监听在调用时建立，确保调用方首次 next 之前到达的事件也不丢失。
-EventEmitter.on = (source, name, { signal, close = [] } = {}) => {
+EventEmitter.on = (source, name, options = {}) => {
+  const { signal, close = [] } = options
   if (signal?.aborted) throw abortError(signal)
+  const high = options.highWaterMark ?? options.highWatermark ?? Number.MAX_SAFE_INTEGER
+  const low = options.lowWaterMark ?? options.lowWatermark ?? 1
+  for (const value of [high, low]) {
+    if (typeof value !== 'number') throw Object.assign(new TypeError('Expected a number'), { code: 'ERR_INVALID_ARG_TYPE' })
+    if (!Number.isSafeInteger(value) || value < 1) throw Object.assign(new RangeError('Invalid watermark'), { code: 'ERR_OUT_OF_RANGE' })
+  }
+  const emitter = typeof source?.on === 'function'
+  const add = emitter ? source.on.bind(source) : source.addEventListener.bind(source)
+  const remove = emitter ? source.removeListener.bind(source) : source.removeEventListener.bind(source)
   const buffered = []
   const waiting = []
   let ended = false
   let failure
+  let paused = false
+  let subscription
   function push(...value) {
     if (waiting.length) waiting.shift().resolve({ value, done: false })
-    else buffered.push(value)
+    else {
+      buffered.push(value)
+      if (!paused && buffered.length > high) {
+        paused = true
+        source.pause()
+      }
+    }
   }
   function finish() {
     if (ended) return
     ended = true
-    source.off(name, push)
-    if (name !== 'error') source.off('error', fail)
-    for (const event of close) source.off(event, finish)
-    signal?.removeEventListener('abort', abort)
+    remove(name, push)
+    if (emitter && name !== 'error') remove('error', fail)
+    for (const event of close) remove(event, finish)
+    subscription?.[Symbol.dispose]()
     for (const task of waiting.splice(0)) task.resolve({ done: true })
   }
   function fail(error) {
@@ -156,16 +170,23 @@ EventEmitter.on = (source, name, { signal, close = [] } = {}) => {
   function abort() {
     fail(abortError(signal))
   }
-  source.on(name, push)
-  if (name !== 'error') source.on('error', fail)
-  for (const event of close) source.on(event, finish)
-  signal?.addEventListener('abort', abort, { once: true })
+  add(name, push)
+  if (emitter && name !== 'error') add('error', fail)
+  for (const event of close) add(event, finish)
+  if (signal) subscription = addAbortListener(signal, abort)
   return {
     [Symbol.asyncIterator]() {
       return this
     },
     async next() {
-      if (buffered.length) return { value: buffered.shift(), done: false }
+      if (buffered.length) {
+        const value = buffered.shift()
+        if (paused && buffered.length < low) {
+          paused = false
+          source.resume()
+        }
+        return { value, done: false }
+      }
       if (failure) {
         const error = failure
         failure = undefined
@@ -178,6 +199,13 @@ EventEmitter.on = (source, name, { signal, close = [] } = {}) => {
       finish()
       buffered.length = 0
       return { done: true }
+    },
+    throw(error) {
+      if (!(error instanceof Error)) throw Object.assign(new TypeError('Expected an Error'), { code: 'ERR_INVALID_ARG_TYPE' })
+      fail(error)
+    },
+    async [Symbol.asyncDispose]() {
+      await this.return()
     },
   }
 }
