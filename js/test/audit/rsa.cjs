@@ -1,10 +1,18 @@
-module.exports = function exchange(load, { spkac, pem, bundle, spki, encrypted, kem }) {
+module.exports = function exchange(load, { spkac, pem, bundle, spki, encrypted, kem, additionalRequests, additionalDigests }) {
   const c = load('node:crypto')
   const assert = load('node:assert/strict')
   assert.equal(c.Certificate.verifySpkac(spkac), true)
   const verifier = new c.Certificate()
   assert.equal(verifier.exportChallenge(spkac).toString(), 'android-fixture')
   assert.equal(verifier.exportPublicKey(spkac).toString(), pem)
+  for (const request of additionalRequests) {
+    assert.equal(c.Certificate.verifySpkac(request.spkac), true)
+    assert.equal(verifier.exportChallenge(request.spkac).toString(), 'android-fixture')
+    assert.equal(verifier.exportPublicKey(request.spkac).toString(), request.pem)
+    const damaged = Buffer.from(request.spkac, 'base64')
+    damaged[damaged.length - 1] ^= 1
+    assert.equal(verifier.verifySpkac(damaged.toString('base64')), false)
+  }
   assert.equal(verifier.verifySpkac('invalid'), false)
   assert.equal(verifier.exportChallenge('invalid'), '')
   const bytes = Buffer.from(bundle, 'base64')
@@ -32,6 +40,13 @@ module.exports = function exchange(load, { spkac, pem, bundle, spki, encrypted, 
   const label = Buffer.from('checked')
   const output = c.publicEncrypt({ key: pub, oaepHash: 'sha256', oaepLabel: label }, input)
   assert.deepStrictEqual(c.privateDecrypt({ key, oaepHash: 'sha256', oaepLabel: label }, output), input)
+  const extra = {}
+  for (const oaepHash of ['sha224', 'sha512-256', 'sha3-256', 'blake2b512', 'sm3']) {
+    const sealed = c.publicEncrypt({ key: pub, oaepHash }, input)
+    const other = additionalDigests ? Buffer.from(additionalDigests[oaepHash], 'base64') : sealed
+    assert.deepStrictEqual(c.privateDecrypt({ key, oaepHash }, other), input)
+    extra[oaepHash] = sealed.toString('base64')
+  }
   const signed = c.privateEncrypt(key, input)
   assert.deepStrictEqual(c.publicDecrypt(pub, signed), input)
   const digest = data => c.createHash('sha256').update(data).digest('hex')
@@ -44,7 +59,7 @@ module.exports = function exchange(load, { spkac, pem, bundle, spki, encrypted, 
   assert.throws(() => c.parsePKCS12(bytes, { passphrase: 'incorrect' }), { code: 'ERR_OSSL_PKCS12_MAC_VERIFY_FAILURE' })
   assert.throws(() => c.parsePKCS12(bytes, { passphrase: 'invalid\0' }), { code: 'ERR_INVALID_ARG_VALUE' })
   return {
-    output: output.toString('base64'), signed: signed.toString('base64'),
+    output: output.toString('base64'), signed: signed.toString('base64'), extra,
     kem: { ciphertext: ciphertext.toString('base64'), expected: digest(sharedKey) },
   }
 }

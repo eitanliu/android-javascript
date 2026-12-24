@@ -37,7 +37,7 @@
 
 | 序号 | API | 上轮默认 | 当前默认 | 当前内存卷 | 实测行为、条件或无法对齐的原因 |
 | ---: | --- | --- | --- | --- | --- |
-| 8 | `crypto.Certificate` | 受限 | 受限 | 受限 | 解析 RSA SPKAC，支持静态和实例形式的挑战值、公钥导出与签名校验。验证 SHA-256 请求及非法输入，未覆盖其他公钥体系。 |
+| 8 | `crypto.Certificate` | 受限 | 受限 | 受限 | 静态和实例接口可验证 RSA、P-256、P-384、P-521 与 Ed25519 的 SPKAC，导出挑战和公钥。已验证正常输入和受损签名。其他公钥与签名算法组合未覆盖。 |
 | 9 | `crypto.DiffieHellman` | 受限 | 受限 | 受限 | 构造器接受命名组的参数及通过提供程序完整校验的自定义安全素数和生成元。已验证生成元 4 的双向交换。按位数创建任意 DH 参数仍缺少可直接调用的系统实现。 |
 | 10 | `crypto.DiffieHellmanGroup` | 受限 | 受限 | 受限 | 支持标准命名组、生成密钥和计算共享结果。没有启用依赖库显式禁用的旧组。 |
 | 11 | `crypto.checkPrime` | 受限 | 受限 | 受限 | 支持字节视图、ArrayBuffer、BigInt 和回调。参数无效在调用时同步抛错，结果异步交付。计算占用当前 isolate。 |
@@ -52,10 +52,10 @@
 | 20 | `crypto.getDiffieHellman` | 受限 | 受限 | 受限 | 大小写不敏感，检查五个标准组的参数长度和生成元，使用 modp14 验证双方交换及密钥恢复。 |
 | 21 | `crypto.getFips` | 可用 | 可用 | 可用 | 返回 0，与未启用 FIPS 的原生测试环境相同。 |
 | 22 | `crypto.parsePKCS12` | 受限 | 受限 | 受限 | 支持 RSA 和 EC 私钥、匹配证书和附加证书，验证正确口令、错误口令及嵌入零字节。其他密钥种类、密码保护和多身份选择受解析库限制。 |
-| 23 | `crypto.privateDecrypt` | 受限 | 受限 | 受限 | 支持 RSA-OAEP 及标签，验证 SHA-256 和平台互通。不支持未填充或旧式私钥解密选项。 |
+| 23 | `crypto.privateDecrypt` | 受限 | 受限 | 受限 | 支持 RSA-OAEP、标签及已接入的定长摘要。已核对 SHA-224、SHA-256、SHA-512/256、SHA3-256、BLAKE2b 和 SM3 的密文。未提供其他私钥解密填充。 |
 | 24 | `crypto.privateEncrypt` | 受限 | 受限 | 受限 | 使用既有 RSA 库处理 PKCS#1 签名块，原生端可恢复原始字节。不开放无填充运算。 |
 | 25 | `crypto.publicDecrypt` | 受限 | 受限 | 受限 | 支持与 privateEncrypt 互操作的 PKCS#1 格式，其他填充选项拒绝。 |
-| 26 | `crypto.publicEncrypt` | 受限 | 受限 | 受限 | 支持默认 OAEP、SHA-1、SHA-256、SHA-384、SHA-512 和标签，未提供全部 OpenSSL 填充模式。 |
+| 26 | `crypto.publicEncrypt` | 受限 | 受限 | 受限 | 支持默认 OAEP、自选定长摘要和标签，随机种子来自系统。已验证原生 Node 与隔离环境双向交换，系统设备使用临时密钥验证。现有提供程序没有覆盖全部 OpenSSL 填充选项。 |
 | 27 | `crypto.secureHeapUsed` | 受限 | 受限 | 受限 | 无独立安全堆，按未配置安全堆的 Node 默认状态报告 total、used、min 和 utilization。不能用来测量 JS 堆或 Android 内存。 |
 | 28 | `crypto.setEngine` | 缺少 | 缺少 | 缺少 | Node 调用进程里的 OpenSSL ENGINE 注册机制。隔离运行库没有该注册表或原生插件加载入口，不能选择外部引擎。 |
 | 29 | `crypto.setFips` | 受限 | 受限 | 受限 | 关闭请求可用，开启请求报 ERR_CRYPTO_FIPS_UNAVAILABLE。没有可切换的 FIPS 提供程序。 |

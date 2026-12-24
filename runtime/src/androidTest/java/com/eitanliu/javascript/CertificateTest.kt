@@ -87,6 +87,7 @@ class CertificateTest {
         val fixture = buildJsonObject {
             put("spkac", request.getValue("spkac"))
             put("pem", request.getValue("pem"))
+            put("additionalRequests", request.getValue("additionalRequests"))
             put("bundle", encode(data))
             put("spki", encode(keys.public.encoded))
             put("encrypted", encode(cipher.doFinal("sample".toByteArray())))

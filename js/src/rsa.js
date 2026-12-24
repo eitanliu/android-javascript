@@ -1,5 +1,8 @@
+import { ed25519 } from '@noble/curves/ed25519.js'
 import { X509Certificate } from './certificates'
+import { hashFor } from './digests.mjs'
 import { library, setEntropy } from './forge'
+import { importKey, keyBytes, Verify } from './keys'
 
 const keys = new WeakMap()
 const jwkFields = { n: 'n', e: 'e', d: 'd', p: 'p', q: 'q', dp: 'dP', dq: 'dQ', qi: 'qInv' }
@@ -9,6 +12,7 @@ export function rsaKem(input, ciphertext) {
   const key = keys.get(input)
   const forge = library()
   const size = Math.ceil(key.n.bitLength() / 8)
+  if (key.n.bitLength() < 3 || key.n.signum() !== 1) invalid('ERR_CRYPTO_OPERATION_FAILED')
   if (ciphertext && ciphertext.length !== size) invalid('ERR_CRYPTO_OPERATION_FAILED')
   const prng = {
     getBytesSync(count) {
@@ -142,15 +146,40 @@ export function exportRsa(object, { format, type, cipher, passphrase }) {
   return '-----BEGIN ' + label + '-----\n' + lines + '\n-----END ' + label + '-----\n'
 }
 
-function oaep(options) {
-  const name = (options.oaepHash ?? 'sha1').toLowerCase().replace('-', '')
-  if (!['sha1', 'sha256', 'sha384', 'sha512'].includes(name)) invalid('ERR_OSSL_EVP_INVALID_DIGEST')
+function oaep(options, randomBytes) {
+  const name = options.oaepHash ?? 'sha1'
+  if (typeof name !== 'string') invalid()
+  let hash
+  try {
+    hash = hashFor(name)
+  } catch {
+    invalid('ERR_OSSL_EVP_INVALID_DIGEST')
+  }
+  if (/^shake/i.test(name)) invalid('ERR_OSSL_RSA_INVALID_LENGTH')
+  let state
+  const md = {
+    digestLength: hash.outputLen,
+    start() {
+      state = hash.create()
+    },
+    update(data) {
+      state.update(Buffer.from(data, 'latin1'))
+    },
+    digest() {
+      return library().util.createBuffer(Buffer.from(state.digest()).toString('latin1'))
+    },
+  }
   const label = options.oaepLabel == null ? '' : bytes(options.oaepLabel, options.encoding).toString('latin1')
-  return { md: library().md[name].create(), label }
+  return { md, label, seed: randomBytes?.(md.digestLength).toString('latin1') }
 }
 
+const ecSignatures = new Map([
+  ['1.2.840.10045.4.1', 'sha1'], ['1.2.840.10045.4.3.1', 'sha224'], ['1.2.840.10045.4.3.2', 'sha256'],
+  ['1.2.840.10045.4.3.3', 'sha384'], ['1.2.840.10045.4.3.4', 'sha512'],
+])
+
 function spkac(input, encoding) {
-  const { asn1, pki } = library()
+  const { asn1 } = library()
   const data = bytes(input, encoding).toString('ascii').trim()
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return
   try {
@@ -160,11 +189,11 @@ function spkac(input, encoding) {
     const [key, challenge] = request.value
     if (challenge.type !== asn1.Type.IA5STRING || signature.value.charCodeAt(0) !== 0) return
     return {
-      publicKey: pki.publicKeyFromAsn1(asn1.fromDer(asn1.toDer(key))),
+      publicKey: importKey({ format: 'der', type: 'spki', key: asDer(key) }, 'public'),
       challenge: Buffer.from(challenge.value, 'latin1'),
-      data: asn1.toDer(request).getBytes(),
-      algorithm: pki.oids[asn1.derToOid(algorithm.value[0].value)],
-      signature: signature.value.slice(1),
+      data: asDer(request),
+      algorithm: asn1.derToOid(algorithm.value[0].value),
+      signature: Buffer.from(signature.value.slice(1), 'latin1'),
     }
   } catch {
     return undefined
@@ -182,15 +211,21 @@ Object.assign(Certificate, {
   exportPublicKey(input, encoding) {
     const request = spkac(input, encoding)
     if (!request) return ''
-    return Buffer.from(library().pki.publicKeyToPem(request.publicKey, 64).replaceAll('\r\n', '\n'))
+    return Buffer.from(request.publicKey.export({ type: 'spki', format: 'pem' }))
   },
   verifySpkac(input, encoding) {
     const request = spkac(input, encoding)
-    const hash = /^(sha1|sha256|sha384|sha512)WithRSAEncryption$/i.exec(request?.algorithm)?.[1].toLowerCase()
-    if (!hash) return false
+    if (!request) return false
+    const { publicKey, data, algorithm, signature } = request
     try {
-      const digest = library().md[hash].create().update(request.data).digest().getBytes()
-      return request.publicKey.verify(digest, request.signature)
+      if (publicKey.asymmetricKeyType === 'ec' && ecSignatures.has(algorithm)) {
+        return new Verify(ecSignatures.get(algorithm)).update(data).verify(publicKey, signature)
+      }
+      if (publicKey.asymmetricKeyType === 'ed25519' && algorithm === '1.3.101.112') {
+        return ed25519.verify(signature, data, keyBytes(publicKey), { zip215: false })
+      }
+      const hash = /^(sha1|sha256|sha384|sha512)WithRSAEncryption$/i.exec(library().pki.oids[algorithm])?.[1]
+      return !!hash && publicKey.asymmetricKeyType === 'rsa' && rsaSignature(hash, data, publicKey, signature)
     } catch {
       return false
     }
@@ -249,7 +284,7 @@ export function rsaMethods(randomBytes, makeKey, getKey) {
   return {
     Certificate,
     parsePKCS12: (bundle, options = {}) => parseBundle(bundle, options, makeKey, getKey),
-    publicEncrypt: transform((key, text, options) => key.encrypt(text, 'RSA-OAEP', oaep(options)), 'public', RSA_PKCS1_OAEP_PADDING),
+    publicEncrypt: transform((key, text, options) => key.encrypt(text, 'RSA-OAEP', oaep(options, randomBytes)), 'public', RSA_PKCS1_OAEP_PADDING),
     privateDecrypt: transform((key, text, options) => key.decrypt(text, 'RSA-OAEP', oaep(options)), 'private', RSA_PKCS1_OAEP_PADDING),
     privateEncrypt: transform((key, text) => key.sign(text, 'NONE'), 'private', RSA_PKCS1_PADDING),
     publicDecrypt: transform((key, text) => library().pki.rsa.decrypt(text, key, true), 'public', RSA_PKCS1_PADDING),
