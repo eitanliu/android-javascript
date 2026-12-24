@@ -1,5 +1,6 @@
 import path from 'path-browserify'
 import { hostMethod } from './host-sync'
+import { installGlob } from './glob'
 
 const readChildren = Symbol('readChildren')
 
@@ -111,17 +112,6 @@ Dir.prototype.readSyncRecursive = hostMethod('readSyncRecursive', function (entr
   return this[readChildren](entry)
 })
 
-function patterns(value) {
-  const values = Array.isArray(value) ? value : [value]
-  return name => values.some(pattern => path.matchesGlob(name, pattern))
-}
-
-function matches(pattern, options = {}) {
-  const include = patterns(pattern)
-  const exclude = typeof options.exclude === 'function' ? options.exclude : patterns(options.exclude ?? [])
-  return (name, entry) => include(name) && !exclude(options.withFileTypes && typeof options.exclude === 'function' ? entry : name)
-}
-
 export function commonFiles(fs) {
   fs.Dir = Dir
   fs.promises.constants = fs.constants
@@ -131,26 +121,6 @@ export function commonFiles(fs) {
   }
   fs.opendir = (folder, ...args) => asCallback(fs.promises.opendir(folder, ...args.slice(0, -1)), args.at(-1))
   fs.openAsBlob = async (file, options) => new Blob([await fs.promises.readFile(file)], options)
-  fs.promises.glob = async function *(pattern, options = {}) {
-    const accept = matches(pattern, options)
-    const root = options.cwd ?? '.'
-    const todo = ['']
-    while (todo.length) {
-      const parent = todo.pop()
-      for (const entry of await fs.promises.readdir(path.join(root, parent), { withFileTypes: true })) {
-        const next = path.join(parent, entry.name)
-        if (accept(next, entry)) yield options.withFileTypes ? entry : next
-        if (entry.isDirectory()) todo.push(next)
-      }
-    }
-  }
-  fs.glob = (pattern, ...args) => {
-    const task = async () => {
-      const results = []
-      for await (const item of fs.promises.glob(pattern, ...args.slice(0, -1))) results.push(item)
-      return results
-    }
-    asCallback(task(), args.at(-1))
-  }
+  installGlob(fs)
   return fs
 }

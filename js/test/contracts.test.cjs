@@ -22,6 +22,14 @@ test('indirectFilesInMemory', async t => {
   assert.equal(await run(script, true), 'ok')
 })
 
+// 目录过滤、文件 URL 和链接循环在内存卷不依赖宿主端口。
+test('globInMemory', async t => {
+  const run = await sandbox({}, {}, { memoryFileSystem: true })
+  t.after(run.close)
+  const script = fs.readFileSync(path.join(__dirname, 'host-contracts/glob.js'), 'utf8')
+  assert.equal(await run(script, true), 'ok')
+})
+
 for (const file of fs.readdirSync(exits).filter(name => name.endsWith('.js'))) {
   for (const memoryFileSystem of [false, true]) {
     // 退出码和会话终止不能由脚本的 catch 改写。

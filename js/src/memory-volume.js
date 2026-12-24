@@ -4,6 +4,7 @@ import { utf8Stream } from './utf8-stream'
 import { statDates, StatFs, umask } from './file-metadata'
 import { attachFileStreams } from './file-streams'
 import { directoryListing } from './volumes'
+import { installGlob } from './glob'
 import { pathModules } from './paths'
 
 // 保留内存卷自己的目录遍历和并发检查。额外读取的子目录在原目录读完后依次交付。
@@ -83,6 +84,7 @@ export function memoryVolume(heapBytes = 0) {
   volume.WriteStream = fs.WriteStream
   statDates(fs.Stats)
   directoryEntries(fs)
+  installGlob(fs, true)
   store.fromNestedJSON({
     '/dev': { stdin: '', stdout: '', stderr: '' },
     '/usr/bin': {},
