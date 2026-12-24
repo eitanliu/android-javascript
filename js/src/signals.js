@@ -36,21 +36,26 @@ export function installSignals(process, os, stop) {
   process.abort = () => terminate('SIGABRT')
   process.kill = (target, signal) => {
     if (target != (target | 0)) throw signalError('ERR_INVALID_ARG_TYPE', 'Invalid pid', TypeError)
+    const numeric = signal === (signal | 0)
+    const name = numeric ? Object.keys(signals).find(key => signals[key] === signal) : signal || 'SIGTERM'
+    if (!numeric && !Object.hasOwn(signals, name)) {
+      throw signalError('ERR_UNKNOWN_SIGNAL', 'Unknown signal: ' + signal, TypeError)
+    }
     if (Number(target) !== pid && Number(target) !== 0) {
       throw Object.assign(signalError('ESRCH', 'kill ESRCH'), { syscall: 'kill', errno: -os.constants.errno.ESRCH })
     }
     if (signal === 0) return true
-    const numeric = typeof signal === 'number' && Number.isInteger(signal)
-    const name = numeric ? Object.keys(signals).find(key => signals[key] === signal) : signal || 'SIGTERM'
-    if (!Object.hasOwn(signals, name)) {
-      if (numeric) throw Object.assign(signalError('EINVAL', 'kill EINVAL'), { syscall: 'kill' })
-      throw signalError('ERR_UNKNOWN_SIGNAL', 'Unknown signal: ' + signal, TypeError)
+    if (!name) {
+      throw Object.assign(signalError('EINVAL', 'kill EINVAL'), { syscall: 'kill', errno: -os.constants.errno.EINVAL })
     }
     if (name === 'SIGSTOP' || name === 'SIGTSTP') {
       throw signalError('ENOTSUP', 'The system isolate cannot be suspended')
     }
-    if (name !== 'SIGKILL' && process.listenerCount(name)) {
-      setImmediate(() => process.emit(name, name, signals[name]))
+    // 同一信号编号可能有多个已订阅名称。按监听器注册顺序异步交付各自的名称和同一个编号。
+    const number = signals[name]
+    const listeners = process.eventNames().filter(event => signals[event] === number)
+    if (name !== 'SIGKILL' && listeners.length) {
+      for (const event of listeners) setImmediate(() => process.emit(event, event, number))
     } else if (!['SIGCHLD', 'SIGCONT', 'SIGPIPE', 'SIGURG', 'SIGWINCH'].includes(name)) {
       terminate(name)
     }

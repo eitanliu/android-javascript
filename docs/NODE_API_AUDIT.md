@@ -195,6 +195,10 @@
 
 - 缺少 `os.constants.signals.SIGINFO`、`process.release.headersUrl`、`process.release.lts`、`process.release.sourceUrl`
 
+## Android 信号别名
+
+两种文件模式均实测 `SIGIOT` 与 `SIGABRT` 共用编号 6，`SIGPOLL` 与 `SIGIO` 共用编号 29，`SIGUNUSED` 与 `SIGSYS` 共用编号 31。平台独有的别名不计入桌面基线，也不抵消 SIGINFO 缺项。
+
 ## 可选 Node.js 发行信息
 
 使用 `SessionOptions(useNodeReleaseMetadata = true)` 后，已分别核对构建时 Node.js v24.24.0 的版本字段、发行信息和诊断报告。下列结果只统计启用选项的会话，默认统计保持 Android 身份。

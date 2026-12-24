@@ -129,6 +129,19 @@ async function report() {
     release,
   }
   if (info) {
+    // 桌面基线可能没有 Android 上可用的名称。按设备实际值核对两种模式及相应的命名空间。
+    const aliases = { SIGIOT: 'SIGABRT', SIGPOLL: 'SIGIO', SIGUNUSED: 'SIGSYS' }
+    report.signalAliases = {}
+    for (const [alias, name] of Object.entries(aliases)) {
+      const value = hostSnapshot.constants[name]
+      assert.match(value, /^number:\d+$/)
+      for (const [modules, fields] of [[hostSnapshot, hostFields], [memorySnapshot, memoryFields]]) {
+        assert.equal(modules.constants[alias], value, alias)
+        assert.equal(modules.constants[name], value, name)
+        assert.equal(fields.namespaces['os.constants.signals.' + alias], 'number', alias)
+      }
+      report.signalAliases[alias] = { name, number: Number(value.slice(7)) }
+    }
     const review = remaining(hostSnapshot, memorySnapshot)
     const members = memberReview(
       { modules: native, extra },
@@ -211,6 +224,12 @@ async function report() {
         if (items.length) lines.push('', '- ' + field + ' ' + items.map(item => '`' + item + '`').join('、'))
       }
     }
+  }
+  if (info) {
+    const pairs = Object.entries(report.signalAliases).map(([alias, { name, number }]) =>
+      '`' + alias + '` 与 `' + name + '` 共用编号 ' + number)
+    lines.push('', '## Android 信号别名', '',
+      '两种文件模式均实测 ' + pairs.join('，') + '。平台独有的别名不计入桌面基线，也不抵消 SIGINFO 缺项。')
   }
   lines.push('', '## 可选 Node.js 发行信息', '',
     '使用 `SessionOptions(useNodeReleaseMetadata = true)` 后，已分别核对构建时 Node.js ' + target.version +

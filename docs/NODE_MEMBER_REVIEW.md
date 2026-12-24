@@ -295,7 +295,7 @@
 | 207 | `os.constants.dlopen.RTLD_LAZY` | 已导出 | 返回延迟绑定标志。Android 保留该值但不承诺延迟解析。 |
 | 208 | `os.constants.dlopen.RTLD_LOCAL` | 已导出 | 公开 Android 的局部符号标志 0。 |
 | 209 | `os.constants.dlopen.RTLD_NOW` | 已导出 | 按 ABI 返回立即解析的标志值，设备验证覆盖 64 位。 |
-| 210 | `os.constants.signals.SIGINFO` | 缺少 | Android 没有 SIGINFO。实测 macOS 的编号 29 在 Android 上对应 SIGIO，保留平台差异。 |
+| 210 | `os.constants.signals.SIGINFO` | 缺少 | Android 系统未定义 SIGINFO。信号表只读，编号 29 对应 SIGIO 与 SIGPOLL。将 SIGINFO 用作退出码转换参数时报告 ERR_INVALID_ARG_VALUE，设置报告信号时报告 ERR_UNKNOWN_SIGNAL。 |
 | 211 | `process.features.cached_builtins` | 已导出 | 返回 false。运行库没有 Node 启动快照中的内置模块代码缓存。 |
 | 212 | `process.features.ipv6` | 已导出 | 表示运行库具备 IPv6 地址和回环能力。实际端点仍受授权与设备网络限制。 |
 | 213 | `process.features.openssl_is_boringssl` | 已导出 | 已识别为系统 Conscrypt 且有对应 AOSP 宏时为 true，不以构建机 Node 的链接库代替设备提供程序。 |
@@ -337,6 +337,10 @@
 | zlib | 11 | `BrotliCompress.captureRejections`、`BrotliDecompress.captureRejections`、`Deflate.captureRejections`、`DeflateRaw.captureRejections`、`Gunzip.captureRejections`、`Gzip.captureRejections`、`Inflate.captureRejections`、`InflateRaw.captureRejections`、`Unzip.captureRejections`、`ZstdCompress.captureRejections`、`ZstdDecompress.captureRejections` |
 
 属性复核包括可写的流构造器和 globalAgent、只读的权限常量、按需创建的进程标准流、错误捕获选项和编码器状态。补充扫描的 6 条描述符差异也已对齐，涉及 crypto.constants.defaultCipherList、crypto.webcrypto.subtle、process.features.require_module、process.features.typescript，以及 zlib.codes 中的 Z_MEM_ERROR 与 Z_VERSION_ERROR。
+
+[常量表测试](../js/test/contracts/parity-bindings.js)另查属性的可写性、可配置性和对象身份。顶层常量表与信号表冻结，模块的 constants 属性只读。文件、系统、密码和压缩模块与相应的常量绑定共享同一对象。trace 和 internal 只提供事件阶段、无扩展名文件格式的数字定义。
+
+以 NDK 30 的四种 ABI 对照 signal.h，SIGPOLL 是 SIGIO 的别名，SIGUNUSED 与 SIGSYS 编号相同，SIGIOT 与 SIGABRT 编号相同。[信号测试](../js/test/contracts/parity-signals.js)核对名称校验、别名监听、退出码及不支持的信号。平台特有的别名单独记录，未增加桌面清单的总数。
 
 ## 数字常量
 

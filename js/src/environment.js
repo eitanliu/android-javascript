@@ -84,7 +84,7 @@ export function environment({
   lazy(process, 'stdout', () => output(text => console.log(text)))
   lazy(process, 'stderr', () => output(text => console.error(text)))
   lazy(process, 'stdin', () => Readable.from([]))
-  const group = prefix => Object.fromEntries(Object.entries(constants).filter(([key]) => key.startsWith(prefix)))
+  const group = pattern => Object.fromEntries(Object.entries(constants).filter(([key]) => pattern.test(key)))
   const os = {
     arch: () => arch,
     machine: () => arch,
@@ -110,8 +110,8 @@ export function environment({
     freemem: () => 0,
     uptime,
     constants: {
-      UV_UDP_REUSEADDR: constants.UV_UDP_REUSEADDR, dlopen: group('RTLD_'),
-      signals: group('SIG'), errno: group('E'), priority: group('PRIORITY_'),
+      UV_UDP_REUSEADDR: constants.UV_UDP_REUSEADDR, dlopen: group(/^RTLD_/),
+      signals: group(/^SIG[A-Z0-9]+$/), errno: group(/^E[A-Z0-9]+$/), priority: group(/^PRIORITY_/),
     },
   }
   for (const query of [os.homedir, os.hostname, os.uptime]) query.withoutStackTrace = query.bind(os)

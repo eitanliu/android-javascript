@@ -19,6 +19,8 @@ const { OPENSSL_VERSION_NUMBER, ...cryptoFlags } = cryptoConstants
 // 只保留发行信息，不把构建机的平台、原生模块 ABI 或组件版本注入设备。
 const { name, lts, sourceUrl, headersUrl } = process.release
 const target = { version: process.version, node: process.versions.node, release: { name, lts, sourceUrl, headersUrl } }
+// 仅打包与架构无关的事件阶段和无扩展名文件格式编号。
+const { trace, internal } = process.binding('constants')
 const output = (process.argv[2] ?? '../build/javascript-test') + (page ? '/eitan/webview' : '/eitan/javascript')
 const result = await build({
   entryPoints: [page ? 'src/execute.js' : 'src/index.js'],
@@ -49,6 +51,7 @@ const result = await build({
     NODE_STYLES: JSON.stringify(inspect.colors),
     NODE_SYSTEM_ERRORS: JSON.stringify([...getSystemErrorMap()]),
     NODE_PORTABLE_CONSTANTS: JSON.stringify(portable),
+    NODE_BINDING_CONSTANTS: JSON.stringify({ trace, internal }),
     NODE_CRYPTO_CONSTANTS: JSON.stringify(cryptoFlags),
     NODE_ZLIB_CONSTANTS: JSON.stringify(zlibConstants),
     NODE_DNS_CODES: JSON.stringify(dnsCodes),

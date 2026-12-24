@@ -1,6 +1,7 @@
 package com.eitanliu.javascript
 
 import android.os.Build
+import android.system.OsConstants
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -13,6 +14,37 @@ import java.io.File
 import javax.net.ssl.SSLContext
 
 class NodeApiTest {
+    // Android 的 29 对应 SIGIO 及其别名，两种文件模式都不能将其解释为 macOS 的 SIGINFO。
+    @Test
+    fun androidSignalNames() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        JavaScriptRuntime.connect(context).use { runtime ->
+            for (memory in listOf(false, true)) {
+                runtime.openSession(SessionOptions(memoryFileSystem = memory)).use { session ->
+                    val value = session.execute(
+                        """
+                        const assert = require('node:assert/strict')
+                        const api = require('node:constants')
+                        const { signals } = require('node:os').constants
+                        assert.equal(signals, process.binding('constants').os.signals)
+                        for (const group of [api, signals]) {
+                          assert.equal(Object.hasOwn(group, 'SIGINFO'), false)
+                          assert.equal(group.SIGIO, ${OsConstants.SIGIO})
+                          assert.equal(group.SIGPOLL, group.SIGIO)
+                          assert.equal(group.SIGUNUSED, ${OsConstants.SIGSYS})
+                          assert.equal(group.SIGIOT, ${OsConstants.SIGABRT})
+                        }
+                        assert.throws(() => { process.report.signal = 'SIGINFO' }, { code: 'ERR_UNKNOWN_SIGNAL' })
+                        assert.throws(() => process.kill(process.pid, 'SIGINFO'), { code: 'ERR_UNKNOWN_SIGNAL' })
+                        require('node:util').convertProcessSignalToExitCode('SIGPOLL')
+                        """.trimIndent(),
+                    )
+                    assertEquals((128 + OsConstants.SIGIO).toString(), value)
+                }
+            }
+        }
+    }
+
     // 按系统提供程序检查 BoringSSL 兼容常量。三种读取路径的数值及只读描述符都要相同。
     @Test
     fun systemTlsVersionConstants() = runBlocking {

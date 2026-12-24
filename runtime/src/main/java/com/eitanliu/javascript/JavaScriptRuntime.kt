@@ -309,6 +309,10 @@ private val platformConstants by lazy {
         put("RTLD_LAZY", 1)
         put("RTLD_NOW", if (Process.is64Bit()) 2 else 0)
         put("RTLD_GLOBAL", if (Process.is64Bit()) 0x100 else 2)
+        // bionic 的 signal.h 定义了这些别名，OsConstants 只公开主名称。
+        put("SIGIOT", OsConstants.SIGABRT)
+        put("SIGPOLL", OsConstants.SIGIO)
+        put("SIGUNUSED", OsConstants.SIGSYS)
         for (field in OsConstants::class.java.fields) {
             if (field.type == Int::class.javaPrimitiveType && field.name.matches(names)) {
                 put(field.name, field.getInt(null))

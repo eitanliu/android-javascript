@@ -15,7 +15,7 @@
 | API | 当前状态 | 支持条件或未对齐原因 |
 | --- | --- | --- |
 | `constants.OPENSSL_VERSION_NUMBER` | 受限 | 已识别的 Android 系统 Conscrypt 使用对应 AOSP 发行版 BoringSSL 的 OpenSSL 兼容宏。API 35 实测为 0x1010107f。该常量不表示提供程序的更新版本，其他实现和未知版本不推断。 |
-| `constants.SIGINFO` | 缺少 | Node 仅在系统定义 SIGINFO 时才导出。macOS 的编号 29 在实测 Android 上属于 SIGIO，不能作为同一信号使用。 |
+| `constants.SIGINFO` | 缺少 | Node 按系统宏导出信号。macOS 的 SIGINFO 编号为 29，四种 Android ABI 的 29 均为 SIGIO 和 SIGPOLL。Android 不提供 SIGINFO，按名称发送时报告 ERR_UNKNOWN_SIGNAL。 |
 | `crypto.setEngine` | 受限 | 仅支持参数校验和未编入自定义引擎的分支。类型错误为 ERR_INVALID_ARG_TYPE，其他调用为 ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED。本机启用了 ENGINE 的 Node 对不存在的引擎报 ERR_CRYPTO_ENGINE_UNKNOWN，Android 没有可切换的 OpenSSL ENGINE。 |
 | `os.setPriority` | 受限 | 需 changePriority。单参数、PID 0 和当前逻辑 PID 作用于 Android 应用主线程。使用系统 setpriority 并回读，已验证 nice 值实际增加 1。其他 PID 不会传给系统，提高优先级仍受内核权限限制。 |
 | `process.dlopen` | 受限 | 按 Node 禁用扩展的行为，在读取参数前抛出 ERR_DLOPEN_DISABLED。已验证 .node 路径解析、动态导入、失败缓存清理和包的脚本回退。系统引擎没有 Node-API 装载环境，不能执行原生扩展。 |
@@ -50,7 +50,7 @@
 | API | 当前状态 | 支持条件或未对齐原因 |
 | --- | --- | --- |
 | `crypto.constants.OPENSSL_VERSION_NUMBER` | 已导出 | 与 constants.OPENSSL_VERSION_NUMBER 使用同一平台兼容宏。两个入口及 constants 绑定均为只读数值，不代表设备安全补丁版本。 |
-| `os.constants.signals.SIGINFO` | 缺少 | Android 没有 SIGINFO。实测 macOS 的编号 29 在 Android 上对应 SIGIO，保留平台差异。 |
+| `os.constants.signals.SIGINFO` | 缺少 | Android 系统未定义 SIGINFO。信号表只读，编号 29 对应 SIGIO 与 SIGPOLL。将 SIGINFO 用作退出码转换参数时报告 ERR_INVALID_ARG_VALUE，设置报告信号时报告 ERR_UNKNOWN_SIGNAL。 |
 | `process.release.headersUrl` | 缺少 | 默认 Android 身份没有 Node 原生扩展头文件。启用 useNodeReleaseMetadata 时给出目标 Node.js 版本的官方头文件地址，不提供在 Android 加载原生扩展的能力。 |
 | `process.release.lts` | 缺少 | Android 运行库没有 Node 的 LTS 代号。启用 useNodeReleaseMetadata 后，目标版本属于 LTS 时读取其真实代号。本次为 Krypton。 |
 | `process.release.sourceUrl` | 缺少 | 默认 Android 身份没有对应的 Node 源码发行包。启用 useNodeReleaseMetadata 后指向构建运行库时目标 Node.js 版本的官方源码地址。 |

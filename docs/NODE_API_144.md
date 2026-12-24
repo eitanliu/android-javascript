@@ -26,7 +26,7 @@
 | 3 | `constants.RTLD_LAZY` | 受限 | 受限 | 受限 | NDK 为兼容保留值 1。Android 实际执行立即解析，不能承诺延迟解析。 |
 | 4 | `constants.RTLD_LOCAL` | 受限 | 受限 | 受限 | 符号局部可见的 Android 标志为 0，区别于 macOS 的值。 |
 | 5 | `constants.RTLD_NOW` | 受限 | 受限 | 受限 | 立即解析标志在 64 位 Android 为 2，在 32 位 Android 为 0。本次仅在 64 位系统执行。 |
-| 6 | `constants.SIGINFO` | 缺少 | 缺少 | 缺少 | Node 仅在系统定义 SIGINFO 时才导出。macOS 的编号 29 在实测 Android 上属于 SIGIO，不能作为同一信号使用。 |
+| 6 | `constants.SIGINFO` | 缺少 | 缺少 | 缺少 | Node 按系统宏导出信号。macOS 的 SIGINFO 编号为 29，四种 Android ABI 的 29 均为 SIGIO 和 SIGPOLL。Android 不提供 SIGINFO，按名称发送时报告 ERR_UNKNOWN_SIGNAL。 |
 | 7 | `constants.defaultCoreCipherList` | 受限 | 受限 | 受限 | 与本会话的 `tls.DEFAULT_CIPHERS` 初值一致，内容来自 Android 默认启用的套件，名称及顺序由 TLS 提供程序决定。 |
 
 ## 密码、证书与密钥
@@ -174,7 +174,7 @@
 | 98 | `process.abort` | 缺少 | 受限 | 受限 | 立即终止当前脚本会话，跳过 exit 监听器。宿主收到 SIGABRT 和退出码 134。不会终止 Android 进程或写出核心转储。 |
 | 99 | `process.allowedNodeEnvironmentFlags` | 受限 | 受限 | 受限 | 返回只读 Set。这里没有解析 NODE_OPTIONS 的 Node 启动器，实际允许集合为空，不照搬桌面端的标志表。 |
 | 100 | `process.availableMemory` | 缺少 | 受限 | 受限 | 需 resources。读取 Android 宿主应用 Java 堆上限减去当前已用字节。与 Node 的系统及进程可用内存口径不同，不代表 isolate 剩余内存。 |
-| 101 | `process.binding` | 受限 | 受限 | 受限 | 提供 constants 常量组、util 类型判断、buffer 字节操作及 uv 错误表，含实际 Android 文件、错误号和加载标志。无原生对象、模块源码或系统句柄，其他绑定报 No such module。 |
+| 101 | `process.binding` | 受限 | 受限 | 受限 | constants 的 os、fs、crypto、zlib 表与模块共享，trace 和 internal 仅含目标版本的事件阶段与文件格式编号。另支持 util 类型、buffer 字节操作及 uv 错误表。无原生对象、模块源码或系统句柄，其他绑定报 No such module。 |
 | 102 | `process.chdir` | 缺少 | 受限 | 已有 | 在授权目录中检查真实路径、目录类型和进入权限后才更新会话工作目录。失败保留旧目录，不能越过授权根。 |
 | 103 | `process.config` | 受限 | 受限 | 受限 | 提供冻结配置及目标架构、国际化等可检测特性。另有 process.features 标明协议、调试和加载能力。缺少 Node 的完整构建变量、链接参数或扩展编译配置。 |
 | 104 | `process.cpuUsage` | 缺少 | 受限 | 受限 | 需 resources。使用宿主应用进程的 getrusage 结果返回 user 和 system 微秒数，支持传入上次结果求差。不是单个脚本的 CPU 时间。 |
@@ -191,7 +191,7 @@
 | 115 | `process.getuid` | 缺少 | 受限 | 受限 | 需 identity。返回宿主应用的真实用户 ID，不使用内存卷虚拟所有者代替。 |
 | 116 | `process.hasUncaughtExceptionCaptureCallback` | 可用 | 可用 | 可用 | 读取本会话当前是否注册了异常捕获器，验证设置、重复设置和清空后的状态。 |
 | 117 | `process.initgroups` | 缺少 | 受限 | 受限 | 需 changeIdentity。按用户名或用户 ID 和附加组调用系统 initgroups。Android 的实现依赖 setgroups，普通应用策略禁止此调用，返回 EPERM。 |
-| 118 | `process.kill` | 缺少 | 受限 | 受限 | 仅接受当前逻辑 PID 或会话自身的组 0，支持信号 0、自身信号监听和无监听器时的会话终止。其他 PID 报 ESRCH，没有向系统发信号的入口。 |
+| 118 | `process.kill` | 缺少 | 受限 | 受限 | 仅接受当前逻辑 PID 或会话自身的组 0。支持信号 0、数字和名称、同一编号的别名监听及无监听器时的会话终止。先校验 PID 类型和信号名称，再对其他 PID 报 ESRCH。不会向 Android 进程发信号。 |
 | 119 | `process.loadEnvFile` | 缺少 | 受限 | 已有 | 从当前授权目录读取 .env 或指定文件，等待读取完成再合并到会话环境，保留已有值。不会读取宿主环境变量。 |
 | 120 | `process.reallyExit` | 受限 | 受限 | 受限 | 跳过 exit 监听器直接关闭当前会话并保留退出码，不能结束宿主进程。 |
 | 121 | `process.report` | 受限 | 受限 | 受限 | 支持可选环境与网络信息、标准流、内存文件和授权目录。可配置会话报告信号及异常终止报告。resources 控制应用计数。系统异常终止使用最后送达的快照，无法恢复原生栈或已经销毁的内存卷。 |
