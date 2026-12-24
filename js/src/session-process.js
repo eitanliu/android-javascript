@@ -142,7 +142,26 @@ function diagnostics(process, os, fs, request, resources) {
   function onSignal() {
     writeReport(undefined, { stack: '' }, signal).catch(error => console.error(String(error)))
   }
+  let fatalEnabled = false
+  let pendingSnapshot
+  function updateSnapshot() {
+    const snapshot = fatalEnabled ? {
+      record: report({ stack: '' }), compact: api.compact, filename: api.filename, directory: api.directory,
+    } : null
+    pendingSnapshot = request('fatalReport', [snapshot]).promise.catch(() => {})
+    return pendingSnapshot
+  }
   Object.defineProperties(api, {
+    reportOnFatalError: {
+      configurable: true, enumerable: true,
+      get: () => fatalEnabled,
+      set(value) {
+        if (typeof value !== 'boolean') invalid('reportOnFatalError')
+        if (fatalEnabled === value) return
+        fatalEnabled = value
+        updateSnapshot()
+      },
+    },
     signal: {
       enumerable: true, configurable: true,
       get: () => signal,
@@ -177,10 +196,19 @@ function diagnostics(process, os, fs, request, resources) {
       set(next) {
         if (typeof next !== typeof initial) invalid(name)
         value = next
+        if (fatalEnabled) updateSnapshot()
       },
     })
   }
-  return api
+  return {
+    api,
+    checkpoint() {
+      if (fatalEnabled) return updateSnapshot()
+      const last = pendingSnapshot
+      pendingSnapshot = undefined
+      return last
+    },
+  }
 }
 
 // 没有 Node 启动器或 NODE_OPTIONS 解析器，因此没有可注入会话的启动标志。
@@ -228,7 +256,7 @@ export function sessionProcess(process, os, fs, request, resources) {
   installSignals(process, os, stop)
   let code
   let savedFlag
-  const report = diagnostics(process, os, fs, request, resources)
+  const { api: report, checkpoint } = diagnostics(process, os, fs, request, resources)
   const config = Object.freeze({
     variables: Object.freeze({
       target_arch: process.arch, node_use_openssl: false,
@@ -291,4 +319,5 @@ export function sessionProcess(process, os, fs, request, resources) {
       stop(value | 0)
     },
   })
+  return checkpoint
 }

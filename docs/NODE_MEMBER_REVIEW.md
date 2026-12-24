@@ -10,7 +10,7 @@
 | --- | --- | ---: | ---: | ---: |
 | 原始成员 | 11 个模块的原缺失路径 | 178 | 165 | 13 |
 | 函数属性 | 58 个普通函数属性 | 9 | 9 | 0 |
-| 命名空间 | 517 个成员 | 39 | 33 | 6 |
+| 命名空间 | 517 个成员 | 39 | 34 | 5 |
 
 “已导出”表示设备快照中有此名称，并在说明中列出实际支持范围。“缺少”表示没有足够的系统接口或对应数据。两种文件模式在以上清单中的名称状态一致。对行为的判断结合[通用脚本](../js/test/contracts/)、[授权目录及网络脚本](../js/test/host-contracts/)和[Android 测试](../runtime/src/androidTest/java/com/eitanliu/javascript/)，不会把名称存在当作全部参数、时间顺序和错误都已通过测试。
 
@@ -305,7 +305,7 @@
 | 219 | `process.release.headersUrl` | 缺少 | 没有 Node 原生扩展 ABI 或对应的头文件发布包，不能提供下载地址。 |
 | 220 | `process.release.lts` | 缺少 | 运行库没有 Node 发行线的长期支持代号。构建机版本不能用作运行库的支持承诺。 |
 | 221 | `process.release.sourceUrl` | 缺少 | 没有与当前系统沙箱等同的 Node 源码发行包，不能返回构建机的源码下载地址。 |
-| 222 | `process.report.reportOnFatalError` | 缺少 | 系统隔离服务在致命错误时可直接终止，脚本没有可靠的崩溃前回调，无法保证写出报告。 |
+| 222 | `process.report.reportOnFatalError` | 已导出 | 默认关闭，开启后在求值和配置变化时同步报告快照。系统异常终止回调可向授权目录或指定标准流写出 FatalError。不能在已终止的 isolate 内重取栈，纯内存卷无法保留崩溃后的文件。 |
 | 223 | `process.report.reportOnSignal` | 已导出 | 按开关注册或移除会话信号监听，核对 Signal 报告的事件、文件名和隐私过滤。目录写入仍需授权。 |
 | 224 | `process.report.signal` | 已导出 | 默认 SIGUSR2，支持已知信号与监听器迁移。只处理当前会话可投递的信号。 |
 | 225 | `zlib.codes.-4` | 已导出 | 将错误号 -4 映射为 Z_MEM_ERROR，正向与反向映射一致。 |

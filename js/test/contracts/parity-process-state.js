@@ -1,5 +1,16 @@
 const assert = require('node:assert/strict')
 const { report } = process
+const fatal = report.reportOnFatalError
+assert.equal(typeof fatal, 'boolean')
+try {
+  report.reportOnFatalError = true
+  assert.equal(report.reportOnFatalError, true)
+  assert.throws(() => { report.reportOnFatalError = 'true' }, { code: 'ERR_INVALID_ARG_TYPE' })
+  report.reportOnFatalError = false
+  assert.equal(report.reportOnFatalError, false)
+} finally {
+  report.reportOnFatalError = fatal
+}
 assert.equal(typeof process.allowedNodeEnvironmentFlags.has, 'function')
 assert.equal(process.allowedNodeEnvironmentFlags.has('--no-such-session-option'), false)
 assert.ok(process.allowedNodeEnvironmentFlags instanceof Set)

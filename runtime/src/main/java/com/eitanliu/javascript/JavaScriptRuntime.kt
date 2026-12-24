@@ -6,10 +6,12 @@ import android.os.Process
 import android.system.OsConstants
 import androidx.concurrent.futures.await
 import androidx.javascriptengine.IsolateStartupParameters
+import androidx.javascriptengine.IsolateTerminatedException
 import androidx.javascriptengine.JavaScriptIsolate
 import androidx.javascriptengine.JavaScriptSandbox
 import androidx.webkit.WebViewCompat
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -177,6 +179,7 @@ private class Session(
     private val lock = Mutex()
     private class ExitStatus(val code: Int, val signal: String?)
     private val exit = AtomicReference<ExitStatus?>()
+    private val stopped = CompletableDeferred<Unit>()
     private val bridge = HostBridge(options, app, ::recordExit)
 
     private fun recordExit(code: Int) {
@@ -197,7 +200,9 @@ private class Session(
                 }
             }
         }
-        isolate.addOnTerminatedCallback(Dispatchers.Default.asExecutor()) { close() }
+        isolate.addOnTerminatedCallback(Dispatchers.Default.asExecutor()) { info ->
+            bridge.terminated(info, ::close)
+        }
         withContext(Dispatchers.Default) {
             val wasmCodecs = if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER) &&
                 sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_WASM_COMPILATION)
@@ -264,12 +269,14 @@ private class Session(
             throw cancelled
         } catch (failure: Exception) {
             exit.get()?.let { throw JavaScriptExitException(it.code, it.signal) }
+            if (failure is IsolateTerminatedException) stopped.await()
             throw failure
         }
     }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        stopped.complete(Unit)
         bridge.close()
         isolate.close()
         onClose(this)

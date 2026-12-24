@@ -97,7 +97,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   accessors(fs, ['F_OK', 'R_OK', 'W_OK', 'X_OK'], { enumerable: false, configurable: false })
   accessors(fs, ['promises', 'Utf8Stream'])
   accessors(fs, ['ReadStream', 'WriteStream', 'FileReadStream', 'FileWriteStream'], { writable: true })
-  sessionProcess(process, os, fs, request, system.resources)
+  const checkpoint = sessionProcess(process, os, fs, request, system.resources)
   processInfo(process, os, request, system)
   const sockets = socketModules(request, system)
   accessors(sockets.net, ['BlockList', 'SocketAddress'])
@@ -143,6 +143,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     } catch (error) {
       if (!hasExited()) throw error
     } finally {
+      const pending = !hasExited() && checkpoint()
+      if (pending) await pending
       endTurn()
     }
     // 退出由宿主销毁 isolate，并把退出码交给调用方。即使脚本捕获了异常也不再交付求值结果。

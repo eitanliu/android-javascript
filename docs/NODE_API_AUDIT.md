@@ -184,9 +184,9 @@
 
 ### 默认模式的命名空间成员
 
-共 517 个名称，缺少 6 个，描述符差异 0 个。
+共 517 个名称，缺少 5 个，描述符差异 0 个。
 
-- 缺少 `crypto.constants.OPENSSL_VERSION_NUMBER`、`os.constants.signals.SIGINFO`、`process.release.headersUrl`、`process.release.lts`、`process.release.sourceUrl`、`process.report.reportOnFatalError`
+- 缺少 `crypto.constants.OPENSSL_VERSION_NUMBER`、`os.constants.signals.SIGINFO`、`process.release.headersUrl`、`process.release.lts`、`process.release.sourceUrl`
 
 ### 内存卷模式的普通函数属性
 
@@ -194,6 +194,6 @@
 
 ### 内存卷模式的命名空间成员
 
-共 517 个名称，缺少 6 个，描述符差异 0 个。
+共 517 个名称，缺少 5 个，描述符差异 0 个。
 
-- 缺少 `crypto.constants.OPENSSL_VERSION_NUMBER`、`os.constants.signals.SIGINFO`、`process.release.headersUrl`、`process.release.lts`、`process.release.sourceUrl`、`process.report.reportOnFatalError`
+- 缺少 `crypto.constants.OPENSSL_VERSION_NUMBER`、`os.constants.signals.SIGINFO`、`process.release.headersUrl`、`process.release.lts`、`process.release.sourceUrl`

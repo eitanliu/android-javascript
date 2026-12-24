@@ -6,6 +6,7 @@ import androidx.javascriptengine.JavaScriptIsolate
 import androidx.javascriptengine.JavaScriptSandbox
 import androidx.javascriptengine.Message
 import androidx.javascriptengine.MessagePort
+import androidx.javascriptengine.TerminationInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -45,12 +47,25 @@ class HostBridge(
     private val network = options.networkAccess?.Session()
     private val sockets = options.socketAccess?.let { SessionSockets(it, app) }
     private val webSockets = options.webSocketAccess?.let(::SessionWebSockets)
+    private val report = TerminationReport(options)
     private var port: MessagePort? = null
     private var lastId = 0L
     var exitSignal: String? = null
         private set
 
     suspend fun reserveSockets() = sockets?.reserve() ?: JsonArray(emptyList())
+
+    fun terminated(info: TerminationInfo, complete: () -> Unit) {
+        scope.launch {
+            try {
+                report.write(info)
+            } catch (_: Exception) {
+                // 报告目录不可写或日志接收方失败时仍交付引擎原始终止异常。
+            } finally {
+                complete()
+            }
+        }
+    }
 
     @Synchronized
     fun attach(sandbox: JavaScriptSandbox, isolate: JavaScriptIsolate) {
@@ -111,6 +126,10 @@ class HostBridge(
                     "file" -> checkNotNull(handles) { "File access denied" }.perform(args)
                     "watch" -> checkNotNull(watches) { "File access denied" }.perform(args)
                     "usage" -> options.processAccess.query(args.single().jsonPrimitive.content)
+                    "fatalReport" -> {
+                        report.configure(args.single() as? JsonObject)
+                        null
+                    }
                     "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
                     "fetch" -> checkNotNull(network) { "Network access denied" }.fetch(args)
