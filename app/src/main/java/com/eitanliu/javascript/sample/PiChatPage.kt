@@ -1,0 +1,305 @@
+package com.eitanliu.javascript.sample
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import com.eitanliu.javascript.sample.theme.SampleTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonPrimitive
+
+data class PiLine(val title: Int, val text: String, val failed: Boolean = false)
+
+/** 旋转设备时保持对话和请求。配置不进入保存状态，进程重建后重新输入。 */
+class PiChatViewModel : ViewModel() {
+    val state = PiChatState()
+}
+
+class PiChatState {
+    var connection by mutableStateOf(PiConnection())
+    var prompt by mutableStateOf("")
+    var useTool by mutableStateOf(false)
+    val lines = mutableStateListOf<PiLine>()
+    var history = JsonArray(emptyList())
+    var task by mutableStateOf<Job?>(null)
+
+    fun clear() {
+        lines.clear()
+        history = JsonArray(emptyList())
+        prompt = ""
+    }
+}
+
+@Composable
+fun PiChatPage(state: PiChatState, scope: CoroutineScope = rememberCoroutineScope(), onBack: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val resources = LocalResources.current
+    val focus = LocalFocusManager.current
+    val scroll = rememberLazyListState()
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+    val ready = state.connection.model.isNotBlank()
+    val running = state.task != null
+    val size = LocalWindowInfo.current.containerSize
+    val wide = with(LocalDensity.current) { size.width.toDp() >= 560.dp && size.height.toDp() < 500.dp }
+    var editing by remember { mutableStateOf(false) }
+    fun back() {
+        state.task?.cancel()
+        onBack()
+    }
+    BackHandler(enabled = !editing, onBack = ::back)
+
+    fun send() {
+        val prompt = state.prompt.trim()
+        if (!ready || state.task != null || prompt.isEmpty()) return
+        focus.clearFocus()
+        state.prompt = ""
+        state.lines.add(PiLine(R.string.pi_user, prompt))
+        val task = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val reply = PiClient(context).send(state.connection, state.history, prompt, state.useTool) { event ->
+                    fun field(key: String) = event.getValue(key).jsonPrimitive.content
+                    when (field("type")) {
+                        "text" -> {
+                            val previous = state.lines.last()
+                            val delta = field("text")
+                            if (previous.title == R.string.pi_ai) {
+                                state.lines[state.lines.lastIndex] = previous.copy(text = previous.text + delta)
+                            } else {
+                                state.lines.add(PiLine(R.string.pi_ai, delta))
+                            }
+                        }
+                        "tool" -> {
+                            val result = resources.getString(R.string.pi_tool_result, field("a"), field("b"), field("result"))
+                            state.lines.add(PiLine(R.string.pi_tool_done, result))
+                        }
+                    }
+                }
+                state.history = reply.history
+                val summary = resources.getString(R.string.pi_usage, reply.deltas, reply.calls, reply.tokens)
+                state.lines.add(PiLine(0, summary))
+                if (state.useTool && reply.calls == 0) state.lines.add(PiLine(0, resources.getString(R.string.pi_no_tool)))
+                if (reply.stop == "length") state.lines.add(PiLine(0, resources.getString(R.string.pi_length)))
+            } catch (error: CancellationException) {
+                state.lines.add(PiLine(0, resources.getString(R.string.stopped)))
+                throw error
+            } catch (error: Exception) {
+                state.prompt = prompt
+                state.lines.add(PiLine(0, resources.piMessage(error), failed = true))
+            } finally {
+                state.task = null
+            }
+        }
+        state.task = task
+        task.start()
+    }
+
+    LaunchedEffect(state.lines.size, state.lines.lastOrNull(), running) {
+        val lastVisible = scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+        val atEnd = lastVisible == null || lastVisible >= state.lines.lastIndex - 1
+        if (state.lines.isNotEmpty() && !scroll.isScrollInProgress && (atEnd || state.lines.last().title == R.string.pi_user)) {
+            scroll.scrollToItem(if (running) state.lines.size else state.lines.lastIndex)
+        }
+    }
+    Surface(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = ::back) { Text(stringResource(R.string.pi_back)) }
+                Text(
+                    if (wide && ready) state.connection.model else stringResource(R.string.pi_ai),
+                    Modifier.weight(1f),
+                    style = type.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (wide && ready) {
+                    TextButton(enabled = !running && state.lines.isNotEmpty(), onClick = state::clear) {
+                        Text(stringResource(R.string.pi_new))
+                    }
+                }
+                if (ready) {
+                    TextButton(enabled = !running, onClick = { editing = true }) {
+                        Text(stringResource(R.string.pi_settings))
+                    }
+                }
+            }
+            if (ready && !wide) {
+                Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(16.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                            Text(state.connection.model, style = type.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(stringResource(state.connection.protocol.title), style = type.bodySmall, color = colors.onSurfaceVariant)
+                        }
+                        TextButton(enabled = !running && state.lines.isNotEmpty(), onClick = state::clear) {
+                            Text(stringResource(R.string.pi_new))
+                        }
+                    }
+                }
+            }
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                state = scroll,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (state.lines.isEmpty()) {
+                    item {
+                        Column(Modifier.fillMaxWidth().padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(stringResource(if (ready) R.string.pi_ready else R.string.pi_welcome), style = type.headlineSmall)
+                            Text(
+                                stringResource(if (ready) R.string.pi_ready_hint else R.string.pi_setup_hint),
+                                style = type.bodyLarge, color = colors.onSurfaceVariant,
+                            )
+                            if (!ready) {
+                                Button(onClick = { editing = true }) { Text(stringResource(R.string.pi_setup)) }
+                            }
+                        }
+                    }
+                }
+                items(state.lines) { line ->
+                    if (line.title == 0) {
+                        Text(line.text, style = type.bodySmall, color = if (line.failed) colors.error else colors.onSurfaceVariant)
+                    } else {
+                        val user = line.title == R.string.pi_user
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (user) colors.primaryContainer else colors.surfaceContainer,
+                            contentColor = if (user) colors.onPrimaryContainer else colors.onSurface,
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(stringResource(line.title), style = type.labelLarge)
+                                SelectionContainer { Text(line.text, style = type.bodyLarge) }
+                            }
+                        }
+                    }
+                }
+                if (running) {
+                    item {
+                        val receiving = state.lines.lastOrNull()?.title == R.string.pi_ai
+                        Text(
+                            stringResource(if (receiving) R.string.pi_receiving else R.string.pi_waiting),
+                            style = type.bodySmall,
+                            color = colors.primary,
+                        )
+                    }
+                }
+            }
+            if (ready) {
+                val prompt: @Composable (Modifier) -> Unit = { modifier ->
+                    OutlinedTextField(
+                        value = state.prompt,
+                        onValueChange = { state.prompt = it },
+                        modifier = modifier,
+                        readOnly = running,
+                        label = { Text(stringResource(R.string.pi_prompt)) },
+                        maxLines = if (wide) 2 else 4,
+                        shape = RoundedCornerShape(16.dp),
+                    )
+                }
+                if (!wide) prompt(Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (wide) prompt(Modifier.weight(1f))
+                    Row(
+                        modifier = (if (wide) Modifier else Modifier.weight(1f))
+                            .heightIn(min = 48.dp)
+                            .toggleable(state.useTool, enabled = !running, role = Role.Checkbox) { state.useTool = it }
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Checkbox(checked = state.useTool, enabled = !running, onCheckedChange = null)
+                        Text(stringResource(R.string.pi_use_tool), style = type.labelLarge)
+                    }
+                    TextButton(enabled = !running, onClick = {
+                        state.useTool = true
+                        state.prompt = resources.getString(R.string.pi_tool_prompt)
+                    }) { Text(stringResource(R.string.pi_tool_example)) }
+                    Button(
+                        enabled = running || state.prompt.isNotBlank(),
+                        onClick = { if (running) state.task?.cancel() else send() },
+                    ) { Text(stringResource(if (running) R.string.stop else R.string.pi_send)) }
+                }
+            }
+        }
+    }
+    if (editing) {
+        PiSettingsDialog(state.connection, onDismiss = { editing = false }) { connection ->
+            if (!state.connection.sameAs(connection)) {
+                if (state.connection.model.isNotEmpty()) state.clear()
+                state.connection = connection
+            }
+            editing = false
+        }
+    }
+}
+
+@Preview
+@Composable
+private fun PiWelcomePreview() {
+    SampleTheme {
+        PiChatPage(remember { PiChatState() }) {}
+    }
+}
+
+@Preview
+@Composable
+private fun PiChatPreview() {
+    SampleTheme {
+        PiChatPage(remember {
+            PiChatState().apply {
+                connection = PiConnection(model = "gpt-4o-mini")
+                useTool = true
+                lines.add(PiLine(R.string.pi_user, "37 × 46"))
+                lines.add(PiLine(R.string.pi_tool_done, "37 × 46 = 1702"))
+                lines.add(PiLine(R.string.pi_ai, "1702"))
+            }
+        }) {}
+    }
+}

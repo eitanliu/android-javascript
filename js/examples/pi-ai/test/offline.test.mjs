@@ -9,11 +9,14 @@ import { offline } from './offline.mjs'
 const output = '../../../build/pi-ai-check'
 const expected = await offline()
 
-// 使用 APK 的实际输入，测试包独有的联网 SDK 不得进入离线示例。
+// 使用 APK 的实际输入，确保包含在线对话 SDK，排除测试用例。
 test('piAiExample', async t => {
   execFileSync(process.execPath, ['prepare.mjs', output, 'sample'])
   const modules = JSON.parse(await readFile(join(output, 'pi-ai/project.json'), 'utf8'))
-  assert.ok(Object.keys(modules).every(key => !/^node_modules\/(?:openai|@anthropic-ai)\//.test(key)))
+  assert.ok(Object.keys(modules).every(key => !key.startsWith('test/')))
+  for (const path of ['chat.mjs', 'node_modules/openai/package.json', 'node_modules/@anthropic-ai/sdk/package.json']) {
+    assert.ok(modules[path])
+  }
   const run = await sandbox(modules)
   t.after(run.close)
   assert.equal(await run(`

@@ -53,7 +53,13 @@ fun Project.piAiAssets(variantName: String, target: String) =
         dependsOn(installPiAi)
         workingDir(piAi)
         profile.set(target)
-        inputs.files(piAi.file("package-lock.json"), piAi.file("prepare.mjs"), piAi.file("lookup.mjs"), piAi.file("LICENSE.pi"))
+        inputs.files(
+            piAi.file("package-lock.json"),
+            piAi.file("prepare.mjs"),
+            piAi.file("lookup.mjs"),
+            piAi.file("chat.mjs"),
+            piAi.file("LICENSE.pi"),
+        )
         if (target == "test") inputs.dir(piAi.dir("test"))
     }
 

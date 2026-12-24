@@ -65,6 +65,11 @@ enum class Example(val title: Int, val hint: Int, val code: String) {
     ),
 }
 
+suspend fun piModules(context: Context) = withContext(Dispatchers.IO) {
+    val source = context.assets.open("pi-ai/project.json").bufferedReader().use { it.readText() }
+    Json.decodeFromString<Map<String, String>>(source)
+}
+
 suspend fun runExample(context: Context, example: Example, code: String): String {
     val options = when (example) {
         Example.Sandbox -> SessionOptions(functions = mapOf("echo" to { args -> args.first() }))
@@ -74,10 +79,7 @@ suspend fun runExample(context: Context, example: Example, code: String): String
                 "node_modules/math-demo/lib/sum.js" to "module.exports = (a, b) => a + b",
             ),
         )
-        Example.PiAi -> withContext(Dispatchers.IO) {
-            val source = context.assets.open("pi-ai/project.json").bufferedReader().use { it.readText() }
-            SessionOptions(modules = Json.decodeFromString<Map<String, String>>(source))
-        }
+        Example.PiAi -> SessionOptions(modules = piModules(context))
         Example.Dom -> error("DOM requires a page")
     }
     return JavaScriptRuntime.connect(context).use { runtime ->

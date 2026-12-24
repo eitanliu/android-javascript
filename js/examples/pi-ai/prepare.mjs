@@ -30,11 +30,9 @@ const hooks = registerHooks({
 try {
   await import('@earendil-works/pi-ai')
   await import('@earendil-works/pi-ai/providers/all')
-  if (testing) {
-    await import('@earendil-works/pi-ai/api/openai-responses')
-    await import('@earendil-works/pi-ai/api/openai-completions')
-    await import('@earendil-works/pi-ai/api/anthropic-messages')
-  }
+  await import('@earendil-works/pi-ai/api/openai-responses')
+  await import('@earendil-works/pi-ai/api/openai-completions')
+  await import('@earendil-works/pi-ai/api/anthropic-messages')
 } finally {
   hooks.deregister()
 }
@@ -50,6 +48,7 @@ for (const dir of [...packages].sort()) {
   }
 }
 files.add('lookup.mjs')
+files.add('chat.mjs')
 if (testing) {
   files.add('test/offline.mjs')
   files.add('test/exchange.mjs')

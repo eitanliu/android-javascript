@@ -5,6 +5,7 @@ import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -48,6 +50,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.viewModelScope
 import com.eitanliu.javascript.SandboxConnectionException
 import com.eitanliu.javascript.gecko.GeckoProvider
 import com.eitanliu.javascript.gecko.WebViewSelection
@@ -59,19 +62,21 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val chat by viewModels<PiChatViewModel>()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             SampleTheme {
-                Playground()
+                Playground(chat)
             }
         }
     }
 }
 
 @Composable
-private fun Playground() {
+private fun Playground(chat: PiChatViewModel) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val resources = LocalResources.current
@@ -93,6 +98,7 @@ private fun Playground() {
     var failed by remember { mutableStateOf(false) }
     var task by remember { mutableStateOf<Job?>(null) }
     var page by remember { mutableStateOf<WebPage?>(null) }
+    var chatting by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -144,6 +150,10 @@ private fun Playground() {
         }
     }
 
+    if (chatting) {
+        PiChatPage(chat.state, chat.viewModelScope, onBack = { chatting = false })
+        return
+    }
     Editor(
         version = if (example == Example.Dom && current == Kernel.Page) installed else version,
         gecko = geckoActive || (example == Example.Dom && current == Kernel.Page),
@@ -172,6 +182,7 @@ private fun Playground() {
             drafts = drafts.toMutableList().apply { set(example.ordinal, example.code) }
         },
         onRun = ::run,
+        onChat = { chatting = true },
     )
     fun reportFailure() {
         failed = true
@@ -222,6 +233,7 @@ private fun Editor(
     onEdit: (String) -> Unit = {},
     onReset: () -> Unit = {},
     onRun: () -> Unit = {},
+    onChat: () -> Unit = {},
 ) {
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
@@ -268,7 +280,25 @@ private fun Editor(
                     }
                 }
             }
-            Text(stringResource(example.hint), style = type.bodyMedium, color = colors.onSurfaceVariant)
+            if (example == Example.PiAi) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        stringResource(example.hint),
+                        modifier = Modifier.weight(1f),
+                        style = type.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    OutlinedButton(enabled = !running, onClick = onChat) {
+                        Text(stringResource(R.string.pi_online))
+                    }
+                }
+            } else {
+                Text(stringResource(example.hint), style = type.bodyMedium, color = colors.onSurfaceVariant)
+            }
             OutlinedTextField(
                 value = code,
                 onValueChange = onEdit,
