@@ -23,7 +23,8 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                     val modes = when {
                         name.startsWith("parity-memory") -> listOf(true)
                         name.startsWith("parity-") || name in setOf(
-                            "bound-socket.js", "process-query.js", "udp-sync.js", "file-streams.js", "indirect-files.js", "glob.js",
+                            "bound-socket.js", "process-query.js", "udp-sync.js", "file-streams.js",
+                            "indirect-files.js", "glob.js", "timestamps.js",
                         ) ->
                             listOf(false, true)
                         else -> listOf(false)

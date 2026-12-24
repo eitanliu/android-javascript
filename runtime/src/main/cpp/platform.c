@@ -267,29 +267,23 @@ Java_com_eitanliu_javascript_RuntimePlatform_nativeType(JNIEnv *env, jobject sel
     return (jlong) (uint32_t) info.f_type;
 }
 
-static int timestamp(jlong millis, struct timespec *result) {
-    jlong seconds = millis / 1000;
-    jlong residue = millis % 1000;
-    if (residue < 0) {
-        seconds--;
-        residue += 1000;
-    }
-    result->tv_sec = (time_t) seconds;
-    result->tv_nsec = (long) residue * 1000000;
-    return (jlong) result->tv_sec == seconds;
-}
-
 JNIEXPORT jint JNICALL
 Java_com_eitanliu_javascript_RuntimePlatform_nativeTimes(JNIEnv *env, jobject self, jint fd, jboolean link,
-                                                       jlong atime, jlong mtime) {
+                                                       jlong atime, jint access_ns, jlong mtime, jint modified_ns) {
     (void) env;
     (void) self;
     struct stat info;
     if (fd < 0 || fstat(fd, &info) != 0) return EBADF;
     if (link ? !S_ISLNK(info.st_mode) : !(S_ISREG(info.st_mode) || S_ISDIR(info.st_mode))) return EINVAL;
-    struct timespec times[2];
-    if (!timestamp(atime, &times[0]) || !timestamp(mtime, &times[1])) return EOVERFLOW;
-    if (link) {
+    if (access_ns < 0 || access_ns >= 1000000000 || modified_ns < 0 || modified_ns >= 1000000000) return EINVAL;
+    const struct timespec times[2] = {
+        { .tv_sec = (time_t) atime, .tv_nsec = access_ns },
+        { .tv_sec = (time_t) mtime, .tv_nsec = modified_ns },
+    };
+    if ((jlong) times[0].tv_sec != atime || (jlong) times[1].tv_sec != mtime) return EOVERFLOW;
+    const int flags = fcntl(fd, F_GETFL);
+    if (flags < 0) return errno;
+    if (link || (flags & O_PATH) != 0) {
         if (utimensat(fd, "", times, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) != 0) return errno;
     } else if (futimens(fd, times) != 0) return errno;
     return 0;

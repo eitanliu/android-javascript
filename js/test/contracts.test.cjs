@@ -30,6 +30,14 @@ test('globInMemory', async t => {
   assert.equal(await run(script, true), 'ok')
 })
 
+// 内存卷的文件与链接分别保留秒的小数，后续写入使原时间失效。
+test('preciseTimesInMemory', async t => {
+  const run = await sandbox({}, {}, { memoryFileSystem: true })
+  t.after(run.close)
+  const script = fs.readFileSync(path.join(__dirname, 'host-contracts/timestamps.js'), 'utf8')
+  assert.equal(await run(script, true), 'ok')
+})
+
 for (const file of fs.readdirSync(exits).filter(name => name.endsWith('.js'))) {
   for (const memoryFileSystem of [false, true]) {
     // 退出码和会话终止不能由脚本的 catch 改写。

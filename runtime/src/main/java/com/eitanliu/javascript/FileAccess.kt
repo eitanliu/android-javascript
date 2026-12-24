@@ -18,6 +18,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
@@ -42,6 +43,7 @@ import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.SecureRandom
+import java.time.Instant
 
 /**
  * 仅授权宿主独占的应用私有目录。写入和删除需要开启 writable。
@@ -154,17 +156,23 @@ class FileAccess(
     private fun attributes(path: Path) =
         Files.getFileAttributeView(path, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
 
+    private fun timestamp(value: JsonElement): Instant {
+        val parts = value.jsonArray
+        return Instant.ofEpochSecond(parts[0].jsonPrimitive.long, parts[1].jsonPrimitive.long)
+    }
+
     private fun times(path: Path, args: JsonArray) {
         check(writable) { "EACCES" }
-        val accessed = FileTime.fromMillis(args[2].jsonPrimitive.content.toLong())
-        val modified = FileTime.fromMillis(args[3].jsonPrimitive.content.toLong())
-        if (Files.isSymbolicLink(path)) {
-            check(links && args[0].jsonPrimitive.content == "lutimes") { "EACCES" }
-            RuntimePlatform.descriptor(path).use { file ->
-                RuntimePlatform.updateTimes(file, accessed.toMillis(), modified.toMillis(), link = true)
-            }
-        } else {
-            attributes(path).setTimes(modified, accessed, null)
+        val accessed = timestamp(args[2])
+        val modified = timestamp(args[3])
+        val link = Files.isSymbolicLink(path)
+        if (link) check(links && args[0].jsonPrimitive.content == "lutimes") { "EACCES" }
+        val updated = RuntimePlatform.descriptor(path).use { file ->
+            RuntimePlatform.updateTimes(file, accessed, modified, link)
+        }
+        if (!updated) {
+            check(!link) { "ENOTSUP" }
+            attributes(path).setTimes(FileTime.from(modified), FileTime.from(accessed), null)
         }
     }
 
@@ -506,7 +514,7 @@ class FileAccess(
                         "utimes" -> {
                             check(writable) { "EACCES" }
                             handle.duplicate().use { file ->
-                                RuntimePlatform.updateTimes(file, args[2].jsonPrimitive.long, args[3].jsonPrimitive.long)
+                                check(RuntimePlatform.updateTimes(file, timestamp(args[2]), timestamp(args[3]))) { "ENOTSUP" }
                             }
                         }
                         "stat" -> return@withLock stat(Os.fstat(fd), handle.birthtime, identity)

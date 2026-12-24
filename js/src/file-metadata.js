@@ -55,9 +55,16 @@ export function ownership(uid, gid) {
   return [uid, gid]
 }
 
+// 与 Node 的秒数转换一致，先截取整数秒，再单独换算小数部分，避免合并为纳秒时丢失精度。
+export function splitSeconds(value) {
+  const seconds = Math.trunc(value)
+  const nanos = Math.trunc((value - seconds) * 1e9)
+  return nanos < 0 ? [seconds - 1, nanos + 1e9] : [seconds, nanos]
+}
+
 export function timestamp(time) {
-  if (time instanceof Date && Number.isFinite(time.getTime())) return time.getTime()
-  if (typeof time === 'string' && Number.isFinite(Number(time))) return Math.trunc(Number(time) * 1000)
-  if (Number.isFinite(time)) return time < 0 ? Date.now() : Math.trunc(time * 1000)
+  if (time instanceof Date) return splitSeconds(time.getTime() / 1000 || 0)
+  if (typeof time === 'string' && Number.isFinite(Number(time))) return splitSeconds(Number(time))
+  if (Number.isFinite(time)) return splitSeconds(time < 0 ? Date.now() / 1000 : time)
   throw Object.assign(new TypeError('Invalid time'), { code: 'ERR_INVALID_ARG_TYPE' })
 }

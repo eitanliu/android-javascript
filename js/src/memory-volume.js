@@ -1,11 +1,46 @@
 import path from 'path-browserify'
 import { Superblock } from '@jsonjoy.com/fs-core'
 import { utf8Stream } from './utf8-stream'
-import { statDates, StatFs, umask } from './file-metadata'
+import { splitSeconds, statDates, StatFs, umask } from './file-metadata'
 import { attachFileStreams } from './file-streams'
 import { directoryListing } from './volumes'
 import { installGlob } from './glob'
 import { pathModules } from './paths'
+
+// 内存卷使用 Date 存储时间。只给本次设置的日期对象保留精度，后续写入替换日期时自动失效。
+function preciseTimes(fs, store) {
+  const fields = new WeakMap()
+  const { futimes, utimes } = store
+  function remember(node, access, modified) {
+    fields.set(node.atime, splitSeconds(access))
+    fields.set(node.mtime, splitSeconds(modified))
+  }
+  store.futimes = (fd, access, modified) => {
+    futimes(fd, access, modified)
+    remember(store.getFileByFdOrThrow(fd, 'futimes').node, access, modified)
+  }
+  store.utimes = (file, access, modified, follow = true) => {
+    utimes(file, access, modified, follow)
+    const link = follow ? store.getResolvedLinkOrThrow(file, 'utimes') : store.getLinkOrThrow(file, 'lutimes')
+    remember(link.getNode(), access, modified)
+  }
+  const build = fs.Stats.build
+  fs.Stats.build = (node, bigint) => {
+    const stat = build(node, bigint)
+    for (const name of ['atime', 'mtime']) {
+      const exact = fields.get(node[name])
+      if (!exact) continue
+      const [seconds, nanos] = exact
+      if (bigint) {
+        const value = BigInt(seconds) * 1000000000n + BigInt(nanos)
+        stat[name + 'Ns'] = value
+        stat[name + 'Ms'] = value / 1000000n
+      } else stat[name + 'Ms'] = seconds * 1000 + nanos / 1e6
+      delete stat[name]
+    }
+    return stat
+  }
+}
 
 // 保留内存卷自己的目录遍历和并发检查。额外读取的子目录在原目录读完后依次交付。
 function directoryEntries(fs) {
@@ -83,6 +118,7 @@ export function memoryVolume(heapBytes = 0) {
   volume.ReadStream = fs.ReadStream
   volume.WriteStream = fs.WriteStream
   statDates(fs.Stats)
+  preciseTimes(fs, store)
   directoryEntries(fs)
   installGlob(fs, true)
   store.fromNestedJSON({

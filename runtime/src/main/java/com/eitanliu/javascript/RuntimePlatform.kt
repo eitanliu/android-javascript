@@ -6,6 +6,7 @@ import android.system.OsConstants
 import androidx.annotation.Keep
 import java.net.InetAddress
 import java.nio.file.Path
+import java.time.Instant
 
 /** 当前应用的进程操作与文件描述符操作。描述符由调用方在当前调用期间持有。 */
 @Keep
@@ -25,7 +26,14 @@ object RuntimePlatform {
     private external fun nativeType(fd: Int): Long
     private external fun nativeReset(fd: Int)
     private external fun nativeMembership(fd: Int, group: ByteArray, index: Int, source: ByteArray?, join: Boolean): Int
-    private external fun nativeTimes(fd: Int, link: Boolean, accessed: Long, modified: Long): Int
+    private external fun nativeTimes(
+        fd: Int,
+        link: Boolean,
+        accessSeconds: Long,
+        accessNanos: Int,
+        modifiedSeconds: Long,
+        modifiedNanos: Int,
+    ): Int
 
     fun usage(thread: Boolean) = nativeUsage(thread).also { check(it.size == 16) }
 
@@ -75,11 +83,15 @@ object RuntimePlatform {
     }
 
     fun updateTimes(file: ParcelFileDescriptor, accessed: Long, modified: Long, link: Boolean = false) {
+        check(updateTimes(file, Instant.ofEpochMilli(accessed), Instant.ofEpochMilli(modified), link)) { "ENOTSUP" }
+    }
+
+    /** 仅在调用期间使用已打开的描述符。内核不支持对应操作时返回 false，其余错误保留系统错误号。 */
+    fun updateTimes(file: ParcelFileDescriptor, accessed: Instant, modified: Instant, link: Boolean = false): Boolean {
         require(file.fd >= 0)
-        val error = nativeTimes(file.fd, link, accessed, modified)
-        if (link && (error == OsConstants.EINVAL || error == OsConstants.ENOSYS)) {
-            error("ENOTSUP")
-        }
+        val error = nativeTimes(file.fd, link, accessed.epochSecond, accessed.nano, modified.epochSecond, modified.nano)
+        if (error == OsConstants.EINVAL || error == OsConstants.ENOSYS) return false
         check(error == 0) { OsConstants.errnoName(error) ?: "EIO" }
+        return true
     }
 }
