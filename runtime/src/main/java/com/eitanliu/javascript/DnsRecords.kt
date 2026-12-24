@@ -26,6 +26,7 @@ suspend fun SocketAccess.queryRecord(
     context: Context?,
     server: String? = null,
     localAddress: String? = null,
+    timeoutMillis: Long = 2000L,
 ): JsonPrimitive {
     if (!allowsLookup(name)) throw SecurityException("DNS lookup denied")
     require(type in setOf(1, 2, 5, 6, 12, 15, 16, 28, 33, 35, 52, 255, 257)) { "EBADQUERY" }
@@ -35,7 +36,9 @@ suspend fun SocketAccess.queryRecord(
         dnsServers.isNotEmpty() -> throw SecurityException("DNS server required")
         else -> records
     }
-    val result = if (selected != null) {
+    val result = if (selected is DnsServer) {
+        selected.query(name, type, timeoutMillis)
+    } else if (selected != null) {
         selected.query(name, type)
     } else if (Build.VERSION.SDK_INT >= 29) {
         suspendCancellableCoroutine { continuation ->

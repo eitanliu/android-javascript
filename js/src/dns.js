@@ -49,8 +49,18 @@ function format({ type, data, ttl }, all, withTtl) {
   return all ? { type, ...value } : value
 }
 
-function dnsError(code, host) {
-  return Object.assign(new Error(code + ' ' + host), { code, hostname: host })
+function dnsError(code, host, syscall) {
+  const error = Object.assign(new Error([syscall, code, host].filter(Boolean).join(' ')), { code, hostname: host })
+  if (syscall) error.syscall = syscall
+  return error
+}
+
+function resolverValue(value, name, min, max) {
+  if (typeof value !== 'number') throw Object.assign(new TypeError('Invalid ' + name), { code: 'ERR_INVALID_ARG_TYPE' })
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw Object.assign(new RangeError('Invalid ' + name), { code: 'ERR_OUT_OF_RANGE' })
+  }
+  return value
 }
 
 function normalizeServers(values) {
@@ -100,6 +110,15 @@ export function dnsModules(request, servers) {
     #pending = new Set()
     #servers = servers?.length ? normalizeServers(servers) : undefined
     #local = new Map()
+    #timeout
+    #tries
+    #maxTimeout
+    constructor(options) {
+      const { timeout = -1, tries = 4, maxTimeout = 0 } = { ...options }
+      this.#timeout = resolverValue(timeout, 'timeout', -1, 0x7fffffff)
+      this.#tries = resolverValue(tries, 'tries', 1, 0x7fffffff)
+      this.#maxTimeout = resolverValue(maxTimeout, 'maxTimeout', 0, 0xffffffff)
+    }
     setLocalAddress(first, second) {
       const addresses = new Map()
       for (const value of second === undefined ? [first] : [first, second]) {
@@ -141,33 +160,49 @@ export function dnsModules(request, servers) {
       const cancelled = new Promise((_, reject) => {
         stop = () => {
           task.cancel()
-          reject(dnsError('ECANCELLED', host))
+          reject(dnsError('ECANCELLED', host, 'query' + type))
         }
         this.#pending.add(stop)
       })
       try {
         let raw
-        for (const [index, server] of selected.entries()) {
+        const attempts = this.#tries * selected.length
+        for (let index = 0; index < attempts; index++) {
+          const server = selected[index % selected.length]
           const family = server ? server.includes('::') || server.startsWith('[') || isIP(server) === 6 ? 6 : 4 : 0
           const source = family ? this.#local.get(family) : this.#local.values().next().value
-          task = request('socket', ['record', host, records[type], server, source])
+          const initial = this.#timeout > 0 ? this.#timeout : 2000
+          const timeout = Math.min(this.#maxTimeout || 0xffffffff, initial * 2 ** Math.floor(index / selected.length))
+          task = request('socket', ['record', host, records[type], server, source, timeout])
+          const pending = [task.promise, cancelled]
+          let timer
+          if (this.#timeout >= 0 || this.#maxTimeout > 0) {
+            pending.push(new Promise((_, reject) => {
+              timer = setTimeout(() => {
+                task.cancel()
+                reject(new Error('ETIMEOUT'))
+              }, timeout)
+            }))
+          }
           try {
-            raw = await Promise.race([task.promise, cancelled])
+            raw = await Promise.race(pending)
             break
           } catch (error) {
             if (!source && server === null && error.message === 'ENOTSUP' && (type === 'A' || type === 'AAAA') && !options.ttl) {
               return (await lookup(host, { family: type === 'A' ? 4 : 6, all: true })).map(item => item.address)
             }
-            if (index + 1 < selected.length && ['ESERVFAIL', 'ETIMEOUT', 'ECONNREFUSED'].includes(error.message)) continue
-            if (/^E[A-Z]+$/.test(error.message)) throw dnsError(error.message, host)
+            if (index + 1 < attempts && ['ESERVFAIL', 'ETIMEOUT', 'ECONNREFUSED'].includes(error.message)) continue
+            if (/^E[A-Z]+$/.test(error.message)) throw dnsError(error.message, host, 'query' + type)
             throw error
+          } finally {
+            if (timer) clearTimeout(timer)
           }
         }
         const response = packet.decode(Buffer.from(raw, 'base64'))
         const all = type === 'ANY'
         const results = response.answers.filter(item => all || item.type === type)
           .map(item => format(item, all, options.ttl))
-        if (!results.length) throw dnsError('ENODATA', host)
+        if (!results.length) throw dnsError('ENODATA', host, 'query' + type)
         return type === 'SOA' ? results[0] : results
       } finally {
         this.#pending.delete(stop)
@@ -176,7 +211,10 @@ export function dnsModules(request, servers) {
   }
 
   class Resolver {
-    #async = new PromiseResolver()
+    #async
+    constructor(options) {
+      this.#async = new PromiseResolver(options)
+    }
     setLocalAddress(first, second) {
       this.#async.setLocalAddress(first, second)
     }

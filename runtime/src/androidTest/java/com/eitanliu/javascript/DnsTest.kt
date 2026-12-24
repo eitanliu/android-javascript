@@ -1,13 +1,93 @@
 package com.eitanliu.javascript
 
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicInteger
 
 class DnsTest {
+    // 真实回环 DNS 覆盖 UDP、截断后同端口 TCP、无记录、超时重试和主动取消。
+    @Test
+    fun queryNetworkResolver() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val script = context.assets.open("audit/dns-wire.cjs").bufferedReader().use { it.readText() }
+        val host = InetAddress.getByName("127.0.0.1")
+        fun label(query: ByteArray) = String(query, 13, query[12].toInt(), Charsets.US_ASCII)
+        fun answer(query: ByteArray): ByteArray {
+            val header = query.copyOf()
+            header[2] = 0x81.toByte()
+            header[3] = 0x80.toByte()
+            header[7] = 1
+            return header + byteArrayOf(0xc0.toByte(), 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 192.toByte(), 0, 2, 42)
+        }
+        ServerSocket(0, 1, host).use { server ->
+            server.soTimeout = 6000
+            DatagramSocket(server.localPort, host).use { socket ->
+                socket.soTimeout = 6000
+                val datagrams = async(Dispatchers.IO) {
+                    List(5) {
+                        val packet = DatagramPacket(ByteArray(512), 512)
+                        socket.receive(packet)
+                        val query = packet.data.copyOf(packet.length)
+                        val key = label(query)
+                        val response = when (key) {
+                            "example" -> query.apply { this[2] = 0x83.toByte() }
+                            "second" -> answer(query)
+                            "missing" -> query.apply {
+                                this[2] = 0x81.toByte()
+                                this[3] = 0x83.toByte()
+                            }
+                            else -> null
+                        }
+                        if (response != null) socket.send(DatagramPacket(response, response.size, packet.socketAddress))
+                        key
+                    }
+                }
+                val retry = async(Dispatchers.IO) {
+                    server.accept().use { peer ->
+                        peer.soTimeout = 5000
+                        val input = DataInputStream(peer.getInputStream())
+                        val query = ByteArray(input.readUnsignedShort()).also(input::readFully)
+                        val response = answer(query)
+                        DataOutputStream(peer.getOutputStream()).apply {
+                            writeShort(response.size)
+                            write(response)
+                            flush()
+                        }
+                        label(query)
+                    }
+                }
+                val resolver = DnsServer(host, server.localPort, host)
+                val options = SessionOptions(
+                    modules = mapOf("dns-wire.cjs" to script),
+                    timeoutMillis = 12000,
+                    socketAccess = SocketAccess(
+                        lookups = setOf("example.test", "second.test", "missing.test", "timeout.test", "cancel.test"),
+                        dnsServers = mapOf(resolver.name to resolver),
+                    ),
+                )
+                JavaScriptRuntime.connect(context).use { runtime ->
+                    runtime.openSession(options).use { session ->
+                        assertEquals(resolver.name, session.evaluate("require('node:dns').getServers()[0]"))
+                        assertEquals("ok", session.evaluate("require('./dns-wire.cjs')('${resolver.name}')"))
+                    }
+                }
+                assertEquals("example", retry.await())
+                assertEquals(listOf("example", "second", "missing", "timeout", "timeout"), datagrams.await())
+            }
+        }
+    }
+
     // 验证双栈解析器按服务器地址族选取来源，只接受明确授权的组合。
     @Test
     fun sourceAddressSelectsAuthorizedResolver() = runBlocking {

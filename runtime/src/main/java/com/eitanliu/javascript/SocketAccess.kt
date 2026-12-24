@@ -657,6 +657,7 @@ class SessionSockets(
                 context,
                 args.getOrNull(3)?.jsonPrimitive?.contentOrNull,
                 args.getOrNull(4)?.jsonPrimitive?.contentOrNull,
+                args.getOrNull(5)?.jsonPrimitive?.long ?: 2000L,
             )
             "reverse" -> {
                 val ip = args[1].jsonPrimitive.content

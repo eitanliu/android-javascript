@@ -4,6 +4,14 @@ const promises = require('node:dns/promises')
 const original = dns.getServers()
 const prior = promises.getServers()
 const separate = new dns.Resolver()
+for (const api of [dns, promises]) {
+  assert.throws(() => new api.Resolver({ tries: 0 }), { code: 'ERR_OUT_OF_RANGE' })
+  assert.throws(() => new api.Resolver({ tries: 2.5 }), { code: 'ERR_OUT_OF_RANGE' })
+  assert.throws(() => new api.Resolver({ timeout: -2 }), { code: 'ERR_OUT_OF_RANGE' })
+  assert.throws(() => new api.Resolver({ timeout: '5' }), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.throws(() => new api.Resolver({ maxTimeout: -1 }), { code: 'ERR_OUT_OF_RANGE' })
+  assert.ok(new api.Resolver({ timeout: 100, maxTimeout: 200, tries: 2 }) instanceof api.Resolver)
+}
 try {
   const servers = ['192.0.2.1:53', '[2001:0db8::1]:5353', '192.0.2.1']
   assert.equal(dns.setServers(servers), undefined)

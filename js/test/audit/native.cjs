@@ -10,6 +10,7 @@ const compareTls = require('./tls-export.cjs')
 const checkIdentity = require('./tls-identity.cjs')
 const exchange = require('./http-exchange.cjs')
 const workspace = require('./workspace.cjs')
+const dnsWire = require('./dns-wire.cjs')
 
 const folder = path.join(__dirname, '../contracts')
 // trace_events 在原生 Node 退出时生成日志，放到构建目录。
@@ -18,6 +19,49 @@ fs.mkdirSync(output, { recursive: true })
 process.chdir(output)
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const exits = path.join(__dirname, '../process-exit')
+
+// 原生解析器通过实际 UDP 和 TCP 接收同一个回环服务的响应，核实截断重查与超时尝试次数。
+test('dnsWire', { timeout: 10000 }, async t => {
+  const packet = require('dns-packet')
+  const counts = { tcp: 0, timeout: 0 }
+  function reply(input, udp) {
+    const { id, questions } = packet.decode(input)
+    const [{ name, type }] = questions
+    const response = { type: 'response', id, questions, flags: packet.RECURSION_AVAILABLE }
+    if (name === 'timeout.test') counts.timeout++
+    if (name === 'timeout.test' || name === 'cancel.test') return
+    if (name === 'example.test' && udp) response.flags |= packet.TRUNCATED_RESPONSE
+    else if (name === 'missing.test') response.flags |= 3
+    else response.answers = [{ name, type, data: '192.0.2.42', ttl: 30 }]
+    return packet.encode(response)
+  }
+  const server = require('node:net').createServer(socket => {
+    let data = Buffer.alloc(0)
+    socket.on('data', bytes => {
+      data = Buffer.concat([data, bytes])
+      if (data.length < 2 || data.length < 2 + data.readUInt16BE(0)) return
+      counts.tcp++
+      const output = reply(data.subarray(2), false)
+      const length = Buffer.alloc(2)
+      length.writeUInt16BE(output.length)
+      socket.end(Buffer.concat([length, output]))
+    })
+  })
+  t.after(() => server.close())
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const port = server.address().port
+  const socket = require('node:dgram').createSocket('udp4')
+  t.after(() => socket.close())
+  socket.on('message', (data, peer) => {
+    const response = reply(data, true)
+    if (response) socket.send(response, peer.port, peer.address)
+  })
+  socket.bind(port, '127.0.0.1')
+  await once(socket, 'listening')
+  assert.equal(await dnsWire('127.0.0.1:' + port), 'ok')
+  assert.deepEqual(counts, { tcp: 1, timeout: 2 })
+})
 
 // 原生 Node 按真实路径命中工作区包的缓存、嵌套依赖和源码映射。
 test('linkedWorkspace', () => {

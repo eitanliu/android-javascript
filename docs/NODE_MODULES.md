@@ -24,7 +24,7 @@
 | crypto | UUID、81 个摘要名称及别名、HMAC、PBKDF2、HKDF、scrypt、Argon2、AES-GCM、AES-KW、KeyObject、JWK、Ed25519、X25519、X448、ECDH、ECDSA、X.509、RSA、PKCS#12、SPKAC、MODP 和已校验的自定义参数、安全素数、DHKEM、RSA-SVE 和 ML-KEM | 大块同步随机数需可转换的调用点。GCM 可分块加密，解密在验证 16 字节标签后交付。算法、格式和用途组合有限。未提供 OpenSSL 引擎切换或 FIPS 提供程序，JS 比较不保证硬件级恒定时间 |
 | dgram | UDP 绑定、连接、队列计数、TTL、组播接口及来源过滤 | 监听与出站端点分别授权。组播需要宿主授权目标组和监听接口。同步形式依赖调用点转换 |
 | diagnostics_channel | 频道复用、订阅、发布、取消、store 绑定及同步、Promise 和回调跟踪 | 无订阅时返回 false。store 可由会话内的 AsyncLocalStorage 提供，不能观察系统引擎的全部 Promise |
-| dns | 地址查询、结果排序、Resolver、服务器切换、本地来源路由、取消、反向解析及 A、AAAA、MX、TXT、SRV、SOA 等记录 | 查询名必须获授权。系统记录查询需 API 29+ 或宿主提供报文。来源和解析器组合必须获准，使用本地应答验证 |
+| dns | 地址查询、结果排序、Resolver、服务器切换、来源路由、超时重试、取消、反向解析及 A、AAAA、MX、TXT、SRV、SOA 等记录 | 系统记录查询需 API 29+，也可使用明确配置的 DNS 服务器或宿主应答器。查询名及来源路由须获授权 |
 | events | EventEmitter、EventTarget、once、异步迭代的暂停和恢复、取消监听、errorMonitor、异步拒绝和 EventEmitterAsyncResource | 资源编号、生命周期和计时器作用域在会话内管理。系统引擎没有 Promise 钩子，只枚举运行库事件目标登记的监听器 |
 | fs | 两种模式均提供 44 个同步方法，支持文件编号、FileHandle、读写流、行迭代、Web 字节流、目录、链接、权限、时间、监听、statfs 和 Utf8Stream | 默认模式按可识别调用点等待宿主，可打开普通文件及只读目录。授权限制仍在宿主检查。内存卷直接同步操作，不回写项目 |
 | http | Agent 排队、异步建连、请求选项、头部校验、会话代理和 WebSocket。回环服务支持分块输入、提前发头、分段响应、尾部字段、HEAD 和空闲连接清理 | HTTP 与 WebSocket 分开授权。自建连接需要来源和套接字双重授权，每条连接只处理一次交换，默认客户端不支持请求尾部字段 |
@@ -74,6 +74,7 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 - `tls.getCACertificates('default')` 可读取宿主为 SocketAccess 提供的 [信任管理器公开签发者](https://developer.android.com/reference/javax/net/ssl/X509TrustManager)。会话只配置 NetworkAccess 时读取该客户端提供的签发者。该列表不包含私钥，设置会话默认 CA 不改变宿主上下文。
 - `ecdhCurve` 支持常用命名组和冒号分隔的列表。API 37 起使用 [SSLParameters.setNamedGroups](https://developer.android.com/reference/javax/net/ssl/SSLParameters) 传递优先顺序。提供程序可能忽略设置，旧版本没有设置接口。TLS 和 HTTPS 按公开的实际握手组核对，无法确认或不匹配时拒绝交付。系统不支持的组无法仅靠脚本开启。
 - `SocketAccess.lookups` 控制查询名。默认使用系统地址解析，API 29 起可调用系统 DNS 记录接口，也可通过 `SocketAccess.records` 注入受控应答。`dnsServers` 把规范化的服务器地址映射到宿主解析器，脚本不能改变设备 DNS。
+- 需要指定网络解析器时，宿主构造 `val server = DnsServer(address, port)`，用 `dnsServers = mapOf(server.name to server)` 授权。可选来源地址由宿主传入，并通过 `dnsRoutes` 显式映射。先发 UDP，响应截断时通过同一服务器的 TCP 取得完整结果。Resolver 支持 timeout、tries 和 maxTimeout，默认尝试次数 4，网络解析器的首次等待以本机 Node.js 实测的 2 秒为基准。具体重试间隔可能与系统解析器不同。
 - `SocketAccess(boundSockets = listOf(ListenEndpoint(0)))` 在创建会话时绑定一个回环地址，等待脚本调用 `new net.BoundSocket({ host: '127.0.0.1', port: 0 })` 领取。服务器用 `server.listen(handle)` 或 `server.listen({ handle })` 接管。客户端用 `new net.Socket({ handle })` 接管，连接目标仍需 endpoints 授权。一次预留只能接管一次，关闭会话会释放未使用的预留。
 - `FileAccess` 的 writable 允许写入和删除，links、changeMode、changeOwner 分别控制链接、文件权限位和文件归属。授权 links 后允许跟随根目录内的软链接。绝对目标以授权根为起点，循环链接和越界目标会报错。文件归属和硬链接结果由 Android 文件系统决定。
 - 文件句柄使用会话内编号，改名或同名重建后仍指向原对象，关闭会话后失效。实时授权目录支持可转换的同步方法。使用 `SessionOptions(memoryFileSystem = true)` 时直接操作内存卷，不能与宿主目录并用。两种模式的工作目录和环境变化均限当前会话。
