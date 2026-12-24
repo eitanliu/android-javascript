@@ -1,5 +1,16 @@
 const assert = require('node:assert/strict')
 const events = require('node:events')
+const pending = new events.EventEmitter()
+const failed = events.once(pending, 'secureConnect')
+const denied = Object.assign(new Error('denied'), { code: 'EACCES' })
+pending.emit('error', denied)
+assert.equal(pending.listenerCount('secureConnect'), 0)
+assert.equal(pending.listenerCount('error'), 0)
+await assert.rejects(failed, error => error === denied)
+const event = new EventTarget()
+const waiting = events.once(event, 'done')
+event.dispatchEvent(new Event('done'))
+assert.equal((await waiting)[0].type, 'done')
 assert.throws(() => { events.captureRejections = 42 }, { code: 'ERR_INVALID_ARG_TYPE' })
 const previousCapture = events.captureRejections
 events.captureRejections = true

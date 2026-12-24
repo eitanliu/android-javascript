@@ -4,6 +4,7 @@
   "scripts": {
     "audit:node": "node test/audit/report.cjs",
     "test:native": "node --test test/audit/native.cjs",
+    "test:tls-device": "node test/audit/tls-peer.cjs",
     "build": "node build.mjs",
     "test": "npm run build && node --test test/*.test.cjs"
   },

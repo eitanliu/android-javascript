@@ -24,6 +24,20 @@ class TlsTransport(private val client: Boolean = true, private val log: (String)
         private set
     var ticket: ByteArray? = null
         private set
+    private var sawServerHello = false
+    private var sawFullHandshake = false
+    private var sawCipherChange = false
+    private var selectedPsk = false
+
+    /** 在系统握手成功后查询。TLS 1.2 以简化握手为准，TLS 1.3 以 ServerHello 选中的 PSK 为准。 */
+    fun resumed(protocol: String): Boolean? {
+        if (!sawServerHello) return null
+        return when (protocol) {
+            "TLSv1.2" -> if (sawCipherChange) !sawFullHandshake else null
+            "TLSv1.3" -> selectedPsk
+            else -> null
+        }
+    }
 
     private val received = Records(inbound = true)
     private val sent = Records(inbound = false)
@@ -142,6 +156,7 @@ class TlsTransport(private val client: Boolean = true, private val log: (String)
                     remaining = header.unsignedShort(3)
                     if (header[0].toInt() == 22) handshakes.incrementAndGet()
                     if (header[0].toInt() == 20) {
+                        if (client == inbound) sawCipherChange = true
                         encrypted = true
                         handshake.clear()
                     }
@@ -176,6 +191,7 @@ class TlsTransport(private val client: Boolean = true, private val log: (String)
                     ((handshake[2].toInt() and 255) shl 8) or (handshake[3].toInt() and 255)
                 if (handshake.size < 4L + length) return
                 val type = handshake.readInt() ushr 24
+                if (type == 11 || type == 12 || type == 14) sawFullHandshake = true
                 when (type) {
                     2 -> serverHello(handshake.readByteArray(length.toLong()))
                     12 -> {
@@ -199,6 +215,7 @@ class TlsTransport(private val client: Boolean = true, private val log: (String)
     private fun serverHello(data: ByteArray) {
         // RFC 8446 的 ServerHello 在版本、随机数、会话编号、套件和压缩方式之后携带扩展。
         if (data.size < 38) return
+        sawServerHello = true
         var offset = 38 + (data[34].toInt() and 255)
         if (offset + 2 > data.size) return
         val end = offset + 2 + data.unsignedShort(offset)
@@ -210,6 +227,7 @@ class TlsTransport(private val client: Boolean = true, private val log: (String)
             offset += 4
             if (offset + length > end) return
             if (type == 51 && length >= 2) group = data.unsignedShort(offset)
+            if (type == 41 && length == 2) selectedPsk = true
             offset += length
         }
     }

@@ -8,6 +8,7 @@ const crypto = require('node:crypto')
 const { once } = require('node:events')
 const compareTls = require('./tls-export.cjs')
 const checkIdentity = require('./tls-identity.cjs')
+const resume = require('./tls-resume.cjs')
 const exchange = require('./http-exchange.cjs')
 const workspace = require('./workspace.cjs')
 const dnsWire = require('./dns-wire.cjs')
@@ -19,6 +20,27 @@ fs.mkdirSync(output, { recursive: true })
 process.chdir(output)
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const exits = path.join(__dirname, '../process-exit')
+
+for (const version of ['TLSv1.2', 'TLSv1.3']) {
+  // 对比同一服务的完整握手、两种恢复入口及无法使用的会话。
+  test('tlsSessionReuse ' + version, { timeout: 15000 }, async t => {
+    const { input } = require('./rsa-fixture.cjs').bundle()
+    const pair = crypto.parsePKCS12(Buffer.from(input.bundle, 'base64'), { passphrase: 'fixture' })
+    const cert = pair.certificate.toString()
+    const key = pair.privateKey.export({ format: 'pem', type: 'pkcs8' })
+    const serverStates = []
+    const server = tls.createServer({ key, cert, minVersion: version, maxVersion: version }, peer => {
+      serverStates.push(peer.isSessionReused())
+      assert.ok(Buffer.isBuffer(peer.getSession()))
+      peer.end('ok')
+    })
+    t.after(() => server.close())
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const clientStates = await resume(server.address().port, version, { ca: cert, servername: 'fixture.test' })
+    assert.deepEqual(clientStates, serverStates)
+  })
+}
 
 // 原生 --no-addons 对已安装扩展、缺失文件和加载失败后缓存作不同处理。
 test('nativeAddonResolution', () => {

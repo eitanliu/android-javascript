@@ -38,8 +38,37 @@ function optionsFor(args) {
 
 export function socketModules(request, system) {
   const call = (...args) => request('socket', args).promise
-  const close = id => call('close', id).catch(() => {})
+  const close = (id, retained = false) => call('close', id, retained).catch(() => {})
   const familyDefaults = familyOptions()
+  const offered = new WeakMap()
+  const retained = new WeakSet()
+  const notifications = new WeakMap()
+  const announced = new WeakMap()
+
+  function deliverTickets(socket, tickets) {
+    for (let index = announced.get(socket) ?? 0; index < tickets.length; index++) {
+      if (socket.destroyed) break
+      socket.peer.tls.session = tickets[index]
+      announced.set(socket, index + 1)
+      if (socket.listenerCount('session')) socket.emit('session', socket.getSession())
+    }
+  }
+
+  function sessionEvents(socket) {
+    if (socket.destroyed || socket.server || !socket.peer?.tls?.session || notifications.has(socket)) return
+    if (!socket.listenerCount('session')) return
+    if (socket.getProtocol() === 'TLSv1.2') {
+      notifications.set(socket, null)
+      if (!socket.isSessionReused()) socket.emit('session', socket.getSession())
+      return
+    }
+    // TLS 1.3 的票据在握手之后才到达。让系统读取记录，即使脚本正在等 session 才发送业务数据。
+    const pending = socket.operation('sessionTickets').then(tickets => deliverTickets(socket, tickets)).catch(error => {
+      if (!socket.destroyed) socket.destroy(error)
+    })
+    notifications.set(socket, pending)
+    socket.read(0)
+  }
 
   class Socket extends Duplex {
     #bound
@@ -69,6 +98,7 @@ export function socketModules(request, system) {
       }
       const policy = this.encrypted ? tlsPolicy(options) : undefined
       if (policy) {
+        if (options.session != null) this.setSession(options.session)
         applyIdentity(this, policy)
         if (this.options.get('trace')) policy.trace = true
       }
@@ -81,10 +111,18 @@ export function socketModules(request, system) {
       if (options.keepAlive !== undefined) this.setKeepAlive(options.keepAlive)
       const automatic = options.autoSelectFamily ?? familyDefaults.getDefaultAutoSelectFamily()
       const timeout = options.autoSelectFamilyAttemptTimeout ?? familyDefaults.getDefaultAutoSelectFamilyAttemptTimeout()
-      this.pendingConnection = this.#bound
-        ? call('connectBound', this.#bound.id, host, Number(port), family)
-        : call('connect', host, Number(port), this.encrypted ? 'TLS' : 'TCP', family,
+      const connect = () => {
+        if (this.destroyed) throw Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_CLOSED' })
+        if (this.#bound) return call('connectBound', this.#bound.id, host, Number(port), family)
+        if (policy && offered.has(this)) {
+          policy.session = offered.get(this)
+          offered.delete(this)
+        }
+        return call('connect', host, Number(port), this.encrypted ? 'TLS' : 'TCP', family,
           automatic && !family ? timeout : 0, policy, servername)
+      }
+      // 原生连接发起后到实际握手前仍能同步调用 setSession。
+      this.pendingConnection = this.encrypted ? Promise.resolve().then(connect) : connect()
       this.pendingConnection.then(peer => {
         this.connecting = false
         if (this.destroyed) {
@@ -99,7 +137,10 @@ export function socketModules(request, system) {
           this.alpnProtocol = peer.tls?.alpnProtocol || false
         }
         this.emit('connect')
-        if (this.encrypted) this.emit('secureConnect')
+        if (this.encrypted) {
+          this.emit('secureConnect')
+          sessionEvents(this)
+        }
         this.emit('ready')
       }, error => {
         this.connecting = false
@@ -218,15 +259,21 @@ export function socketModules(request, system) {
     }
 
     _read() {
-      this.operation('read').then(data => {
+      this.operation('read').then(async data => {
+        const waiting = notifications.get(this)
+        if (waiting) await waiting
         if (this.destroyed) return
+        if (data?.tickets) {
+          deliverTickets(this, data.tickets)
+          data = data.data
+        }
         this.touch()
         const chunk = data === null ? null : Buffer.from(data, 'base64')
         this.#read += chunk?.length ?? 0
         this.push(chunk)
         // 只向客户端写入的连接也要消费 EOF，才能触发 end 和服务端的 close。
         if (chunk === null) this.read(0)
-      }, error => this.destroy(error))
+      }).catch(error => this.destroy(error))
     }
 
     _write(chunk, encoding, done) {
@@ -246,8 +293,8 @@ export function socketModules(request, system) {
       this.#resource.stop()
       const reference = this.peer ?? this.#bound
       this.#bound = undefined
-      if (reference && this.#reset) call('reset', reference.id).then(() => done(error), done)
-      else if (reference) close(reference.id).then(() => done(error))
+      if (reference && this.#reset) call('reset', reference.id, retained.has(this)).then(() => done(error), done)
+      else if (reference) close(reference.id, retained.has(this)).then(() => done(error))
       else done(error)
     }
   }
@@ -261,6 +308,10 @@ export function socketModules(request, system) {
       this.authorized = false
       this.servername = null
       this.alpnProtocol = null
+      if (options?.session != null) this.setSession(options.session)
+      this.on('newListener', name => {
+        if (name === 'session' && this.peer?.tls) queueMicrotask(() => sessionEvents(this))
+      })
     }
 
     setServername(value) {
@@ -336,6 +387,21 @@ export function socketModules(request, system) {
       if (this.destroyed) return null
       const ticket = this.peer?.tls?.ticket
       if (ticket) return Buffer.from(ticket, 'base64')
+    }
+    getSession() {
+      if (this.destroyed) return null
+      const session = this.peer?.tls?.session
+      if (!session) return
+      if (!this.server) retained.add(this)
+      return Buffer.from(session, 'base64')
+    }
+    setSession(session) {
+      if (session === undefined || this.destroyed || this.peer) return
+      if (typeof session === 'string') session = Buffer.from(session, 'latin1')
+      if (!ArrayBuffer.isView(session)) {
+        throw Object.assign(new TypeError('Expected a TLS session buffer'), { code: 'ERR_INVALID_ARG_TYPE' })
+      }
+      offered.set(this, Buffer.from(session.buffer, session.byteOffset, session.byteLength).toString('base64'))
     }
     isSessionReused() {
       if (this.destroyed) return null

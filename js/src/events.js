@@ -228,15 +228,35 @@ EventEmitter.on = (source, name, options = {}) => {
   }
 }
 
-const once = EventEmitter.once
 EventEmitter.once = async (source, name, { signal } = {}) => {
-  if (!signal) return once(source, name)
-  const events = EventEmitter.on(source, name, { signal })
-  try {
-    return (await events.next()).value
-  } finally {
-    await events.return()
+  if (signal?.aborted) throw abortError(signal)
+  const emitter = typeof source?.once === 'function'
+  if (!emitter && typeof source?.addEventListener !== 'function') {
+    throw Object.assign(new TypeError('Expected an event emitter or target'), { code: 'ERR_INVALID_ARG_TYPE' })
   }
+  return new Promise((resolve, reject) => {
+    let subscription
+    function cleanup() {
+      if (emitter) {
+        source.removeListener(name, complete)
+        if (name !== 'error') source.removeListener('error', fail)
+      } else source.removeEventListener(name, complete)
+      subscription?.[Symbol.dispose]()
+    }
+    function complete(...args) {
+      cleanup()
+      resolve(args)
+    }
+    function fail(error) {
+      cleanup()
+      reject(error)
+    }
+    if (signal) subscription = addAbortListener(signal, () => fail(abortError(signal)))
+    if (emitter) {
+      source.once(name, complete)
+      if (name !== 'error') source.once('error', fail)
+    } else source.addEventListener(name, complete, { once: true })
+  })
 }
 
 export default EventEmitter

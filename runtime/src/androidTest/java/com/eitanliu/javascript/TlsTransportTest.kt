@@ -17,9 +17,76 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import javax.net.ssl.SSLSocket
 
 class TlsTransportTest {
+    // 用服务端和客户端分别观测完整握手与恢复握手，检查同一上下文的缓存和新上下文的隔离。
+    @Test
+    fun systemSessionResumption() = runBlocking {
+        val local = InetAddress.getByName("127.0.0.1")
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+        val credentials = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val service = credentials.sslContext()
+        val client = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        for (version in listOf("TLSv1.2", "TLSv1.3")) {
+            if (version !in service.supportedSSLParameters.protocols) continue
+            // A 与 B 使用同一证书和地址，只更换系统服务端上下文，独立核对旧票据是否仍被接受。
+            val secondary = credentials.sslContext()
+            val servers = listOf(service, service, secondary, secondary, secondary, service)
+            object : ServerSocket(0, servers.size, local) {
+                override fun accept() = TlsTransport(client = false) {}.also { implAccept(it) }
+            }.use { server ->
+                server.soTimeout = 6000
+                val peer = async(Dispatchers.IO) {
+                    servers.map { context ->
+                        val wire = server.accept()
+                        val socket = context.socketFactory.createSocket(wire, "127.0.0.1", wire.port, true)
+                        (socket as SSLSocket).use { accepted ->
+                            accepted.useClientMode = false
+                            accepted.soTimeout = 5000
+                            accepted.enabledProtocols = arrayOf(version)
+                            if (Build.VERSION.SDK_INT >= 29 && SSLSockets.isSupportedSocket(accepted)) {
+                                SSLSockets.setUseSessionTickets(accepted, true)
+                            }
+                            accepted.startHandshake()
+                            accepted.outputStream.write(42)
+                            wire.resumed(version)
+                        }
+                    }
+                }
+                val first = client.sslContext()
+                val second = client.sslContext()
+                val states = mutableListOf<Boolean?>()
+                val counts = mutableListOf<String>()
+                for (context in listOf(first, first, first, second, second, second)) {
+                    TlsTransport {}.use { wire ->
+                        wire.connect(InetSocketAddress(local, server.localPort))
+                        val tls = context.socketFactory.createSocket(wire, "127.0.0.1", server.localPort, true) as SSLSocket
+                        tls.use {
+                            tls.soTimeout = 5000
+                            TlsPolicy(null).configure(tls)
+                            tls.enabledProtocols = arrayOf(version)
+                            tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                            tls.startHandshake()
+                            val before = context.clientSessionContext.ids.toList().size
+                            states.add(wire.resumed(version))
+                            assertEquals(42, tls.inputStream.read())
+                            val after = context.clientSessionContext.ids.toList().size
+                            counts.add("$before/$after")
+                        }
+                    }
+                }
+                val serverStates = peer.await()
+                InstrumentationRegistry.getInstrumentation().sendStatus(0, Bundle().apply {
+                    putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\n$version resumed $states cached $counts\n")
+                })
+                assertEquals(listOf(false, true, false, false, true, false), states)
+                assertEquals(states, serverStates)
+            }
+        }
+    }
+
     // 使用真实的系统套接字验证公开握手参数，日志中只能出现记录头，不能包含应用正文。
     @Test
     fun systemHandshakeMetadata() = runBlocking {

@@ -5,7 +5,7 @@
 | 分类 | 起点缺少 | 本轮新增导出 | 仍缺少 |
 | --- | ---: | ---: | ---: |
 | 顶层名称 | 12 | 10 | 2 |
-| 成员路径 | 13 | 5 | 8 |
+| 成员路径 | 13 | 7 | 6 |
 | 子命名空间 | 6 | 1 | 5 |
 
 新增导出包含受限实现。身份与调度的验证见 [process-control](../js/test/audit/process-control.cjs)、[ProcessAccessTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ProcessAccessTest.kt)，握手见 [SocketTest](../runtime/src/androidTest/java/com/eitanliu/javascript/SocketTest.kt)、[ServerTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt)、[TlsTransportTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsTransportTest.kt)，异常终止见 [TerminationReportTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TerminationReportTest.kt)。
@@ -39,11 +39,11 @@
 | `tls.TLSSocket.prototype.getEphemeralKeyInfo` | 已导出 | 在客户端按系统连接公开的 ServerHello 或 ServerKeyExchange 读取协商组，已核对 TLS 1.2 和 1.3。服务端返回 null，未知组不推测参数。 |
 | `tls.TLSSocket.prototype.getFinished` | 缺少 | 系统没有公开本端 Finished 的验证数据。使用其他应用协议导出值无法替代该报文。 |
 | `tls.TLSSocket.prototype.getPeerFinished` | 缺少 | 对端 Finished 由系统握手内部验证，公开接口不返回其验证数据。 |
-| `tls.TLSSocket.prototype.getSession` | 缺少 | Node 需要可复用的序列化 TLS 会话。Android 仅公开当前会话对象和编号，不提供兼容的序列化内容。 |
+| `tls.TLSSocket.prototype.getSession` | 已导出 | 返回当前脚本会话持有的系统 TLS 上下文引用副本。握手前为 undefined，关闭后为 null。TLS 1.3 完整握手后须等系统接收票据。服务端引用只标识本连接。不能跨会话、跨进程或交给桌面 Node 解码。 |
 | `tls.TLSSocket.prototype.getTLSTicket` | 已导出 | 返回已验证连接实际收到的 TLS 1.2 NewSessionTicket 内容副本。没有票据时为 undefined。系统未公开 TLS 1.3 加密握手后的票据。 |
 | `tls.TLSSocket.prototype.renegotiate` | 已导出 | TLS 1.3 与原生一致，返回 false 并回调 ERR_SSL_WRONG_SSL_VERSION。TLS 1.2 提交系统握手请求，API 35 未产生二次握手，回调 ERR_TLS_RENEGOTIATION_UNSUPPORTED。 |
 | `tls.TLSSocket.prototype.setKeyCert` | 已导出 | 在服务端 ALPNCallback 中为当前握手选择证书和密钥，已验证真实对端证书。客户端身份应在连接选项中提供，不能替换已完成握手的身份。 |
-| `tls.TLSSocket.prototype.setSession` | 缺少 | Android 客户端只允许提供程序管理自己的会话缓存，不能导入 Node 序列化会话或指定下一次握手必须使用它。 |
+| `tls.TLSSocket.prototype.setSession` | 已导出 | 握手前可传 Buffer、字节视图或 latin1 字符串，也可在 tls.connect 的 session 选项传入。只复用同一脚本会话、目标、服务名和认证策略下的系统状态，最终以握手结果为准。 |
 
 ## 子命名空间
 

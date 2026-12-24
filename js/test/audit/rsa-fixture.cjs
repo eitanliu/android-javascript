@@ -36,7 +36,7 @@ function signed(type, options, hash, oid) {
 }
 
 // 私钥只在本机测试进程内使用。
-function bundle() {
+function bundle({ loopback = false } = {}) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
   const { pki } = forge
   const key = pki.privateKeyFromPem(privateKey.export({ format: 'pem', type: 'pkcs8' }))
@@ -47,6 +47,7 @@ function bundle() {
   const name = [{ name: 'commonName', value: 'fixture.test' }]
   cert.setSubject(name)
   cert.setIssuer(name)
+  if (loopback) cert.setExtensions([{ name: 'subjectAltName', altNames: [{ type: 7, ip: '10.0.2.2' }] }])
   cert.sign(key, forge.md.sha256.create())
   const store = forge.pkcs12.toPkcs12Asn1(key, [cert], 'fixture', { algorithm: 'aes256' })
   const input = {

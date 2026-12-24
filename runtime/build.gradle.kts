@@ -73,6 +73,7 @@ androidComponents.onVariants { variant ->
             js.file("test/audit/dns-wire.cjs"),
             js.file("test/audit/tls-export.cjs"),
             js.file("test/audit/tls-identity.cjs"),
+            js.file("test/audit/tls-resume.cjs"),
             js.file("test/audit/process-control.cjs"),
             js.file("test/audit/supplement.cjs"),
             js.file("test/audit/module-sync.cjs"),

@@ -144,8 +144,8 @@ class TlsPolicy(settings: JsonObject?) {
     }
 
     // 旧版接口没有优先级设置，新版提供程序也可能忽略请求。交付连接前以实际协商结果为准。
-    fun verifyGroup(transport: TlsTransport) {
-        if (groups != null && transport.group !in groups) throw IOException("ERR_TLS_NO_SUITABLE_GROUP")
+    fun verifyGroup(transport: TlsTransport, previous: Int? = null) {
+        if (groups != null && (transport.group ?: previous) !in groups) throw IOException("ERR_TLS_NO_SUITABLE_GROUP")
     }
 
     @Volatile

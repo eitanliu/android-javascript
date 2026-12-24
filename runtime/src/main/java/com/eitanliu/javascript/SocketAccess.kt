@@ -90,6 +90,7 @@ data class ListenEndpoint(
  * multicastGroups 允许在已绑定的 UDP 接口加入指定的 IPv4 或 IPv6 组。组播发送另需出站授权。
  * tlsServerNames 按已授权的 TLS 端点列出附加 SNI 名称。最终主机名校验使用选定的名称。
  * API 31 起，已握手的系统 TLS 套接字可导出本连接的应用协议数据。只返回本连接实际收到的公开握手字段。
+ * 只传 tlsTrustManager 时，未请求恢复的客户端使用独立系统缓存。显式传入 tlsContext 时保留其身份和宿主管理的缓存。
  * 自定义 tlsContext 与脚本客户端证书同时使用时，tlsTrustManager 应传入该上下文原有的信任管理器。
  */
 class SocketAccess(
@@ -106,9 +107,13 @@ class SocketAccess(
     tlsServerNames: Map<SocketEndpoint, Set<String>> = emptyMap(),
     val tlsTrustManager: X509TrustManager? = null,
 ) {
+    private val suppliedContext = tlsContext
     val tlsContext: SSLContext = tlsContext ?: tlsTrustManager?.let { manager ->
         SSLContext.getInstance("TLS").apply { init(null, arrayOf(manager), null) }
     } ?: SSLContext.getDefault()
+    fun newClientContext(): SSLContext = suppliedContext ?: SSLContext.getInstance("TLS").apply {
+        init(null, tlsTrustManager?.let { arrayOf(it) }, null)
+    }
     private val groups = multicastGroups.toSet().also { entries ->
         require(entries.all { it.isMulticastAddress }) { "Expected a multicast address" }
     }
@@ -171,7 +176,7 @@ class SessionSockets(
     private val connections = mutableMapOf<Long, Closeable>()
     private val policies = WeakHashMap<SSLSocket, TlsPolicy>()
     private val transports = WeakHashMap<SSLSocket, TlsTransport>()
-    private val sessionIds = linkedSetOf<String>()
+    private val sessions = TlsSessions(access)
     private var closed = false
 
     suspend fun reserve(): JsonArray = withContext(Dispatchers.IO) {
@@ -472,13 +477,9 @@ class SessionSockets(
             transport?.ticket?.let { put("ticket", Base64.encodeToString(it, Base64.NO_WRAP)) }
         }
         if (Build.VERSION.SDK_INT >= 29) put("alpnProtocol", socket.applicationProtocol)
-        // 只比较同一会话观察到的公开会话编号，不向脚本交付会话密钥或序列化状态。
-        val id = session.id
-        val reused = id.isNotEmpty() && synchronized(sessionIds) {
-            val key = "${socket.useClientMode}:${session.peerHost}:" + Base64.encodeToString(id, Base64.NO_WRAP)
-            !sessionIds.add(key)
-        }
-        put("reused", reused)
+        val resumed = synchronized(transports) { transports[socket]?.resumed(session.protocol) }
+        put("reused", resumed == true)
+        sessions.session(socket)?.let { put("session", it) }
         if (session is ExtendedSSLSession) {
             val algorithms = runCatching {
                 val local = session.localSupportedSignatureAlgorithms.toSet()
@@ -582,8 +583,8 @@ class SessionSockets(
                 if (transport == Transport.TLS) {
                     val connection = socket as TlsTransport
                     val policy = TlsPolicy(settings)
-                    val client = policy.withIdentity(access.tlsContext, access.tlsTrustManager, server = false)
-                    val tls = client.socketFactory.createSocket(socket, tlsHost, port, true) as SSLSocket
+                    val client = sessions.select(endpoint, tlsHost, settings, policy)
+                    val tls = client.context.socketFactory.createSocket(socket, tlsHost, port, true) as SSLSocket
                     synchronized(transports) { transports[tls] = connection }
                     configureTls(tls, policy)
                     tls.sslParameters = tls.sslParameters.apply {
@@ -591,11 +592,14 @@ class SessionSockets(
                         if (tlsHost != host) serverNames = listOf(SNIHostName(tlsHost))
                     }
                     tls.startHandshake()
-                    policy.verifyGroup(connection)
+                    val resumed = connection.resumed(tls.session.protocol) == true
+                    val previous = client.previousGroup?.takeIf { resumed }
+                    policy.verifyGroup(connection, previous)
                     policy.verify(tls.session)
                     encrypted = tls
                     synchronized(connections) {
                         check(!closed && connections[id] === socket) { "Socket closed" }
+                        sessions.connected(tls, client, connection.group ?: previous, resumed)
                         connections[id] = tls
                     }
                 }
@@ -614,9 +618,8 @@ class SessionSockets(
                 encrypted?.let { put("tls", tlsDetails(it)) }
             }
         } catch (error: Throwable) {
-            synchronized(connections) {
-                connections.remove(id)
-            }
+            val registered = synchronized(connections) { connections.remove(id) }
+            if (registered is SSLSocket) sessions.release(registered, retained = false)
             socket.close()
             throw error
         }
@@ -687,6 +690,7 @@ class SessionSockets(
             }
             "close" -> {
                 val connection = synchronized(connections) { connections.remove(args[1].jsonPrimitive.long) }
+                if (connection is SSLSocket) sessions.release(connection, args.getOrNull(2)?.jsonPrimitive?.booleanOrNull == true)
                 connection?.close()
                 JsonNull
             }
@@ -697,6 +701,7 @@ class SessionSockets(
                     require(target is Socket || target is BoundTcp && target.isConnected) { "ERR_INVALID_HANDLE_TYPE" }
                     connections.remove(id)
                 }
+                if (connection is SSLSocket) sessions.release(connection, args.getOrNull(2)?.jsonPrimitive?.booleanOrNull == true)
                 when (connection) {
                     is Socket -> connection.use { it.setSoLinger(true, 0) }
                     is BoundTcp -> connection.reset()
@@ -750,7 +755,15 @@ class SessionSockets(
                         policy.renegotiate(socket, transport, args.getOrNull(2)?.jsonPrimitive?.booleanOrNull)
                         tlsDetails(socket)
                     }
-                    "read" -> read(connection)
+                    "read" -> {
+                        val data = read(connection)
+                        val tickets = if (connection is SSLSocket) sessions.readCompleted(connection) else null
+                        if (tickets.isNullOrEmpty()) data else buildJsonObject {
+                            put("data", data)
+                            put("tickets", tickets)
+                        }
+                    }
+                    "sessionTickets" -> sessions.tickets(connection as SSLSocket)
                     "connectDatagram" -> {
                         val socket = connection as SessionDatagram
                         val remote = datagramPeer(socket, args)
@@ -812,6 +825,7 @@ class SessionSockets(
             closed = true
             connections.values.toList().also { connections.clear() }
         }
+        sessions.close()
         // 中断阻塞读取并避免在 UI 线程关闭 TLS 连接。
         for (connection in active) {
             Dispatchers.IO.asExecutor().execute {

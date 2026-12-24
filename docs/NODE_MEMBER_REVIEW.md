@@ -8,13 +8,13 @@
 
 | 清单 | 范围 | 原缺项 | 已补齐名称 | 仍缺少 |
 | --- | --- | ---: | ---: | ---: |
-| 原始成员 | 11 个模块的原缺失路径 | 178 | 170 | 8 |
+| 原始成员 | 11 个模块的原缺失路径 | 178 | 172 | 6 |
 | 函数属性 | 58 个普通函数属性 | 9 | 9 | 0 |
 | 命名空间 | 517 个成员 | 39 | 34 | 5 |
 
 “已导出”表示设备快照中有此名称，并在说明中列出实际支持范围。“缺少”表示没有足够的系统接口或对应数据。两种文件模式在以上清单中的名称状态一致。对行为的判断结合[通用脚本](../js/test/contracts/)、[授权目录及网络脚本](../js/test/host-contracts/)和[Android 测试](../runtime/src/androidTest/java/com/eitanliu/javascript/)，不会把名称存在当作全部参数、时间顺序和错误都已通过测试。
 
-内存卷初始共有 327 条缺失成员路径，其中 178 条属于文件模块。复用读写流、时间属性和目录读取逻辑后，文件模块缺失成员降至 0。两种模式现在各有 8 条缺失成员，集中在 HTTPS 与 TLS。动态创建的 FileHandle 另测资源编号、按行读取、字节流和取消，这些实例方法不计入 178 条基线。
+内存卷初始共有 327 条缺失成员路径，其中 178 条属于文件模块。复用读写流、时间属性和目录读取逻辑后，文件模块缺失成员降至 0。两种模式现在各有 6 条缺失成员，集中在 HTTPS 与 TLS。动态创建的 FileHandle 另测资源编号、按行读取、字节流和取消，这些实例方法不计入 178 条基线。
 
 ## 原始成员
 
@@ -219,15 +219,15 @@
 | 150 | `tls.TLSSocket.prototype.getEphemeralKeyInfo` | 已导出 | 在客户端按系统连接公开的 ServerHello 或 ServerKeyExchange 读取协商组，已核对 TLS 1.2 和 1.3。服务端返回 null，未知组不推测参数。 |
 | 151 | `tls.TLSSocket.prototype.getFinished` | 缺少 | 系统没有公开本端 Finished 的验证数据。使用其他应用协议导出值无法替代该报文。 |
 | 152 | `tls.TLSSocket.prototype.getPeerFinished` | 缺少 | 对端 Finished 由系统握手内部验证，公开接口不返回其验证数据。 |
-| 153 | `tls.TLSSocket.prototype.getSession` | 缺少 | Node 需要可复用的序列化 TLS 会话。Android 仅公开当前会话对象和编号，不提供兼容的序列化内容。 |
+| 153 | `tls.TLSSocket.prototype.getSession` | 已导出 | 返回当前脚本会话持有的系统 TLS 上下文引用副本。握手前为 undefined，关闭后为 null。TLS 1.3 完整握手后须等系统接收票据。服务端引用只标识本连接。不能跨会话、跨进程或交给桌面 Node 解码。 |
 | 154 | `tls.TLSSocket.prototype.getSharedSigalgs` | 已导出 | 当 ExtendedSSLSession 公开双方签名算法时取交集，不能查询时返回空列表。名称和顺序受提供程序影响。 |
 | 155 | `tls.TLSSocket.prototype.getTLSTicket` | 已导出 | 返回已验证连接实际收到的 TLS 1.2 NewSessionTicket 内容副本。没有票据时为 undefined。系统未公开 TLS 1.3 加密握手后的票据。 |
-| 156 | `tls.TLSSocket.prototype.isSessionReused` | 已导出 | 比较当前会话内同角色和主机的公开会话编号。编号为空或发生变化时不能可靠识别票据恢复。 |
+| 156 | `tls.TLSSocket.prototype.isSessionReused` | 已导出 | 在系统握手成功后判定。TLS 1.2 根据服务端是否执行简化握手，TLS 1.3 根据 ServerHello 是否选择 PSK。客户端和服务端均已核对，未把请求恢复当作实际恢复。 |
 | 157 | `tls.TLSSocket.prototype.renegotiate` | 已导出 | TLS 1.3 与原生一致，返回 false 并回调 ERR_SSL_WRONG_SSL_VERSION。TLS 1.2 提交系统握手请求，API 35 未产生二次握手，回调 ERR_TLS_RENEGOTIATION_UNSUPPORTED。 |
 | 158 | `tls.TLSSocket.prototype.setKeyCert` | 已导出 | 在服务端 ALPNCallback 中为当前握手选择证书和密钥，已验证真实对端证书。客户端身份应在连接选项中提供，不能替换已完成握手的身份。 |
 | 159 | `tls.TLSSocket.prototype.setMaxSendFragment` | 已导出 | 按 512 至 16384 字节限制应用层写入分块。系统仍可重新分割或合并 TLS 记录。 |
 | 160 | `tls.TLSSocket.prototype.setServername` | 已导出 | 仅在客户端开始连接前设置，实际 SNI 仍需通过目标端点的名称授权与主机名校验。 |
-| 161 | `tls.TLSSocket.prototype.setSession` | 缺少 | Android 客户端只允许提供程序管理自己的会话缓存，不能导入 Node 序列化会话或指定下一次握手必须使用它。 |
+| 161 | `tls.TLSSocket.prototype.setSession` | 已导出 | 握手前可传 Buffer、字节视图或 latin1 字符串，也可在 tls.connect 的 session 选项传入。只复用同一脚本会话、目标、服务名和认证策略下的系统状态，最终以握手结果为准。 |
 | 162 | `tls.TLSSocket.prototype.bytesRead` | 已导出 | 统计实际交付给脚本的接收字节数，TLS 计的是应用数据。 |
 | 163 | `tls.TLSSocket.prototype.bytesWritten` | 已导出 | 统计已写入及排队的应用字节数，不能推断对端已收到。 |
 | 164 | `tls.TLSSocket.prototype.localAddress` | 已导出 | 连接或预留成功后返回实际本地地址，尚未连接时为 undefined。 |

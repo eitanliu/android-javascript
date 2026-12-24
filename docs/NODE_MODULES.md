@@ -42,7 +42,7 @@
 | string_decoder | StringDecoder 分块解码，验证跨块中文字符 | 可用编码取决于兼容层的 Buffer |
 | timers | 全局与模块共享 Timeout 和 Immediate，支持取消、刷新、活动引用与回调上下文 | Timeout 支持转换为数字后取消。ref 改变会话的活动资源列表，不影响 Android 进程生命周期 |
 | timers/promises | 延迟值、立即值、间隔计数、scheduler、AbortSignal 取消原因和 ref 选项 | 计时由系统消息驱动，未模拟 libuv 的全部调度阶段 |
-| tls | 系统 TLS、双向认证、SNI 与 ALPN 选证书、握手记录跟踪、协商组查询、TLS 1.2 票据与应用协议数据导出 | 应用协议协商需 API 29，应用协议数据导出需 API 31。TLS 1.3 握手后票据、Finished 和会话序列化数据未公开。API 35 不支持发起二次握手 |
+| tls | 系统 TLS、双向认证、SNI 与 ALPN 选证书、握手记录跟踪、协商组、TLS 1.2 与 1.3 会话复用和应用协议数据导出 | 应用协议协商需 API 29，应用协议数据导出需 API 31。会话引用仅在本脚本会话内使用。系统不公开 TLS 1.3 原始票据及 Finished，API 35 不支持发起二次握手 |
 | trace_events | 多组类别启停、去重、状态与清空 | 仅管理会话内类别，不输出原生跟踪文件 |
 | url | WHATWG URL、URLPattern、域名编码、文件 URL 字节、HTTP 选项和旧式解析 | resolve 返回普通字符串，文件转换按 POSIX 路径 |
 | util | 自定义对象显示及默认选项、格式化、参数与环境解析、MIME、差异比较、防抖、限流、会话内取消信号转移、SIGINT 跟踪和错误查询 | MessageChannel 只在同一会话内传递。不能跨 Worker 或安装进程信号处理器，堆栈依赖引擎 |
@@ -57,6 +57,10 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 兼容旧包使用的 `domain` 在首次导入后启用。支持 `process.domain`、嵌套进入与退出、成员转移、绑定、回调拦截和计时器异常路由。与 `process.setUncaughtExceptionCaptureCallback` 互斥，影响仅限当前会话。
 
 ## 监听与连接
+
+`tls.connect({ session })` 与 `setSession()` 接受本会话内 `getSession()` 或 `session` 事件交付的 Buffer 副本。它引用 Android 系统缓存，不含可搬移的密钥，不能跨会话、跨进程或与桌面 Node.js 交换。TLS 1.3 的完整握手会先交付不可恢复的初始状态，应用应使用后续的 `session` 事件。系统可能合并多张票据，具体使用哪张由提供程序决定。
+
+默认配置和仅提供 `tlsTrustManager` 时，没有匹配凭据的连接使用新的客户端上下文。显式传入同一个 `tlsContext` 会保留该宿主对象自身的缓存行为。凭据不能扩大端点、SNI 或证书授权。`isSessionReused()` 检查已成功握手的实际结果，既不比较公开会话编号，也不根据是否传入凭据推断。
 
 服务创建与端口绑定分开处理。默认拒绝监听，宿主可按本机 IPv4 或 IPv6 地址、端口和传输方式分别授权。未传主机时选用 IPv4 回环。端口 0 仅匹配临时分配请求。明文与 TLS 授权互不替代。通配地址需要单独列入授权，可能让其他设备访问服务。实际接口可用性和网络访问由 Android 决定。
 
