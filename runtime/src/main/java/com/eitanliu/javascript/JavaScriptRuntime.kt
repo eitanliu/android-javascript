@@ -130,8 +130,9 @@ class JavaScriptRuntime private constructor(
             check(!closed) { "Runtime closed" }
             val settings = IsolateStartupParameters()
             if (options.heapBytes > 0) {
-                check(sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_ISOLATE_MAX_HEAP_SIZE)) { "Heap limit unsupported" }
-                settings.maxHeapSizeBytes = options.heapBytes
+                if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_ISOLATE_MAX_HEAP_SIZE)) {
+                    settings.maxHeapSizeBytes = options.heapBytes
+                } else error("Heap limit unsupported")
             }
             // AndroidX 对求值结果和消息端口共用同一参数，使用其可表示的完整范围。
             if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_EVALUATE_WITHOUT_TRANSACTION_LIMIT)) {

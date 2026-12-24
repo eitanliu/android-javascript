@@ -25,10 +25,17 @@ if (uid !== 0) {
   assert.deepStrictEqual(process.getgroups(), groups)
 }
 if (process.platform === 'android') {
+  const euid = process.geteuid()
+  const egid = process.getegid()
   assert.throws(() => process.setuid(uid + 1), { code: 'EPERM', syscall: 'setuid' })
-  assert.throws(() => process.setegid(gid + 1), { code: 'EPERM', syscall: 'setegid' })
+  assert.throws(() => process.seteuid(euid + 1), { code: 'EPERM', syscall: 'seteuid' })
+  assert.throws(() => process.setgid(gid + 1), { code: 'EPERM', syscall: 'setgid' })
+  assert.throws(() => process.setegid(egid + 1), { code: 'EPERM', syscall: 'setegid' })
   assert.equal(process.getuid(), uid)
-  assert.equal(process.getegid(), gid)
+  assert.equal(process.geteuid(), euid)
+  assert.equal(process.getgid(), gid)
+  assert.equal(process.getegid(), egid)
+  assert.deepStrictEqual(process.getgroups(), groups)
 }
 assert.throws(() => os.setPriority(20), { code: 'ERR_OUT_OF_RANGE' })
 assert.throws(() => os.setPriority('0', 1), { code: 'ERR_INVALID_ARG_TYPE' })

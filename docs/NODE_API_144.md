@@ -198,9 +198,9 @@
 | 122 | `process.resourceUsage` | 缺少 | 受限 | 受限 | 需 resources。使用 RUSAGE_SELF 返回宿主应用进程的 16 个资源计数，包含峰值驻留内存、缺页和上下文切换。Linux 未统计的项目按系统结果返回。 |
 | 123 | `process.setSourceMapsEnabled` | 受限 | 受限 | 受限 | 支持内联和项目导入的外部 .map 文件。已验证 npm 工作区链接指向同一模块时的原文件位置与切换。未读取远程映射，自定义栈格式化及复杂转译位置仍有差异。 |
 | 124 | `process.setUncaughtExceptionCaptureCallback` | 受限 | 受限 | 受限 | 处理定时器、微任务等运行库调度入口的未捕获异常，支持监视事件和单一捕获器。显式求值失败仍返回调用方，不能拦截所有引擎原生异常。 |
-| 125 | `process.setegid` | 缺少 | 受限 | 受限 | 需 changeIdentity。解析组名称或编号并核对当前有效组，已相同时成功。变更需系统允许 setegid，普通应用实测为 EPERM。 |
-| 126 | `process.seteuid` | 缺少 | 受限 | 受限 | 需 changeIdentity。校验用户标识并处理当前有效用户，同值成功。实际切换受 Android 应用身份及系统调用策略限制，不更改虚拟账号冒充成功。 |
-| 127 | `process.setgid` | 缺少 | 受限 | 受限 | 需 changeIdentity。当前组同值调用成功。切换真实组需系统允许 setgid，普通应用受限，不能用文件的 chown 替代。 |
+| 125 | `process.setegid` | 缺少 | 受限 | 受限 | 需 changeIdentity。支持组名和数字，设置当前有效组成功。普通应用的系统调用过滤生效时请求其他有效组返回 EPERM，原组保持不变。 |
+| 126 | `process.seteuid` | 缺少 | 受限 | 受限 | 需 changeIdentity。校验用户标识，设置当前有效用户成功。普通应用的系统调用过滤生效时请求其他有效用户返回 EPERM，原用户保持不变。 |
+| 127 | `process.setgid` | 缺少 | 受限 | 受限 | 需 changeIdentity。设置当前实际组成功。普通应用的系统调用过滤生效时请求其他实际组返回 EPERM，原组保持不变。 |
 | 128 | `process.setgroups` | 缺少 | 受限 | 受限 | 需 changeIdentity。校验数组、逐项解析组标识，系统允许时调用 setgroups。普通应用即使传入当前补充组仍收到 EPERM，已核对原生子进程与 Android。 |
 | 129 | `process.setuid` | 缺少 | 受限 | 受限 | 需 changeIdentity。按数字和当前 Android 应用用户名验证同值成功。切换实际用户需系统允许 setuid，API 35 普通应用返回 EPERM，原身份保持不变。 |
 | 130 | `process.sourceMapsEnabled` | 可用 | 可用 | 可用 | 只读 getter 反映本会话的实际开关，已验证开启时还原原文件位置和关闭后显示生成文件。 |
