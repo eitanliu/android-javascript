@@ -238,6 +238,19 @@ export async function cryptoModule(request) {
   const capacity = 65536
   let pool = await refill(capacity)
   let replenishing = false
+  const depleted = new WeakSet()
+  async function withEntropy(task) {
+    let size = capacity
+    for (;;) {
+      try {
+        return task()
+      } catch (error) {
+        if (!depleted.has(error)) throw error
+        pool = await refill(size)
+        size *= 2
+      }
+    }
+  }
   function byteCount(size, stride = 1) {
     if (typeof size !== 'number') throw Object.assign(new TypeError('Invalid size'), { code: 'ERR_INVALID_ARG_TYPE' })
     size *= stride
@@ -248,7 +261,9 @@ export async function cryptoModule(request) {
     size = byteCount(size)
     if (callback !== undefined) return callbackResult(refill(size), callback)
     if (size > pool.length) {
-      throw Object.assign(new Error('System entropy requires a supported call site or callback'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
+      const error = Object.assign(new Error('System entropy requires a supported call site or callback'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
+      depleted.add(error)
+      throw error
     }
     const result = Buffer.from(pool.subarray(0, size))
     pool.fill(0, 0, size)
@@ -315,7 +330,7 @@ export async function cryptoModule(request) {
 
   const api = {
     ...keyMethods(randomBytes),
-    ...dhMethods(randomBytes),
+    ...dhMethods(randomBytes, withEntropy),
     getFips: () => 0,
     setFips(enabled) {
       if (enabled) throw Object.assign(new Error('No FIPS provider in this isolate'), { code: 'ERR_CRYPTO_FIPS_UNAVAILABLE' })

@@ -1,7 +1,8 @@
 import { DH, DHGroups } from 'micro-rsa-dsa-dh/dh.js'
-import { isProbablePrime } from 'micro-rsa-dsa-dh/primality.js'
+import { isProbablePrime, isProbablySafePrime } from 'micro-rsa-dsa-dh/primality.js'
 import { bytesToNumber, numberToVarBytesBE } from 'micro-rsa-dsa-dh/utils.js'
-import { primeSync } from 'bigint-crypto-utils'
+import { gcd, primeSync, randBetween } from 'bigint-crypto-utils'
+import { alternateCall } from './host-sync'
 
 function invalid(name, code = 'ERR_INVALID_ARG_TYPE') {
   const ErrorType = code === 'ERR_OUT_OF_RANGE' ? RangeError : TypeError
@@ -21,6 +22,12 @@ function output(bytes, encoding) {
   return encoding && encoding !== 'buffer' ? buffer.toString(encoding) : buffer
 }
 
+function integerKey(bytes, encoding) {
+  let index = 0
+  while (bytes?.[index] === 0) index++
+  return output(bytes?.subarray(index), encoding)
+}
+
 function groupOf(prime, encoding, generator, generatorEncoding) {
   if (typeof prime === 'number') invalid('custom prime generation', 'ERR_CRYPTO_UNSUPPORTED_OPERATION')
   if (typeof encoding !== 'string' || !Buffer.isEncoding(encoding)) {
@@ -32,18 +39,20 @@ function groupOf(prime, encoding, generator, generatorEncoding) {
   const g = generator == null || typeof generator === 'number'
     ? BigInt(generator ?? 2) : bytesToNumber(binary(generator, generatorEncoding))
   const name = Object.keys(DHGroups).find(key => DHGroups[key].p === p && DHGroups[key].g === g)
-  if (!name) invalid('unsupported group parameters', 'ERR_CRYPTO_UNKNOWN_DH_GROUP')
-  return name
+  return name ?? { p, g, q: (p - 1n) / 2n }
 }
 
 const states = new WeakMap()
 class Exchange {
   constructor(name) {
-    if (typeof name !== 'string') invalid('group')
-    const group = name.toLowerCase()
-    if (!Object.hasOwn(DHGroups, group)) invalid('group', 'ERR_CRYPTO_UNKNOWN_DH_GROUP')
-    const { p, g } = DHGroups[group]
-    states.set(this, { dh: DH(group), prime: numberToVarBytesBE(p), generator: numberToVarBytesBE(g) })
+    if (new.target !== DiffieHellman && typeof name !== 'string') invalid('group')
+    const group = typeof name === 'string' ? name.toLowerCase() : name
+    const params = typeof group === 'string' ? DHGroups[group] : group
+    if (!params || typeof params.p !== 'bigint') invalid('group', 'ERR_CRYPTO_UNKNOWN_DH_GROUP')
+    const { p, g } = params
+    // 未命中命名组时让提供程序校验完整参数，失败不切换到未经校验的路径。
+    const dh = DH(group)
+    states.set(this, { dh, prime: numberToVarBytesBE(p), generator: numberToVarBytesBE(g) })
     Object.defineProperty(this, 'verifyError', { value: 0, enumerable: true })
   }
   getPrime(encoding) {
@@ -53,10 +62,10 @@ class Exchange {
     return output(states.get(this).generator, encoding)
   }
   getPublicKey(encoding) {
-    return output(states.get(this).publicKey, encoding)
+    return integerKey(states.get(this).publicKey, encoding)
   }
   getPrivateKey(encoding) {
-    return output(states.get(this).privateKey, encoding)
+    return integerKey(states.get(this).privateKey, encoding)
   }
   generateKeys(encoding) {
     const state = states.get(this)
@@ -67,7 +76,7 @@ class Exchange {
   computeSecret(peer, inputEncoding, outputEncoding) {
     const state = states.get(this)
     if (!state.privateKey) invalid('private key', 'ERR_CRYPTO_INVALID_STATE')
-    const bytes = binary(peer, inputEncoding)
+    const bytes = integerKey(binary(peer, inputEncoding))
     if (bytes.length > state.prime.length) invalid('peer key', 'ERR_CRYPTO_INVALID_KEYLEN')
     const fixed = Buffer.alloc(state.prime.length)
     fixed.set(bytes, fixed.length - bytes.length)
@@ -82,7 +91,7 @@ class DiffieHellman extends Exchange {
   }
   setPrivateKey(key, encoding) {
     const state = states.get(this)
-    const data = binary(key, encoding)
+    const data = integerKey(binary(key, encoding))
     if (!data.length || data.length > state.prime.length) invalid('private key', 'ERR_CRYPTO_INVALID_KEYLEN')
     const fixed = Buffer.alloc(state.prime.length)
     fixed.set(data, fixed.length - data.length)
@@ -104,45 +113,102 @@ function validateOptions(options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) invalid('options')
 }
 
-function generatePrimeSync(size, options = {}) {
-  if (typeof size !== 'number') invalid('size')
-  if (!Number.isInteger(size) || size < 2 || size > 0x7fffffff) invalid('size', 'ERR_OUT_OF_RANGE')
-  validateOptions(options)
-  for (const name of ['safe', 'bigint']) {
-    if (options[name] !== undefined && typeof options[name] !== 'boolean') invalid(name)
+function unsigned(input, field) {
+  if (typeof input === 'bigint') {
+    if (input < 0n) invalid(field, 'ERR_OUT_OF_RANGE')
+    return input
   }
-  if (options.safe || options.add != null || options.rem != null) {
-    invalid('unsupported prime constraints', 'ERR_CRYPTO_UNSUPPORTED_OPERATION')
-  }
-  const value = primeSync(size, 64)
-  return options.bigint ? value : Uint8Array.from(numberToVarBytesBE(value)).buffer
+  if (typeof input === 'string') invalid(field)
+  const bytes = binary(input)
+  return bytes.length ? bytesToNumber(bytes) : 0n
 }
 
-function asynchronous(method) {
+function primeOptions(size, options = {}) {
+  if (typeof size !== 'number') invalid('size')
+  if (!Number.isInteger(size) || size < 1 || size > 0x7fffffff) invalid('size', 'ERR_OUT_OF_RANGE')
+  validateOptions(options)
+  const { safe = false, bigint = false, add, rem } = options
+  if (typeof safe !== 'boolean') invalid('safe')
+  if (typeof bigint !== 'boolean') invalid('bigint')
+  const step = add === undefined ? undefined : unsigned(add, 'add')
+  const residue = rem === undefined ? undefined : unsigned(rem, 'rem')
+  if (step !== undefined && step.toString(2).length > size) invalid('add', 'ERR_OUT_OF_RANGE')
+  if (step !== undefined && residue !== undefined && residue >= step) invalid('rem', 'ERR_OUT_OF_RANGE')
+  return { size, safe, bigint, step, residue }
+}
+
+// 从请求的位数和余数中等概率选择未检查的候选，素性和安全素数检查交给同一密码库。
+function constrainedPrime({ size, safe, step, residue }, randomBytes) {
+  if (step === 0n) throw new Error('Division by zero')
+  let offset = step === undefined || residue === undefined ? (safe ? 3n : 1n) : residue
+  step ??= safe ? 4n : 2n
+  if (step % 2n) {
+    if (!(offset % 2n)) offset += step
+    step *= 2n
+  }
+  const min = 1n << BigInt(size - 1)
+  const first = min + ((offset - min) % step + step) % step
+  const maximum = min * 2n - 1n
+  const test = safe ? isProbablySafePrime : isProbablePrime
+  const divisor = gcd(step, offset)
+  if (divisor > 1n) {
+    if (first === divisor && first <= maximum && test(first, 64, randomBytes)) return first
+    throw new Error('The requested residue does not admit a prime')
+  }
+  if (safe && size > 3 && (gcd(step, offset - 1n) > 2n || (step % 4n === 0n && offset % 4n !== 3n))) {
+    if (first <= maximum && test(first, 64, randomBytes)) return first
+    throw new Error('The requested residue does not admit a safe prime')
+  }
+  const remaining = new Map()
+  let count = first <= maximum ? (maximum - first) / step + 1n : 0n
+  while (count) {
+    const index = count === 1n ? 0n : randBetween(count - 1n, 0n)
+    const value = first + (remaining.get(index) ?? index) * step
+    if (test(value, 64, randomBytes)) return value
+    count--
+    if (index !== count) remaining.set(index, remaining.get(count) ?? count)
+    remaining.delete(count)
+  }
+  throw new Error('No prime satisfies the requested options')
+}
+
+function asynchronous(prepare, run) {
   return (input, options, callback) => {
     if (typeof options === 'function') {
       callback = options
       options = undefined
     }
     if (typeof callback !== 'function') invalid('callback')
-    Promise.resolve().then(() => method(input, options)).then(value => callback(undefined, value), callback)
+    const task = prepare(input, options)
+    Promise.resolve().then(() => run(task)).then(value => callback(undefined, value), callback)
   }
 }
 
-export function dhMethods(randomBytes) {
-  function checkPrimeSync(candidate, options = {}) {
+export function dhMethods(randomBytes, withEntropy) {
+  function check(candidate, options = {}) {
+    const value = unsigned(candidate, 'candidate')
     validateOptions(options)
     const { checks = 0 } = options
-    if (typeof checks !== 'number' || typeof candidate === 'string') invalid('candidate or checks')
+    if (typeof checks !== 'number') invalid('checks')
     if (!Number.isInteger(checks) || checks < 0 || checks > 0x7fffffff) invalid('checks', 'ERR_OUT_OF_RANGE')
-    const value = typeof candidate === 'bigint' ? candidate : bytesToNumber(binary(candidate))
-    if (value < 0n) invalid('candidate', 'ERR_OUT_OF_RANGE')
-    return isProbablePrime(value, Math.max(64, checks), randomBytes)
+    return () => isProbablePrime(value, Math.max(64, checks), randomBytes)
   }
+  function generate(size, options) {
+    const parameters = primeOptions(size, options)
+    return () => {
+      if (size === 1 || (parameters.safe && (size === 2 || size === 4))) throw new Error('bits too small')
+      const value = parameters.safe || parameters.step !== undefined ? constrainedPrime(parameters, randomBytes) : primeSync(size, 64)
+      return parameters.bigint ? value : Uint8Array.from(numberToVarBytesBE(value)).buffer
+    }
+  }
+  const checkPrimeSync = (input, options) => check(input, options)()
+  const generatePrimeSync = (size, options) => generate(size, options)()
+  alternateCall(checkPrimeSync, (input, options) => withEntropy(check(input, options)))
+  alternateCall(generatePrimeSync, (size, options) => withEntropy(generate(size, options)))
   return {
     DiffieHellman, DiffieHellmanGroup, getDiffieHellman: group, createDiffieHellmanGroup: group,
     createDiffieHellman: (...args) => new DiffieHellman(...args),
-    checkPrimeSync, checkPrime: asynchronous(checkPrimeSync),
-    generatePrimeSync, generatePrime: asynchronous(generatePrimeSync),
+    checkPrimeSync, checkPrime: asynchronous(check, withEntropy),
+    generatePrimeSync, generatePrime: asynchronous(generate, withEntropy),
   }
 }

@@ -36,17 +36,17 @@
 | 序号 | API | 上轮默认 | 当前默认 | 当前内存卷 | 实测行为、条件或无法对齐的原因 |
 | ---: | --- | --- | --- | --- | --- |
 | 8 | `crypto.Certificate` | 受限 | 受限 | 受限 | 解析 RSA SPKAC，支持静态和实例形式的挑战值、公钥导出与签名校验。验证 SHA-256 请求及非法输入，未覆盖其他公钥体系。 |
-| 9 | `crypto.DiffieHellman` | 受限 | 受限 | 受限 | 构造器接受匹配内置标准组的素数和生成元，支持设置密钥。没有任意参数校验或按位数生成新组的实现。 |
+| 9 | `crypto.DiffieHellman` | 受限 | 受限 | 受限 | 构造器接受命名组的参数及通过提供程序完整校验的自定义安全素数和生成元。已验证生成元 4 的双向交换。按位数创建任意 DH 参数仍缺少可直接调用的系统实现。 |
 | 10 | `crypto.DiffieHellmanGroup` | 受限 | 受限 | 受限 | 支持标准命名组、生成密钥和计算共享结果。没有启用依赖库显式禁用的旧组。 |
-| 11 | `crypto.checkPrime` | 受限 | 受限 | 受限 | 支持字节视图、ArrayBuffer、BigInt 和回调，校验负值及 checks 参数。执行仍占用当前 isolate。 |
-| 12 | `crypto.checkPrimeSync` | 受限 | 受限 | 受限 | 返回布尔值，检查次数至少 64，受同步熵池和会话超时限制。 |
-| 13 | `crypto.createDiffieHellman` | 受限 | 受限 | 受限 | 支持标准组参数的 Buffer、编码字符串及数字生成元重载。不将按位数创建随机组替换成固定组。 |
+| 11 | `crypto.checkPrime` | 受限 | 受限 | 受限 | 支持字节视图、ArrayBuffer、BigInt 和回调。参数无效在调用时同步抛错，结果异步交付。计算占用当前 isolate。 |
+| 12 | `crypto.checkPrimeSync` | 受限 | 受限 | 受限 | 返回布尔值，提供程序至少使用 64 次检查。可转换的调用点能在系统随机数据不足时补取，未转换的同步调用受当前可用数据量限制。 |
+| 13 | `crypto.createDiffieHellman` | 受限 | 受限 | 受限 | 支持标准组、自定义安全素数参数、编码字符串和数字生成元重载。自定义参数须通过提供程序的长度、子群及素性验证。未实现按位数生成新 DH 组。 |
 | 14 | `crypto.createDiffieHellmanGroup` | 受限 | 受限 | 受限 | 与 getDiffieHellman 共用函数，支持 modp14 至 modp18。其他名称报 ERR_CRYPTO_UNKNOWN_DH_GROUP。 |
 | 15 | `crypto.decapsulate` | 受限 | 受限 | 受限 | 支持三种 ML-KEM 规格，并可通过 WebCrypto 按用途返回字节或密钥。已用两端生成的测试密文交叉验证，未接入 RSA 或曲线 KEM。 |
 | 16 | `crypto.encapsulate` | 受限 | 受限 | 受限 | 三种 ML-KEM 规格均提供同步、回调及 WebCrypto 封装。验证双方可按原生格式解封并解包 JWK。WebCrypto 中的 ML-KEM 在该 Node 版本仍属实验性功能。 |
 | 17 | `crypto.fips` | 受限 | 受限 | 受限 | 通过属性读写访问本会话密码提供程序状态。只能表示未启用，不能切换到认证实现。 |
-| 18 | `crypto.generatePrime` | 受限 | 受限 | 受限 | 异步回调返回普通素数，支持 bigint。底层库没有安全素数或同余约束生成接口，这些选项明确拒绝。 |
-| 19 | `crypto.generatePrimeSync` | 受限 | 受限 | 受限 | 按请求的位数生成普通素数，默认返回 ArrayBuffer。同步耗时受当前引擎性能影响，safe、add、rem 选项另有约束。 |
+| 18 | `crypto.generatePrime` | 受限 | 受限 | 受限 | 支持安全素数、add 与 rem 组合、大端字节视图和 bigint。校验同步完成，结果通过回调交付。计算没有独立的原生线程池。 |
+| 19 | `crypto.generatePrimeSync` | 受限 | 受限 | 受限 | 按请求的位数返回 ArrayBuffer 或 bigint。已核对普通及安全素数、默认余数和指定余数。明确无解的组合返回失败，不保证与原生长时间等待或底层错误文本一致。 |
 | 20 | `crypto.getDiffieHellman` | 受限 | 受限 | 受限 | 大小写不敏感，检查五个标准组的参数长度和生成元，使用 modp14 验证双方交换及密钥恢复。 |
 | 21 | `crypto.getFips` | 可用 | 可用 | 可用 | 返回 0，与未启用 FIPS 的原生测试环境相同。 |
 | 22 | `crypto.parsePKCS12` | 受限 | 受限 | 受限 | 支持 RSA 和 EC 私钥、匹配证书和附加证书，验证正确口令、错误口令及嵌入零字节。其他密钥种类、密码保护和多身份选择受解析库限制。 |
