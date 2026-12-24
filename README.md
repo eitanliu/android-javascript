@@ -86,7 +86,9 @@ runtime.openSession(SessionOptions(fileAccess = FileAccess(dataDir))).use { sess
 
 消息端口等待期间，其他事件仍可执行。动态生成的代码、无法追踪的别名和要求即时返回的同步回调可能无法转换，详见[同步调用条件与逐项限制](docs/NODE_API_144.md)。要在会话内直接同步读写，可使用 `SessionOptions(modules = NodeProject.load(projectDir), memoryFileSystem = true)`。虚拟目录由项目内容初始化，写入只保留在当前会话，不能与宿主目录授权并用。
 
-默认不向脚本提供宿主应用的身份和资源计数。通过 `SessionOptions(processAccess = ProcessAccess(identity = true))` 开放应用用户、组和补充组，或单独启用 `ProcessAccess(resources = true)` 读取应用进程、主线程和 Java 堆统计。两项授权均不允许修改系统身份或调度优先级。数据归属与缺失接口见[成员复核](docs/NODE_MEMBER_REVIEW.md)。
+进程相关权限默认关闭。通过 `ProcessAccess(identity = true)` 读取宿主应用自身的用户、组和补充组，或用 `ProcessAccess(resources = true)` 读取应用进程、主线程和 Java 堆统计。
+
+仅向可信脚本单独授予变更权限，例如 `SessionOptions(processAccess = ProcessAccess(changePriority = true))`。changePriority 可修改应用主线程的 nice 值，changeIdentity 允许请求修改应用自身的用户或组。实际变更受 Android 权限约束，可能影响同一应用的其他会话，关闭后不会自动还原。普通应用不能借此获得额外系统权限。详见[逐项行为和数据来源](docs/NODE_API_144.md)。
 
 使用 `execute` 可直接导入模块。以下示例要求项目已装入相应 npm 包。
 

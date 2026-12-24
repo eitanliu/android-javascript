@@ -233,6 +233,8 @@ private class Session(
                 put("sessionId", id)
                 put("identity", options.processAccess.identitySnapshot())
                 put("resources", options.processAccess.resources)
+                put("changeIdentity", options.processAccess.changeIdentity)
+                put("changePriority", options.processAccess.changePriority)
                 put("release", Build.VERSION.RELEASE)
                 put("parallelism", Runtime.getRuntime().availableProcessors())
                 put("heapBytes", options.heapBytes)

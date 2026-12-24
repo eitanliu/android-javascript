@@ -2,6 +2,7 @@ package com.eitanliu.javascript
 
 import android.os.Build
 import android.os.Debug
+import android.os.Process
 import android.system.Os
 import android.system.OsConstants
 import kotlinx.coroutines.Dispatchers
@@ -10,25 +11,89 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import java.io.File
 
 /**
- * 两项权限独立且默认关闭，仅提供应用自身的只读数据。
+ * 四项权限独立且默认关闭，仅作用于当前应用。
  * identity 在会话初始化时读取用户和组。resources 查询应用进程的常驻内存、资源用量、应用主线程和应用 Java 堆。
- * 不提供其他 PID、V8 线程、凭据修改或系统调度操作。关闭会话时取消未完成的查询。
+ * changeIdentity 允许请求变更应用身份和组，changePriority 允许更改应用主线程的调度优先级。
+ * 实际变更受系统权限和进程策略约束，可能影响同一宿主的其他会话。取消和关闭不会回滚已完成的系统调用。
  */
 data class ProcessAccess(
     val identity: Boolean = false,
     val resources: Boolean = false,
+    val changeIdentity: Boolean = false,
+    val changePriority: Boolean = false,
 ) {
     fun identitySnapshot() = buildJsonObject {
         if (identity) {
+            put("username", RuntimePlatform.userName())
             put("uid", Os.getuid())
             put("euid", Os.geteuid())
             put("gid", Os.getgid())
             put("egid", Os.getegid())
             put("groups", JsonArray(RuntimePlatform.groups().map { JsonPrimitive(it) }))
+        }
+    }
+
+    private fun identifier(value: JsonElement, group: Boolean): Int {
+        val argument = value.jsonPrimitive
+        if (!argument.isString) {
+            val id = argument.long
+            require(id in 0L..0xffffffffL) { "ERR_OUT_OF_RANGE" }
+            return id.toInt()
+        }
+        val name = argument.content
+        require(name.isNotEmpty() && '\u0000' !in name && !name.all(Char::isDigit)) { "ERR_UNKNOWN_CREDENTIAL" }
+        val id = if (group) Process.getGidForName(name) else Process.getUidForName(name)
+        require(id != -1) { "ERR_UNKNOWN_CREDENTIAL" }
+        return id
+    }
+
+    /** 系统调用固定作用于宿主自身，消息不携带可指定其他进程的 PID。 */
+    suspend fun control(args: JsonArray) = withContext(Dispatchers.Main.immediate) {
+        val method = args[0].jsonPrimitive.content
+        val priority = method == "setPriority" || method == "getPriority"
+        val permitted = if (priority) changePriority else changeIdentity
+        if (!permitted) {
+            throw SecurityException("Process change denied")
+        }
+        val errno = when (method) {
+            "getPriority" -> 0
+            "setPriority" -> RuntimePlatform.setPriority(args[1].jsonPrimitive.int)
+            "setuid", "seteuid", "setgid", "setegid" -> {
+                val group = method.endsWith("gid")
+                RuntimePlatform.setIdentity(group, method.startsWith("sete"), identifier(args[1], group))
+            }
+            "setgroups" -> {
+                val ids = args[1].jsonArray.map { identifier(it, group = true) }
+                RuntimePlatform.setGroups(ids.toIntArray())
+            }
+            "initgroups" -> {
+                val user = args[1].jsonPrimitive
+                val name = if (user.isString) user.content else {
+                    val uid = identifier(user, group = false)
+                    if (uid == Os.getuid()) RuntimePlatform.userName() ?: user.content else user.content
+                }
+                RuntimePlatform.initGroups(name, identifier(args[2], group = true))
+            }
+            else -> error("Unsupported process operation")
+        }
+        buildJsonObject {
+            if (errno != 0) {
+                put("errno", errno)
+                put("code", OsConstants.errnoName(errno) ?: "EIO")
+                put("message", Os.strerror(errno))
+            } else if (priority) {
+                put("priority", Process.getThreadPriority(Process.myPid()))
+            } else if (identity) {
+                put("identity", identitySnapshot())
+            }
         }
     }
 

@@ -126,6 +126,7 @@ class HostBridge(
                     "file" -> checkNotNull(handles) { "File access denied" }.perform(args)
                     "watch" -> checkNotNull(watches) { "File access denied" }.perform(args)
                     "usage" -> options.processAccess.query(args.single().jsonPrimitive.content)
+                    "processControl" -> options.processAccess.control(args)
                     "fatalReport" -> {
                         report.configure(args.single() as? JsonObject)
                         null

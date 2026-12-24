@@ -1,6 +1,6 @@
 import { parse } from 'acorn'
 import { fileNames } from './host-sync'
-import { usageQueries } from './process-info'
+import { identityChanges, usageQueries } from './process-info'
 
 const functions = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
 const processCalls = new Set(['chdir', 'loadEnvFile'])
@@ -14,6 +14,7 @@ const datagramCalls = new Set([
 ])
 export const socketPattern = /\b(?:bindSync|connectSync|(?:add|drop)(?:SourceSpecific)?Membership|exportKeyingMaterial)\b/
 export const randomPattern = /\b(?:randomBytes|prng|pseudoRandomBytes|rng|randomFillSync|getRandomValues)\b/
+export const processPattern = /\b(?:setuid|seteuid|setgid|setegid|setgroups|initgroups|setPriority|getPriority)\b/
 
 function property(node) {
   const key = node.property ?? node.key
@@ -28,6 +29,7 @@ function moduleName(name) {
   if (name === 'dgram' || name === 'node:dgram') return 'dgram'
   if (name === 'tls' || name === 'node:tls') return 'tls'
   if (name === 'process' || name === 'node:process') return 'process'
+  if (name === 'os' || name === 'node:os') return 'os'
   if (name === 'crypto' || name === 'node:crypto') return 'crypto'
   if (typeof name === 'string' && /^(?:node:)?assert(?:\/strict)?$/.test(name)) return 'assert'
 }
@@ -55,6 +57,8 @@ function member(kind, key) {
   if (kind === 'tlsSocket' && key === 'connect') return 'tlsFactory'
   if (kind === 'tlsSocket' && key === 'exportKeyingMaterial') return 'hostMethod'
   if (kind === 'process' && key === 'getBuiltinModule') return 'require'
+  if (kind === 'process' && identityChanges.has(key)) return 'control'
+  if (kind === 'os' && (key === 'getPriority' || key === 'setPriority')) return 'control'
   if (kind === 'process' && key === 'memoryUsage') return 'memoryUsage'
   if (kind === 'memoryUsage' && key === 'rss') return 'usage'
   if (kind === 'process' && usageQueries.has(key)) return 'usage'
@@ -71,12 +75,12 @@ function member(kind, key) {
   if (kind === 'fs' && fileNames.has(key)) return 'operation'
   if (kind === 'directory' && (key === 'remove' || key === 'dispose')) return 'operation'
   if (kind === 'operation' && key === 'native') return 'operation'
-  if (['fs', 'process', 'dgram', 'tls', 'crypto', 'assert', 'promises'].includes(kind) && key === 'default') return kind
+  if (['fs', 'process', 'os', 'dgram', 'tls', 'crypto', 'assert', 'promises'].includes(kind) && key === 'default') return kind
 }
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
 export function prepareCalls(source, depends, module = false, memory = false, globalKind) {
-  if (!socketPattern.test(source) && !randomPattern.test(source) && !(globalKind && source.includes('(')) &&
+  if (!socketPattern.test(source) && !randomPattern.test(source) && !processPattern.test(source) && !(globalKind && source.includes('(')) &&
       !/Sync\b|\b(?:chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|memoryUsage|import)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
@@ -315,7 +319,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       owner.active = true
       continue
     }
-    if (callee === 'usage' || callee === 'memoryUsage' || callee === 'reportCall' || callee === 'published' ||
+    if (callee === 'usage' || callee === 'memoryUsage' || callee === 'control' || callee === 'reportCall' || callee === 'published' ||
         callee === 'random' || (callee === 'randomBytes' && node.arguments.length <= 1) ||
         callee?.exposed?.has('default') ||
         (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(callee)) ||

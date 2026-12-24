@@ -3,9 +3,9 @@ import { canonical, resolver, builtinKey, modulePaths } from './resolver'
 import { compileCommonJs, executeModule, moduleRequirements } from './esm'
 import { registerMap } from './source-maps'
 import { bindings } from './bindings'
-import { prepareCalls, randomPattern, socketPattern } from './host-calls'
+import { prepareCalls, processPattern, randomPattern, socketPattern } from './host-calls'
 import { alternateCall, exposedOperation, hostOperation, isHostOperation, operationTarget } from './host-sync'
-import { usageQueries } from './process-info'
+import { identityChanges, usageQueries } from './process-info'
 
 function moduleFiles(sources, fs) {
   if (fs) {
@@ -60,12 +60,14 @@ export function createLoader(sources, builtins, memory, resources = false) {
   const aliases = new Map([
     [builtins.fs, 'fs'], [builtins.fs.promises, 'promises'], [builtins.process, 'process'],
     [builtins.process.report, 'report'], [builtins.process.memoryUsage, 'memoryUsage'],
+    [builtins.os, 'os'], [builtins.os.setPriority, 'control'], [builtins.os.getPriority, 'control'],
     [builtins.crypto, 'crypto'], [builtins.crypto.webcrypto, 'webcrypto'],
     [builtins.crypto.randomBytes, 'randomBytes'], [builtins.crypto.randomFillSync, 'random'],
     [builtins.crypto.getRandomValues, 'random'],
     [builtins.dgram, 'dgram'], [builtins.tls, 'tls'], [builtins.assert, 'assert'], [builtins.assert.strict, 'assert'],
   ])
   for (const name of usageQueries) aliases.set(builtins.process[name], 'usage')
+  for (const name of identityChanges) aliases.set(builtins.process[name], 'control')
   aliases.set(builtins.process.memoryUsage.rss, 'usage')
   function globalKind(name) {
     // 仅识别本会话以前保存的真实模块和操作，不求值脚本注册的 getter。
@@ -74,11 +76,12 @@ export function createLoader(sources, builtins, memory, resources = false) {
     const value = descriptor.value
     return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
   }
+  const platformCall = text => socketPattern.test(text) || randomPattern.test(text) || processPattern.test(text)
   const hasHostCalls = resources || Object.values(sources).some(text =>
-    socketPattern.test(text) || randomPattern.test(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
+    platformCall(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
 
   function prepare(source, directory = '/', module = false, lookup) {
-    if (memory && !hasHostCalls && !socketPattern.test(source) && !randomPattern.test(source) && !lookup) return
+    if (memory && !hasHostCalls && !platformCall(source) && !lookup) return
     function depends(specifier, mode = 'require') {
       if (!hasHostCalls || Object.hasOwn(builtins, builtinKey(specifier))) return
       try {

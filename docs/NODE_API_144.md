@@ -4,14 +4,14 @@
 
 | 模式 | 起始缺项 | 累计新增导出，含受限实现 | 仍未导出 |
 | --- | ---: | ---: | ---: |
-| 默认 | 144 | 132 | 12 |
-| 内存卷 | 86 | 74 | 12 |
+| 默认 | 144 | 139 | 5 |
+| 内存卷 | 86 | 81 | 5 |
 
-[上轮默认模式名单](../js/test/audit/default-initial.json)包括 71 个缺项和 69 个受限项。此次新增 59 个受限实现，包含 44 个同步文件方法、2 个目录及环境方法、9 个需授权的应用查询和 4 个会话控制接口。其余 12 个名称仍未导出，见第 1、6、28、95、106、108、117、125 至 129 项。
+[默认模式复核名单](../js/test/audit/default-initial.json)包括 71 个缺项和 69 个受限项。71 项中已补齐 66 个受限实现，包含 44 个同步文件方法、2 个目录及环境方法、9 个应用查询、4 个会话控制接口和 7 个身份及调度接口。剩余 5 个顶层缺项见第 1、6、28、106 和 108 项。
 
 | 上轮默认状态 | 上轮数量 | 当前可用 | 当前受限 | 当前缺少 |
 | --- | ---: | ---: | ---: | ---: |
-| 缺少 | 71 | 0 | 59 | 12 |
+| 缺少 | 71 | 0 | 66 | 5 |
 | 受限 | 69 | 0 | 69 | 0 |
 | 可用 | 4 | 4 | 0 | 0 |
 
@@ -146,7 +146,7 @@
 | ---: | --- | --- | --- | --- | --- |
 | 93 | `http.setGlobalProxyFromEnv` | 受限 | 受限 | 受限 | 处理大小写代理变量、NO_PROXY、恢复函数和当前会话的默认 Agent。已核对真实回环请求行及排除规则，来源和代理分别授权。仅支持无凭据的 HTTP 代理地址，不支持全部排除语法。 |
 | 94 | `net.BoundSocket` | 受限 | 受限 | 受限 | 只领取宿主显式预留的明文 TCP 回环端口。实际绑定早于构造，支持交给服务器监听或由客户端保留源端口连接授权目标。fd 返回会话编号，不支持文件管道、任意地址、跨线程移交或原生描述符。 |
-| 95 | `os.setPriority` | 缺少 | 缺少 | 缺少 | Node 调整指定 PID 或当前进程的调度优先级。系统未提供当前 isolate 的独立调度句柄，修改 Android 应用或共享服务会影响其他任务。 |
+| 95 | `os.setPriority` | 缺少 | 受限 | 受限 | 需 changePriority。单参数、PID 0 和当前逻辑 PID 作用于 Android 应用主线程。使用系统 setpriority 并回读，已验证 nice 值实际增加 1。其他 PID 不会传给系统，提高优先级仍受内核权限限制。 |
 | 96 | `perf_hooks.eventLoopUtilization` | 受限 | 受限 | 受限 | 支持累计、单快照差值和双快照差值。空闲时间从脚本交还执行权到端口回包或下次求值估算，不能精确读取 libuv 的轮询空闲时间。 |
 | 97 | `perf_hooks.importHistogram` | 受限 | 受限 | 受限 | 可读写 Node 24 的版本 1 直方图，验证追加记录后双向互通。限安全整数、标准换算比例和未偏移桶，不覆盖所有高级统计选项。 |
 
@@ -154,13 +154,17 @@
 
 一个会话是独立的 JavaScript isolate。同一 Android 应用可同时使用多个会话。对宿主进程、沙箱服务和调用线程的操作不能等价为对某个会话的操作。
 
-默认 `ProcessAccess()` 关闭两项权限。缺少对应权限时，受保护的查询抛出 `ERR_ACCESS_DENIED`。身份读取是创建会话时的快照，资源计数按调用实时读取。资源查询也受上面的调用点转换限制。
+默认 `ProcessAccess()` 关闭全部四项授权。受保护的调用缺少授权时抛出 `ERR_ACCESS_DENIED`。身份读取使用创建会话时的快照，获准的变更完成后更新当前会话快照。资源计数、身份变更和调度请求受调用点转换条件约束。
 
 | 显式授权 | 数据和归属 |
 | --- | --- |
 | `identity = true` | 用户、组与补充组来自宿主应用。os.userInfo 同步使用应用真实用户和组。应用所有文件的 uid、gid 来自系统文件元数据，缓存目录的组可能与进程有效组不同。内存卷保留独立身份。 |
 | `resources = true` | cpuUsage、resourceUsage 和 memoryUsage.rss 来自宿主应用进程。threadCpuUsage 只读应用主线程。availableMemory、memoryUsage.heapTotal 和 heapUsed 为应用 Java 堆口径。无法取得 V8 的 external、arrayBuffers 和单个 isolate 实际占用。 |
+| `changeIdentity = true` | 对当前应用请求变更用户、组和补充组。已满足的单项身份请求直接成功。Android 应用的系统调用过滤可能直接终止进程，过滤生效时对受阻的变更返回 EPERM。该选项不会授予系统特权。 |
+| `changePriority = true` | 设置当前 Android 应用主线程的 nice 值并实际回读。传入的逻辑 PID 只能表示自身，不能控制其他系统进程。 |
 | 不授权 | memoryUsage 保留会话堆配置中的 heapTotal，诊断报告不附加应用资源计数。pid 为会话编号，不能用于查询其他进程。 |
+
+系统身份和调度的影响可能超出当前会话，退出、取消和关闭不会撤销已完成的系统变更。Android 的 [Os 接口](https://developer.android.com/reference/android/system/Os)标明普通应用不具备更改身份所需的权限。[系统应用进程调用策略](https://android.googlesource.com/platform/bionic/+/refs/heads/main/libc/SECCOMP_BLOCKLIST_APP.TXT)列出受限调用，[Android 的组管理实现](https://android.googlesource.com/platform/bionic/+/refs/heads/main/libc/bionic/grp_pwd.cpp)说明了 initgroups 的平台语义。
 
 | 序号 | API | 上轮默认 | 当前默认 | 当前内存卷 | 实测行为、条件或无法对齐的原因 |
 | ---: | --- | --- | --- | --- | --- |
@@ -183,7 +187,7 @@
 | 114 | `process.getgroups` | 缺少 | 受限 | 受限 | 需 identity。通过 getgroups 读取宿主应用的补充组并确保包含有效组。每次返回独立数组。 |
 | 115 | `process.getuid` | 缺少 | 受限 | 受限 | 需 identity。返回宿主应用的真实用户 ID，不使用内存卷虚拟所有者代替。 |
 | 116 | `process.hasUncaughtExceptionCaptureCallback` | 可用 | 可用 | 可用 | 读取本会话当前是否注册了异常捕获器，验证设置、重复设置和清空后的状态。 |
-| 117 | `process.initgroups` | 缺少 | 缺少 | 缺少 | 需要系统用户数据库并重建进程补充组。脚本无系统用户数据库访问权，也不能更改服务凭据。 |
+| 117 | `process.initgroups` | 缺少 | 受限 | 受限 | 需 changeIdentity。按用户名或用户 ID 和附加组调用系统 initgroups。Android 的实现依赖 setgroups，普通应用策略禁止此调用，返回 EPERM。 |
 | 118 | `process.kill` | 缺少 | 受限 | 受限 | 仅接受当前逻辑 PID 或会话自身的组 0，支持信号 0、自身信号监听和无监听器时的会话终止。其他 PID 报 ESRCH，没有向系统发信号的入口。 |
 | 119 | `process.loadEnvFile` | 缺少 | 受限 | 已有 | 从当前授权目录读取 .env 或指定文件，等待读取完成再合并到会话环境，保留已有值。不会读取宿主环境变量。 |
 | 120 | `process.reallyExit` | 受限 | 受限 | 受限 | 跳过 exit 监听器直接关闭当前会话并保留退出码，不能结束宿主进程。 |
@@ -191,11 +195,11 @@
 | 122 | `process.resourceUsage` | 缺少 | 受限 | 受限 | 需 resources。使用 RUSAGE_SELF 返回宿主应用进程的 16 个资源计数，包含峰值驻留内存、缺页和上下文切换。Linux 未统计的项目按系统结果返回。 |
 | 123 | `process.setSourceMapsEnabled` | 受限 | 受限 | 受限 | 开启后加载模块内联或同项目映射并转换 V8 错误栈。不会抓取远程映射或访问未授权磁盘，自定义栈格式化及转译后的复杂位置仍有差异。 |
 | 124 | `process.setUncaughtExceptionCaptureCallback` | 受限 | 受限 | 受限 | 处理定时器、微任务等运行库调度入口的未捕获异常，支持监视事件和单一捕获器。显式求值失败仍返回调用方，不能拦截所有引擎原生异常。 |
-| 125 | `process.setegid` | 缺少 | 缺少 | 缺少 | 更改有效组会改变整个进程后续的权限检查，无法限定于当前脚本。 |
-| 126 | `process.seteuid` | 缺少 | 缺少 | 缺少 | 更改有效用户涉及进程级系统凭据，宿主授权中没有切换身份的能力。 |
-| 127 | `process.setgid` | 缺少 | 缺少 | 缺少 | 需要设置真实组 ID 并可能修改已保存组身份，内存卷的文件归属操作不能完成此行为。 |
-| 128 | `process.setgroups` | 缺少 | 缺少 | 缺少 | 替换补充组需要特权并影响整个服务。会话既不拥有也不能重设系统组列表。 |
-| 129 | `process.setuid` | 缺少 | 缺少 | 缺少 | 需要系统允许更改真实用户及进程凭据。脚本不得切换 Android 的应用身份。 |
+| 125 | `process.setegid` | 缺少 | 受限 | 受限 | 需 changeIdentity。解析组名称或编号并核对当前有效组，已相同时成功。变更需系统允许 setegid，普通应用实测为 EPERM。 |
+| 126 | `process.seteuid` | 缺少 | 受限 | 受限 | 需 changeIdentity。校验用户标识并处理当前有效用户，同值成功。实际切换受 Android 应用身份及系统调用策略限制，不更改虚拟账号冒充成功。 |
+| 127 | `process.setgid` | 缺少 | 受限 | 受限 | 需 changeIdentity。当前组同值调用成功。切换真实组需系统允许 setgid，普通应用受限，不能用文件的 chown 替代。 |
+| 128 | `process.setgroups` | 缺少 | 受限 | 受限 | 需 changeIdentity。校验数组、逐项解析组标识，系统允许时调用 setgroups。普通应用即使传入当前补充组仍收到 EPERM，已核对原生子进程与 Android。 |
+| 129 | `process.setuid` | 缺少 | 受限 | 受限 | 需 changeIdentity。按数字和当前 Android 应用用户名验证同值成功。切换实际用户需系统允许 setuid，API 35 普通应用返回 EPERM，原身份保持不变。 |
 | 130 | `process.sourceMapsEnabled` | 可用 | 可用 | 可用 | 只读 getter 反映本会话的实际开关，已验证开启时还原原文件位置和关闭后显示生成文件。 |
 | 131 | `process.threadCpuUsage` | 缺少 | 受限 | 受限 | 需 resources。在 Android 应用主线程上读取 RUSAGE_THREAD，支持用户态、内核态微秒值及差值。没有获取 V8 工作线程计数的接口。 |
 | 132 | `process.umask` | 受限 | 受限 | 受限 | 会话内读取或更新创建掩码，返回旧值，支持八进制字符串。创建时文件的最终权限还受 Android 进程掩码影响。 |

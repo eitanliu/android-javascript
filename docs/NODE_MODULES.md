@@ -2,7 +2,7 @@
 
 以 29 个共有模块为基线。每个模块可用普通名称或 `node:` 前缀加载。下表按行为说明适配范围与限制。[公开 API 差异清单](NODE_API_AUDIT.md) 列出与 Node.js 24.24.0 对照时缺少的顶层名称、类成员、属性描述符及常量数值差异。行为用例和计数口径见 [测试记录](TESTING.md)。
 
-[顶层逐项复核](NODE_API_144.md)列出初始默认模式 144 项和内存卷 86 项的用途、状态及限制。上轮默认缺少的 71 个名称中补齐了 59 个，另有 69 个已导出接口逐项保留了条件说明。当前两种模式各缺 12 个顶层名称。另有 8 个构造器或原型成员和 5 个子命名空间成员仍未提供，见[成员复核](NODE_MEMBER_REVIEW.md)。
+[顶层逐项复核](NODE_API_144.md)列出初始默认模式 144 项和内存卷 86 项的用途、状态及限制。复核名单中缺少的 71 个名称已补齐 66 个，另有 69 个已导出接口逐项保留了条件说明。当前两种模式各缺 5 个顶层名称。另有 8 个构造器或原型成员和 5 个子命名空间成员仍未提供，见[成员复核](NODE_MEMBER_REVIEW.md)。
 
 ## 加载规则
 
@@ -30,10 +30,10 @@
 | http | Agent 排队、异步建连、请求选项、头部校验、会话代理和 WebSocket。回环服务支持分块输入、提前发头、分段响应、尾部字段、HEAD 和空闲连接清理 | HTTP 与 WebSocket 分开授权。自建连接需要来源和套接字双重授权，每条连接只处理一次交换，默认客户端不支持请求尾部字段 |
 | https | 证书校验、带宿主证书的回环服务、协议和套件约束、独立 Agent 的 TLS 缓存及禁用缓存 | 不能扩大信任或注入票据密钥。仅使用受控回环测试，未验证公网请求 |
 | net | SocketAddress、BlockList、CIDR、地址选择、TCP 选项与超时、BoundSocket、回环服务和会话回收 | 预留端口仅限显式授权的明文回环 TCP。脚本编号不能作为原生描述符使用。地址回退为顺序尝试，BlockList 不能替代宿主权限 |
-| os | 平台、架构、系统版本、字节序、并行度、当前优先级和常量组。授权后 userInfo 可读取应用用户和组 | 不允许修改系统调度或读取其他 PID，不披露设备账号、网卡和详细 CPU 信息。内存按沙箱配置报告，空闲量和系统负载为占位值 |
+| os | 平台、架构、系统版本、字节序、并行度、优先级查询和设置及常量组。授权后 userInfo 可读取应用用户名、用户和组 | 调度设置仅作用于获授权的宿主应用主线程，系统可能拒绝提高优先级。不披露设备账号、网卡和详细 CPU 信息。内存按沙箱配置报告，空闲量和系统负载为占位值 |
 | path | POSIX 与 Win32 路径拼接、格式化、命名空间和 matchesGlob | 默认根目录为 /。匹配使用 JS 实现，不保证全部扩展 glob 或驱动器工作目录语义 |
 | perf_hooks | 标记、测量、观察器、资源计时、timerify、滑动窗口、直方图互操作、事件循环延迟和利用率 | 利用率按求值与宿主消息间隔估算。直方图限已验证的版本与精度，无完整网络阶段计时 |
-| process | argv、cwd、chdir、loadEnvFile、兼容绑定、nextTick、hrtime、会话信号、退出、异常捕获、诊断报告、源码映射和 umask。可分别授权身份和资源统计 | env 隔离，pid 为逻辑会话编号，version 为空。无真实进程控制、任意原生绑定或用户身份切换。授权统计按宿主应用、主线程或 Java 堆区分 |
+| process | argv、cwd、chdir、loadEnvFile、兼容绑定、nextTick、hrtime、会话信号、退出、异常捕获、致命错误报告、源码映射和 umask。可分别授权用户与组查询、资源计数及身份变更 | env 隔离，pid 为逻辑会话编号，version 为空。普通应用请求切换身份受系统调用策略限制。资源统计按宿主应用、主线程或 Java 堆区分 |
 | querystring | 重复键、最大字段数、分隔符、自定义编码、损坏 UTF-8 回退、转义与反转义 | 不把方括号键自动变成嵌套对象 |
 | stream | Readable、Writable、Transform、duplexPair、默认高水位、流状态和 Web 流转换 | 未覆盖所有背压、BYOB 与底层文件句柄行为 |
 | stream/consumers | text、json、buffer、bytes、arrayBuffer 和 blob，验证跨块 UTF-8 | 先汇总内存数据，不适合无限流 |
@@ -63,7 +63,8 @@
 - `SocketAccess(boundSockets = listOf(ListenEndpoint(0)))` 在创建会话时绑定一个回环地址，等待脚本调用 `new net.BoundSocket({ host: '127.0.0.1', port: 0 })` 领取。服务器用 `server.listen(handle)` 或 `server.listen({ handle })` 接管。客户端用 `new net.Socket({ handle })` 接管，连接目标仍需 endpoints 授权。一次预留只能接管一次，关闭会话会释放未使用的预留。
 - `FileAccess` 的 writable 允许写入和删除，links、changeMode、changeOwner 分别控制链接、文件权限位和文件归属。授权 links 后允许跟随根目录内的软链接。绝对目标以授权根为起点，循环链接和越界目标会报错。文件归属和硬链接结果由 Android 文件系统决定。
 - 文件句柄使用会话内编号，改名或同名重建后仍指向原对象，关闭会话后失效。实时授权目录支持可转换的同步方法。使用 `SessionOptions(memoryFileSystem = true)` 时直接操作内存卷，不能与宿主目录并用。两种模式的工作目录和环境变化均限当前会话。
-- `ProcessAccess(identity = true)` 允许访问应用自身的用户、组、补充组和应用所有文件的归属。`ProcessAccess(resources = true)` 允许按调用读取应用常驻内存、Java 堆、应用进程与应用主线程的资源计数。两项独立且默认关闭。
+- `ProcessAccess(identity = true)` 允许访问应用自身的用户名、用户、组、补充组和应用所有文件的归属。`ProcessAccess(resources = true)` 允许按调用读取应用常驻内存、Java 堆、应用进程与应用主线程的资源计数。
+- `ProcessAccess(changeIdentity = true)` 允许请求变更宿主应用用户和组。`ProcessAccess(changePriority = true)` 允许设置应用主线程的 nice 值。四项权限相互独立，默认均关闭。已生效的系统变更会影响宿主，不随会话关闭而撤销。
 - `process.exit()`、`process.reallyExit()`、`process.abort()` 和未处理的终止信号只关闭当前会话。宿主通过 `JavaScriptExitException.exitCode` 和 `signal` 读取退出信息。超时、取消和直接关闭会话不会等待脚本的退出回调。
 - Brotli 与 Zstandard 压缩需要系统 WebAssembly 编译及命名 ArrayBuffer 传输。扩展随 AAR 分发，无需联网下载。缺少特性时保留 gzip、deflate、CRC32 和 Zstandard 解压。实际可用接口以当前引擎检测为准。
 

@@ -16,6 +16,15 @@ fs.mkdirSync(output, { recursive: true })
 process.chdir(output)
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const exits = path.join(__dirname, '../process-exit')
+// 以原生子进程验证身份和实际 nice 值，避免改变测试运行器自身的调度。
+test('processControl', () => {
+  const source = "console.log(JSON.stringify(require(" + JSON.stringify(path.join(__dirname, 'process-control.cjs')) + ")))"
+  const result = spawnSync(process.execPath, ['-e', source], { encoding: 'utf8', timeout: 5000 })
+  assert.equal(result.status, 0, result.stderr)
+  const [before, after] = JSON.parse(result.stdout)
+  assert.equal(after, Math.min(19, before + 1))
+})
+
 // 核对客户端双向认证以及服务端在 ALPN 回调中选择的实际证书。
 test('tlsClientIdentity', { timeout: 10000 }, async t => {
   function identity() {

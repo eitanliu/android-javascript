@@ -1,4 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:usesCleartextTraffic="true" />
+    <application android:usesCleartextTraffic="true">
+        <service
+            android:name="com.eitanliu.javascript.ProcessControlService"
+            android:exported="false"
+            android:process=":process_controls" />
+    </application>
 </manifest>
