@@ -28,6 +28,18 @@
 
 本地 `MessagePort` 不能跨 isolate 转移。未实现共享环境、标准流重定向、跨线程锁、调试及性能采样。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt)。
 
+### SQLite 宿主原生分支
+
+`sqlite-native` 使用官方 SQLite 3.55.0 的 C 实现，原生 Node.js 24.24.0 的内置 SQLite 为 3.54.1。只通过 `node:sqlite` 导入，保留同名 npm 包的解析。使用 `new DatabaseSync(':memory:')` 打开独立内存库，命名数据库在内存卷共用文件页，磁盘文件需要 `FileAccess` 授权。写入和建库要求 `writable = true`。
+
+| 范围 | 已验证 | 边界 |
+| --- | --- | --- |
+| 连接与语句 | 普通 SQL、事务、预编译、参数、整型和 BLOB、列元数据、标签缓存、序列化、变更集与逐页备份 | 宿主调用经过异步端口。语法树能识别的构造、连接和语句调用会自动等待。动态生成代码、失去来源的别名、复杂封装和必须即时返回的回调无法保证同步语义 |
+| 文件与并发 | 两个独立系统 isolate 对同一个真实 WAL 数据库读写。写锁冲突、事务快照、回滚和重新打开通过 | 文件由 SQLite 管理，读取 `location()` 得到授权根内的虚拟路径。禁止借助 `ATTACH` 或 `VACUUM INTO` 在授权检查之外打开其他文件。未验证其他应用进程和突然断电 |
+| JS 回调 | 标量函数、窗口聚合、授权回调和变更集冲突。处理中关闭会话可中断等待、回滚并释放锁 | 回调要求同步值，不能等待同一连接的嵌套 SQL 调用。原生实现不加载外部扩展。迭代接口先在宿主读取结果集，再在脚本端按行迭代，大结果的内存使用与原生 Node.js 有别 |
+
+复测见[核心语句](../js/test/host-contracts/parity-sqlite.js)、[文件和备份](../js/test/host-contracts/parity-sqlite-file.js)、[函数与授权](../js/test/host-contracts/parity-sqlite-functions.js)、[变更集](../js/test/host-contracts/parity-sqlite-session.js)及[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/SqliteTest.kt)。
+
 ## 模块逐项对照
 
 | 模块 | 功能及验证 | 差异与边界 |
