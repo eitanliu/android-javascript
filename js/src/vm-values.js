@@ -4,7 +4,7 @@ export function prepareRealm(root) {
 }
 
 // 函数源码也在独立 isolate 中执行。只依赖 ECMAScript 内建对象，不捕获会话端口或宿主模块。
-export function contextValues(root, remote) {
+export function contextValues(root, remote, ports) {
   const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf, hasOwn, getOwnPropertyNames, getOwnPropertySymbols } = Object
   const { stringify } = JSON
   const original = new Set(remote ? getOwnPropertyNames(root) : [])
@@ -14,6 +14,8 @@ export function contextValues(root, remote) {
   const { deleteProperty } = Reflect
   const stackGetter = getOwnPropertyDescriptor(new Error(), 'stack')?.get
   const types = { Object, Array, Date, Map, Set, RegExp, BigInt, TypeError, Error, Promise }
+  // 使用内建的拆箱操作，避免调用脚本自定义的 valueOf 或把包装对象压成原始值。
+  const unbox = new Map([String, Number, Boolean, BigInt].map(Type => [Type.prototype, Type.prototype.valueOf]))
   const errors = [Error, TypeError, RangeError, ReferenceError, SyntaxError, EvalError, URIError, AggregateError]
   const views = [DataView, Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
     Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array]
@@ -62,6 +64,7 @@ export function contextValues(root, remote) {
     if (prototype === types.Set.prototype) return 'set'
     if (prototype === types.Date.prototype) return 'date'
     if (prototype === types.RegExp.prototype) return 'regexp'
+    if (unbox.has(prototype)) return 'boxed'
     if (prototype === Storage.prototype) return 'buffer'
     if (Storage.isView(value)) return 'view'
     if (value instanceof types.Error) return 'error'
@@ -81,6 +84,8 @@ export function contextValues(root, remote) {
       }
       if (typeof value === 'function' || typeof value === 'symbol') unsupported(typeof value)
       if (value === null || typeof value !== 'object') return value
+      const port = ports?.identify(value)
+      if (port) return ['p', ...port]
       let id = ids.get(value)
       if (id === undefined) {
         id = remote ? --sequence : ++sequence
@@ -100,6 +105,7 @@ export function contextValues(root, remote) {
       let data
       if (tag === 'date') data = ref(value.getTime())
       if (tag === 'regexp') data = [value.source, value.flags]
+      if (tag === 'boxed') data = ref(unbox.get(getPrototypeOf(value)).call(value))
       if (tag === 'map') data = types.Array.from(value, pair => [ref(pair[0]), ref(pair[1])])
       if (tag === 'set') data = types.Array.from(value, ref)
       if (tag === 'buffer') data = types.Array.from(new Bytes(value))
@@ -156,6 +162,7 @@ export function contextValues(root, remote) {
         else if (tag === 'set') value = new types.Set()
         else if (tag === 'date') value = new types.Date(0)
         else if (tag === 'regexp') value = new types.RegExp(data[0], data[1])
+        else if (tag === 'boxed') value = types.Object(deref(data))
         else if (tag === 'buffer') value = new Storage(data.length)
         else if (tag === 'view') {
           const [index, storage, offset, length] = data
@@ -171,6 +178,11 @@ export function contextValues(root, remote) {
     }
     function deref(value) {
       if (!array(value)) return value
+      if (value[0] === 'p') {
+        const port = ports?.obtain(value[1], value[2])
+        if (!port) unsupported('an unknown MessagePort')
+        return port
+      }
       if (value[0] === 'u') return undefined
       if (value[0] === 'b') return types.BigInt(value[1])
       if (value[0] === 'n') return +value[1]
@@ -251,6 +263,9 @@ export function contextValues(root, remote) {
   }
   return {
     pack, unpack, done, failed, begin, finish, trap,
+    installPorts(group) {
+      ports = group
+    },
     evaluate: remote ? root.eval : undefined,
     capture(value) { completion = value },
     save(key) {

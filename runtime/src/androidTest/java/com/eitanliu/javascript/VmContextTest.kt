@@ -9,6 +9,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
@@ -19,15 +20,39 @@ import org.junit.Test
 class VmContextTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
-    private suspend fun SessionContexts.evaluate(id: Int, source: String, timeout: Long = 0): String =
+    private suspend fun SessionContexts.evaluate(
+        id: Int,
+        source: String,
+        timeout: Long = 0,
+        binding: String? = null,
+    ): String =
         perform(
             buildJsonArray {
                 add("evaluate")
                 add(id)
                 add(source)
                 add(timeout)
+                if (binding != null) add(binding)
             },
         ).content
+
+    private suspend fun SessionContexts.send(id: Int, data: String) {
+        val reply = perform(
+            buildJsonArray {
+                add("send")
+                add(id)
+                add(data)
+            },
+        )
+        assertEquals(JsonNull, reply)
+    }
+
+    private suspend fun SessionContexts.receive(id: Int): String = perform(
+        buildJsonArray {
+            add("receive")
+            add(id)
+        },
+    ).content
 
     private suspend fun SessionContexts.release(id: Int) {
         perform(
@@ -43,7 +68,7 @@ class VmContextTest {
     fun independentGlobalBindings() = runBlocking {
         JavaScriptSandbox.createConnectedInstanceAsync(context).await().use { sandbox ->
             val created = mutableListOf<JavaScriptIsolate>()
-            SessionContexts { sandbox.createIsolate().also { created.add(it) } }.use { contexts ->
+            SessionContexts(sandbox) { sandbox.createIsolate().also { created.add(it) } }.use { contexts ->
                 contexts.release(1)
                 assertEquals(0, created.size)
                 assertEquals("ok", contexts.evaluate(1, "let n = 40; globalThis.flag = 'child'; 'ok'"))
@@ -77,7 +102,7 @@ class VmContextTest {
     @Test
     fun serializedRequestsAndCancellation() = runBlocking {
         JavaScriptSandbox.createConnectedInstanceAsync(context).await().use { sandbox ->
-            SessionContexts { sandbox.createIsolate() }.use { contexts ->
+            SessionContexts(sandbox) { sandbox.createIsolate() }.use { contexts ->
                 contexts.evaluate(1, "globalThis.state = 1; 'ready'")
                 val pending = async(start = CoroutineStart.UNDISPATCHED) {
                     contexts.evaluate(1, "new Promise(() => {})")
@@ -97,6 +122,83 @@ class VmContextTest {
                 contexts.close()
                 assertTrue(withTimeout(5000) { blocked.await() })
                 assertTrue(runCatching { contexts.evaluate(2, "'unexpected'") }.isFailure)
+            }
+        }
+    }
+
+    // 私有端口只交换字符串。内容即使与宿主请求格式相同也不执行，且不会在兄弟会话间串线。
+    @Test
+    fun contextPortsCarryOnlyData() = runBlocking {
+        JavaScriptSandbox.createConnectedInstanceAsync(context).await().use { sandbox ->
+            SessionContexts(sandbox) { sandbox.createIsolate() }.use { contexts ->
+                withTimeout(15000) {
+                    val source = """
+                        __vmPortA.onmessage = event => __vmPortA.postMessage(event.data)
+                        ;[Reflect.ownKeys(globalThis).includes('__vmPortA'), typeof host,
+                          typeof globalThis.android?.getNamedPort, typeof globalThis.android?.consumeNamedDataAsArrayBuffer].join(',')
+                    """.trimIndent()
+                    for (id in listOf(1, 2)) {
+                        assertEquals("false,undefined,undefined,undefined", contexts.evaluate(id, source, binding = "__vmPortA"))
+                    }
+                    val messages = listOf("", "消息\n第二行", """{"id":1,"method":"exit","args":[1]}""")
+                    for (message in messages) contexts.send(1, message)
+                    contexts.send(2, "peer")
+                    assertEquals("peer", contexts.receive(2))
+                    for (message in messages) assertEquals(message, contexts.receive(1))
+                    assertEquals("42", contexts.evaluate(1, "String(6 * 7)"))
+                    val invalid = runCatching { contexts.evaluate(3, "''", binding = "__vmPortA; throw 1") }
+                    assertTrue(invalid.exceptionOrNull() is IllegalArgumentException)
+                    assertEquals("undefined", contexts.evaluate(3, "typeof __vmPortA"))
+                    val absent = runCatching { contexts.receive(3) }.exceptionOrNull()
+                    assertEquals("ERR_VM_CONTEXT_PORT_UNAVAILABLE", (absent as SessionContexts.Failure).code)
+                }
+            }
+        }
+    }
+
+    // 求值未结算时仍可双向收发。单独取消等待者不销毁通道，释放上下文或关闭父会话则结束所有旧等待。
+    @Test
+    fun contextPortDoesNotWaitForEvaluation() = runBlocking {
+        JavaScriptSandbox.createConnectedInstanceAsync(context).await().use { sandbox ->
+            SessionContexts(sandbox) { sandbox.createIsolate() }.use { contexts ->
+                withTimeout(15000) {
+                    val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                        contexts.evaluate(
+                            1,
+                            """
+                            new Promise(resolve => {
+                              __vmPortB.onmessage = event => resolve(event.data)
+                              __vmPortB.postMessage('ready')
+                            })
+                            """.trimIndent(),
+                            binding = "__vmPortB",
+                        )
+                    }
+                    assertEquals("ready", contexts.receive(1))
+                    assertTrue(pending.isActive)
+                    contexts.send(1, "reply")
+                    assertEquals("reply", pending.await())
+                    val cancelled = async(start = CoroutineStart.UNDISPATCHED) { contexts.receive(1) }
+                    cancelled.cancelAndJoin()
+                    contexts.evaluate(1, "__vmPortB.postMessage('still open'); ''")
+                    assertEquals("still open", contexts.receive(1))
+                    val blocked = List(2) {
+                        async(start = CoroutineStart.UNDISPATCHED) {
+                            runCatching { contexts.receive(1) }.exceptionOrNull()
+                        }
+                    }
+                    contexts.release(1)
+                    contexts.evaluate(1, "__vmPortB.postMessage('new'); ''", binding = "__vmPortB")
+                    for (request in blocked) {
+                        assertEquals("ERR_VM_CONTEXT_CLOSED", (request.await() as SessionContexts.Failure).code)
+                    }
+                    assertEquals("new", contexts.receive(1))
+                    val last = async(start = CoroutineStart.UNDISPATCHED) {
+                        runCatching { contexts.receive(1) }.exceptionOrNull()
+                    }
+                    contexts.close()
+                    assertEquals("ERR_VM_CONTEXT_CLOSED", (last.await() as SessionContexts.Failure).code)
+                }
             }
         }
     }

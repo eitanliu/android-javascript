@@ -1,6 +1,7 @@
 import path from 'path-browserify'
 import EventEmitter from './events'
 import { BroadcastChannel, MessageChannel, MessagePort, receiveMessageOnPort } from './message-channel'
+import { moveMessagePortToContext } from './vm-ports'
 import { pathModules } from './paths'
 import { invalidArgumentType } from './platform-operations'
 import { ResourceReference } from './resources'
@@ -246,7 +247,7 @@ export async function workerThreads(request, system) {
     isInternalThread: false, isMainThread: !worker,
     threadId: worker?.threadId ?? 0, threadName: worker?.name ?? '',
     parentPort: worker ? parentChannel(request, upstream, variables) : null, workerData, SHARE_ENV,
-    resourceLimits: {}, BroadcastChannel, MessageChannel, MessagePort, receiveMessageOnPort,
+    resourceLimits: {}, BroadcastChannel, MessageChannel, MessagePort, receiveMessageOnPort, moveMessagePortToContext,
     isMarkedAsUntransferable, markAsUncloneable, markAsUntransferable,
     postMessageToThread: sender(request, worker?.threadId ?? 0, system.workerThreads, variables),
     Worker: workerClass(request, system.workerThreads, environment, worker?.routeOwner ?? 0, variables),

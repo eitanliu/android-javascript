@@ -3,6 +3,7 @@ import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 import { hostMethod, hostOperation } from './host-sync'
 import { contextValues, prepareRealm } from './vm-values'
+import { contextPorts } from './vm-ports'
 
 // 仅 runInThisContext 使用当前全局环境。新上下文交给独立的系统 isolate。
 const evaluate = globalThis.eval
@@ -146,6 +147,80 @@ function contextOptions(options) {
   }
 }
 
+// 间接 eval 创建的 var 可以删除，而普通脚本的全局 var 不可删除。先在子引擎的持久脚本中建立绑定，
+// 再让该子引擎自己的非严格 eval 执行赋值。只遍历语句，不提升函数、类和静态块内的局部变量。
+function globalVariables(statements) {
+  const names = new Set()
+  const strictReserved = new Set([
+    'eval', 'arguments', 'implements', 'interface', 'let', 'package', 'private', 'protected', 'public', 'static', 'yield',
+  ])
+  function bind(pattern) {
+    if (!pattern) return
+    if (pattern.type === 'Identifier') {
+      if (!strictReserved.has(pattern.name)) names.add(pattern.name)
+    } else if (pattern.type === 'RestElement') bind(pattern.argument)
+    else if (pattern.type === 'AssignmentPattern') bind(pattern.left)
+    else if (pattern.type === 'ArrayPattern') pattern.elements.forEach(bind)
+    else if (pattern.type === 'ObjectPattern') {
+      for (const item of pattern.properties) bind(item.type === 'Property' ? item.value : item.argument)
+    }
+  }
+  const pending = statements.slice()
+  while (pending.length) {
+    const node = pending.pop()
+    if (!node) continue
+    if (node.type === 'VariableDeclaration') {
+      if (node.kind === 'var') for (const item of node.declarations) bind(item.id)
+    } else if (node.type === 'BlockStatement') pending.push(...node.body)
+    else if (node.type === 'IfStatement') pending.push(node.consequent, node.alternate)
+    else if (node.type === 'TryStatement') pending.push(node.block, node.handler?.body, node.finalizer)
+    else if (node.type === 'SwitchStatement') {
+      for (const branch of node.cases) pending.push(...branch.consequent)
+    } else if (node.type.endsWith('Statement') && node.body) {
+      pending.push(node.body)
+      if (node.init?.type === 'VariableDeclaration') pending.push(node.init)
+      if (node.left?.type === 'VariableDeclaration') pending.push(node.left)
+    }
+  }
+  for (const node of statements) if (node.type === 'FunctionDeclaration') bind(node.id)
+  return names.size ? 'var ' + [...names].join(',') + ';' : ''
+}
+
+function lexicalDeclaration(code, node, helper) {
+  const initializers = []
+  function visit(pattern) {
+    if (!pattern) return
+    if (pattern.type === 'AssignmentPattern') {
+      visit(pattern.left)
+      initializers.push([pattern.right, pattern.left])
+    } else if (pattern.type === 'ObjectPattern') {
+      for (const item of pattern.properties) {
+        if (item.computed) initializers.push([item.key])
+        visit(item.value)
+      }
+    } else if (pattern.type === 'ArrayPattern') pattern.elements.forEach(visit)
+  }
+  for (const { id, init } of node.declarations) {
+    visit(id)
+    if (init) initializers.push([init, id])
+  }
+  let cursor = node.start
+  const parts = []
+  for (const [expression, id] of initializers) {
+    let source = '(' + code.slice(expression.start, expression.end) + '\n)'
+    if (id?.type === 'Identifier' && !expression.id && /(?:Function|Class)Expression$/.test(expression.type)) {
+      // 使用计算属性的名称推断，保留匿名函数和类的 name，不改变自身的递归绑定语义。
+      const key = JSON.stringify(id.name)
+      source = '({[' + key + ']:' + source + '})[' + key + ']'
+    }
+    parts.push(code.slice(cursor, expression.start), helper, '.initialize(()=>', helper, '.evaluate(',
+      JSON.stringify(source), '))')
+    cursor = expression.end
+  }
+  parts.push(code.slice(cursor, node.end))
+  return parts.join('')
+}
+
 // 声明和空语句不覆盖前一条语句的完成值。分支、循环和 try 则有自己的初始 undefined。
 // 不进入函数或类的内部，也不把顶层词法声明包进函数或 try 块。
 function contextSource(script, helper) {
@@ -213,11 +288,30 @@ function contextSource(script, helper) {
     return '{' + helper + '.capture();' + label + body + '}'
   }
   const parts = []
+  const globals = strict ? '' : globalVariables(statements)
+  if (!strict) {
+    // 重复 eval 函数声明可能把已有的全局绑定改为可删除。使用已提升的 var 进行具名初始化，
+    // 避免命名函数表达式的局部只读同名绑定。重声明时，只有最后一个函数体生效。
+    const functions = new Map()
+    for (const node of statements) {
+      if (node.type !== 'FunctionDeclaration') continue
+      const body = code.slice(node.start, node.id.start) + code.slice(node.id.end, node.end)
+      functions.set(node.id.name, 'var ' + node.id.name + ' = ' + body + ';')
+    }
+    if (functions.size) parts.push(helper, '.evaluate(', JSON.stringify([...functions.values()].join('\n')), ');')
+  }
   let cursor = 0
   for (const node of statements) {
     parts.push(code.slice(cursor, node.start))
     if (node.directive !== undefined) {
       parts.push(code.slice(node.start, node.end))
+    } else if (!strict && node.type === 'FunctionDeclaration') {
+      parts.push(';')
+    } else if (!strict && lexical && node.type === 'VariableDeclaration' && node.kind !== 'var') {
+      parts.push(lexicalDeclaration(code, node, helper))
+    } else if (!strict && lexical && node.type === 'VariableDeclaration') {
+      parts.push(';try{', helper, '.evaluate(', JSON.stringify(code.slice(node.start, node.end)),
+        ')}catch(err){', helper, '.trap(err)}')
     } else if (node.type === 'VariableDeclaration') {
       // 只捕获初始化表达式的异常，声明本身留在全局。保留匿名函数的推断名称及直接 eval 的作用域。
       let start = node.start
@@ -241,7 +335,7 @@ function contextSource(script, helper) {
   parts.push(code.slice(cursor), '\n;', helper, '.finish()')
   // 系统求值入口会强制严格模式。普通脚本用子上下文自己的间接 eval，顶层词法声明仍留在持久脚本环境。
   const source = parts.join('')
-  return strict || lexical ? source : helper + '.evaluate(' + JSON.stringify(source) + ')'
+  return globals + (strict || lexical ? source : helper + '.evaluate(' + JSON.stringify(source) + ')')
 }
 
 const errorTypes = { Error, TypeError, SyntaxError, ReferenceError, RangeError, URIError, EvalError }
@@ -290,10 +384,12 @@ export function createVM(request) {
       throw Object.assign(new TypeError('Invalid options.microtaskMode'), { code: 'ERR_INVALID_ARG_VALUE' })
     }
     const id = ++sequence
+    const suffix = id + '_' + Math.random().toString(36).slice(2)
+    const ports = contextPorts(request, id, sandbox)
     contexts.set(sandbox, {
-      id, helper: '__vmContext' + id + '_' + Math.random().toString(36).slice(2),
+      id, ports, helper: '__vmContext' + suffix, binding: '__vmPort' + suffix,
       ready: false, closed: false, pending: Promise.resolve(),
-      values: contextValues(sandbox, false),
+      values: contextValues(sandbox, false, ports),
     })
     return sandbox
   }
@@ -306,8 +402,8 @@ export function createVM(request) {
 
   async function execute(state, sandbox, script, timeout) {
     if (state.closed) throw Object.assign(new Error('The VM context is closed'), { code: 'ERR_VM_CONTEXT_CLOSED' })
-    const { id, helper, values } = state
-    const invoke = (source, limit) => request('context', ['evaluate', id, source, limit]).promise
+    const { id, helper, values, ports, binding } = state
+    const invoke = (source, limit) => request('context', ['evaluate', id, source, limit, state.ready ? null : binding]).promise
     const input = JSON.stringify(values.pack())
     const program = contextSource(script, helper)
     let output
@@ -317,13 +413,17 @@ export function createVM(request) {
         'const ' + helper + ' = (' + contextValues.toString() + ')(this, true);\n'
       const directive = programs.get(script).statements.filter(node => node.directive !== undefined).at(-1)
       const initial = directive ? JSON.stringify(directive.expression.value) : ''
-      await invoke(init + helper + '.begin(' + initial + ');' + helper + '.unpack(' + input + '); ""', state.ready ? timeout : 0)
+      const setup = init + ports.install(helper, binding) + helper + '.begin(' + initial + ');' +
+        helper + '.unpack(' + input + '); ""'
+      await invoke(setup, state.ready ? timeout : 0)
       if (!state.ready) registry?.register(sandbox, id, state)
       state.ready = true
+      ports.activate()
       output = await invoke(program, timeout)
     } catch (error) {
       if (!state.ready || error.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT' || error.code === 'ERR_VM_CONTEXT_CLOSED') {
         state.closed = true
+        ports.dispose()
         registry?.unregister(state)
         await close(id)
       } else {
@@ -361,6 +461,7 @@ export function createVM(request) {
       if (sandbox === undefined) {
         const state = stateFor(context)
         registry?.unregister(state)
+        state.ports.dispose()
         if (state.ready && !state.closed) await close(state.id)
       }
     }

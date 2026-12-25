@@ -180,7 +180,7 @@ class JavaScriptRuntime private constructor(
         val session = synchronized(sessions) {
             check(!closed) { "Runtime closed" }
             val isolate = createIsolate(heapBytes)
-            val contexts = SessionContexts { createIsolate(heapBytes) }
+            val contexts = SessionContexts(sandbox) { createIsolate(heapBytes) }
             Session(isolate, options.copy(functions = options.functions.toMap()), app, workers, contexts) {
                 synchronized(sessions) {
                     sessions.remove(it)

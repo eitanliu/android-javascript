@@ -46,6 +46,7 @@ export function connect(port) {
       Promise.resolve().then(endTurn)
       const tracked = method !== 'delay' && (method !== 'socket' || !['read', 'accept'].includes(args[0]))
         && (method !== 'worker' || !['read', 'receive'].includes(args[0]))
+        && (method !== 'context' || args[0] !== 'receive')
       pending.set(id, { resolve, reject, method, tracked })
     })
     function cancel() {
