@@ -1,5 +1,6 @@
 import path from 'path-browserify'
 import { canonical, modulePaths } from './resolver'
+import { stripTypeScriptTypes } from './module-types'
 
 function invalid(code, message) {
   throw Object.assign(new TypeError(message), { code })
@@ -44,6 +45,7 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate) {
     wrapper: { get: () => wrapper, set: value => { wrapper = value } },
   })
   Module.globalPaths = []
+  Module.stripTypeScriptTypes = stripTypeScriptTypes
   Module.constants = Object.freeze({
     __proto__: null,
     compileCacheStatus: Object.freeze({

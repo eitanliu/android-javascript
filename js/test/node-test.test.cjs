@@ -10,6 +10,80 @@ function statuses(text) {
   return text.split('\n').filter(line => /^(not )?ok \d+ - /.test(line))
 }
 
+// 使用同一显式项目入口，对照原生事件顺序、失败原因、层级和最终统计，运行器不接管进程退出码。
+test('nodeTestRunProjectFiles', { timeout: 15000 }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'node-test-run-'))
+  t.after(() => fs.rmSync(directory, { force: true, recursive: true }))
+  const cases = [
+    "const { test } = require('node:test')",
+    "test('ok', t => t.diagnostic('sample'))",
+    "test('failure', () => { throw new Error('broken') })",
+    "test('outer', async t => { await t.test('child', () => {}) })",
+  ].join('\n')
+  fs.writeFileSync(path.join(directory, 'cases.cjs'), cases)
+  const source = `
+    const { run } = require('node:test')
+    const stream = run({ files: ['cases.cjs'], isolation: 'none' })
+    const events = []
+    for await (const { type, data } of stream) {
+      if (type === 'test:summary') events.push([type, data.success, data.counts])
+      else if (type === 'test:plan') events.push([type, data.nesting, data.count])
+      else if (type === 'test:diagnostic') events.push([type, data.message.split(' ')[0]])
+      else events.push([type, data.name, data.nesting, data.testNumber, data.details?.error?.cause?.message])
+    }
+    return [events, process.exitCode]
+  `
+  const script = '(async () => {' + source + '})().then(result => process.stdout.write(JSON.stringify(result)))'
+  const native = spawnSync(process.execPath, ['-e', script], {
+    cwd: directory, encoding: 'utf8', env: {}, timeout: 5000,
+  })
+  assert.equal(native.status, 0, native.stderr)
+  const expected = JSON.parse(native.stdout)
+  assert.equal(expected[0].at(-1)[2].failed, 1)
+  for (const memoryFileSystem of [false, true]) {
+    const run = await sandbox({ 'cases.cjs': cases }, {}, { memoryFileSystem })
+    t.after(run.close)
+    assert.deepEqual(JSON.parse(await run(source, true)), expected)
+    assert.equal(await run(`
+      const assert = require('node:assert/strict')
+      const { run } = require('node:test')
+      assert.throws(() => run({ files: ['cases.cjs'] }), { code: 'ERR_NOT_SUPPORTED' })
+      assert.throws(() => run({ isolation: 'none' }), { code: 'ERR_NOT_SUPPORTED' })
+      assert.throws(() => run({ files: [], isolation: 'unknown' }), { code: 'ERR_INVALID_ARG_VALUE' })
+      'ok'
+    `, true), 'ok')
+  }
+})
+
+// 对象流可直接连接 spec 报告器，缺失模块与真实超时分别计入失败和取消。
+test('nodeTestRunPipeReporter', { timeout: 15000 }, async t => {
+  const run = await sandbox({
+    'example.mjs': "import { test } from 'node:test'; test('success', t => t.assert.equal(42, 42))",
+    'timeout.cjs': "require('node:test')('timeout', { timeout: 10 }, () => new Promise(resolve => setTimeout(resolve, 60)))",
+  })
+  t.after(run.close)
+  const result = JSON.parse(await run(`
+    const { run } = require('node:test')
+    const { spec } = require('node:test/reporters')
+    const stream = run({ isolation: 'none', files: ['example.mjs', 'timeout.cjs', 'missing.cjs'] })
+    const failures = []
+    let summary
+    stream.on('test:summary', data => { summary = data })
+    stream.on('test:fail', ({ details: { error } }) => failures.push(error.failureType || error.code))
+    let text = ''
+    for await (const chunk of stream.pipe(new spec())) text += chunk
+    ;[summary, failures, text]
+  `, true))
+  assert.equal(result[0].success, false)
+  assert.equal(result[0].counts.passed, 1)
+  assert.equal(result[0].counts.cancelled, 1)
+  assert.equal(result[0].counts.failed, 1)
+  assert.deepEqual(result[1], ['testTimeoutFailure', 'ERR_MODULE_NOT_FOUND'])
+  assert.match(result[2], /✔ success/)
+  assert.match(result[2], /✖ timeout/)
+  assert.match(result[2], /✖ missing\.cjs/)
+})
+
 // 原生独立进程生成快照，逐字节对照内存卷输出，再用新会话读取并核对错误和命名。
 test('nodeTestSnapshotRoundTrip', { timeout: 15000 }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'node-snapshot-'))

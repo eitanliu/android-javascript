@@ -1,5 +1,5 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
-import { Duplex } from '@jspm/core/nodelibs/stream'
+import { Stream } from '@jspm/core/nodelibs/stream'
 import { consumeSocket, createServerTypes, disposeListener, enumerableMethods } from './server'
 import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
 import { checkServerIdentity, X509Certificate } from './certificates'
@@ -70,13 +70,14 @@ export function socketModules(request, system) {
     socket.read(0)
   }
 
-  class Socket extends Duplex {
+  class Socket extends Stream.Duplex {
     #bound
     #resource = new ResourceReference('TCPSocketWrap')
     #read = 0
     #written = 0
     #reset = false
-    constructor(options = {}) {
+    constructor(options) {
+      options ??= {}
       super({ allowHalfOpen: options.allowHalfOpen ?? false, autoDestroy: true })
       this.connecting = false
       this.encrypted = false
@@ -215,10 +216,20 @@ export function socketModules(request, system) {
       if (this.peer) this.operation('option', key, value).catch(error => this.destroy(error))
       return this
     }
-    setNoDelay(value = true) {
-      return this.option('noDelay', !!value)
+    setNoDelay(value) {
+      return this.option('noDelay', value === undefined || !!value)
     }
-    setKeepAlive(value = false) {
+    setKeepAlive(value, initialDelay, interval, count) {
+      if (value !== null && typeof value === 'object') {
+        const settings = value
+        value = settings.enable
+        initialDelay = settings.initialDelay
+        interval = settings.interval
+        count = settings.count
+      }
+      // Node 在尚未连接时也转换时间参数。系统套接字仅支持开启或关闭保活。
+      Math.trunc(initialDelay / 1000)
+      if (interval !== undefined) Math.trunc(interval / 1000)
       return this.option('keepAlive', !!value)
     }
     setTypeOfService(value) {
@@ -249,7 +260,7 @@ export function socketModules(request, system) {
 
     address() {
       if (this.#bound) return this.#bound.address
-      return this.peer && { address: this.localAddress, port: this.localPort, family: this.remoteFamily }
+      return this.peer ? { address: this.localAddress, port: this.localPort, family: this.remoteFamily } : {}
     }
 
     async operation(method, ...args) {
@@ -429,13 +440,13 @@ export function socketModules(request, system) {
         .replaceAll('_', '-') : standardName
       return { name, standardName, version: this.getProtocol() }
     }
-    getPeerCertificate() {
+    getPeerCertificate(detailed) {
       return this.getPeerX509Certificate()?.toLegacyObject() ?? {}
     }
     getCertificate() {
       return this.getX509Certificate()?.toLegacyObject() ?? {}
     }
-    getPeerX509Certificate() {
+    getPeerX509Certificate(detailed) {
       const tls = this.peer?.tls
       if (!tls?.certificate) return
       const chain = [tls.certificate, ...(tls.issuers ?? [])].map(value => Buffer.from(value, 'base64'))
@@ -806,9 +817,20 @@ export function socketModules(request, system) {
   })) {
     Object.defineProperty(DatagramSocket.prototype[name], 'length', { value })
   }
-  for (const name of ['getSession', 'setSession']) {
-    Object.defineProperty(TLSSocket.prototype, name, { enumerable: true })
+  Object.defineProperty(Socket, 'name', { value: 'Socket' })
+  Object.defineProperty(TLSSocket, 'name', { value: 'TLSSocket' })
+  enumerableMethods(Socket, ['setTimeout', 'setNoDelay', 'setKeepAlive', 'setTypeOfService', 'getTypeOfService',
+    'address', 'resetAndDestroy', 'destroySoon', 'connect', 'ref', 'unref'])
+  for (const name of ['bytesRead', 'bytesWritten', 'remoteAddress', 'remoteFamily', 'remotePort',
+    'localAddress', 'localFamily', 'localPort', 'bufferSize', 'readyState']) {
+    Object.defineProperty(Socket.prototype, name, {
+      enumerable: name !== 'bufferSize' && name !== 'readyState', configurable: false,
+    })
   }
+  enumerableMethods(TLSSocket, ['disableRenegotiation', 'renegotiate', 'exportKeyingMaterial', 'setMaxSendFragment',
+    'setServername', 'setSession', 'getSession', 'getPeerCertificate', 'getCertificate', 'getPeerX509Certificate',
+    'getX509Certificate', 'setKeyCert', 'getCipher', 'getSharedSigalgs', 'getEphemeralKeyInfo',
+    'getProtocol', 'getTLSTicket', 'isSessionReused', 'enableTrace'])
   const connect = (...args) => new Socket(typeof args[0] === 'object' ? args[0] : {}).connect(...args)
   const servers = createServerTypes(call, Socket, TLSSocket, system.boundSockets)
   return {

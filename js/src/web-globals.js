@@ -14,6 +14,12 @@ function invalidReceiver(type) {
   throw Object.assign(new TypeError('Value of "this" must be of type ' + type), { code: 'ERR_INVALID_THIS' })
 }
 
+// 打包后私有字段降级为弱映射，显式保留 Node 访问非法接收者时的字段名称。
+export function invalidStreamReceiver(receiver, field) {
+  if (receiver == null) throw new TypeError("Cannot read properties of " + receiver + " (reading '#" + field + "')")
+  throw new TypeError('Cannot read private member #' + field + ' from an object whose class did not declare it')
+}
+
 function decoderOptions(value) {
   if (value != null && typeof value !== 'object') invalid('options')
   return value ?? {}
@@ -98,12 +104,15 @@ class TextEncoderStream {
   #stream = new EncoderStream()
 
   get encoding() {
+    if (!(#stream in Object(this))) invalidStreamReceiver(this, 'handle')
     return this.#stream.encoding
   }
   get readable() {
+    if (!(#stream in Object(this))) invalidStreamReceiver(this, 'transform')
     return this.#stream.readable
   }
   get writable() {
+    if (!(#stream in Object(this))) invalidStreamReceiver(this, 'transform')
     return this.#stream.writable
   }
 }
@@ -129,18 +138,23 @@ class TextDecoderStream {
   }
 
   get encoding() {
+    if (!(#decoder in Object(this))) invalidStreamReceiver(this, 'handle')
     return this.#decoder.encoding
   }
   get fatal() {
+    if (!(#decoder in Object(this))) invalidStreamReceiver(this, 'handle')
     return this.#decoder.fatal
   }
   get ignoreBOM() {
+    if (!(#decoder in Object(this))) invalidStreamReceiver(this, 'handle')
     return this.#decoder.ignoreBOM
   }
   get readable() {
+    if (!(#stream in Object(this))) invalidStreamReceiver(this, 'transform')
     return this.#stream.readable
   }
   get writable() {
+    if (!(#stream in Object(this))) invalidStreamReceiver(this, 'transform')
     return this.#stream.writable
   }
 }

@@ -1,6 +1,10 @@
-import { ReadableStream as WebReadable, ReadableStreamBYOBReader, WritableStream as WebWritable } from 'web-streams-polyfill'
+import {
+  ReadableStream as WebReadable, ReadableStreamBYOBReader, ReadableStreamBYOBRequest, WritableStream as WebWritable,
+} from 'web-streams-polyfill'
 import { inspect } from 'node-inspect-extracted'
 import { invalidArgumentType } from './platform-operations'
+import { isShared } from './worker-memory'
+import { invalidStreamReceiver } from './web-globals'
 
 const closedPromise = Symbol.for('nodejs.webstream.isClosedPromise')
 const controllerError = Symbol.for('nodejs.webstream.controllerErrorFunction')
@@ -69,6 +73,26 @@ Object.assign(ReadableStreamBYOBReader.prototype, {
     } catch (error) {
       return Promise.reject(error)
     }
+  },
+})
+
+const respondWithView = ReadableStreamBYOBRequest.prototype.respondWithNewView
+Object.assign(ReadableStreamBYOBRequest.prototype, {
+  respondWithNewView(view) {
+    const current = this.view
+    if (!current) invalidState('This BYOB request has been invalidated')
+    if (!ArrayBuffer.isView(view)) invalidArgumentType('view', 'an instance of Buffer, TypedArray, or DataView', view)
+    if (view.buffer.detached) invalidState('Viewed ArrayBuffer is detached')
+    const closed = this._associatedReadableByteStreamController._controlledReadableByteStream._state === 'closed'
+    if (closed && view.byteLength) invalidState('View is not zero-length')
+    if (!closed && !view.byteLength) invalidState('View is zero-length')
+    if (view.byteOffset !== current.byteOffset || view.byteLength > current.byteLength ||
+        view.buffer.byteLength !== current.buffer.byteLength) {
+      throw Object.assign(new RangeError("The argument 'view' is invalid. Received " + inspect(view)), {
+        code: 'ERR_INVALID_ARG_VALUE',
+      })
+    }
+    return respondWithView.call(this, view)
   },
 })
 
@@ -298,13 +322,20 @@ function writableToWeb(stream, node, mapError) {
     waiting = undefined
   }
   function write(chunk) {
-    if (!node.writableObjectMode) {
-      if (chunk instanceof ArrayBuffer) chunk = new Uint8Array(chunk)
-      else if (ArrayBuffer.isView(chunk) && !(chunk instanceof Uint8Array)) {
-        chunk = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
-      }
-    }
     try {
+      if (!node.writableObjectMode) {
+        // 普通适配器共享底层内存。压缩流不接受共享输入，失败时同时终止对应的可读端。
+        const view = ArrayBuffer.isView(chunk)
+        const shared = isShared(view ? chunk.buffer : chunk)
+        if (mapError && shared) {
+          invalidArgumentType('chunk', 'an instance of ArrayBuffer, Buffer, TypedArray, or DataView', chunk)
+        }
+        if (view && !(chunk instanceof Uint8Array)) {
+          chunk = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+        } else if (chunk instanceof ArrayBuffer || (!view && shared)) {
+          chunk = new Uint8Array(chunk)
+        }
+      }
       if (node.write(chunk) || !node.writableNeedDrain) return
     } catch (error) {
       if (mapError) node.destroy(error)
@@ -376,10 +407,12 @@ export function compressionStream(stream, zlib, decode) {
     }
 
     get readable() {
+      if (!(#readable in Object(this))) invalidStreamReceiver(this, 'transform')
       return this.#readable
     }
 
     get writable() {
+      if (!(#writable in Object(this))) invalidStreamReceiver(this, 'transform')
       return this.#writable
     }
   }

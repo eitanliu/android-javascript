@@ -1,6 +1,11 @@
 import { constructorNames } from './properties'
 
 const initialize = Symbol()
+let locks
+
+export function installNavigatorLocks(manager) {
+  locks = manager
+}
 
 class Navigator {
   #parallelism
@@ -18,6 +23,11 @@ class Navigator {
 
   get hardwareConcurrency() {
     return this.#parallelism
+  }
+
+  get locks() {
+    if (!(#platform in this)) throw new TypeError('Illegal invocation')
+    return locks
   }
 
   get language() {
@@ -39,7 +49,7 @@ class Navigator {
 }
 
 constructorNames({ Navigator })
-for (const name of ['hardwareConcurrency', 'language', 'languages', 'userAgent', 'platform']) {
+for (const name of ['hardwareConcurrency', 'language', 'languages', 'userAgent', 'platform', 'locks']) {
   Object.defineProperty(Navigator.prototype, name, { enumerable: true })
 }
 

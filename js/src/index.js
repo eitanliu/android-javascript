@@ -41,6 +41,8 @@ import { execute } from './execute'
 import { accessors, constructorNames, lazy } from './properties'
 import { BroadcastChannel, MessageChannel, MessagePort } from './message-channel'
 import { workerThreads, startWorker } from './worker-threads'
+import { workerLocks } from './worker-locks'
+import { installNavigatorLocks } from './navigator'
 import { installWasmModules } from './wasm-modules'
 import { installWorkerMemory } from './worker-memory'
 
@@ -148,6 +150,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const checkpoint = sessionProcess(process, os, fs, request, system.resources)
   if (system.childProcesses) installChildProcesses(request, os.constants, system.nativeChildSignals)
   processInfo(process, os, request, system)
+  // 先安装公开的流构造器，后续创建的 Socket 直接继承同一套静态方法。
+  const streams = streamModules(buffer, zlib)
   const sockets = socketModules(request, system)
   accessors(sockets.net, ['BlockList', 'SocketAddress'])
   constants.defaultCoreCipherList = sockets.tls.DEFAULT_CIPHERS
@@ -168,9 +172,11 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   installProxy(http, https)
   const loadDomain = domains(process)
   const sqlite = sqliteModule(request, system, fs)
+  const locks = workerLocks(request, system.worker?.threadId ?? 0)
+  installNavigatorLocks(locks)
   const loader = createLoader(sources, {
     ...coreModules(constants, sockets.net.Socket),
-    ...streamModules(buffer, zlib),
+    ...streams,
     ...diagnosticModules,
     ...sockets,
     get domain() {
@@ -185,7 +191,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     buffer, events, process, os, timers, crypto, zlib,
     child_process: childProcess,
     sqlite: sqlite.api,
-    worker_threads: await workerThreads(request, system),
+    worker_threads: Object.assign(await workerThreads(request, system), { locks }),
     async_hooks: asyncHooks,
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,

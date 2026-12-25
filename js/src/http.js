@@ -1,4 +1,6 @@
-import EventEmitter from '@jspm/core/nodelibs/events'
+import EventEmitter from './events'
+import { enumerableMethods } from './server'
+import { constructorNames } from './properties'
 import { IncomingMessage, OutgoingMessage, addHttpFields, httpInteger, maxHeaders, validateHeaderName } from './http-server'
 import { proxyOption } from './proxy'
 import { createFetch, httpFields, socketOptions, transportOptions } from './fetch'
@@ -14,8 +16,9 @@ class Agent extends EventEmitter {
   #active = new Set()
   #queue = []
 
-  constructor(options = {}) {
+  constructor(options) {
     super()
+    options ??= {}
     this.options = { ...options }
     this.protocol = 'http:'
     this.defaultPort = 80
@@ -34,9 +37,9 @@ class Agent extends EventEmitter {
     if (!(this.maxSockets > 0 && this.maxTotalSockets > 0)) throw new RangeError('Invalid agent limit')
   }
 
-  getName({ host, hostname, port, localAddress, family, socketPath }) {
-    return (host ?? hostname ?? 'localhost') + ':' + (port ?? this.defaultPort) + ':' +
-      (localAddress ?? '') + (family ? ':' + family : '') + (socketPath ? ':' + socketPath : '')
+  getName({ host, port, localAddress, family, socketPath } = {}) {
+    return (host || 'localhost') + ':' + (port || '') + ':' +
+      (localAddress || '') + (family === 4 || family === 6 ? ':' + family : '') + (socketPath ? ':' + socketPath : '')
   }
 
   #updateCount() {
@@ -45,9 +48,9 @@ class Agent extends EventEmitter {
     this.totalSocketCount = active.size
   }
 
-  createConnection(options, callback) {
+  createConnection(...args) {
     const protocol = this.protocol === 'https:' ? 'tls' : 'net'
-    return globalThis.require('node:' + protocol).connect(options, callback)
+    return globalThis.require('node:' + protocol).connect(...args)
   }
 
   createSocket(request, options, callback) {
@@ -100,7 +103,8 @@ class Agent extends EventEmitter {
     socket.ref()
   }
 
-  addRequest(request, options) {
+  addRequest(request, options, port, localAddress) {
+    if (typeof options === 'string') options = { host: options, port, localAddress }
     const item = { key: this.getName(options), request }
     this.#queue.push(item)
     const pending = this.requests[item.key] ??= []
@@ -129,6 +133,7 @@ class Agent extends EventEmitter {
   }
 
   destroy() {
+    if (sessionIds.has(this)) sessionIds.set(this, nextSessionId++)
     for (const item of [...this.#queue.splice(0), ...this.#active]) item.request.destroy()
     for (const key of Object.keys(this.requests)) delete this.requests[key]
     for (const registry of [this.sockets, this.freeSockets]) {
@@ -145,11 +150,11 @@ class SecureAgent extends Agent {
     this.maxCachedSessions = options?.maxCachedSessions === undefined ? 100 : options.maxCachedSessions
     sessionIds.set(this, nextSessionId++)
   }
-  destroy() {
-    super.destroy()
-    sessionIds.set(this, nextSessionId++)
-  }
 }
+constructorNames({ Agent })
+constructorNames({ Agent: SecureAgent })
+enumerableMethods(Agent, ['createConnection', 'getName', 'addRequest', 'createSocket', 'removeSocket',
+  'keepSocketAlive', 'reuseSocket', 'destroy'])
 
 function parseOptions(protocol, input, options) {
   let url
@@ -188,7 +193,6 @@ export function httpClient(protocol, hostRequest) {
     #chunks = []
     #upload
     #writer
-    #ending = false
     #timeout
     #timeoutMillis = 0
     #url
@@ -297,17 +301,19 @@ export function httpClient(protocol, hostRequest) {
         if (!this.destroyed) resume?.()
       })
     }
-    setNoDelay(value = true) {
+    setNoDelay(value) {
+      if (value === undefined) value = true
       this.#options.noDelay = !!value
       this.socket?.setNoDelay(value)
     }
-    setSocketKeepAlive(value = false, initialDelay = 0) {
+    setSocketKeepAlive(value, initialDelay) {
+      if (initialDelay === undefined) initialDelay = 0
       this.#options.keepAlive = !!value
       this.#options.initialDelay = initialDelay
       this.socket?.setKeepAlive(value, initialDelay)
     }
     _implicitHeader() {
-      this.headersSent = true
+      this._markHeadersSent()
       if (this.method === 'GET' || this.method === 'HEAD') this.#dispatch()
       else if (!this.#started) this.#startUpload()
     }
@@ -336,8 +342,8 @@ export function httpClient(protocol, hostRequest) {
       }
     }
 
-    clearTimeout() {
-      return this.setTimeout(0)
+    clearTimeout(callback) {
+      this.setTimeout(0, callback)
     }
 
     abort() {
@@ -347,8 +353,12 @@ export function httpClient(protocol, hostRequest) {
       this.destroy()
     }
 
-    _destroy(error, done) {
+    destroy(error) {
       clearTimeout(this.#timeout)
+      return super.destroy(error)
+    }
+
+    _destroy(error, done) {
       this.#resume = undefined
       this.#controller.abort()
       this.#writer?.abort(error).catch(() => {})
@@ -360,8 +370,8 @@ export function httpClient(protocol, hostRequest) {
     }
 
     _write(chunk, encoding, done) {
-      this.headersSent = true
-      if (this.#writer || (!this.#ending && this.method !== 'GET' && this.method !== 'HEAD')) {
+      this._markHeadersSent()
+      if (this.#writer || (!this.finished && this.method !== 'GET' && this.method !== 'HEAD')) {
         this.#startUpload()
         this.#writer.write(Buffer.from(chunk)).then(() => {
           this.#activity()
@@ -373,11 +383,6 @@ export function httpClient(protocol, hostRequest) {
       done()
     }
 
-    end(...args) {
-      this.#ending = true
-      return super.end(...args)
-    }
-
     #dispatch(done) {
       // createConnection 可以稍后才通过回调交付套接字，此时不能走默认 fetch 或提前发出 finish。
       if (this.#connecting) {
@@ -386,7 +391,7 @@ export function httpClient(protocol, hostRequest) {
       }
       if (!this.#started) {
         this.#started = true
-        this.headersSent = true
+        this._markHeadersSent()
         if (this.agent) this.agent.addRequest(this, { host: this.host, port: this.#url.port || this.agent.defaultPort })
         else this._dispatch()
       }
@@ -476,9 +481,15 @@ export function httpClient(protocol, hostRequest) {
       }
     }
   }
-  function request(...args) {
-    return new ClientRequest(...args)
+  constructorNames({ ClientRequest })
+  enumerableMethods(ClientRequest, ['path', 'abort', 'destroy', 'onSocket', 'setTimeout', 'setNoDelay',
+    'setSocketKeepAlive', 'clearTimeout'])
+  function request(input, options, callback) {
+    return new ClientRequest(input, options, callback)
   }
-  const api = { Agent: Type, ClientRequest, globalAgent, request, get: (...args) => request(...args).end() }
+  function get(input, options, callback) {
+    return request(input, options, callback).end()
+  }
+  const api = { Agent: Type, ClientRequest, globalAgent, request: protocol === 'https:' ? (...args) => request(...args) : request, get }
   return api
 }

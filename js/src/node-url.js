@@ -1,6 +1,8 @@
 import { URL as WebURL, URLSearchParams as WebParams } from 'whatwg-url'
 import { inspect } from 'node-inspect-extracted'
 import { invalidArgumentType } from './platform-operations'
+import { constructorNames } from './properties'
+import stripAnsi from 'strip-ansi'
 export { URLPattern } from './url-pattern'
 
 function typeError(code, message) {
@@ -123,17 +125,60 @@ method(URL.prototype, 'toJSON', 0, value => {
   checkUrl(value, true)
   return properties.toJSON.value.call(value)
 })
+
+// 仅供 showHidden 检视。用规范化地址和真实分量计算边界，保留空查询、空片段与缺省值的区别。
+const context = Symbol('context')
+const omitted = 0xffffffff
+const schemes = new Map([['http:', 0], ['https:', 2], ['ws:', 3], ['ftp:', 4], ['wss:', 5], ['file:', 6]])
+class URLContext {
+  constructor(url) {
+    const read = name => properties[name].get.call(url)
+    const href = read('href')
+    const protocol = read('protocol')
+    const authority = href.startsWith('//', protocol.length)
+    const username = read('username')
+    const password = read('password')
+    const port = read('port')
+    const hash = href.indexOf('#')
+    const query = href.indexOf('?')
+    const search = query >= 0 && (hash < 0 || query < hash) ? query : -1
+    const pathEnd = search >= 0 ? search : hash >= 0 ? hash : href.length
+    this.href = href
+    this.protocol_end = protocol.length
+    this.username_end = protocol.length + (authority ? 2 + username.length : 0)
+    this.host_start = this.username_end + (password ? password.length + 1 : 0)
+    this.host_end = this.host_start + (username || password ? 1 : 0) + read('hostname').length
+    this.pathname_start = pathEnd - read('pathname').length
+    this.search_start = search < 0 ? omitted : search
+    this.hash_start = hash < 0 ? omitted : hash
+    this.port = port === '' ? omitted : Number(port)
+    this.scheme_type = schemes.get(protocol) ?? 1
+  }
+  get hasPort() {
+    return this.port !== omitted
+  }
+  get hasSearch() {
+    return this.search_start !== omitted
+  }
+  get hasHash() {
+    return this.hash_start !== omitted
+  }
+}
+constructorNames({ URLContext })
+
 method(URL.prototype, inspect.custom, 2, (value, [depth, options]) => {
-  checkUrl(value)
-  const label = value.constructor.name
-  if (depth < 0) return label + ' {}'
+  if (depth < 0 && !options?.stylize) return value
+  const label = Object.getPrototypeOf(value)?.constructor?.name ?? 'URL'
+  if (depth < 0) return label + (label === 'URL' ? ' {}' : ' [URL] {}')
   const data = Object.fromEntries(urlProperties.map(name => [name, value[name]]))
+  if (options.showHidden) data[context] = new URLContext(value)
   return label + ' ' + inspect(data, options)
 })
 
 const iteratorProto = Object.getPrototypeOf(new WebParams().entries())
 const cursors = new WeakMap()
 const size = Object.getOwnPropertyDescriptor(WebParams.prototype, 'size').get
+const visit = WebParams.prototype.forEach
 function checkParams(value) {
   try {
     size.call(value)
@@ -173,21 +218,33 @@ method(iteratorProto, 'next', 0, iterator => {
   if (!item.done) cursor.offset++
   return item
 })
-function listing(label, entries, depth, options) {
-  if (depth < 0) return '[Object]'
-  const compact = label + ' { ' + entries.join(', ') + ' }'
-  if (compact.length <= options.breakLength || !entries.length) return compact
-  return label + ' {\n  ' + entries.join(',\n  ') + ' }'
+function listing(label, entries, multiline) {
+  const space = multiline ? '\n  ' : ' '
+  return label + ' {' + space + entries.join(',' + space) + ' }'
 }
 method(WebParams.prototype, inspect.custom, 2, (params, [depth, options]) => {
   checkParams(params)
-  const fields = Array.from(params, ([key, value]) => inspect(key, options) + ' => ' + inspect(value, options))
-  if (!fields.length && !(depth < 0)) return 'URLSearchParams {}'
-  return listing('URLSearchParams', fields, depth, options)
+  if (depth < 0) return options.stylize('[Object]', 'special')
+  const inner = { ...options, depth: depth === null ? null : depth - 1 }
+  const fields = []
+  visit.call(params, (value, key) => {
+    fields.push(inspect(key, inner) + ' => ' + inspect(value, inner))
+  })
+  const label = params.constructor.name
+  if (!fields.length) return label + ' {}'
+  return listing(label, fields, stripAnsi(fields.join(', ')).length > options.breakLength)
 })
 method(iteratorProto, inspect.custom, 2, (iterator, [depth, options]) => {
   const cursor = cursors.get(iterator)
   if (!cursor) invalidThis('URLSearchParamsIterator')
-  const fields = Array.from(cursor.params[cursor.name]()).slice(cursor.offset).map(value => inspect(value, options))
-  return listing('URLSearchParams Iterator', fields, depth, options)
+  if (depth < 0) return options.stylize('[Object]', 'special')
+  const inner = { ...options, depth: depth === null ? null : depth - 1 }
+  const remaining = []
+  let index = 0
+  visit.call(cursor.params, (value, key) => {
+    if (index++ < cursor.offset) return
+    remaining.push(cursor.name === 'keys' ? key : cursor.name === 'values' ? value : [key, value])
+  })
+  const multiline = inspect(remaining, inner).includes('\n')
+  return listing(iterator[Symbol.toStringTag], remaining.map(item => inspect(item, inner)), multiline)
 })

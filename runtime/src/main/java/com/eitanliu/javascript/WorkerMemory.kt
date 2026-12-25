@@ -24,6 +24,9 @@ import kotlin.math.min
  * 普通写入在消息边界合并，可等待的原子调用在同一把锁下读改写，等待者挂起期间不占用锁。
  */
 class WorkerMemory {
+    // 同一棵 Worker 树共享锁。不同根会话即使使用相同的锁名也互不影响。
+    val locks = WorkerLocks()
+
     private class Block(var bytes: ByteArray) {
         var references = 0
         var revision = 0L

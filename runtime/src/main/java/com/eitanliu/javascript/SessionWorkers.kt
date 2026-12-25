@@ -1,12 +1,14 @@
 package com.eitanliu.javascript
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -16,6 +18,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /**
@@ -29,13 +32,87 @@ class SessionWorkers(
     @Volatile
     private var openSession: (suspend (Pipe) -> JavaScriptSession)? = open
     val memory = parent?.memory ?: WorkerMemory()
+    private val routes = parent?.routes ?: Routes()
+    private val threadId = parent?.threadId ?: 0L
 
     class Packet(val value: JsonObject, val buffers: List<ByteArray> = emptyList())
 
-    class Pipe(val memory: WorkerMemory, options: JsonObject, buffers: List<ByteArray>) {
+    // 每一棵会话树独立寻址。发送方等到接收方同步派发完成才得到结果，不占用 parentPort 队列。
+    class Routes {
+        private class Delivery(val from: Long, val to: Long) {
+            val result = CompletableDeferred<String>()
+        }
+
+        private val queues = mutableMapOf(0L to Channel<Packet>(Channel.UNLIMITED))
+        private val pending = mutableMapOf<Long, Delivery>()
+        private var sequence = 0L
+        private var owners = 0L
+
+        @Synchronized
+        fun register(id: Long): Long {
+            check(id > 0 && id !in queues)
+            queues[id] = Channel(Channel.UNLIMITED)
+            return ++owners
+        }
+
+        @Synchronized
+        fun remove(id: Long) {
+            queues.remove(id)?.cancel()
+            val interrupted = pending.filterValues { it.from == id || it.to == id }
+            for ((key, delivery) in interrupted) {
+                pending.remove(key)
+                delivery.result.complete("FAILED")
+            }
+        }
+
+        suspend fun receive(id: Long): Packet {
+            val queue = synchronized(this) { checkNotNull(queues[id]) }
+            return queue.receive()
+        }
+
+        fun acknowledge(id: Long, token: Long, status: String) {
+            val delivery = synchronized(this) {
+                if (pending[token]?.to == id) pending.remove(token) else null
+            }
+            delivery?.result?.complete(status)
+        }
+
+        suspend fun send(from: Long, args: JsonArray, buffers: List<ByteArray>): String {
+            val timeout = args[3].jsonPrimitive.longOrNull
+            val to = args[1].jsonPrimitive.longOrNull
+            val missing = if (timeout == 0L) "TIMEOUT" else "FAILED"
+            if (to == null) return missing
+            val delivery = Delivery(from, to)
+            val token = synchronized(this) {
+                val queue = queues[to] ?: return missing
+                if (from !in queues) return "FAILED"
+                val key = ++sequence
+                val value = buildJsonObject {
+                    put("source", from)
+                    put("token", key)
+                    put("packet", args[2])
+                }
+                pending[key] = delivery
+                if (!queue.trySend(Packet(value, buffers)).isSuccess) {
+                    pending.remove(key)
+                    return missing
+                }
+                key
+            }
+            return try {
+                if (timeout == null) delivery.result.await()
+                else withTimeoutOrNull(timeout) { delivery.result.await() } ?: "TIMEOUT"
+            } finally {
+                synchronized(this) { pending.remove(token) }
+            }
+        }
+    }
+
+    class Pipe(val memory: WorkerMemory, val routes: Routes, options: JsonObject, buffers: List<ByteArray>) {
         val links = mutableSetOf<String>()
-        val startup = JsonObject(options - "data")
+        val threadId = options.getValue("threadId").jsonPrimitive.long
         var initial: Packet? = Packet(memory.deliver(options.getValue("data").jsonObject, links), buffers)
+        val startup = JsonObject((options - "data") + ("routeOwner" to JsonPrimitive(routes.register(threadId))))
         val input = Channel<Packet>(Channel.UNLIMITED)
         val output = Channel<Packet>(Channel.UNLIMITED)
         // 仅在子会话请求读取后交付输入块，独立于 parentPort 消息。关闭会唤醒挂起的写入。
@@ -56,6 +133,8 @@ class SessionWorkers(
     // 启动函数持有完整的项目快照。取消会话协程后立即断开引用，不等待系统释放端口和回调。
     override fun close() {
         openSession = null
+        routes.remove(threadId)
+        memory.locks.close(this)
     }
 
     // 与 HostBridge 共用串行调度器。通道接收会挂起协程，不阻塞其他会话或 terminate 消息。
@@ -67,8 +146,11 @@ class SessionWorkers(
         deliver: (Packet) -> JsonElement,
     ): JsonElement {
         when (args.first().jsonPrimitive.content) {
+            "lock" -> return memory.locks.perform(this, args)
+            "route" -> return JsonPrimitive(routes.send(threadId, args, buffers))
+            "routeAck" -> routes.acknowledge(threadId, args[1].jsonPrimitive.long, args[2].jsonPrimitive.content)
             "start" -> {
-                val pipe = Pipe(memory, JsonObject(args[1].jsonObject + ("threadId" to JsonPrimitive(id))), buffers)
+                val pipe = Pipe(memory, routes, args[1].jsonObject, buffers)
                 children[id] = pipe
                 var status = 1
                 pipe.job = scope.launch {
@@ -87,6 +169,7 @@ class SessionWorkers(
                     }
                 }
                 pipe.job.invokeOnCompletion {
+                    routes.remove(pipe.threadId)
                     pipe.input.cancel()
                     pipe.stdin.cancel()
                     pipe.emit("exit", JsonPrimitive(status))
@@ -116,7 +199,10 @@ class SessionWorkers(
                 pipe.initial = null
                 return deliver(initial)
             }
-            "receive" -> return deliver(checkNotNull(parent).input.receive())
+            "receive" -> {
+                if (args.getOrNull(1) == JsonPrimitive("route")) return deliver(routes.receive(threadId))
+                return deliver(checkNotNull(parent).input.receive())
+            }
             "stdinWrite" -> children[args[1].jsonPrimitive.long]?.let { pipe ->
                 if (buffers.isEmpty()) {
                     pipe.stdin.close()

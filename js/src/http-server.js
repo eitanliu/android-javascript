@@ -1,6 +1,8 @@
 import { HTTPParser } from 'http-parser-js'
-import { Readable, Writable } from '@jspm/core/nodelibs/stream'
+import { Readable, Stream } from '@jspm/core/nodelibs/stream'
 import { disposeListener, enumerableMethods, serverApi, serverOptions } from './server'
+import { constructorNames } from './properties'
+import { invalidArgumentType } from './platform-operations'
 
 const STATUS_CODES = NODE_HTTP_STATUS_CODES
 export const maxHeaders = 16 * 1024
@@ -27,8 +29,16 @@ export function isValidHeaderName(name) {
   return typeof name === 'string' && /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)
 }
 
-function isValidHeaderValue(value) {
-  return value !== undefined && !/[^\t\x20-\x7e\x80-\xff]/.test(value)
+function isValidHeaderValue(value, options) {
+  if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options))) {
+    invalidArgumentType('options', 'of type object', options)
+  }
+  const validation = options?.httpValidation
+  if (validation !== undefined && validation !== 'strict' && validation !== 'relaxed') {
+    throw Object.assign(new TypeError('Invalid options.httpValidation'), { code: 'ERR_INVALID_ARG_VALUE' })
+  }
+  if (value === undefined || typeof value === 'symbol') return false
+  return validation === 'relaxed' ? !/[\0\r\n\u0100-\uffff]/.test(value) : !/[^\t\x20-\x7e\x80-\xff]/.test(value)
 }
 
 export function validateHeaderName(name, label = 'Header name') {
@@ -62,6 +72,12 @@ function checkHeader(name, value) {
   validateHeaderValue(name, value)
 }
 
+function sent(action) {
+  throw Object.assign(new Error('Cannot ' + action + ' headers after they are sent to the client'), {
+    code: 'ERR_HTTP_HEADERS_SENT',
+  })
+}
+
 const singleFields = new Set([
   'age', 'authorization', 'content-length', 'content-type', 'etag', 'expires', 'from', 'host',
   'if-modified-since', 'if-unmodified-since', 'last-modified', 'location', 'max-forwards',
@@ -84,9 +100,11 @@ export class IncomingMessage extends Readable {
   #controller = new AbortController()
   #headers = Object.create(null)
   #trailers = Object.create(null)
+  #distinctHeaders
+  #distinctTrailers
 
-  constructor(socket, info, joinDuplicates = false) {
-    super({ read() {} })
+  constructor(socket, info = undefined, joinDuplicates = false) {
+    super({ read() {}, highWaterMark: socket?.readableHighWaterMark })
     this.socket = socket
     this.rawHeaders = []
     this.rawTrailers = []
@@ -94,6 +112,8 @@ export class IncomingMessage extends Readable {
     this.aborted = false
     this.url = ''
     this.method = null
+    this.httpVersion = this.httpVersionMajor = this.httpVersionMinor = null
+    this.statusCode = this.statusMessage = null
     socket?.once('close', () => {
       if (!this.complete) this.#controller.abort()
     })
@@ -117,6 +137,9 @@ export class IncomingMessage extends Readable {
   get connection() {
     return this.socket
   }
+  set connection(value) {
+    this.socket = value
+  }
   get signal() {
     return this.#controller.signal
   }
@@ -129,11 +152,20 @@ export class IncomingMessage extends Readable {
   get trailers() {
     return this.#trailers
   }
+  set trailers(value) {
+    this.#trailers = value
+  }
   get headersDistinct() {
-    return distinct(this.rawHeaders)
+    return this.#distinctHeaders ??= distinct(this.rawHeaders)
+  }
+  set headersDistinct(value) {
+    this.#distinctHeaders = value
   }
   get trailersDistinct() {
-    return distinct(this.rawTrailers)
+    return this.#distinctTrailers ??= distinct(this.rawTrailers)
+  }
+  set trailersDistinct(value) {
+    this.#distinctTrailers = value
   }
   setTimeout(ms, callback) {
     if (callback) this.on('timeout', callback)
@@ -143,7 +175,7 @@ export class IncomingMessage extends Readable {
   }
 
   _destroy(error, done) {
-    if (this.req && !this.complete && !this.aborted) {
+    if (!this.complete && !this.aborted) {
       this.aborted = true
       this.emit('aborted')
       this.#controller.abort()
@@ -158,18 +190,95 @@ function distinct(raw) {
   return result
 }
 
-export class OutgoingMessage extends Writable {
+// Node 的 HTTP 输出消息本身是 Stream。实际写入沿用会话的 Writable 队列，统一处理背压、回调和收尾。
+export class OutgoingMessage extends Stream {
   _fields = new Map()
   _trailers = []
   #names = new Map()
   #sent = false
   #socket = null
+  #queue
+
+  constructor(options) {
+    super(options)
+    this.writable = true
+    this.destroyed = false
+    this.finished = false
+    this.#queue = new Stream.Writable({
+      autoDestroy: options?.autoDestroy,
+      highWaterMark: options?.highWaterMark,
+      write: (data, encoding, done) => this._write(data, encoding, done),
+      final: done => this._final(done),
+      destroy: (error, done) => {
+        this.destroyed = true
+        if (this._destroy) this._destroy(error, done)
+        else done(error)
+      },
+    })
+    for (const event of ['drain', 'prefinish', 'finish', 'error', 'close']) {
+      this.#queue.on(event, (...args) => this.emit(event, ...args))
+    }
+  }
+  get errored() {
+    return this.#queue.errored
+  }
+  get closed() {
+    return this.#queue.closed
+  }
+  get writableFinished() {
+    return this.#queue.writableFinished
+  }
+  get writableObjectMode() {
+    return this.#queue.writableObjectMode
+  }
+  get writableLength() {
+    return this.#queue.writableLength + (this.socket?.writableLength ?? 0)
+  }
+  get writableHighWaterMark() {
+    return this.socket?.writableHighWaterMark ?? this.#queue.writableHighWaterMark
+  }
+  get writableCorked() {
+    return this.#queue.writableCorked
+  }
+  get writableEnded() {
+    return this.finished
+  }
+  get writableNeedDrain() {
+    return !this.destroyed && !this.finished && this.#queue.writableNeedDrain
+  }
+  cork() {
+    this.#queue.cork()
+  }
+  uncork() {
+    this.#queue.uncork()
+  }
+  write(data, encoding, callback) {
+    if (!this._write) this.flushHeaders()
+    return this.#queue.write(data, encoding, callback)
+  }
+  end(data, encoding, callback) {
+    if (!this._final) this.flushHeaders()
+    this.finished = true
+    this.#queue.end(data, encoding, callback)
+    return this
+  }
+  destroy(error) {
+    this.destroyed = true
+    this.#queue.destroy(error)
+    return this
+  }
+  pipe() {
+    this.emit('error', Object.assign(new Error('Cannot pipe, not readable'), { code: 'ERR_STREAM_CANNOT_PIPE' }))
+  }
+  [Symbol.for('nodejs.rejection')](error, event) {
+    this.destroy(error)
+  }
 
   get headersSent() {
     return this.#sent
   }
-  set headersSent(value) {
-    this.#sent = value
+  _markHeadersSent() {
+    this.#sent = true
   }
   get socket() {
     return this.#socket
@@ -190,7 +299,7 @@ export class OutgoingMessage extends Writable {
   }
 
   setHeader(name, value) {
-    if (this.headersSent) throw new Error('Headers already sent')
+    if (this.headersSent) sent('set')
     validateHeaderName(name)
     for (const part of Array.isArray(value) ? value : [value]) validateHeaderValue(name, part)
     this._fields.set(name.toLowerCase(), value)
@@ -199,15 +308,21 @@ export class OutgoingMessage extends Writable {
   }
 
   setHeaders(headers) {
+    if (this.headersSent) sent('set')
+    if (!(headers instanceof Map) && !(headers instanceof Headers)) {
+      invalidArgumentType('headers', 'an instance of Headers or Map', headers)
+    }
     for (const [key, value] of headers) this.setHeader(key, value)
     return this
   }
 
   appendHeader(name, value) {
+    if (this.headersSent) sent('append')
     return this.setHeader(name, this.hasHeader(name) ? [this.getHeader(name), value].flat() : value)
   }
 
   getHeader(name) {
+    if (typeof name !== 'string') invalidArgumentType('name', 'of type string', name)
     return this._fields.get(name.toLowerCase())
   }
 
@@ -224,11 +339,13 @@ export class OutgoingMessage extends Writable {
   }
 
   hasHeader(name) {
+    if (typeof name !== 'string') invalidArgumentType('name', 'of type string', name)
     return this._fields.has(name.toLowerCase())
   }
 
   removeHeader(name) {
-    if (this.headersSent) throw new Error('Headers already sent')
+    if (typeof name !== 'string') invalidArgumentType('name', 'of type string', name)
+    if (this.headersSent) sent('remove')
     this._fields.delete(name.toLowerCase())
     this.#names.delete(name.toLowerCase())
   }
@@ -272,28 +389,34 @@ export function trailerFrame(fields) {
 
 class ServerResponse extends OutgoingMessage {
   #chunks = []
-  #ending = false
   #size = 0
   #flushed = false
   #chunked = false
   #noBody = false
   #expected
 
-  constructor(request) {
-    super()
+  constructor(request, options) {
+    super(options)
     this.req = request
-    this.socket = this.connection = request.socket
     this.sendDate = true
   }
 
   assignSocket(socket) {
+    if (socket._httpMessage) {
+      throw Object.assign(new Error('ServerResponse has an already assigned socket'), { code: 'ERR_HTTP_SOCKET_ASSIGNED' })
+    }
+    socket._httpMessage = this
     this.socket = socket
     this.emit('socket', socket)
   }
   detachSocket(socket) {
-    if (this.socket === socket) this.socket = null
+    if (this.socket === socket) {
+      socket._httpMessage = null
+      this.socket = null
+    }
   }
-  writeInformation(status, headers = {}, callback) {
+  writeInformation(status, headers, callback) {
+    headers ??= {}
     if (this.headersSent || !Number.isInteger(status) || status < 100 || status >= 200) throw new RangeError('Expected an interim response')
     const lines = ['HTTP/1.1 ' + status + ' ' + (STATUS_CODES[status] ?? 'unknown')]
     for (const [name, value] of Object.entries(headers)) {
@@ -313,19 +436,19 @@ class ServerResponse extends OutgoingMessage {
   }
 
   writeHead(status, message, headers) {
-    if (this.headersSent) throw new Error('Headers already sent')
+    if (this.headersSent) sent('write')
     if (!Number.isInteger(status) || status < 100 || status > 999) throw new RangeError('Invalid HTTP status')
     this.statusCode = status
     if (typeof message === 'string') this.statusMessage = message
     else headers = message ?? headers
     for (const [name, value] of Object.entries(headers ?? {})) this.setHeader(name, value)
-    this.headersSent = true
+    this._markHeadersSent()
     return this
   }
 
   _write(chunk, encoding, done) {
     // 单次 end(data) 可以计算长度。先调用 write 或 writeHead 时应立即把首块交给套接字。
-    if (!this.#flushed && (!this.#ending || this.headersSent)) this._implicitHeader()
+    if (this.socket && !this.#flushed && (!this.finished || this.headersSent)) this._implicitHeader()
     if (!this.headersSent) this.writeHead(this.statusCode)
     this.#size += chunk.length
     if (this.#flushed) {
@@ -338,13 +461,12 @@ class ServerResponse extends OutgoingMessage {
     done()
   }
 
-  end(...args) {
-    this.#ending = true
-    return super.end(...args)
-  }
-
   _implicitHeader() {
     if (this.#flushed) return
+    if (!this.socket) {
+      if (!this.headersSent) this.writeHead(this.statusCode)
+      return
+    }
     this.#writeHeaders(true)
     if (!this.#noBody) {
       for (const part of this.#chunks) {
@@ -392,6 +514,13 @@ class ServerResponse extends OutgoingMessage {
   }
 
   _final(done) {
+    if (!this.socket) {
+      if (!this.headersSent) this.writeHead(this.statusCode)
+      this.once('socket', () => {
+        if (!this.destroyed) this._final(done)
+      })
+      return
+    }
     try {
       if (this._trailers.length) this._implicitHeader()
       const buffered = !this.#flushed
@@ -404,9 +533,10 @@ class ServerResponse extends OutgoingMessage {
       }
       const body = this.#chunked ? trailerFrame(this._trailers)
         : buffered && !this.#noBody ? Buffer.concat(this.#chunks) : undefined
-      this.socket.end(body, error => {
+      const socket = this.socket
+      socket.end(body, error => {
         done(error)
-        this.socket.destroy()
+        socket.destroy()
       })
     } catch (error) {
       done(error)
@@ -417,6 +547,20 @@ class ServerResponse extends OutgoingMessage {
 ServerResponse.prototype.statusCode = 200
 ServerResponse.prototype.statusMessage = undefined
 ServerResponse.prototype.writeHeader = ServerResponse.prototype.writeHead
+constructorNames({ IncomingMessage, OutgoingMessage, ServerResponse })
+enumerableMethods(IncomingMessage, ['setTimeout'])
+for (const key of ['connection', 'headers', 'headersDistinct', 'trailers', 'trailersDistinct']) {
+  Object.defineProperty(IncomingMessage.prototype, key, { configurable: false })
+}
+for (const key of ['connection', 'socket', 'errored', 'closed', 'writableFinished', 'writableObjectMode',
+  'writableLength', 'writableHighWaterMark', 'writableCorked', 'writableEnded', 'writableNeedDrain']) {
+  Object.defineProperty(OutgoingMessage.prototype, key, { configurable: false })
+}
+enumerableMethods(OutgoingMessage, ['headersSent', 'cork', 'uncork', 'setTimeout', 'destroy', 'setHeader',
+  'setHeaders', 'appendHeader', 'getHeader', 'getHeaderNames', 'getRawHeaderNames', 'getHeaders',
+  'hasHeader', 'removeHeader', 'write', 'addTrailers', 'end', 'flushHeaders', 'pipe', Symbol.for('nodejs.rejection')])
+enumerableMethods(ServerResponse, ['assignSocket', 'detachSocket', 'writeInformation', 'writeContinue',
+  'writeProcessing', 'writeEarlyHints', 'writeHead'])
 const processing = new WeakSet()
 
 function handleConnection(server, socket) {
@@ -464,6 +608,7 @@ function handleConnection(server, socket) {
     request = new IncomingMessage(socket, info, server.joinDuplicateHeaders)
     processing.add(socket)
     const response = new ServerResponse(request)
+    response.assignSocket(socket)
     response.on('error', () => socket.destroy())
     if (request.headers.expect?.toLowerCase() === '100-continue') {
       if (server.emit('checkContinue', request, response)) return
@@ -566,7 +711,8 @@ export function httpServer(base, secure) {
     }
   }
   return {
-    ...api, IncomingMessage, ServerResponse, OutgoingMessage, STATUS_CODES, METHODS: HTTPParser.methods.slice(),
+    ...api, createServer: (options, listener) => new api.Server(options, listener),
+    IncomingMessage, ServerResponse, OutgoingMessage, STATUS_CODES, METHODS: HTTPParser.methods.slice(),
     isValidHeaderName, isValidHeaderValue, validateHeaderName, validateHeaderValue, maxHeaderSize: maxHeaders,
     setMaxIdleHTTPParsers,
   }

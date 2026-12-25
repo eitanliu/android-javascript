@@ -4,6 +4,7 @@ import { invalidArgumentType } from './platform-operations'
 import { lazy } from './properties'
 import { ResourceReference } from './resources'
 import { MockTracker } from './test-mock'
+import { runFiles } from './test-run'
 import { finishSnapshots, snapshot, snapshotAssertions } from './test-snapshot'
 
 // 每个 isolate 拥有独立的测试注册表。文件发现和跨进程调度由外部执行器负责。
@@ -16,6 +17,7 @@ const assertions = [
 const hookNames = ['before', 'after', 'beforeEach', 'afterEach']
 let active
 let building
+let running
 let header = false
 let finish
 const root = createScope(null, '', {}, undefined, false)
@@ -23,7 +25,7 @@ root.context = { name: '<root>', fullName: '<root>', signal: root.controller.sig
 
 function createScope(parent, name, options, fn, suite) {
   const group = {
-    parent, name, options, fn, suite,
+    parent, name, options, fn, suite, report: parent?.report,
     fullName: parent?.fullName ? parent.fullName + ' > ' + name : name,
     depth: parent ? parent.depth + 1 : -1,
     controller: new AbortController(), children: [], count: 0, checks: 0,
@@ -64,14 +66,22 @@ function createContext(group) {
   const context = {
     name: group.name,
     fullName: group.fullName,
-    filePath: process.argv[1],
+    filePath: group.parent?.file ?? group.parent?.context?.filePath ?? process.argv[1],
     attempt: 0,
     get passed() { return group.passed },
     get error() { return group.error },
     get signal() { return group.controller.signal },
     get mock() { return group.mock ??= new MockTracker() },
-    diagnostic(message) { write(group.depth + 1, '# ' + message) },
-    log(...messages) { this.diagnostic(messages.join(' ')) },
+    diagnostic(message) {
+      if (group.report) group.messages.push(String(message))
+      else write(group.depth + 1, '# ' + message)
+    },
+    log(...messages) {
+      if (group.report) {
+        const [message, data] = messages
+        group.report.send('test:log', { ...group.info, message, data })
+      } else this.diagnostic(messages.join(' '))
+    },
     skip(reason) { group.options.skip = reason || true },
     todo(reason) { group.options.todo = reason || true },
     plan(count) {
@@ -179,11 +189,15 @@ async function execute(group) {
   active = group
   const parents = []
   for (let p = parent; p; p = p.parent) parents.push(p)
-  if (!header) {
+  if (group.report) {
+    if (parent.suite) group.report.enqueue(group)
+    group.report.dequeue(group)
+    group.startedAt = performance.now()
+  } else if (!header) {
     header = true
     write(0, 'TAP version 13')
   }
-  write(depth, '# Subtest: ' + group.name)
+  if (!group.report) write(depth, '# Subtest: ' + group.name)
   try {
     if (!options.skip) {
       await limited(async () => {
@@ -243,6 +257,7 @@ async function execute(group) {
     parent.failedChildren++
     if (parent === root) process.exitCode = 1
   }
+  if (group.report) return group.report.complete(group)
   if (group.count) write(depth + 1, '1..' + group.count)
   const label = options.skip ? 'SKIP' : options.todo ? 'TODO' : ''
   const reason = options.skip || options.todo
@@ -283,10 +298,15 @@ function register(parent, suite, mode, name, options, fn) {
   }
   if (typeof fn !== 'function') fn = undefined
   options = { ...options }
+  if (parent.report) {
+    options.timeout ??= parent.options.timeout
+    options.signal ??= parent.options.signal
+  }
   if (mode) options[mode] = true
   validate(options)
   const group = createScope(parent, name || fn?.name || '<anonymous>', options, fn, suite)
   group.context = createContext(group)
+  group.report?.register(group)
   if (options.plan !== undefined) group.context.plan(options.plan)
   if (suite && fn && !options.skip) {
     const previous = building
@@ -300,7 +320,7 @@ function register(parent, suite, mode, name, options, fn) {
     }
     group.registration.catch(() => {})
   }
-  if (parent.suite && building === parent) {
+  if (parent === running || (parent.suite && building === parent)) {
     parent.children.push(group)
     return Promise.resolve()
   }
@@ -313,23 +333,65 @@ function register(parent, suite, mode, name, options, fn) {
 
 function entry(suite) {
   const create = mode => function (name, options, fn) {
-    return register(building ?? active ?? root, suite, mode, name, options, fn)
+    return register(building ?? active ?? running ?? root, suite, mode, name, options, fn)
   }
   const result = create()
   for (const mode of ['expectFailure', 'skip', 'todo', 'only']) result[mode] = create(mode)
   return result
 }
 
+function run(options = {}) {
+  if (options?.timeout != null) validate(options)
+  return runFiles(options, async (report, entries, load) => {
+    if (active || building || running) throw failure('ERR_INVALID_STATE', 'A test run is already active')
+    const scope = createScope(null, '', options, undefined, false)
+    scope.context = { name: '<root>', fullName: '<root>', signal: scope.controller.signal }
+    scope.report = report
+    const worker = process.env.NODE_TEST_WORKER_ID
+    process.env.NODE_TEST_WORKER_ID = '1'
+    running = scope
+    try {
+      for (const { name, file } of entries) {
+        scope.file = file
+        const before = scope.children.length
+        let importError
+        try {
+          await load(file)
+        } catch (error) {
+          importError = error || failure('ERR_TEST_FAILURE', 'Test file failed to load')
+          if (error?.code === 'MODULE_NOT_FOUND') {
+            importError = Object.assign(new Error(error.message), { code: 'ERR_MODULE_NOT_FOUND' })
+          }
+        }
+        if (importError || before === scope.children.length) {
+          register(scope, false, undefined, name, {}, () => {
+            if (importError) throw importError
+          })
+          scope.children.at(-1).importError = importError
+        }
+      }
+      for (const child of scope.children) await execute(child)
+      await hooks(scope.after, scope)
+      await finishSnapshots()
+    } finally {
+      running = undefined
+      if (worker === undefined) delete process.env.NODE_TEST_WORKER_ID
+      else process.env.NODE_TEST_WORKER_ID = worker
+    }
+  })
+}
+
 export const nodeTest = entry(false)
 const describe = entry(true)
 for (const name of hookNames) {
-  nodeTest[name] = (fn, options) => registerHook(building ?? active ?? root, name, fn, options)
+  nodeTest[name] = (fn, options) => registerHook(building ?? active ?? running ?? root, name, fn, options)
 }
 Object.assign(nodeTest, {
   test: nodeTest,
   it: nodeTest,
   describe,
   suite: describe,
+  run,
   getTestContext: () => (building ?? active)?.context,
 })
 lazy(nodeTest, 'mock', () => new MockTracker())

@@ -25,9 +25,11 @@ function fileName(file, evaluate) {
   return path.resolve(process.cwd(), file)
 }
 
-function workerClass(request, enabled, environment) {
+function workerClass(request, enabled, environment, owner) {
+  let ordinal = 0
   return class Worker extends EventEmitter {
     #id
+    #threadId
     #name
     #reference = new ResourceReference('Worker')
     #done = Promise.withResolvers()
@@ -49,8 +51,12 @@ function workerClass(request, enabled, environment) {
       const argv = (options.argv ?? []).map(String)
       const env = Object.fromEntries(Object.entries(options.env ?? process.env).map(([key, value]) => [key, String(value)]))
       const data = packWorkerData([options.workerData, environment], options.transferList, this.#shared)
+      // 桥请求编号只在本 isolate 内唯一。配对父会话编号与本地创建序号，构造函数即可同步交付线程编号。
+      const diagonal = owner + ordinal++
+      this.#threadId = diagonal * (diagonal + 1) / 2 + owner + 1
       const start = request('worker', ['start', {
         entry, evaluate: !!options.eval, name: this.#name, env, argv, data, pid: process.pid, stdin: !!options.stdin,
+        threadId: this.#threadId,
       }], data.buffers)
       this.#id = start.id
       this.#stdio = workerStdio(request, this.#id, options)
@@ -58,7 +64,7 @@ function workerClass(request, enabled, environment) {
       this.#listen(start.promise).catch(uncaught)
     }
 
-    get threadId() { return this.#id }
+    get threadId() { return this.#id < 0 ? -1 : this.#threadId }
     get threadName() { return this.#id < 0 ? null : this.#name }
     get stdin() { return this.#stdio.stdin }
     get stdout() { return this.#stdio.stdout }
@@ -145,6 +151,57 @@ function parentChannel(request, shared) {
 
 const upstream = new SharedLink()
 
+const deliveryErrors = {
+  SAME_THREAD: 'Cannot sent a message to the same thread',
+  FAILED: 'Cannot find the destination thread or listener',
+  ERRORED: 'The destination thread threw an error while processing the message',
+  TIMEOUT: 'Sending a message to another thread timed out',
+}
+
+function deliveryError(status) {
+  return Object.assign(new Error(deliveryErrors[status]), { code: 'ERR_WORKER_MESSAGING_' + status })
+}
+
+// 与 parentPort 的读取独立。接收请求不保持 Worker 存活，确认只等待同步监听器执行。
+async function receiveRoutes(request, owner) {
+  while (true) {
+    const { packet, source, token, buffers } = await request('worker', ['receive', 'route']).promise
+    let status
+    try {
+      const value = unpackWorkerData(packet, undefined, buffers)
+      status = owner.emit('workerMessage', value, source) ? 'DELIVERED' : 'FAILED'
+    } catch {
+      status = 'ERRORED'
+    }
+    await request('worker', ['routeAck', token, status]).promise
+  }
+}
+
+function sender(request, current, enabled) {
+  return async function postMessageToThread(threadId, value, transferList, timeout) {
+    if (typeof transferList === 'number' && timeout === undefined) {
+      timeout = transferList
+      transferList = undefined
+    }
+    if (timeout !== undefined) {
+      if (typeof timeout !== 'number') invalidArgumentType('timeout', 'of type number', timeout)
+      if (!(timeout >= 0)) {
+        throw Object.assign(new RangeError('The value of "timeout" is out of range. It must be >= 0. Received ' + timeout), {
+          code: 'ERR_OUT_OF_RANGE',
+        })
+      }
+    }
+    if (threadId === current) throw deliveryError('SAME_THREAD')
+    if (!enabled || !Number.isSafeInteger(threadId) || threadId < 0) {
+      throw deliveryError(timeout === 0 ? 'TIMEOUT' : 'FAILED')
+    }
+    const data = packWorkerData(value, transferList)
+    const wait = Number.isFinite(timeout) ? Math.ceil(timeout) : null
+    const status = await request('worker', ['route', threadId, data, wait], data.buffers).promise
+    if (status !== 'DELIVERED') throw deliveryError(status)
+  }
+}
+
 export async function workerThreads(request, system) {
   const worker = system.worker
   const [workerData, environment] = worker
@@ -155,13 +212,15 @@ export async function workerThreads(request, system) {
     process.argv = [process.execPath, worker.evaluate ? '[worker eval]' : worker.entry, ...worker.argv]
     process.env = Object.assign(Object.create(null), worker.env)
   }
+  if (system.workerThreads) receiveRoutes(request, process).catch(uncaught)
   return {
     isInternalThread: false, isMainThread: !worker,
     threadId: worker?.threadId ?? 0, threadName: worker?.name ?? '',
     parentPort: worker ? parentChannel(request, upstream) : null, workerData,
     resourceLimits: {}, BroadcastChannel, MessageChannel, MessagePort, receiveMessageOnPort,
     isMarkedAsUntransferable, markAsUncloneable, markAsUntransferable,
-    Worker: workerClass(request, system.workerThreads, environment),
+    postMessageToThread: sender(request, worker?.threadId ?? 0, system.workerThreads),
+    Worker: workerClass(request, system.workerThreads, environment, worker?.routeOwner ?? 0),
     setEnvironmentData(key, value) {
       if (value === undefined) environment.delete(key)
       else environment.set(key, value)
