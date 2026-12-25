@@ -123,6 +123,11 @@ const portable = new Set(`
   stream-writable-write-writev-finish stream-writableState-ending stream-writableState-uncorked-bufferedRequestCount
   stream-write-destroy stream-write-drain stream-write-final stream-writev
   module-builtin module-isBuiltin module-setsourcemapssupport
+  module-nodemodulepaths module-relative-lookup util-exception-with-host-port
+  stream-aliases-legacy stream-pipe-needDrain stream-writable-write-cb-error
+  webstream-encoding-inspect webstream-readable-from
+  stream-compose stream-readable-emit-readable-short-stream streams-highwatermark
+  webstreams-compose webstreams-queue-wraparound whatwg-readablestream-byob-read-min
   perf-hooks-histogram-diff perf-hooks-histogram-import perf-hooks-resourcetiming-attributes perf-hooks-resourcetiming
   perf-hooks-timerify-basic perf-hooks-timerify-constructor perf-hooks-timerify-error perf-hooks-timerify-invalid-args
   perf-hooks-timerify-multiple-wrapping perf-hooks-timerify-return-value perf-hooks-usertiming
@@ -146,8 +151,10 @@ const portable = new Set(`
   whatwg-url-custom-parsing whatwg-url-custom-searchparams whatwg-url-custom-searchparams-sort whatwg-url-custom-setters
 `.trim().split(/\s+/).map(name => 'test/parallel/test-' + name + '.js'))
 
-// 这些文件只测试内存设置、事件和无工作进程时的断开。上游内容变化后重新审阅网络与进程依赖。
+// 这些文件只测试内存设置、事件、无工作进程时的断开和当前上下文的脚本解析。上游内容变化后重新审阅。
 const localOnly = new Map([
+  ['test/parallel/test-vm-script-throw-in-tostring.js', '4569969d2c5544e67dde7d6b83f581dcadcb58069e240a1196dbcf86a2c40267'],
+  ['test/parallel/test-vm-source-map-url.js', '9d6d11265542830458e5df0eb040af2ab92c7b9a8dab4b673ad0b709ce036cd4'],
   ['test/parallel/test-http2-getpackedsettings.js', '25e8aa1bb62ef17d708170d6056cbab6669f91652b720a22b0dba892a78a1587'],
   ['test/parallel/test-cluster-setup-primary-argv.js', '8937d9f285364353d1d2b2e6094e042db57e47c8fd7f0b843983f713d3107c2f'],
   ['test/parallel/test-cluster-setup-primary-emit.js', '96e3240897543b36a32ecdbf7dd9bc5a353c252a6b617c589bf4422c5273eaa5'],
@@ -157,9 +164,10 @@ const localOnly = new Map([
 ])
 
 const compatibleImports = new Set([
+  '_stream_duplex', '_stream_passthrough', '_stream_readable', '_stream_transform', '_stream_writable',
   'assert', 'assert/strict', 'async_hooks', 'buffer', 'diagnostics_channel', 'domain', 'events',
   'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/web', 'string_decoder',
-  'test', 'url', 'util', 'util/types', 'os', 'zlib', 'console', 'http2', 'cluster',
+  'test', 'url', 'util', 'util/types', 'os', 'zlib', 'console', 'http2', 'cluster', 'vm',
   'timers', 'timers/promises', 'stream/promises', 'readline', 'module', 'perf_hooks', 'sea', 'punycode',
 ])
 const fixtureFiles = new Map([
@@ -304,7 +312,8 @@ function classify(filename, source, entry) {
   if (/^test\/(?:pseudo-tty|system-ca|overlapped-checker)\//.test(filename) || has(/^tty$/) || /-(?:win32|darwin|linux|windows)-only/.test(filename)) {
     return ['platform-specific', '依赖指定系统或终端']
   }
-  if (has(/^(?:v8|vm|inspector)(?:\/|$)/) || /--(?:expose-gc|allow-natives-syntax)|\binternalBinding\(['"]v8/.test(source)) {
+  if (has(/^(?:v8|inspector)(?:\/|$)/) || (!verifiedLocal && has(/^vm(?:\/|$)/)) ||
+      /--(?:expose-gc|allow-natives-syntax)|\binternalBinding\(['"]v8/.test(source)) {
     return ['v8-specific', '依赖 V8 或独立执行环境']
   }
   if (has(/^internal(?:\/|$)/) || /\binternalBinding\s*\(|\bprocess\.(?:binding|_linkedBinding)\s*\(/.test(source)) {

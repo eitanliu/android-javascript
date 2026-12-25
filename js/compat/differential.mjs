@@ -12,6 +12,19 @@ const contracts = {
   'parity-module-hooks': ['module.wrap', 'module.globalPaths', 'module.constants', 'module.registerHooks', 'module.findPackageJSON'],
   'parity-module-instance': ['module.prototype.load', 'module.prototype.require', 'module.prototype.parent',
     'module.prototype.isPreloading', 'module.registerHooks'],
+  'parity-vm-script': ['vm.Script', 'vm.createScript', 'vm.runInThisContext', 'vm.Script.prototype.runInThisContext',
+    'vm.compileFunction', 'vm.constants'],
+  'parity-v8-serialization': ['v8.serialize', 'v8.deserialize', 'v8.Serializer', 'v8.Deserializer',
+    'v8.DefaultSerializer', 'v8.DefaultDeserializer', 'v8.Serializer.prototype.writeValue', 'v8.Deserializer.prototype.readValue'],
+  'parity-repl-stream': ['repl.start', 'repl.REPLServer', 'repl.writer', 'repl.Recoverable',
+    'repl.isValidSyntax', 'repl.REPLServer.prototype.complete'],
+  'parity-http2-compat': ['http2.Http2ServerRequest', 'http2.Http2ServerResponse',
+    'http2.Http2ServerResponse.prototype.setHeader', 'http2.Http2ServerResponse.prototype.writeHead',
+    'http2.Http2ServerResponse.prototype.write', 'http2.Http2ServerResponse.prototype.end',
+    'http2.Http2ServerResponse.prototype.createPushResponse'],
+  'parity-test-snapshot': ['test.snapshot', 'test.test.snapshot'],
+  'parity-memory-fs-streams': ['fs.createReadStream', 'fs.createWriteStream', 'fs.ReadStream',
+    'fs.WriteStream', 'fs.Utf8Stream', 'fs.WriteStream.prototype.close'],
   'parity-process-binding': ['global.process', 'global.Buffer', 'process.hrtime', 'process.hrtime.bigint',
     'process.emitWarning', 'async_hooks.asyncWrapProviders'],
   'parity-console-options': ['console.Console', 'console.Console.prototype.group', 'console.Console.prototype.count',
@@ -77,6 +90,11 @@ function example(category, name, paths, source) {
 
 export async function differentialCases() {
   const cases = []
+  const workerStdio = await readFile(new URL('../test/host-contracts/parity-worker-stdio.js', import.meta.url), 'utf8')
+  cases.push(example('integration', 'worker-stdio', [
+    'worker_threads.Worker.prototype.stdin', 'worker_threads.Worker.prototype.stdout',
+    'worker_threads.Worker.prototype.stderr', 'worker_threads.Worker.prototype.terminate', 'stream/consumers.buffer',
+  ], workerStdio + "\nreturn 'ok'"))
   for (const [name, paths] of Object.entries(contracts)) {
     const source = await readFile(new URL('../test/contracts/' + name + '.js', import.meta.url), 'utf8')
     const test = example('behavior', name, paths, source + "\nreturn 'ok'")
