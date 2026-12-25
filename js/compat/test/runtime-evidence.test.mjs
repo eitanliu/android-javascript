@@ -9,7 +9,7 @@ import { runtimeCases, runtimeEvidence } from '../runtime-evidence.mjs'
 test('runtimeEvidenceSeparatesLoaderCases', async () => {
   const cases = await runtimeCases()
   validateCases(cases)
-  assert.equal(cases.length, 9)
+  assert.equal(cases.length, 14)
   assert.equal(new Set(cases.map(item => item.filename)).size, cases.length)
   for (const item of cases) {
     assert.equal(item.category, item.filename.startsWith('host-contracts/') ? 'integration' : 'behavior')
@@ -25,7 +25,7 @@ test('runtimeEvidenceSeparatesLoaderCases', async () => {
   assert.equal(files.verificationTypes['node:module.register'], 'call')
   assert.match(invalid.source, /ERR_UNSUPPORTED_RESOLVE_REQUEST/)
   assert.match(files.source, /alias:number\.mjs/)
-  assert.ok(!cases.some(item => item.modules.includes('node:vm')))
+  assert.ok(cases.some(item => item.modules.includes('node:vm') && item.category === 'integration'))
 })
 
 // 只核对显式用到的继承方法和别名，不用会话构造成功推断其他接口的结果。

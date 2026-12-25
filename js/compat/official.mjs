@@ -166,6 +166,23 @@ const portable = new Set(`
 // 受限模块只运行已审阅的本地操作。HTTP/2 握手使用自带的双工流，Inspector 仅连接当前会话，均不监听端口。
 // 文件名和内容摘要必须同时匹配，上游更改需重新审阅。
 const localOnly = new Map([
+  ['test/parallel/test-intl-v8BreakIterator.js', '76b6b1cfe553c19da8fa43ece331d3309c5a0d134c3dd398efa8c2997da18e2b'],
+  ['test/parallel/test-vm-options-validation.js', '7c39fe464304216b1cc687b5af4bad81e9095871ef7be58c57fc41e3948fb916'],
+  ['test/parallel/test-querystring.js', 'b58e3b0716623cb0af626410022cfae7299bda1bca109a8454defdbef032dc41'],
+  ['test/parallel/test-vm-create-context-arg.js', '9daf25c4cac8a1ec86184c0456708ce96f3752825e6f82dee84b58ea79aa27b4'],
+  ['test/parallel/test-vm-create-context-circular-reference.js', 'fca6f2d0235c1d754ac6b6d51964af44cb722f025e612b7a312ce4a594bec78e'],
+  ['test/parallel/test-vm-data-property-writable.js', '341a163091457d86d20af2c46f9e7eb9c9a0ee9852f243b0a05242bb87889c2a'],
+  ['test/parallel/test-vm-deleting-property.js', '963d327748f6654f3d138c18daf2fa01d8299ca5474f4ba85486700f637b6f79'],
+  ['test/parallel/test-vm-function-redefinition.js', '2870eb7aa7a4462d4331b4fc17a426990df091ca217af9b0b59f84b2f409964a'],
+  ['test/parallel/test-vm-global-configurable-properties.js', '3bbead7df3643f5cf32c2f04e2a290334349cbb99a1f096d94b83cdb48d28329'],
+  ['test/parallel/test-vm-global-contextual-store.js', '00777375f84a494e251628a2a7978691232d8c53fd984b9894cb5f19935960b6'],
+  ['test/parallel/test-vm-global-identity.js', 'f32973e20f83f13590466a374b9b8bdc97dbeae7050716903f3fa284915a6c56'],
+  ['test/parallel/test-vm-global-non-writable-properties.js', '08b6223a60cacbbd80b769ffa32264a698b78bef38291ddc5386c9c04938ff5e'],
+  ['test/parallel/test-vm-indexed-properties.js', '84d1dbebfa5f187294552e6802ad375df05d2d1d22c355464fea47a3d969004a'],
+  ['test/parallel/test-vm-is-context.js', '4996f64a36f0d913c82694b36fd19618992eb3ec6e13145804e263b50a56c4e0'],
+  ['test/parallel/test-vm-preserves-property.js', '060fda6ee00e623ce30928164189613dd4ce3e4b3603864ad2b528c9354c85f5'],
+  ['test/parallel/test-vm-strict-assign.js', '9635a6c2e577fc51689bdf4ea1d16ce1875765a3598206d7d01e414d239ab547'],
+  ['test/parallel/test-vm-strict-mode.js', '832b3a3881781effbf40822ec1e3af3a75e40e46e552e45ce25e7216e0491379'],
   ['test/parallel/test-http2-perform-server-handshake.js', 'b49fce8db6c2006ecf59b21b23e73069dd16bfa475bead0c0b19a5dc8afa3c2b'],
   ['test/parallel/test-inspector-module.js', '69ea9d74aef65e0d44e3aa65263a9dfe5ca900147202830644eb7dd8097789b0'],
   ['test/parallel/test-v8-startup-snapshot-api.js', '07862d128aa356f66cb070789e68f65828842fc2dc6e759b7073f08dc486bcf1'],
@@ -470,6 +487,14 @@ export async function officialCases(sourceDir, catalog) {
     const insertions = []
     const program = syntax(original, filename)
     const bindings = lexicalBindings(program)
+    // 独立上下文需要运行库的直接 require('vm')，同名形参会遮蔽宿主调用分析。
+    // 仅重定向测试辅助模块，保留业务模块加载、执行顺序与断言原文。
+    const usesContext = apis.some(name => /^node:vm\.(?:Script\.prototype\.)?runIn(?:New)?Context$/.test(name))
+    let loader = 'require'
+    if (usesContext) {
+      loader = '__testRequire'
+      while (original.includes(loader)) loader += '_'
+    }
     const prelude = []
     if (filename.endsWith('.mjs')) {
       prelude.push('"use strict";')
@@ -480,6 +505,10 @@ export async function officialCases(sourceDir, catalog) {
       }
     }
     visit(program, statement => {
+      if (usesContext && statement.type === 'CallExpression' && statement.callee.name === 'require' &&
+          !bindings.has(statement.callee) && statement.arguments[0]?.value === '../common') {
+        insertions.push([statement.callee.start, loader, statement.callee.end])
+      }
       if (statement.type !== 'ExpressionStatement' || statement.expression.type !== 'CallExpression') return
       const { callee, start, end } = statement.expression
       const asyncBinding = bindings.get(callee)?.defs.some(({ node }) => node.async || node.init?.async)
@@ -500,7 +529,7 @@ export async function officialCases(sourceDir, catalog) {
       apis: apis.filter(name => !name.startsWith('node:test.')),
       source: 'return await (' + support + ')(require,' + JSON.stringify(filename) + ',' + modules.includes('node:zlib') +
         ',' + apis.includes('node:process.getActiveResourcesInfo') +
-        ')(async function(require,__filename,__dirname,' + observe + '){\n' + body + '\n})',
+        ')(async function(' + loader + ',__filename,__dirname,' + observe + '){\n' + body + '\n})',
     })
   }
   return selected

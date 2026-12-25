@@ -88,12 +88,38 @@ export const runtimeEvidence = {
     'global.URL': 'constructor',
     'global.TextDecoder': 'constructor',
   },
+  'parity-vm-context': {
+    'node:vm.Script': 'constructor',
+    ...paths('vm', 'call', 'createContext isContext runInContext runInNewContext createScript'),
+    ...paths('vm.Script.prototype', 'call', 'runInContext runInNewContext'),
+  },
+  'parity-module-register-vm': {
+    'node:module.register': 'call',
+    'node:vm.runInNewContext': 'call',
+  },
+  'parity-vm-completion': {
+    'node:vm.Script': 'constructor',
+    ...paths('vm', 'call', 'createContext runInContext Script.prototype.runInContext'),
+  },
+  'parity-vm-descriptors': {
+    ...paths('vm', 'call', 'createContext runInContext'),
+  },
+  'parity-inspector-lifecycle': {
+    'node:inspector.Session': 'constructor',
+    'node:inspector/promises.Session': 'constructor',
+    ...paths('inspector.Session.prototype', 'call', 'connect disconnect post'),
+    ...paths('inspector/promises.Session.prototype', 'call', 'connect disconnect post'),
+  },
 }
 
 // host-contracts 的同名文件验证真正的本地加载，必须与仅验证注册失败的契约分开。
 const hostFiles = new Map([
   ['parity-module-register', 'parity-module-register'],
   ['parity-memory-module-register-files', 'parity-memory-module-register'],
+  ['parity-vm-context', 'parity-vm-context'],
+  ['parity-module-register-vm', 'parity-module-register-vm'],
+  ['parity-vm-completion', 'parity-vm-completion'],
+  ['parity-vm-descriptors', 'parity-vm-descriptors'],
 ])
 
 export async function runtimeCases() {

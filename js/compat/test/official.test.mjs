@@ -46,10 +46,12 @@ test('officialDiscovery', async t => {
     'parallel/test-fs-promises-exists.js': "require('node:fs/promises')",
     'parallel/test-v8-deserialize-buffer.js': "require('node:v8')",
     'parallel/test-vm-static-this.js': "require('node:vm')",
+    'parallel/test-vm-strict-mode.js': "require('node:vm').runInContext",
+    'parallel/test-querystring.js': "require('vm').runInNewContext",
     'fixtures/test-other.js': "throw Error()",
   })
   const byName = name => catalog.tests.find(item => item.filename.endsWith(name))
-  assert.equal(catalog.tests.length, 16)
+  assert.equal(catalog.tests.length, 18)
   const path = byName('test-path-join.js')
   assert.deepEqual(path.apis, ['global.ReadableStream.prototype.getReader', 'node:path.posix.join'])
   assert.deepEqual(catalog.byModule['node:path'], [path.id])
@@ -70,6 +72,8 @@ test('officialDiscovery', async t => {
   assert.equal(byName('test-fs-promises-exists.js').category, 'permission')
   assert.equal(byName('test-v8-deserialize-buffer.js').category, 'v8-specific')
   assert.equal(byName('test-vm-static-this.js').category, 'v8-specific')
+  assert.equal(byName('test-vm-strict-mode.js').category, 'v8-specific')
+  assert.equal(byName('test-querystring.js').category, 'v8-specific')
 })
 
 // 已导出的本地会话若返回错误值，探测必须失败并释放连接，不能当成跳过或修改进程特性。
