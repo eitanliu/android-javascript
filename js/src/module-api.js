@@ -1,6 +1,7 @@
 import path from 'path-browserify'
 import { canonical, modulePaths } from './resolver'
-import { stripTypeScriptTypes } from './module-types'
+import { stripTypeScriptTypes, typeScriptFile, typeScriptLoader } from './module-types'
+import { detectsModule } from './esm'
 
 function invalid(code, message) {
   throw Object.assign(new TypeError(message), { code })
@@ -115,7 +116,12 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate) {
   const sources = new Map()
   const read = files.get.bind(files)
   const isModule = resolve.isModule
-  files.get = file => sources.get(file)?.source ?? read(file)
+  const compile = typeScriptLoader()
+  function moduleText(file) {
+    const source = read(file)
+    return typeScriptFile(file) ? compile(file, source) : source
+  }
+  files.get = file => sources.get(file)?.source ?? moduleText(file)
   resolve.isModule = file => sources.has(file) ? sources.get(file).format === 'module' : isModule(file)
   const virtual = new Map()
   const toURL = file => virtual.get(file) ?? (file.startsWith('node:') ? file : url.pathToFileURL(file).href)
@@ -123,11 +129,12 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate) {
   function format(file) {
     if (file.startsWith('node:')) return 'builtin'
     if (file.endsWith('.json')) return 'json'
+    if (typeScriptFile(file)) return resolve.typeScriptFormat(file)
     return isModule(file) ? 'module' : 'commonjs'
   }
   function lookup(name, dir, mode, parent, loading = true, visited) {
     if (!hooks.length) {
-      const file = resolve(mode === 'import' ? toFile(name) : name, dir, mode)
+      const file = resolve(mode === 'import' ? toFile(name) : name, dir, mode, parent)
       if (loading && !cached(file) && sources.delete(file)) invalidate(file)
       return file
     }
@@ -138,7 +145,7 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate) {
     }
     const resolved = chain(hooks.slice(), 'resolve', name, context, (specifier, options) => {
       const directory = options.parentURL.startsWith('file:') ? path.dirname(toFile(options.parentURL)) : dir
-      const target = resolve(toFile(specifier), directory, mode)
+      const target = resolve(toFile(specifier), directory, mode, parent)
       return { url: toURL(target), format: format(target) }
     })
     if (typeof resolved.url !== 'string') invalid('ERR_INVALID_RETURN_PROPERTY_VALUE', 'Expected a URL')
@@ -176,11 +183,17 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate) {
     let source = result.source
     if (ArrayBuffer.isView(source) || source instanceof ArrayBuffer) source = new TextDecoder().decode(source)
     if (typeof source !== 'string') invalid('ERR_INVALID_RETURN_PROPERTY_VALUE', 'Expected module source')
-    return { source, format: result.format ?? context.format }
+    // 同步钩子先看到原文，由最终加载格式决定是否需要擦除。
+    let kind = result.format ?? context.format
+    if (kind === 'typescript' || kind === 'commonjs-typescript' || kind === 'module-typescript') {
+      source = compile(toFile(address), source)
+      kind = kind === 'module-typescript' || kind === 'typescript' && detectsModule(source) ? 'module' : 'commonjs'
+    }
+    return { source, format: kind }
   }
   // 直接调用实例 load 不经过 resolve，也不能污染普通 require 的源码缓存。
   lookup.manualSource = file => {
-    if (!hooks.some(hook => hook.load)) return read(file)
+    if (!hooks.some(hook => hook.load)) return moduleText(file)
     return loadSource(toURL(file), {
       format: file.endsWith('.js') ? undefined : format(file),
       conditions: ['require', 'node', 'module-sync'],

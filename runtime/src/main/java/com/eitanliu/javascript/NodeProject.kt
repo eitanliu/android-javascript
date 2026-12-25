@@ -13,7 +13,7 @@ import java.nio.file.LinkOption
 
 /** 导入项目和已安装的 node_modules，不授予运行期目录访问权限。读取失败或取消时不返回部分模块。 */
 object NodeProject {
-    private val extensions = setOf("js", "cjs", "mjs", "json", "map", "node", "wasm")
+    private val extensions = setOf("js", "cjs", "mjs", "ts", "cts", "mts", "json", "map", "node", "wasm")
     private val ignored = setOf(".git", ".bin")
 
     /** 链接、原生扩展和按需读取的 WASM 文件独立于源码。将原始结果交给会话才能保留这些信息。 */

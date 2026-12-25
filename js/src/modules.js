@@ -9,6 +9,7 @@ import { alternateCall, exposedOperation, hostOperation, isHostOperation, operat
 import { identityChanges, usageQueries } from './process-info'
 import { prepareContexts } from './context-calls'
 import { moduleAPI } from './module-api'
+import { typeScriptFile } from './module-types'
 
 function moduleFiles(sources, fs, links = {}, nativeAddons = [], moduleData) {
   const resolveLink = projectPaths(links)
@@ -199,7 +200,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
         } else {
           // 编译期的宿主调用分析不能执行用户钩子，分支可能永远不会真正加载。
           for (const name of info.dependencies) {
-            pending.add(resolve(name.startsWith('file:') ? builtins.url.fileURLToPath(name) : name, dir, 'import'))
+            pending.add(resolve(name.startsWith('file:') ? builtins.url.fileURLToPath(name) : name, dir, 'import', next))
           }
         }
       }
@@ -592,6 +593,13 @@ export function createLoader(sources, builtins, memory, resources = false, links
       }
       return builtins[file.slice(5)]
     }
+    // 命中缓存时无需重新读取源码判断 .ts 的格式。删除缓存后才解析卷上的新内容。
+    if (cache[file]) {
+      const existing = cache[file]
+      if (parent?.children && !parent.children.includes(existing)) parent.children.push(existing)
+      if (entry) setMain(existing)
+      return existing.exports
+    }
     if (resolve.isModule(file)) {
       const links = lookup.hasHooks() ? new Map() : undefined
       const graph = requiredGraph(file, links)
@@ -600,25 +608,31 @@ export function createLoader(sources, builtins, memory, resources = false, links
           code: 'ERR_REQUIRE_ASYNC_MODULE',
         })
       }
-      if (completed.has(file)) return requireView(completed.get(file))
+      function expose(namespace) {
+        const value = requireView(namespace)
+        if (typeScriptFile(file)) {
+          const module = new Module(file, parent)
+          module.filename = file
+          module.paths = modulePaths(moduleDirectory(module))
+          module.exports = value
+          module.loaded = true
+          cache[file] = module
+        }
+        return value
+      }
+      if (completed.has(file)) return expose(completed.get(file))
       if (graph.suspends) {
         if (!allowHost) {
           throw Object.assign(new Error('This require needs a supported script call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
         }
         return importFile(file, [], links).then(namespace => {
           if (links) requirements.set(file, graph)
-          return requireView(namespace)
+          return expose(namespace)
         })
       }
       const namespace = importSync(file, [], links)
       if (links) requirements.set(file, graph)
-      return requireView(namespace)
-    }
-    if (cache[file]) {
-      const existing = cache[file]
-      if (parent?.children && !parent.children.includes(existing)) parent.children.push(existing)
-      if (entry) setMain(existing)
-      return existing.exports
+      return expose(namespace)
     }
     if (!allowHost && plan(file)?.suspends) {
       throw Object.assign(new Error('This require needs a supported script call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })

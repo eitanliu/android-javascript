@@ -8,6 +8,7 @@ import { uncaught } from './session-process'
 import { packWorkerData, unpackWorkerData } from './worker-data'
 import { SharedLink } from './worker-memory'
 import { installWorkerStdio, workerStdio } from './worker-stdio'
+import { SHARE_ENV, workerEnvironment } from './worker-environment'
 import { isMarkedAsUntransferable, markAsUncloneable, markAsUntransferable, portTransfers } from './transfer'
 
 function fileName(file, evaluate) {
@@ -25,7 +26,7 @@ function fileName(file, evaluate) {
   return path.resolve(process.cwd(), file)
 }
 
-function workerClass(request, enabled, environment, owner) {
+function workerClass(request, enabled, environment, owner, variables) {
   let ordinal = 0
   return class Worker extends EventEmitter {
     #id
@@ -41,7 +42,11 @@ function workerClass(request, enabled, environment, owner) {
       const entry = fileName(filename, options.eval)
       if (options.name != null && typeof options.name !== 'string') invalidArgumentType('options.name', 'of type string', options.name)
       if (options.argv != null && !Array.isArray(options.argv)) invalidArgumentType('options.argv', 'an instance of Array', options.argv)
-      if (options.env != null && typeof options.env !== 'object') invalidArgumentType('options.env', 'of type object', options.env)
+      const scriptEnv = options.env
+      const shareEnv = scriptEnv === SHARE_ENV
+      if (!shareEnv && scriptEnv != null && typeof scriptEnv !== 'object') {
+        invalidArgumentType('options.env', 'of type object', scriptEnv)
+      }
       if (!enabled) {
         throw Object.assign(new Error('Access to this API has been restricted. Use --allow-worker to manage permissions.'), {
           code: 'ERR_ACCESS_DENIED', permission: 'WorkerThreads', resource: '',
@@ -49,15 +54,17 @@ function workerClass(request, enabled, environment, owner) {
       }
       this.#name = options.name?.trim() || 'WorkerThread'
       const argv = (options.argv ?? []).map(String)
-      const env = Object.fromEntries(Object.entries(options.env ?? process.env).map(([key, value]) => [key, String(value)]))
+      const source = shareEnv ? process.env : scriptEnv ?? process.env
+      const env = Object.fromEntries(Object.entries(source).map(([key, value]) => [key, String(value)]))
       const data = packWorkerData([options.workerData, environment], options.transferList, this.#shared)
       // 桥请求编号只在本 isolate 内唯一。配对父会话编号与本地创建序号，构造函数即可同步交付线程编号。
       const diagonal = owner + ordinal++
       this.#threadId = diagonal * (diagonal + 1) / 2 + owner + 1
       const start = request('worker', ['start', {
         entry, evaluate: !!options.eval, name: this.#name, env, argv, data, pid: process.pid, stdin: !!options.stdin,
-        threadId: this.#threadId,
+        threadId: this.#threadId, shareEnv,
       }], data.buffers)
+      if (shareEnv) variables.share()
       this.#id = start.id
       this.#stdio = workerStdio(request, this.#id, options)
       this.#reference.start()
@@ -77,7 +84,8 @@ function workerClass(request, enabled, environment, owner) {
       try {
         await start
         while (true) {
-          const { event, data, memory, buffers } = await request('worker', ['read', this.#id]).promise
+          const { event, data, memory, buffers, environment: snapshot } = await request('worker', ['read', this.#id]).promise
+          variables.apply(snapshot)
           if (event === 'exit') {
             this.#shared.accept(memory)
             status = data
@@ -126,7 +134,7 @@ function workerClass(request, enabled, environment, owner) {
 }
 
 // 父端口复用本地消息队列和引用计数，宿主端口只承载序列化的数据。
-function parentChannel(request, shared) {
+function parentChannel(request, shared, variables) {
   const { port1, port2 } = new MessageChannel()
   // 父端口绑定宿主读取循环，不能仅迁移会话内队列并留下失效的发送函数。
   portTransfers.set(port1, () => {
@@ -141,6 +149,7 @@ function parentChannel(request, shared) {
   function receive() {
     pending = request('worker', ['receive'])
     pending.promise.then(data => {
+      variables.apply(data.environment)
       if (port2.postMessage(unpackWorkerData(data, shared))) receive()
     }).catch(uncaught)
   }
@@ -163,9 +172,10 @@ function deliveryError(status) {
 }
 
 // 与 parentPort 的读取独立。接收请求不保持 Worker 存活，确认只等待同步监听器执行。
-async function receiveRoutes(request, owner) {
+async function receiveRoutes(request, owner, variables) {
   while (true) {
-    const { packet, source, token, buffers } = await request('worker', ['receive', 'route']).promise
+    const { packet, source, token, buffers, environment } = await request('worker', ['receive', 'route']).promise
+    variables.apply(environment)
     let status
     try {
       const value = unpackWorkerData(packet, undefined, buffers)
@@ -177,7 +187,7 @@ async function receiveRoutes(request, owner) {
   }
 }
 
-function sender(request, current, enabled) {
+function sender(request, current, enabled, variables) {
   return async function postMessageToThread(threadId, value, transferList, timeout) {
     if (typeof transferList === 'number' && timeout === undefined) {
       timeout = transferList
@@ -197,30 +207,34 @@ function sender(request, current, enabled) {
     }
     const data = packWorkerData(value, transferList)
     const wait = Number.isFinite(timeout) ? Math.ceil(timeout) : null
-    const status = await request('worker', ['route', threadId, data, wait], data.buffers).promise
+    const { status, environment } = await request('worker', ['route', threadId, data, wait], data.buffers).promise
+    variables.apply(environment)
     if (status !== 'DELIVERED') throw deliveryError(status)
   }
 }
 
 export async function workerThreads(request, system) {
   const worker = system.worker
-  const [workerData, environment] = worker
-    ? unpackWorkerData(await request('worker', ['startup']).promise, upstream)
-    : [null, new Map()]
+  const initial = worker ? await request('worker', ['startup']).promise : null
+  const [workerData, environment] = worker ? unpackWorkerData(initial, upstream) : [null, new Map()]
+  const variables = workerEnvironment(request, worker?.env ?? process.env)
   if (worker) {
     installWorkerStdio(request, worker.stdin)
     process.argv = [process.execPath, worker.evaluate ? '[worker eval]' : worker.entry, ...worker.argv]
-    process.env = Object.assign(Object.create(null), worker.env)
+    if (worker.shareEnv) {
+      variables.apply(initial.environment)
+      variables.share()
+    }
   }
-  if (system.workerThreads) receiveRoutes(request, process).catch(uncaught)
+  if (system.workerThreads) receiveRoutes(request, process, variables).catch(uncaught)
   return {
     isInternalThread: false, isMainThread: !worker,
     threadId: worker?.threadId ?? 0, threadName: worker?.name ?? '',
-    parentPort: worker ? parentChannel(request, upstream) : null, workerData,
+    parentPort: worker ? parentChannel(request, upstream, variables) : null, workerData, SHARE_ENV,
     resourceLimits: {}, BroadcastChannel, MessageChannel, MessagePort, receiveMessageOnPort,
     isMarkedAsUntransferable, markAsUncloneable, markAsUntransferable,
-    postMessageToThread: sender(request, worker?.threadId ?? 0, system.workerThreads),
-    Worker: workerClass(request, system.workerThreads, environment, worker?.routeOwner ?? 0),
+    postMessageToThread: sender(request, worker?.threadId ?? 0, system.workerThreads, variables),
+    Worker: workerClass(request, system.workerThreads, environment, worker?.routeOwner ?? 0, variables),
     setEnvironmentData(key, value) {
       if (value === undefined) environment.delete(key)
       else environment.set(key, value)

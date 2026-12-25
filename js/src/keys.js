@@ -3,7 +3,7 @@ import { x448 } from '@noble/curves/ed448.js'
 import { p256, p384, p521 } from '@noble/curves/nist.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { compare } from '@stablelib/constant-time'
-import { Writable } from '@jspm/core/nodelibs/stream'
+import { Stream } from '@jspm/core/nodelibs/stream'
 import { hashFor } from './digests.mjs'
 import { exportKem, importKem, kemMethods, kemPublic, kems } from './kem'
 import { exportRsa, importRsa, rsaMethods } from './rsa'
@@ -175,23 +175,33 @@ export function importKey(input, type) {
   return new KeyObject(token, type, value, algorithm)
 }
 
-class SigningStream extends Writable {
-  constructor(algorithm, options) {
-    super(options)
-    this.state = hashFor(algorithm).create()
+function initializeWriter(target, algorithm, options) {
+  Stream.Writable.call(target, options)
+  target.state = hashFor(algorithm).create()
+}
+
+export function Sign(algorithm, options) {
+  if (!(this instanceof Sign)) return new Sign(algorithm, options)
+  initializeWriter(this, algorithm, options)
+}
+
+export function Verify(algorithm, options) {
+  if (!(this instanceof Verify)) return new Verify(algorithm, options)
+  initializeWriter(this, algorithm, options)
+}
+
+Sign.prototype._write = Verify.prototype._write = function _write(chunk, encoding, done) {
+  try {
+    this.update(chunk, encoding)
+    done()
+  } catch (error) {
+    done(error)
   }
-  update(data, encoding) {
-    this.state.update(keyBytes(data, encoding))
-    return this
-  }
-  _write(chunk, encoding, done) {
-    try {
-      this.update(chunk)
-      done()
-    } catch (error) {
-      done(error)
-    }
-  }
+}
+
+Sign.prototype.update = Verify.prototype.update = function update(data, encoding) {
+  this.state.update(keyBytes(data, encoding))
+  return this
 }
 
 function signatureKey(input, type) {
@@ -205,22 +215,27 @@ function signatureKey(input, type) {
   return { curve: curveFor(key.asymmetricKeyDetails.namedCurve), bytes: keyBytes(key), options: { prehash: false, format } }
 }
 
-export class Sign extends SigningStream {
-  sign(input, encoding) {
-    const { curve, bytes, options } = signatureKey(input, 'private')
-    return output(curve.sign(this.state.digest(), bytes, options), encoding)
-  }
+Sign.prototype.sign = function sign(input, encoding) {
+  const { curve, bytes, options } = signatureKey(input, 'private')
+  return output(curve.sign(this.state.digest(), bytes, options), encoding)
 }
 
-export class Verify extends SigningStream {
-  verify(input, signature, encoding) {
-    const { curve, bytes, options } = signatureKey(input, 'public')
-    // 验证 Node.js/OpenSSL 生成的标准 ECDSA 签名。签名端仍使用库的默认规范化输出。
-    return curve.verify(keyBytes(signature, encoding), this.state.digest(), bytes, { ...options, lowS: false })
-  }
+Verify.prototype.verify = function verify(input, signature, encoding) {
+  const { curve, bytes, options } = signatureKey(input, 'public')
+  // 验证 Node.js/OpenSSL 生成的标准 ECDSA 签名。签名端仍使用库的默认规范化输出。
+  return curve.verify(keyBytes(signature, encoding), this.state.digest(), bytes, { ...options, lowS: false })
 }
 
 export function keyMethods(randomBytes) {
+  // 两种写入器共用流操作，分别直接继承当前会话的 Writable。
+  for (const [name, Type] of Object.entries({ Sign, Verify })) {
+    Object.defineProperty(Type, 'name', { value: name })
+    Object.setPrototypeOf(Type, Stream.Writable)
+    Object.setPrototypeOf(Type.prototype, Stream.Writable.prototype)
+    for (const [key, method] of Object.entries(Type.prototype)) {
+      Object.defineProperty(method, 'name', { value: key })
+    }
+  }
   class ECDH {
     #curve
     #private

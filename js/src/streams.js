@@ -300,7 +300,20 @@ export function streamModules(bufferModule, zlib) {
   installCompletion()
   constructorNames({ Blob: MemoryBlob, File: MemoryFile }, true)
   const { Stream, Readable, Writable, Duplex, Transform, PassThrough } = stream
+  // 流在清理监听器后可能留下空槽。只列出仍有监听器的事件，保留符号键。
+  Stream.prototype.eventNames = function eventNames() {
+    const events = this._events
+    return Reflect.ownKeys(events).filter(key => {
+      const entry = events[key]
+      return typeof entry === 'function' || Array.isArray(entry) && entry.length > 0
+    })
+  }
   constructorNames({ Stream, Readable, Writable, Duplex, Transform, PassThrough, ReadableStreamTee, Buffer: bufferModule.Buffer })
+  // 依赖转发的迭代方法会被打包器改名，保留公共方法的可观察名称和原始调用行为。
+  for (const name of ['drop', 'take', 'every', 'filter', 'flatMap', 'forEach', 'find', 'map', 'reduce', 'some', 'toArray', 'compose']) {
+    const method = Readable.prototype[name]
+    if (method.name !== name) Object.defineProperty(method, 'name', { value: name })
+  }
   globalThis.Blob ??= MemoryBlob
   globalThis.File ??= MemoryFile
   installBuffer(bufferModule)

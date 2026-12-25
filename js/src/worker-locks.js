@@ -48,7 +48,12 @@ class LockManager {
     }
     name = '' + name
     if (typeof callback !== 'function') invalidArgumentType('callback', 'of type function', callback)
-    const mode = options?.mode === undefined ? 'exclusive' : String(options.mode)
+    if (typeof options === 'function') options = undefined
+    if (options != null && typeof options !== 'object') {
+      throw Object.assign(new TypeError('Value cannot be converted to a dictionary'), { code: 'ERR_INVALID_ARG_TYPE' })
+    }
+    const inputMode = options?.mode
+    const mode = inputMode === undefined ? 'exclusive' : String(inputMode)
     const ifAvailable = !!options?.ifAvailable
     const steal = !!options?.steal
     const signal = options?.signal
@@ -58,6 +63,9 @@ class LockManager {
       })
     }
     if (signal !== undefined) {
+      if (!signal || typeof signal !== 'object') {
+        throw Object.assign(new TypeError('signal is not an object.'), { code: 'ERR_INVALID_ARG_TYPE' })
+      }
       if (typeof signal?.aborted !== 'boolean') invalidArgumentType('options.signal', 'an instance of AbortSignal', signal)
       signal.throwIfAborted()
     }

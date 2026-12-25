@@ -8,7 +8,7 @@ import { gcm } from '@noble/ciphers/aes.js'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { compare } from '@stablelib/constant-time'
 import { v4, v7 } from 'uuid'
-import { Transform } from '@jspm/core/nodelibs/stream'
+import { Stream, Transform } from '@jspm/core/nodelibs/stream'
 import { StringDecoder } from '@jspm/core/nodelibs/string_decoder'
 import { library } from './forge'
 import { rsaSignature } from './rsa'
@@ -33,25 +33,43 @@ function output(raw, encoding) {
   return encoding && encoding !== 'buffer' ? value.toString(encoding) : value
 }
 
-class Hash extends Transform {
-  #state
-  constructor(name, options, state) {
+// 直接调用 update / digest 不需要流缓冲区。首次读取任一侧状态时才按原选项初始化 Transform。
+function LazyTransform(options) {
+  this._options = options
+}
+for (const state of ['_readableState', '_writableState']) {
+  Object.defineProperty(LazyTransform.prototype, state, {
+    enumerable: true, configurable: true,
+    get() {
+      Stream.Transform.call(this, this._options)
+      this._writableState.decodeStrings = false
+      return this[state]
+    },
+    set(value) {
+      Object.defineProperty(this, state, { value, configurable: true, writable: true, enumerable: true })
+    },
+  })
+}
+
+const digestStates = new WeakMap()
+class Hash extends LazyTransform {
+  constructor(name, options, state = undefined) {
     super(options)
-    this.#state = state ?? createState(name, options?.outputLength)
+    digestStates.set(this, state ?? createState(name, options?.outputLength))
   }
   update(input, encoding) {
-    this.#state.update(bytes(input, encoding))
+    digestStates.get(this).update(bytes(input, encoding))
     return this
   }
   copy(options) {
-    return new Hash(undefined, options, this.#state.clone())
+    return new Hash(undefined, options, digestStates.get(this).clone())
   }
   digest(encoding) {
-    return output(this.#state.digest(), encoding)
+    return output(digestStates.get(this).digest(), encoding)
   }
   _transform(input, encoding, done) {
     try {
-      this.update(input)
+      this.update(input, encoding)
       done()
     } catch (error) {
       done(error)
@@ -62,11 +80,44 @@ class Hash extends Transform {
   }
 }
 
-class Hmac extends Hash {
+class Hmac extends LazyTransform {
   constructor(name, key, options) {
     if (key instanceof KeyObject && key.type !== 'secret') throw new TypeError('Expected a secret key')
-    super(undefined, options, hmac.create(fixedDigest(name), keyBytes(key, options?.encoding)))
+    super(options)
+    digestStates.set(this, hmac.create(fixedDigest(name), keyBytes(key, options?.encoding)))
   }
+  digest(encoding) {
+    return output(digestStates.get(this).digest(), encoding)
+  }
+  _flush(done) {
+    done(null, this.digest())
+  }
+}
+Hmac.prototype.update = Hash.prototype.update
+Hmac.prototype._transform = Hash.prototype._transform
+for (const Type of [Hash, Hmac]) {
+  for (const key of Object.getOwnPropertyNames(Type.prototype)) {
+    if (key !== 'constructor') Object.defineProperty(Type.prototype, key, { enumerable: true })
+  }
+}
+
+// 只有显式调用旧构造器才警告。工厂、copy 和内部调用继续使用原构造器。
+function deprecatedConstructor(Type, code) {
+  let warned = false
+  function deprecated(...args) {
+    if (!warned && !process.noDeprecation) {
+      warned = true
+      process.emitWarning('crypto.' + Type.name + ' constructor is deprecated.', 'DeprecationWarning', code)
+    }
+    return Reflect.construct(Type, args, new.target ?? Type)
+  }
+  Object.setPrototypeOf(deprecated, Type)
+  Object.defineProperties(deprecated, {
+    name: { value: 'deprecated' },
+    length: { value: Type.length },
+    prototype: { value: Type.prototype },
+  })
+  return deprecated
 }
 
 class Mac extends Hmac {
@@ -236,6 +287,9 @@ function callbackResult(promise, callback) {
 }
 
 export async function cryptoModule(request) {
+  constructorNames({ LazyTransform, Hash, Hmac })
+  Object.setPrototypeOf(LazyTransform, Stream.Transform)
+  Object.setPrototypeOf(LazyTransform.prototype, Stream.Transform.prototype)
   // 小请求可直接使用预取的系统熵。需要更多数据时，可转换的调用点等待宿主补齐。
   const refill = async size => Buffer.from(await request('random', [size]).promise, 'base64')
   const capacity = 65536
@@ -374,7 +428,9 @@ export async function cryptoModule(request) {
       fill(target, args[0], args[1], callback)
     },
     getHashes: () => digestNames.slice(),
-    Hash, Hmac, Cipheriv, Decipheriv, X509Certificate,
+    Hash: deprecatedConstructor(Hash, 'DEP0179'),
+    Hmac: deprecatedConstructor(Hmac, 'DEP0181'),
+    Cipheriv, Decipheriv, X509Certificate,
     hash(name, input, encoding = 'hex') {
       return new Hash(name, typeof encoding === 'object' ? encoding : undefined)
         .update(input).digest(typeof encoding === 'string' ? encoding : encoding.outputEncoding ?? 'hex')

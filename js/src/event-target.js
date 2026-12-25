@@ -54,6 +54,30 @@ function invalid(name) {
   throw Object.assign(new TypeError('Invalid ' + name), { code: 'ERR_INVALID_ARG_TYPE' })
 }
 
+// 按输入顺序完成 Web IDL 序列校验。重复信号只注册一次，但仍占据原始索引。
+function signalSources(signals) {
+  const object = value => value !== null && (typeof value === 'object' || typeof value === 'function')
+  function reject(message = 'signals cannot be converted to sequence.') {
+    throw Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  if (!object(signals)) reject()
+  const iterator = signals[Symbol.iterator]
+  if (typeof iterator !== 'function') reject()
+  const cursor = Reflect.apply(iterator, signals, [])
+  if (!object(cursor)) reject()
+  const next = cursor.next
+  if (typeof next !== 'function') reject()
+  const sources = new Set()
+  for (let index = 0; ; index++) {
+    const step = Reflect.apply(next, cursor, [])
+    if (!object(step)) reject()
+    if (step.done) return sources
+    const signal = step.value
+    if (!states.has(signal)) reject('signals[' + index + '] is not of type AbortSignal.')
+    sources.add(signal)
+  }
+}
+
 function missing(argument) {
   const label = argument === 'listener' ? '"type" and "listener" arguments' : '"' + argument + '" argument'
   throw Object.assign(new TypeError('The ' + label + ' must be specified'), { code: 'ERR_MISSING_ARGS' })
@@ -371,9 +395,7 @@ export class AbortSignal extends EventTarget {
     return signal
   }
   static any(signals) {
-    if (typeof signals?.[Symbol.iterator] !== 'function') invalid('signals')
-    const sources = new Set(signals)
-    for (const source of sources) if (!states.has(source)) invalid('signal')
+    const sources = signalSources(signals)
     const result = new AbortSignal(createSignal)
     const roots = new Set()
     for (const source of sources) {

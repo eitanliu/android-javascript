@@ -34,8 +34,52 @@ class SessionWorkers(
     val memory = parent?.memory ?: WorkerMemory()
     private val routes = parent?.routes ?: Routes()
     private val threadId = parent?.threadId ?: 0L
+    private val changes = Channel<Unit>(Channel.CONFLATED)
+    @Volatile
+    private var environment = parent?.environment?.also { it.subscribe(changes) }
 
     class Packet(val value: JsonObject, val buffers: List<ByteArray> = emptyList())
+
+    // 只保存脚本传入的变量。一个未选择 SHARE_ENV 的子会话可以独立创建自己的共享组。
+    class Environment(initial: JsonObject) {
+        private val values = initial.toMutableMap()
+        private val listeners = mutableSetOf<Channel<Unit>>()
+        private var revision = 0L
+
+        @Synchronized
+        fun subscribe(listener: Channel<Unit>) {
+            listeners.add(listener)
+        }
+
+        @Synchronized
+        fun unsubscribe(listener: Channel<Unit>) {
+            listeners.remove(listener)
+        }
+
+        @Synchronized
+        fun change(name: String, value: JsonElement, sender: Channel<Unit>): JsonObject {
+            if (value == JsonNull) values.remove(name) else values[name] = value
+            revision++
+            for (listener in listeners) if (listener !== sender) listener.trySend(Unit)
+            return snapshot()
+        }
+
+        @Synchronized
+        fun snapshot() = buildJsonObject {
+            put("revision", revision)
+            put("values", JsonObject(values.toMap()))
+        }
+    }
+
+    private fun withEnvironment(value: JsonObject): JsonObject {
+        val shared = environment ?: return value
+        return JsonObject(value + ("environment" to shared.snapshot()))
+    }
+
+    private fun deliverWithEnvironment(packet: Packet, deliver: (Packet) -> JsonElement): JsonElement {
+        if (environment == null) return deliver(packet)
+        return deliver(Packet(withEnvironment(packet.value), packet.buffers))
+    }
 
     // 每一棵会话树独立寻址。发送方等到接收方同步派发完成才得到结果，不占用 parentPort 队列。
     class Routes {
@@ -108,7 +152,13 @@ class SessionWorkers(
         }
     }
 
-    class Pipe(val memory: WorkerMemory, val routes: Routes, options: JsonObject, buffers: List<ByteArray>) {
+    class Pipe(
+        val memory: WorkerMemory,
+        val routes: Routes,
+        val environment: Environment?,
+        options: JsonObject,
+        buffers: List<ByteArray>,
+    ) {
         val links = mutableSetOf<String>()
         val threadId = options.getValue("threadId").jsonPrimitive.long
         var initial: Packet? = Packet(memory.deliver(options.getValue("data").jsonObject, links), buffers)
@@ -133,6 +183,8 @@ class SessionWorkers(
     // 启动函数持有完整的项目快照。取消会话协程后立即断开引用，不等待系统释放端口和回调。
     override fun close() {
         openSession = null
+        environment?.unsubscribe(changes)
+        changes.cancel()
         routes.remove(threadId)
         memory.locks.close(this)
     }
@@ -147,10 +199,21 @@ class SessionWorkers(
     ): JsonElement {
         when (args.first().jsonPrimitive.content) {
             "lock" -> return memory.locks.perform(this, args)
-            "route" -> return JsonPrimitive(routes.send(threadId, args, buffers))
+            "envChange" -> return checkNotNull(environment).change(args[1].jsonPrimitive.content, args[2], changes)
+            "route" -> {
+                val status = routes.send(threadId, args, buffers)
+                return withEnvironment(buildJsonObject { put("status", status) })
+            }
             "routeAck" -> routes.acknowledge(threadId, args[1].jsonPrimitive.long, args[2].jsonPrimitive.content)
             "start" -> {
-                val pipe = Pipe(memory, routes, args[1].jsonObject, buffers)
+                val options = args[1].jsonObject
+                val shared = if (options["shareEnv"] == JsonPrimitive(true)) {
+                    environment ?: Environment(options.getValue("env").jsonObject).also {
+                        it.subscribe(changes)
+                        environment = it
+                    }
+                } else null
+                val pipe = Pipe(memory, routes, shared, options, buffers)
                 children[id] = pipe
                 var status = 1
                 pipe.job = scope.launch {
@@ -183,9 +246,9 @@ class SessionWorkers(
                 val message = packet.value
                 if (message["event"] == JsonPrimitive("exit")) {
                     children.remove(key)
-                    return JsonObject(message + ("memory" to memory.finish(pipe.links)))
+                    return withEnvironment(JsonObject(message + ("memory" to memory.finish(pipe.links))))
                 }
-                return deliver(packet)
+                return deliverWithEnvironment(packet, deliver)
             }
             "post" -> children[args[1].jsonPrimitive.long]?.let { pipe ->
                 val data = memory.deliver(args[2].jsonObject, pipe.links)
@@ -197,11 +260,18 @@ class SessionWorkers(
                 val pipe = checkNotNull(parent)
                 val initial = checkNotNull(pipe.initial)
                 pipe.initial = null
-                return deliver(initial)
+                return deliverWithEnvironment(initial, deliver)
             }
             "receive" -> {
-                if (args.getOrNull(1) == JsonPrimitive("route")) return deliver(routes.receive(threadId))
-                return deliver(checkNotNull(parent).input.receive())
+                val packet = when (args.getOrNull(1)?.jsonPrimitive?.content) {
+                    "environment" -> {
+                        changes.receive()
+                        return checkNotNull(environment).snapshot()
+                    }
+                    "route" -> routes.receive(threadId)
+                    else -> checkNotNull(parent).input.receive()
+                }
+                return deliverWithEnvironment(packet, deliver)
             }
             "stdinWrite" -> children[args[1].jsonPrimitive.long]?.let { pipe ->
                 if (buffers.isEmpty()) {

@@ -193,3 +193,25 @@ export function stripTypeScriptTypes(code, options = {}) {
     throw error
   }
 }
+
+export function typeScriptFile(filename) {
+  return filename?.endsWith('.ts') || filename?.endsWith('.mts') || filename?.endsWith('.cts')
+}
+
+// 仅缓存当前会话中每个模块最近一次成功擦除的结果。内存卷覆盖文件后必须比较原文。
+export function typeScriptLoader() {
+  const compiled = new Map()
+  return function compile(file, source) {
+    if (source === undefined) return
+    if (file.split('/').includes('node_modules')) {
+      throw Object.assign(new Error('Stripping types is currently unsupported for files under node_modules, for "' + file + '"'), {
+        code: 'ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING',
+      })
+    }
+    const previous = compiled.get(file)
+    if (previous?.source === source) return previous.code
+    const code = stripTypeScriptTypes(source)
+    compiled.set(file, { source, code })
+    return code
+  }
+}

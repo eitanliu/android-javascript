@@ -306,7 +306,7 @@ function register(parent, suite, mode, name, options, fn) {
   validate(options)
   const group = createScope(parent, name || fn?.name || '<anonymous>', options, fn, suite)
   group.context = createContext(group)
-  group.report?.register(group)
+  if (group.report && !group.report.register(group)) return Promise.resolve()
   if (options.plan !== undefined) group.context.plan(options.plan)
   if (suite && fn && !options.skip) {
     const previous = building
@@ -370,6 +370,7 @@ function run(options = {}) {
           scope.children.at(-1).importError = importError
         }
       }
+      report.select(scope)
       for (const child of scope.children) await execute(child)
       await hooks(scope.after, scope)
       await finishSnapshots()

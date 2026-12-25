@@ -1,5 +1,6 @@
 import path from 'path-browserify'
 import { detectsModule } from './esm'
+import { typeScriptFile } from './module-types'
 
 export function canonical(name) {
   if (typeof name !== 'string' || /[\0\\]/.test(name)) throw new TypeError('Invalid module path')
@@ -125,7 +126,7 @@ export function resolver(files, builtins) {
     throw failure('MODULE_NOT_FOUND', 'Missing package export: ' + name)
   }
 
-  function resolve(name, dir, mode = 'require') {
+  function resolve(name, dir, mode = 'require', parent) {
     if (typeof name !== 'string' || !name) {
       throw Object.assign(new TypeError('Expected a module name'), {
         code: typeof name === 'string' ? 'ERR_INVALID_ARG_VALUE' : 'ERR_INVALID_ARG_TYPE',
@@ -136,7 +137,14 @@ export function resolver(files, builtins) {
     if (!prefixOnly.has(name) && Object.hasOwn(builtins, key)) return 'node:' + key
     if (key !== name) throw failure('ERR_UNKNOWN_BUILTIN_MODULE', 'Unsupported builtin ' + name)
     if (name.startsWith('/') || /^\.{1,2}(\/|$)/.test(name)) {
-      const file = lookup(canonical(name.startsWith('/') ? name : dir + '/' + name))
+      const target = canonical(name.startsWith('/') ? name : dir + '/' + name)
+      // TypeScript 的 ES 导入必须写精确文件名，不能把 .js 替换成 .ts 或自动补后缀。
+      if (mode === 'import' && (typeScriptFile(parent) || typeScriptFile(name))) {
+        if (files.has(target)) return real(target)
+        if (isDirectory(target)) throw failure('ERR_UNSUPPORTED_DIR_IMPORT', 'Directory import is not supported: ' + target)
+        throw failure('ERR_MODULE_NOT_FOUND', 'Cannot find module ' + target)
+      }
+      const file = lookup(target)
       if (file) return file
     } else {
       const owner = scope(dir)
@@ -149,7 +157,7 @@ export function resolver(files, builtins) {
         if (target.startsWith('../') || target.startsWith('/')) {
           throw failure('ERR_INVALID_PACKAGE_TARGET', 'Invalid package import: ' + name)
         }
-        return resolve(target, owner, mode)
+        return resolve(target, owner, mode, parent)
       }
       const parts = name.split('/')
       if (parts.some(part => !part || part === '.' || part === '..')) throw new Error('Invalid package path')
@@ -168,19 +176,29 @@ export function resolver(files, builtins) {
         if (found) return found
       }
     }
-    throw failure('MODULE_NOT_FOUND', 'Cannot find module ' + name)
+    const missing = mode === 'import' && typeScriptFile(parent) ? 'ERR_MODULE_NOT_FOUND' : 'MODULE_NOT_FOUND'
+    throw failure(missing, 'Cannot find module ' + name)
   }
   resolve.clearManifests = () => {
     manifests.clear()
     formats.clear()
   }
+  function packageType(file) {
+    const root = scope(path.dirname(file))
+    return root === undefined ? undefined : metadata(root).type
+  }
+  resolve.typeScriptFormat = file => {
+    if (file.endsWith('.mts')) return 'module-typescript'
+    if (file.endsWith('.cts')) return 'commonjs-typescript'
+    const type = packageType(file)
+    return type === 'module' || type === 'commonjs' ? type + '-typescript' : 'typescript'
+  }
   resolve.isModule = file => {
-    if (file.endsWith('.mjs')) return true
-    if (path.extname(file) && !file.endsWith('.js')) return false
+    if (file.endsWith('.mjs') || file.endsWith('.mts')) return true
+    if (path.extname(file) && !file.endsWith('.js') && !file.endsWith('.ts')) return false
     if (file.startsWith('node:')) return false
     if (formats.has(file)) return formats.get(file)
-    const root = scope(path.dirname(file))
-    const type = root === undefined ? undefined : metadata(root).type
+    const type = packageType(file)
     const esm = type === 'module' || (type !== 'commonjs' && detectsModule(files.get(file) ?? ''))
     formats.set(file, esm)
     return esm

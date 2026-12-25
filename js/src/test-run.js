@@ -1,11 +1,37 @@
 import { Readable } from '@jspm/core/nodelibs/stream'
 import path from 'path-browserify'
+import { inspect } from 'node-inspect-extracted'
 import { operationTarget } from './host-sync'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 
 function unsupported(message) {
   throw Object.assign(new Error(message), { code: 'ERR_NOT_SUPPORTED' })
+}
+
+function patterns(value, key) {
+  if (value == null) return
+  return (Array.isArray(value) ? value : [value]).map((item, index) => {
+    const name = 'options.' + key + '[' + index + ']'
+    if (item instanceof RegExp) return new RegExp(item)
+    if (typeof item !== 'string') invalidArgumentType(name, 'of type string or an instance of RegExp', item)
+    const literal = /^\/(.*)\/([a-z]*)$/.exec(item)
+    try {
+      return literal ? new RegExp(literal[1], literal[2]) : new RegExp(item)
+    } catch (error) {
+      const message = "The property '" + name + "' is an invalid regular expression. " + error.message + '. Received ' + inspect(item)
+      throw Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_VALUE' })
+    }
+  })
+}
+
+function matches(list, group) {
+  return list?.some(pattern => {
+    pattern.lastIndex = 0
+    if (pattern.test(group.name)) return true
+    pattern.lastIndex = 0
+    return pattern.test(group.patternName)
+  })
 }
 
 function validate(options) {
@@ -48,7 +74,8 @@ function validate(options) {
     if (typeof file !== 'string') invalidArgumentType('path', 'of type string', file)
   }
   if (concurrency != null && concurrency !== false && concurrency !== 1) unsupported('Concurrent test runs are unavailable')
-  const supported = ['files', 'isolation', 'setup', 'cwd', 'concurrency', 'timeout', 'signal']
+  const supported = ['files', 'isolation', 'setup', 'cwd', 'concurrency', 'timeout', 'signal',
+    'only', 'testNamePatterns', 'testSkipPatterns']
   for (const key of Object.keys(options)) {
     if (!supported.includes(key) && options[key] != null && options[key] !== false) unsupported('Unsupported option: ' + key)
   }
@@ -76,6 +103,35 @@ function location(file) {
 }
 
 class TestReport {
+  constructor(options) {
+    this.include = patterns(options.testNamePatterns, 'testNamePatterns')
+    this.exclude = patterns(options.testSkipPatterns, 'testSkipPatterns')
+    this.only = options.only === true
+  }
+
+  // 套件本身、其后代都可能命中。先完成发现，再发出可见用例的排队事件，保留原始 testId。
+  select(scope) {
+    const discover = group => {
+      group.included = !this.include || group.parent.included || matches(this.include, group)
+      group.excluded = group.parent.excluded || matches(this.exclude, group)
+      group.focused = group.options.only ?? group.parent.focused
+      if (group.options.only) this.only = true
+      for (const child of group.children) discover(child)
+      group.hasMatch = group.included || group.children.some(child => child.hasMatch)
+      group.hasFocus = group.focused || group.children.some(child => child.hasFocus)
+    }
+    for (const group of scope.children) discover(group)
+    const prune = parent => {
+      parent.children = parent.children.filter(group => {
+        if (group.excluded || !group.hasMatch || group.options.only === false || (this.only && !group.hasFocus)) return false
+        prune(group)
+        return true
+      })
+    }
+    prune(scope)
+    for (const group of scope.children) this.enqueue(group)
+  }
+
   stream = new TestsStream()
   #id = 0
   #start = performance.now()
@@ -89,16 +145,22 @@ class TestReport {
 
   register(group) {
     const { parent, name, depth: nesting, options } = group
+    group.patternName = parent.patternName ? parent.patternName + ' ' + name : name
     const tags = Array.isArray(options.tags) ? options.tags.slice() : []
     group.location = location(group.context.filePath)
     group.info = { nesting, name, testId: ++this.#id, parentId: parent.info?.testId ?? 0, tags, ...group.location }
     group.messages = []
-    if (!parent.suite) this.enqueue(group)
+    if (parent.parent && !parent.suite) {
+      if (matches(this.exclude, group) || options.only === false ||
+          (this.only && !parent.focused && !options.only)) return false
+      this.enqueue(group)
+    }
+    return true
   }
 
   enqueue(group) {
     this.send('test:enqueue', { ...group.info, type: group.suite ? 'suite' : 'test' })
-    if (!group.parent.children.length && !group.parent.count) this.dequeue(group)
+    if (!group.parent.count && (!group.parent.children.length || group.parent.children[0] === group)) this.dequeue(group)
   }
 
   dequeue(group) {
@@ -171,7 +233,7 @@ class TestReport {
 // 仅使用当前会话的模块加载器。显式文件列表不会触发目录扫描，也不会创建额外进程。
 export function runFiles(options, execute) {
   validate(options)
-  const report = new TestReport()
+  const report = new TestReport(options)
   const { files, setup, cwd = process.cwd() } = options
   const entries = files.map(name => ({ name, file: path.resolve(cwd, name) }))
   const load = operationTarget(globalThis.require)

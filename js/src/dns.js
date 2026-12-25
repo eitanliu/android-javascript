@@ -1,6 +1,9 @@
 import packet from 'dns-packet'
 import ipaddr from 'ipaddr.js'
 import { isIP } from './addresses'
+import { inspect } from 'node-inspect-extracted'
+import { invalidArgumentType } from './platform-operations'
+import { constructorNames } from './properties'
 
 const records = {
   A: 1, NS: 2, CNAME: 5, SOA: 6, PTR: 12, MX: 15, TXT: 16, AAAA: 28, SRV: 33,
@@ -9,6 +12,10 @@ const records = {
 const names = {
   A: '4', AAAA: '6', ANY: 'Any', NS: 'Ns', CNAME: 'Cname', SOA: 'Soa', PTR: 'Ptr', MX: 'Mx',
   TXT: 'Txt', SRV: 'Srv', NAPTR: 'Naptr', TLSA: 'Tlsa', CAA: 'Caa',
+}
+
+function queryName(type) {
+  return type === 'reverse' ? 'getHostByAddr' : 'query' + type[0] + type.slice(1).toLowerCase()
 }
 
 function format({ type, data, ttl }, all, withTtl) {
@@ -55,29 +62,69 @@ function dnsError(code, host, syscall) {
   return error
 }
 
+function fail(code, message, Type = TypeError) {
+  const error = Object.assign(new Type(message), { code })
+  Object.defineProperty(error, 'toString', {
+    configurable: true,
+    writable: true,
+    value() {
+      return this.name + ' [' + this.code + ']: ' + this.message
+    },
+  })
+  throw error
+}
+
+function invalidValue(name, value, reason = 'is invalid') {
+  const kind = name.includes('.') ? 'property' : 'argument'
+  fail('ERR_INVALID_ARG_VALUE', "The " + kind + " '" + name + "' " + reason + '. Received ' + inspect(value))
+}
+
+function oneOf(name, value, choices) {
+  if (!choices.includes(value)) invalidValue(name, value, 'must be one of: ' + choices.map(item => inspect(item)).join(', '))
+}
+
+function validateName(name, value) {
+  if (typeof value !== 'string') invalidArgumentType(name, 'of type string', value)
+  if (value.includes('\0')) invalidValue(name, value, 'must be a string without null bytes')
+}
+
+function validateCallback(callback) {
+  if (typeof callback !== 'function') invalidArgumentType('callback', 'of type function', callback)
+}
+
+function validatePort(value) {
+  if (!['string', 'number'].includes(typeof value) || !String(value).trim() || !Number.isInteger(+value) ||
+      +value < 0 || +value > 65535) {
+    const received = value == null ? String(value) : 'type ' + typeof value + ' (' + inspect(value) + ')'
+    fail('ERR_SOCKET_BAD_PORT', 'Port should be >= 0 and < 65536. Received ' + received + '.', RangeError)
+  }
+}
+
 function resolverValue(value, name, min, max) {
-  if (typeof value !== 'number') throw Object.assign(new TypeError('Invalid ' + name), { code: 'ERR_INVALID_ARG_TYPE' })
+  if (typeof value !== 'number') invalidArgumentType('options.' + name, 'of type number', value)
   if (!Number.isInteger(value) || value < min || value > max) {
-    throw Object.assign(new RangeError('Invalid ' + name), { code: 'ERR_OUT_OF_RANGE' })
+    const requirement = Number.isInteger(value) ? '>= ' + min + ' && <= ' + max : 'an integer'
+    fail('ERR_OUT_OF_RANGE', 'The value of "options.' + name + '" is out of range. It must be ' +
+      requirement + '. Received ' + inspect(value), RangeError)
   }
   return value
 }
 
 function normalizeServers(values) {
-  if (!Array.isArray(values)) throw dnsError('ERR_INVALID_ARG_TYPE', 'servers')
-  return [...new Set(values.map(value => {
-    if (typeof value !== 'string') throw dnsError('ERR_INVALID_ARG_TYPE', 'server')
+  if (!Array.isArray(values)) invalidArgumentType('servers', 'an instance of Array', values)
+  return [...new Set(values.map((value, index) => {
+    validateName('servers[' + index + ']', value)
     let host = value
     let port = 53
     if (!isIP(value)) {
       const parts = /^(?:\[([^\]]+)\]|([^:]+))(?::(\d+))?$/.exec(value)
-      if (!parts) throw dnsError('ERR_INVALID_IP_ADDRESS', value)
+      if (!parts) fail('ERR_INVALID_IP_ADDRESS', 'Invalid IP address: ' + value)
       host = parts[1] ?? parts[2]
       port = Number(parts[3]) || 53
     }
     const family = isIP(host)
-    if (!family) throw dnsError('ERR_INVALID_IP_ADDRESS', value)
-    if (port > 65535) throw dnsError('ERR_SOCKET_BAD_PORT', value)
+    if (!family) fail('ERR_INVALID_IP_ADDRESS', 'Invalid IP address: ' + value)
+    validatePort(port)
     const address = ipaddr.parse(host).toString()
     if (port === 53) return address
     return (family === 6 ? '[' + address + ']' : address) + ':' + port
@@ -86,45 +133,76 @@ function normalizeServers(values) {
 
 export function dnsModules(request, servers) {
   let order = 'verbatim'
+  const orders = ['verbatim', 'ipv4first', 'ipv6first']
   const routing = {
     ...NODE_DNS_CODES,
     getDefaultResultOrder: () => order,
     setDefaultResultOrder(value) {
-      if (!['verbatim', 'ipv4first', 'ipv6first'].includes(value)) throw new TypeError('Invalid result order')
+      oneOf('dnsOrder', value, orders)
       order = value
     },
   }
-  async function lookup(host, options = {}) {
-    const requested = typeof options === 'number' ? options : options.family ?? 0
-    const family = requested === 'IPv4' ? 4 : requested === 'IPv6' ? 6 : requested
-    if (![0, 4, 6].includes(family)) throw new TypeError('Invalid address family')
+  // 参数错误在创建 Promise 或发起宿主请求前抛出。仅回调接口接受 IPv4 和 IPv6 字符串。
+  function lookupOptions(options, callbackMode) {
+    const numeric = typeof options === 'number'
+    if (!numeric && options != null && typeof options !== 'object') {
+      invalidArgumentType('options', 'of type object or integer', options)
+    }
+    const hints = options?.hints
+    if (hints != null) {
+      if (typeof hints !== 'number') invalidArgumentType('options.hints', 'of type number', hints)
+      if (hints & ~(routing.V4MAPPED | routing.ADDRCONFIG | routing.ALL)) invalidValue('hints', hints >>> 0)
+    }
+    let family = numeric ? options : options?.family ?? 0
+    if (callbackMode && (family === 'IPv4' || family === 'IPv6')) family = Number(family.at(-1))
+    oneOf(numeric ? 'family' : 'options.family', family, [0, 4, 6])
+    const all = options?.all ?? false
+    if (typeof all !== 'boolean') invalidArgumentType('options.all', 'of type boolean', all)
+    const verbatim = options?.verbatim
+    if (verbatim != null && typeof verbatim !== 'boolean') invalidArgumentType('options.verbatim', 'of type boolean', verbatim)
+    const selected = options?.order ?? (verbatim == null ? order : verbatim ? 'verbatim' : 'ipv4first')
+    oneOf('options.order', selected, orders)
+    return { family, all, selected }
+  }
+  function lookupResult(host, { family, all, selected }) {
+    if (!host) return all ? [] : { address: null, family: family === 6 ? 6 : 4 }
     const literal = isIP(host)
-    const values = literal ? [{ address: host, family: literal }]
-      : await request('socket', ['lookup', host, family]).promise
-    const selected = options.order ?? (options.verbatim === false ? 'ipv4first' : order)
-    if (selected !== 'verbatim') values.sort((a, b) => selected === 'ipv4first' ? a.family - b.family : b.family - a.family)
-    return options.all ? values : values[0]
+    if (literal) {
+      const item = { address: host, family: literal }
+      return all ? [item] : item
+    }
+    return request('socket', ['lookup', host, family]).promise.then(values => {
+      if (selected !== 'verbatim') values.sort((a, b) => selected === 'ipv4first' ? a.family - b.family : b.family - a.family)
+      return all ? values : values[0]
+    })
+  }
+  function lookup(host, options) {
+    if (host) validateName('hostname', host)
+    return Promise.resolve(lookupResult(host, lookupOptions(options, false)))
   }
 
-  class PromiseResolver {
+  let query
+  class ResolverBase {
     #pending = new Set()
     #servers = servers?.length ? normalizeServers(servers) : undefined
     #local = new Map()
     #timeout
     #tries
     #maxTimeout
-    constructor(options) {
+    constructor(options = undefined) {
       const { timeout = -1, tries = 4, maxTimeout = 0 } = { ...options }
       this.#timeout = resolverValue(timeout, 'timeout', -1, 0x7fffffff)
       this.#tries = resolverValue(tries, 'tries', 1, 0x7fffffff)
       this.#maxTimeout = resolverValue(maxTimeout, 'maxTimeout', 0, 0xffffffff)
     }
     setLocalAddress(first, second) {
+      validateName('ipv4', first)
+      if (second !== undefined) validateName('ipv6', second)
       const addresses = new Map()
       for (const value of second === undefined ? [first] : [first, second]) {
-        if (typeof value !== 'string') throw dnsError('ERR_INVALID_ARG_TYPE', 'address')
         const family = isIP(value)
-        if (!family || addresses.has(family)) throw dnsError('ERR_INVALID_ARG_VALUE', value)
+        if (!family) fail('ERR_INVALID_ARG_VALUE', 'Invalid IP address.')
+        if (addresses.has(family)) fail('ERR_INVALID_ARG_VALUE', 'Cannot specify two IPv' + family + ' addresses.')
         addresses.set(family, ipaddr.parse(value).toString())
       }
       this.#local = addresses
@@ -141,18 +219,20 @@ export function dnsModules(request, servers) {
       for (const task of this.#pending) task()
       this.#pending.clear()
     }
-    async reverse(ip) {
-      if (!isIP(ip)) throw dnsError('EINVAL', ip)
+    static {
+      query = (resolver, type, host, ttl) => type === 'reverse'
+        ? resolver.#reverse(host) : resolver.#resolve(host, type, ttl)
+    }
+    async #reverse(ip) {
       if (this.#servers || this.#local.size) {
         const address = ipaddr.parse(ip)
         const host = isIP(ip) === 4 ? address.toByteArray().reverse().join('.') + '.in-addr.arpa'
           : Buffer.from(address.toByteArray()).toString('hex').split('').reverse().join('.') + '.ip6.arpa'
-        return this.resolve(host, 'PTR')
+        return this.#resolve(host, 'PTR', false)
       }
       return [await request('socket', ['reverse', ip]).promise]
     }
-    async resolve(host, type = 'A', options = {}) {
-      if (!Object.hasOwn(records, type)) throw new TypeError('Invalid DNS record type')
+    async #resolve(host, type, ttl) {
       const selected = this.#servers ?? [null]
       if (!selected.length) throw dnsError('ESERVFAIL', host)
       let task
@@ -160,7 +240,7 @@ export function dnsModules(request, servers) {
       const cancelled = new Promise((_, reject) => {
         stop = () => {
           task.cancel()
-          reject(dnsError('ECANCELLED', host, 'query' + type))
+          reject(dnsError('ECANCELLED', host, queryName(type)))
         }
         this.#pending.add(stop)
       })
@@ -188,11 +268,11 @@ export function dnsModules(request, servers) {
             raw = await Promise.race(pending)
             break
           } catch (error) {
-            if (!source && server === null && error.message === 'ENOTSUP' && (type === 'A' || type === 'AAAA') && !options.ttl) {
+            if (!source && server === null && error.message === 'ENOTSUP' && (type === 'A' || type === 'AAAA') && !ttl) {
               return (await lookup(host, { family: type === 'A' ? 4 : 6, all: true })).map(item => item.address)
             }
             if (index + 1 < attempts && ['ESERVFAIL', 'ETIMEOUT', 'ECONNREFUSED'].includes(error.message)) continue
-            if (/^E[A-Z]+$/.test(error.message)) throw dnsError(error.message, host, 'query' + type)
+            if (/^E[A-Z]+$/.test(error.message)) throw dnsError(error.message, host, queryName(type))
             throw error
           } finally {
             if (timer) clearTimeout(timer)
@@ -201,8 +281,8 @@ export function dnsModules(request, servers) {
         const response = packet.decode(Buffer.from(raw, 'base64'))
         const all = type === 'ANY'
         const results = response.answers.filter(item => all || item.type === type)
-          .map(item => format(item, all, options.ttl))
-        if (!results.length) throw dnsError('ENODATA', host, 'query' + type)
+          .map(item => format(item, all, ttl))
+        if (!results.length) throw dnsError('ENODATA', host, queryName(type))
         return type === 'SOA' ? results[0] : results
       } finally {
         this.#pending.delete(stop)
@@ -210,59 +290,85 @@ export function dnsModules(request, servers) {
     }
   }
 
-  class Resolver {
-    #async
-    constructor(options) {
-      this.#async = new PromiseResolver(options)
+  function recordType(type) {
+    if (typeof type !== 'string') invalidArgumentType('rrtype', 'of type string', type)
+    if (!Object.hasOwn(records, type)) invalidValue('rrtype', type)
+    return type
+  }
+
+  function resolveQuery(resolver, host, type, options, callback) {
+    validateName('name', host)
+    if (arguments.length === 5) validateCallback(callback)
+    const ttl = !!options?.ttl
+    if (type === 'reverse' && !isIP(host)) {
+      const error = Object.assign(dnsError('EINVAL', host, queryName(type)), { errno: -22 })
+      if (callback) throw error
+      return Promise.reject(error)
     }
-    setLocalAddress(first, second) {
-      this.#async.setLocalAddress(first, second)
+    const pending = query(resolver, type, host, ttl)
+    if (!callback) return pending
+    pending.then(result => callback(null, result), callback)
+    return {}
+  }
+
+  // 两种入口共享解析状态和取消逻辑，具体请求仍归属于创建它的 Resolver。
+  class Resolver extends ResolverBase {}
+  class PromiseResolver extends ResolverBase {}
+  constructorNames({ ResolverBase, Resolver })
+  constructorNames({ Resolver: PromiseResolver })
+  const methods = ['getServers', 'resolve']
+  const callbackMethods = Object.create(null)
+  const promiseMethods = Object.create(null)
+  for (const type of ['ANY', 'A', 'AAAA', 'CAA', 'CNAME', 'MX', 'NS', 'TLSA', 'TXT', 'SRV', 'PTR', 'NAPTR', 'SOA', 'reverse']) {
+    const method = type === 'reverse' ? 'reverse' : 'resolve' + names[type]
+    const callbackQuery = function (host, callback) {
+      const options = arguments.length > 2 ? callback : undefined
+      if (arguments.length > 2) callback = arguments[2]
+      return resolveQuery(this, host, type, options, callback)
     }
-    getServers() {
-      return this.#async.getServers()
+    const promiseQuery = function (host, options) {
+      return resolveQuery(this, host, type, options)
     }
-    setServers(values) {
-      this.#async.setServers(values)
-    }
-    cancel() {
-      this.#async.cancel()
-    }
-    reverse(ip, callback) {
-      return this.method('reverse', [ip, callback])
-    }
-    resolve(host, type, callback) {
-      if (typeof type === 'function') {
-        callback = type
-        type = 'A'
-      }
-      this.#async.resolve(host, type).then(result => callback(null, result), callback)
-    }
-    method(key, args) {
-      const callback = args.pop()
-      if (typeof callback !== 'function') throw new TypeError('Expected DNS callback')
-      this.#async[key](...args).then(result => callback(null, result), callback)
-    }
+    for (const fn of [callbackQuery, promiseQuery]) Object.defineProperty(fn, 'name', { value: queryName(type) })
+    Resolver.prototype[method] = callbackMethods[type] = callbackQuery
+    PromiseResolver.prototype[method] = promiseMethods[type] = promiseQuery
+    methods.push(method)
+  }
+  Resolver.prototype.resolve = function resolve(host, type, callback) {
+    if (typeof type === 'function') return callbackMethods.A.call(this, host, type)
+    return callbackMethods[recordType(type)].call(this, host, callback)
+  }
+  PromiseResolver.prototype.resolve = function resolve(host, type) {
+    return promiseMethods[type === undefined ? 'A' : recordType(type)].call(this, host)
   }
 
   let selected
   let callbacksLoaded = false
   let promisesLoaded = false
   let linked = false
-  const methods = ['getServers', 'resolve', 'reverse']
   function bind(api, values) {
     const resolver = new api.Resolver()
     if (values) resolver.setServers(values)
     for (const name of methods) api[name] = resolver[name].bind(resolver)
   }
-  async function lookupService(ip, port) {
-    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Invalid service port')
+  function validateService(ip, port) {
+    if (typeof ip !== 'string') invalidArgumentType('address', 'of type string', ip)
+    if (!isIP(ip)) invalidValue('address', ip)
+    validatePort(port)
+  }
+  async function service(ip, port) {
     const hostname = await request('socket', ['reverse', ip]).promise
     const services = { 22: 'ssh', 25: 'smtp', 53: 'domain', 80: 'http', 443: 'https' }
     return { hostname, service: services[port] ?? String(port) }
   }
+  function lookupService(ip, port) {
+    if (arguments.length !== 2) fail('ERR_MISSING_ARGS', 'The "address" and "port" arguments must be specified')
+    validateService(ip, port)
+    return service(ip, +port)
+  }
   const promises = {
     ...routing, lookup, lookupService, Resolver: PromiseResolver,
-    setServers(values) {
+    setServers: function defaultResolverSetServers(values) {
       selected = normalizeServers(values)
       bind(promises, selected)
     },
@@ -278,36 +384,53 @@ export function dnsModules(request, servers) {
       linked = true
       return loadPromises()
     },
-    setServers(values) {
+    setServers: function defaultResolverSetServers(values) {
       selected = normalizeServers(values)
       bind(dns, selected)
       if (linked) bind(promises, selected)
     },
     lookupService(ip, port, callback) {
-      lookupService(ip, port).then(result => callback(null, result.hostname, result.service), callback)
+      if (arguments.length !== 3) fail('ERR_MISSING_ARGS', 'The "address", "port", and "callback" arguments must be specified')
+      validateService(ip, port)
+      validateCallback(callback)
+      service(ip, +port).then(result => callback(null, result.hostname, result.service), callback)
+      return {}
     },
     lookup(host, options, callback) {
+      if (host) validateName('hostname', host)
       if (typeof options === 'function') {
         callback = options
-        options = {}
+        options = undefined
+      } else if (arguments.length === 2 && options != null && !['object', 'number'].includes(typeof options)) {
+        validateCallback(options)
       }
-      if (typeof callback !== 'function') throw new TypeError('Missing DNS callback')
-      lookup(host, options).then(result => {
+      validateCallback(callback)
+      const result = lookupResult(host, lookupOptions(options, true))
+      const done = result => {
         if (Array.isArray(result)) callback(null, result)
         else callback(null, result.address, result.family)
-      }, callback)
+      }
+      if (!host || isIP(host)) process.nextTick(done, result)
+      else result.then(done, callback)
+      return {}
     },
   }
-  for (const [type, suffix] of Object.entries(names)) {
-    const method = 'resolve' + suffix
-    PromiseResolver.prototype[method] = function (host, options) {
-      return this.resolve(host, type, options)
-    }
-    Resolver.prototype[method] = function (...args) {
-      return this.method(method, args)
-    }
-    methods.push(method)
-  }
+  constructorNames({ defaultResolverSetServers: dns.setServers })
+  constructorNames({ defaultResolverSetServers: promises.setServers })
+  const custom = Symbol.for('nodejs.util.promisify.custom')
+  Object.defineProperty(dns.lookup, custom, {
+    configurable: true,
+    value: (host, options) => new Promise((resolve, reject) => {
+      dns.lookup(host, options, (error, address, family) => {
+        if (error) reject(error)
+        else resolve(Array.isArray(address) ? address : { address, family })
+      })
+    }),
+  })
+  Object.defineProperty(dns.lookupService, custom, {
+    configurable: true,
+    value: async (ip, port) => lookupService(ip, port),
+  })
   // 两个入口首次加载时绑定当时的默认解析器，只有访问 dns.promises 才建立后续联动。
   return {
     callbacks() {

@@ -108,20 +108,6 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   })
   globalThis.Buffer = buffer.Buffer
   installWasmModules()
-  const crypto = await cryptoModule(request)
-  accessors(crypto.webcrypto, ['subtle'])
-  accessors(crypto, ['webcrypto', 'subtle', 'getRandomValues'], { configurable: false })
-  accessors(crypto, ['prng', 'pseudoRandomBytes', 'rng'], { enumerable: false, writable: true })
-  Object.defineProperty(crypto, 'fips', { get: crypto.getFips, set: crypto.setFips })
-  crypto.constants = NODE_CRYPTO_CONSTANTS
-  if (system.tlsBoringSslVersion !== undefined) {
-    const version = { value: system.tlsBoringSslVersion, enumerable: true, writable: false, configurable: false }
-    Object.defineProperty(constants, 'OPENSSL_VERSION_NUMBER', version)
-    Object.defineProperty(crypto.constants, 'OPENSSL_VERSION_NUMBER', version)
-  }
-  if (!globalThis.crypto) {
-    Object.defineProperty(globalThis, 'crypto', { get: () => crypto.webcrypto, enumerable: true, configurable: true })
-  }
   const zlib = compression(system.wasmCodecs, request)
   globalThis.performance ??= performance
   constructorNames({ URL, URLSearchParams, URLPattern, FormData, Headers, Request, Response }, true)
@@ -136,6 +122,22 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     queueMicrotask, structuredClone, process,
     host: Object.freeze(host),
   })
+  // 全局对象就绪后安装公开的流构造器，签名流和套接字继承相同的 Writable 与 Duplex。
+  const streams = streamModules(buffer, zlib)
+  const crypto = await cryptoModule(request)
+  accessors(crypto.webcrypto, ['subtle'])
+  accessors(crypto, ['webcrypto', 'subtle', 'getRandomValues'], { configurable: false })
+  accessors(crypto, ['prng', 'pseudoRandomBytes', 'rng'], { enumerable: false, writable: true })
+  Object.defineProperty(crypto, 'fips', { get: crypto.getFips, set: crypto.setFips })
+  crypto.constants = NODE_CRYPTO_CONSTANTS
+  if (system.tlsBoringSslVersion !== undefined) {
+    const version = { value: system.tlsBoringSslVersion, enumerable: true, writable: false, configurable: false }
+    Object.defineProperty(constants, 'OPENSSL_VERSION_NUMBER', version)
+    Object.defineProperty(crypto.constants, 'OPENSSL_VERSION_NUMBER', version)
+  }
+  if (!globalThis.crypto) {
+    Object.defineProperty(globalThis, 'crypto', { get: () => crypto.webcrypto, enumerable: true, configurable: true })
+  }
   const fs = system.memoryFileSystem
     ? memoryFiles(sources, system.heapBytes, system.moduleLinks, system.wasmFiles)
     : fileSystem(request, system.fileRoot)
@@ -150,8 +152,6 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const checkpoint = sessionProcess(process, os, fs, request, system.resources)
   if (system.childProcesses) installChildProcesses(request, os.constants, system.nativeChildSignals)
   processInfo(process, os, request, system)
-  // 先安装公开的流构造器，后续创建的 Socket 直接继承同一套静态方法。
-  const streams = streamModules(buffer, zlib)
   const sockets = socketModules(request, system)
   accessors(sockets.net, ['BlockList', 'SocketAddress'])
   constants.defaultCoreCipherList = sockets.tls.DEFAULT_CIPHERS
