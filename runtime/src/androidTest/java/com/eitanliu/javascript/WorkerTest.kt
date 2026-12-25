@@ -13,6 +13,42 @@ import java.nio.file.Files
 class WorkerTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 并发 Worker 读取本次打开时的源码快照，分别维护模块缓存。新会话读取后续修改。
+    @Test
+    fun shareProjectSnapshot() = runBlocking {
+        val modules = mutableMapOf(
+            "state.cjs" to "let n = 0; module.exports = () => ['中文🚲', ++n]",
+            "worker.cjs" to "require('worker_threads').parentPort.postMessage(require('./state.cjs')())",
+            "unused.js" to "// " + "测试\"".repeat(300000),
+        )
+        val options = SessionOptions(modules = modules, timeoutMillis = 30000)
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(options).use { session ->
+                modules["state.cjs"] = "module.exports = () => ['new', 0]"
+                val result = session.execute(
+                    """
+                    const { Worker } = require('worker_threads')
+                    const { once } = require('events')
+                    const state = require('./state.cjs')
+                    state()
+                    const values = await Promise.all(Array.from({ length: 3 }, async () => {
+                      const worker = new Worker('./worker.cjs')
+                      const exit = once(worker, 'exit')
+                      const [data] = await once(worker, 'message')
+                      await exit
+                      return data
+                    }))
+                    ;[state(), ...values]
+                    """.trimIndent(),
+                )
+                assertEquals("""[["中文🚲",2],["中文🚲",1],["中文🚲",1],["中文🚲",1]]""", result)
+            }
+            runtime.openSession(options).use { session ->
+                assertEquals("""["new",0]""", session.evaluate("require('./state.cjs')()"))
+            }
+        }
+    }
+
     // 模块可以作为消息内容，但不能通过转移列表分离。
     @Test
     fun rejectModuleTransferList() = runBlocking {

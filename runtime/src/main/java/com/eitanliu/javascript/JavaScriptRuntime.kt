@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -131,11 +132,25 @@ class JavaScriptRuntime private constructor(
         }
     }
 
-    /** Worker 共享导入的项目和运行库设置，各自使用新会话。不会继承宿主函数、文件、进程或网络授权。 */
-    suspend fun openSession(options: SessionOptions = SessionOptions()): JavaScriptSession =
-        openSession(options, null)
+    /** Worker 共享本次导入的源码快照和运行库设置，各自使用新会话。不会继承宿主函数、文件、进程或网络授权。 */
+    suspend fun openSession(options: SessionOptions = SessionOptions()): JavaScriptSession {
+        val modules = options.modules
+        val snapshot = if (modules.isEmpty()) null else withContext(Dispatchers.Default) {
+            Json.encodeToString(modules).encodeToByteArray()
+        }
+        val metadata = if (modules is NodeProject.Sources) {
+            NodeProject.Sources(modules.links.toMap(), modules.nativeAddons.toSet()).apply {
+                wasmFiles.putAll(modules.wasmFiles)
+            }
+        } else emptyMap()
+        return openSession(options.copy(modules = metadata), null, snapshot)
+    }
 
-    private suspend fun openSession(options: SessionOptions, parent: SessionWorkers.Pipe?): JavaScriptSession {
+    private suspend fun openSession(
+        options: SessionOptions,
+        parent: SessionWorkers.Pipe?,
+        snapshot: ByteArray?,
+    ): JavaScriptSession {
         val workers = SessionWorkers(parent) { pipe ->
             val child = SessionOptions(
                 modules = options.modules,
@@ -145,7 +160,7 @@ class JavaScriptRuntime private constructor(
                 memoryFileSystem = options.memoryFileSystem,
                 useNodeReleaseMetadata = options.useNodeReleaseMetadata,
             )
-            openSession(child, pipe)
+            openSession(child, pipe, snapshot)
         }
         val session = synchronized(sessions) {
             check(!closed) { "Runtime closed" }
@@ -167,7 +182,7 @@ class JavaScriptRuntime private constructor(
             }.also { sessions.add(it) }
         }
         try {
-            session.initialize(sandbox, bootstrap, app)
+            session.initialize(sandbox, bootstrap, app, snapshot)
             return session
         } catch (error: Throwable) {
             session.close()
@@ -210,7 +225,7 @@ private class Session(
         close()
     }
 
-    suspend fun initialize(sandbox: JavaScriptSandbox, source: String, context: Context) {
+    suspend fun initialize(sandbox: JavaScriptSandbox, source: String, context: Context, snapshot: ByteArray?) {
         val wasmCodecs = sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER) &&
             sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_WASM_COMPILATION)
         bridge.attach(sandbox, isolate) { resource, name ->
@@ -243,10 +258,17 @@ private class Session(
             bridge.terminated(info, ::close)
         }
         withContext(Dispatchers.Default) {
-            val files = JsonObject(options.modules.mapValues { JsonPrimitive(it.value) })
             val names = JsonArray(options.functions.keys.map { JsonPrimitive(it) })
             val boundSockets = bridge.reserveSockets()
-            val json = JsonPrimitive(files.toString())
+            // 所有 Worker 复用不可变字节，避免重复转义整份 npm 项目并拼接到启动脚本。
+            val projectData = when {
+                snapshot == null -> "{}"
+                sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER) -> {
+                    isolate.provideNamedData("project-sources", snapshot)
+                    "null"
+                }
+                else -> "JSON.parse(${JsonPrimitive(snapshot.decodeToString())})"
+            }
             val system = buildJsonObject {
                 val arch = when (Build.SUPPORTED_ABIS.firstOrNull()) {
                     "arm64-v8a" -> "arm64"
@@ -294,7 +316,7 @@ private class Session(
                 put("memoryFileSystem", options.memoryFileSystem)
                 put("wasmCodecs", wasmCodecs)
             }
-            check(run("$source\ninstallRuntime(JSON.parse($json), $names, $system)") == "ready") { "Bootstrap failed" }
+            check(run("$source\ninstallRuntime($projectData, $names, $system)") == "ready") { "Bootstrap failed" }
         }
     }
 

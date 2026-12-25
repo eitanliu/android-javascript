@@ -72,6 +72,10 @@ function atob(value) {
 globalThis.installRuntime = async (sources, functions, system = {}) => {
   milestone('environment')
   delete globalThis.installRuntime
+  if (sources === null) {
+    const bytes = await android.consumeNamedDataAsArrayBuffer('project-sources')
+    sources = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes)))
+  }
   const request = connect(await android.getNamedPort('runtime'))
   const host = Object.create(null)
   for (const name of functions) {
