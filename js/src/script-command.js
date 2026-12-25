@@ -38,6 +38,11 @@ export async function startCommand(request, loader, host) {
     while (index < args.length && args[index].startsWith('-')) {
       const flag = args[index++]
       if (flag === '--') break
+      if (flag === '--test-update-snapshots') continue
+      if (flag === '--no-warnings') {
+        Object.defineProperty(process, 'noProcessWarnings', { value: true, enumerable: true, configurable: true })
+        continue
+      }
       if (flag === '-e' || flag === '--eval') {
         source = args[index++]
         if (source === undefined) throw Error(flag + ' requires an argument')

@@ -704,6 +704,17 @@ export function createLoader(sources, builtins, memory, resources = false, links
   }
   Module._cache = cache
   Module._extensions = extensions
+  Module._nodeModulePaths = function (from) {
+    return modulePaths(path.resolve('/', process.cwd(), from))
+  }
+  Module._resolveLookupPaths = function (request, parent) {
+    if (Module.isBuiltin(request)) return null
+    if (/^\.(?:\.|\/|$)/.test(request)) {
+      return [parent?.id && parent.filename ? path.dirname(parent.filename) : '.']
+    }
+    // Android 没有系统 npm 安装目录。没有父模块时从当前项目的搜索路径开始。
+    return parent?.paths?.length ? [...parent.paths] : Module._nodeModulePaths(process.cwd())
+  }
   Module.builtinModules = Object.freeze(Object.keys(builtins).map(name => prefixOnly.has(name) ? 'node:' + name : name).sort())
   return {
     require: loader('/'),

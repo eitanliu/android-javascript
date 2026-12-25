@@ -1,6 +1,7 @@
 import EventEmitter from './events'
 import path from 'path-browserify'
 import { alternateCall, hostOperation } from './host-sync'
+import { invalidArgumentType } from './platform-operations'
 
 function invalid(message, code = 'ERR_INVALID_ARG_TYPE') {
   throw Object.assign(new TypeError(message), { code })
@@ -28,8 +29,23 @@ export function utf8Stream(fs, host = false) {
 
     constructor(options = {}, modeToken) {
       super()
-      const { fd = options.dest, sync = false, fsync = false, append = true, minLength = 0,
-        maxLength = 0, periodicFlush = 0, mkdir = false, mode = 0o666, contentMode = 'utf8' } = options
+      if (!options || typeof options !== 'object' || Array.isArray(options)) invalidArgumentType('options', 'of type object', options)
+      const fd = options.fd ?? options.dest
+      const { sync = false, fsync = false, append = true, minLength = 0,
+        maxLength = 0, periodicFlush = 0, mkdir = false, mode, contentMode = 'utf8' } = options
+      const maxWrite = options.maxWrite || 16384
+      for (const [name, value] of Object.entries({ minLength, maxLength, periodicFlush, maxWrite })) {
+        if (typeof value !== 'number') invalidArgumentType('options.' + name, 'of type number', value)
+        if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
+          throw Object.assign(new RangeError('Invalid options.' + name), { code: 'ERR_OUT_OF_RANGE' })
+        }
+      }
+      for (const [name, value] of Object.entries({ sync, fsync, append, mkdir })) {
+        if (typeof value !== 'boolean') invalidArgumentType('options.' + name, 'of type boolean', value)
+      }
+      if (minLength >= maxWrite) {
+        throw Object.assign(new RangeError('minLength must be smaller than maxWrite'), { code: 'ERR_INVALID_ARG_VALUE' })
+      }
       if (typeof fd !== 'string' && !Number.isInteger(fd)) invalid('Expected a descriptor or path')
       if (!['utf8', 'buffer'].includes(contentMode)) invalid('Unknown content mode', 'ERR_INVALID_ARG_VALUE')
       this.#options = { sync, fsync, append, minLength, maxLength, periodicFlush, mkdir, mode, contentMode }
@@ -44,7 +60,7 @@ export function utf8Stream(fs, host = false) {
         return this.#persist()
       })
       this.#open(fd)
-      if (periodicFlush > 0) this.#timer = setInterval(() => this.flush(), periodicFlush)
+      if (periodicFlush > 0) this.#timer = setInterval(() => this.flush(), periodicFlush).unref()
     }
 
     static {
@@ -74,7 +90,7 @@ export function utf8Stream(fs, host = false) {
       })
       stream.end = hostOperation('end', () => stream.#closeFile(true))
       stream.destroy = hostOperation('destroy', () => stream.#closeFile(false))
-      if (stream.periodicFlush > 0) stream.#timer = setInterval(() => stream.flush(), stream.periodicFlush)
+      if (stream.periodicFlush > 0) stream.#timer = setInterval(() => stream.flush(), stream.periodicFlush).unref()
       setImmediate(() => stream.emit('ready'))
       return stream
     }
@@ -114,7 +130,7 @@ export function utf8Stream(fs, host = false) {
       return this.#file
     }
     get writing() {
-      return this.#pending > 0
+      return !this.#closed && this.#pending > 0
     }
     get sync() {
       return this.#options.sync
@@ -162,13 +178,16 @@ export function utf8Stream(fs, host = false) {
 
     #open(fd) {
       const flags = this.append ? 'a' : 'w'
+      if (typeof fd === 'number') {
+        this.#fd = fd
+        process.nextTick(() => this.emit('ready'))
+        return
+      }
       if (this.sync) {
-        if (typeof fd === 'string') {
-          if (this.mkdir) fs.mkdirSync(path.dirname(fd), { recursive: true })
-          this.#file = fd
-          this.#fd = fs.openSync(fd, flags, this.mode)
-        } else this.#fd = fd
-        queueMicrotask(() => this.emit('ready'))
+        if (this.mkdir) fs.mkdirSync(path.dirname(fd), { recursive: true })
+        this.#file = fd
+        this.#fd = fs.openSync(fd, flags, this.mode)
+        process.nextTick(() => this.emit('ready'))
         return
       }
       this.#queue(() => this.#openFile(fd), error => {
@@ -178,17 +197,17 @@ export function utf8Stream(fs, host = false) {
     }
 
     #buffer(value) {
-      if (this.#ended) throw new Error('Stream closed')
+      if (this.#ended) throw Object.assign(new Error('Invalid state: Utf8Stream is destroyed'), { code: 'ERR_INVALID_STATE' })
       let data
       if (this.contentMode === 'utf8') {
         if (typeof value !== 'string') invalid('Expected text')
-        data = Buffer.from(value)
+        data = value
       } else {
         if (!ArrayBuffer.isView(value)) invalid('Expected an ArrayBuffer view')
         data = Buffer.from(value.buffer, value.byteOffset, value.byteLength)
       }
       if (this.maxLength && this.#length + data.length > this.maxLength) {
-        this.emit('drop', value)
+        this.emit('drop', data)
       } else {
         this.#parts.push(data)
         this.#length += data.length
@@ -205,7 +224,9 @@ export function utf8Stream(fs, host = false) {
     }
 
     #take() {
-      const data = Buffer.concat(this.#parts, this.#length)
+      // 字符串模式的刷新阈值按 UTF-16 长度计算，落盘时再编码，以保留跨块的代理对。
+      const data = this.contentMode === 'utf8'
+        ? Buffer.from(this.#parts.join('')) : Buffer.concat(this.#parts, this.#length)
       this.#parts = []
       this.#length = 0
       return data
@@ -237,7 +258,7 @@ export function utf8Stream(fs, host = false) {
       this.emit('write', written)
     }
 
-    flush(callback) {
+    flush(callback = undefined) {
       if (this.#ended) return
       if (this.sync && !host) {
         this.flushSync()
@@ -252,12 +273,18 @@ export function utf8Stream(fs, host = false) {
       })
     }
 
-    reopen(file = this.#file) {
-      if (!file || this.#ended) throw new Error('Cannot reopen this stream')
+    reopen(file) {
+      if (this.#closed) throw Object.assign(new Error('Invalid state: Utf8Stream is destroyed'), { code: 'ERR_INVALID_STATE' })
+      if (this.#ended) return
+      if (!this.#file && this.writing) {
+        this.once('ready', () => this.reopen(file))
+        return
+      }
+      if (!this.#file) throw Object.assign(new Error('Cannot reopen a descriptor'), { code: 'ERR_OPERATION_FAILED' })
       this.flush()
       if (this.sync) fs.closeSync(this.#fd)
       else this.#queue(() => call('close', this.#fd))
-      this.#open(file)
+      this.#open(file || this.#file)
     }
 
     #finish(complete) {
@@ -292,5 +319,6 @@ export function utf8Stream(fs, host = false) {
       else this.destroy()
     }
   }
+  Object.defineProperty(Utf8Stream, 'name', { value: 'Utf8Stream' })
   return Utf8Stream
 }

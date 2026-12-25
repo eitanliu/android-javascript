@@ -1,6 +1,8 @@
-import { Readable, Writable } from '@jspm/core/nodelibs/stream'
+import { Stream } from '@jspm/core/nodelibs/stream'
 import { attachFileReaders } from './file-readers'
 import { attachFileWriters } from './file-writers'
+import { rawPath } from './files'
+import { invalidArgumentType } from './platform-operations'
 
 function position(name, value) {
   if (value === undefined) return
@@ -14,17 +16,32 @@ function position(name, value) {
 export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new FileHandle(fd)) {
   attachFileReaders(FileHandle)
   attachFileWriters(fs, FileHandle)
-  function stream(Base, writing) {
-    return class extends Base {
+  const operation = Symbol('fileOperation')
+  function stream(Base, writing, name) {
+    class FileStream extends Base {
       #opening
       #handle
       #work
-      #flush
       #close = () => this.destroy()
 
-      constructor(file, options = {}) {
+      constructor(file, options) {
+        options ??= {}
         if (typeof options === 'string') options = { encoding: options }
+        if (typeof options !== 'object') invalidArgumentType('options', 'of type object', options)
         const { start, end, autoClose = true, flags = writing ? 'w' : 'r', mode = 0o666, fd } = options
+        if (fd == null) {
+          const normalized = rawPath(file)
+          if (file instanceof URL) file = normalized
+        } else if (typeof fd === 'number') {
+          if (!Number.isInteger(fd) || fd < 0 || fd > 0x7fffffff) {
+            throw Object.assign(new RangeError('Invalid fd'), { code: 'ERR_OUT_OF_RANGE' })
+          }
+        } else if (!(fd instanceof FileHandle)) {
+          invalidArgumentType('options.fd', 'of type number or an instance of FileHandle', fd)
+        }
+        if (writing && options.flush != null && typeof options.flush !== 'boolean') {
+          invalidArgumentType('options.flush', 'of type boolean', options.flush)
+        }
         position('start', start)
         if (!writing && end !== Infinity) position('end', end)
         if (!writing && start > end) {
@@ -33,11 +50,17 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
         super({
           ...options,
           autoDestroy: autoClose,
-          highWaterMark: options.highWaterMark ?? 64 * 1024,
-          defaultEncoding: options.encoding ?? 'utf8',
+          highWaterMark: options.highWaterMark ?? (writing ? undefined : 64 * 1024),
+          decodeStrings: true,
+          defaultEncoding: options.encoding ?? options.defaultEncoding,
         })
-        this.flags = flags
-        this.mode = mode
+        this.fd = null
+        if (fd == null) {
+          this.path = file
+          this.flags = flags
+          this.mode = mode
+        } else this.#attach(fd instanceof FileHandle ? fd : fromDescriptor(fd))
+        if (writing) this.flush = options.flush ?? false
         this.start = start
         this.pos = start
         if (writing) this.bytesWritten = 0
@@ -45,12 +68,6 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
           this.bytesRead = 0
           this.end = end ?? Infinity
         }
-        this.#flush = writing && !!options.flush
-        this.fd = null
-        if (fd == null) this.path = file
-        else if (fd instanceof FileHandle) this.#attach(fd)
-        else if (Number.isInteger(fd) && fd >= 0) this.#attach(fromDescriptor(fd))
-        else throw Object.assign(new TypeError('Invalid fd'), { code: 'ERR_INVALID_ARG_TYPE' })
       }
 
       get autoClose() {
@@ -84,7 +101,7 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
       _construct(done) {
         this.#start().then(() => done(), done)
       }
-      _operation(fn) {
+      [operation](fn) {
         this.#work = fn(this.#handle)
         return this.#work
       }
@@ -94,7 +111,7 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
         handle.off('close', this.#close)
         try {
           await this.#work
-          if (this.#flush && handle.fd !== -1) await handle.sync()
+          if (writing && this.flush && handle.fd !== -1) await handle.sync()
         } finally {
           this.fd = null
           await handle.close()
@@ -106,55 +123,95 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
         this.#release().then(() => done(error), failure => done(error ?? failure))
       }
       close(callback) {
+        if (!writing) {
+          if (typeof callback === 'function') Stream.finished(this, callback)
+          this.destroy()
+          return
+        }
         if (this.closed) {
           if (callback) queueMicrotask(callback)
           return
         }
         if (callback) this.once('close', callback)
-        if (writing && !this.writableFinished) {
+        if (!this.writableFinished) {
           if (!this.autoClose) this.once('finish', () => this.destroy())
           this.end()
         } else this.destroy()
       }
     }
+    const prototype = FileStream.prototype
+    if (writing) {
+      prototype._write = write
+      prototype._writev = writev
+      prototype.destroySoon = Base.prototype.end
+    } else prototype._read = read
+    Object.defineProperty(FileStream, 'name', { value: name })
+    Object.defineProperty(prototype, 'autoClose', { configurable: false })
+    for (const key of ['open', '_construct', '_destroy', 'close']) {
+      Object.defineProperty(prototype, key, { enumerable: true })
+    }
+    const Type = new Proxy(FileStream, {
+      apply(Target, receiver, args) {
+        return Reflect.construct(Target, args)
+      },
+    })
+    prototype.constructor = Type
+    return Type
   }
 
-  class ReadStream extends stream(Readable, false) {
-    _read(size) {
-      const offset = this.pos ?? this.bytesRead
-      const length = Math.min(Math.max(1, size), this.end - offset + 1, 64 * 1024)
-      if (length <= 0) {
-        this.push(null)
-        return
+  function read(size) {
+    const offset = this.pos ?? this.bytesRead
+    const length = Math.min(size, this.end - offset + 1)
+    if (length <= 0) {
+      this.push(null)
+      return
+    }
+    this[operation](handle => handle.read(Buffer.alloc(length), 0, length, this.pos)).then(({ bytesRead, buffer }) => {
+      if (this.destroyed) return
+      if (this.pos !== undefined) this.pos += bytesRead
+      this.bytesRead += bytesRead
+      this.push(bytesRead ? buffer.subarray(0, bytesRead) : null)
+    }, error => this.destroy(error))
+  }
+
+  function write(bytes, encoding, done) {
+    const start = this.pos
+    if (start !== undefined) this.pos += bytes.length
+    this[operation](async handle => {
+      let offset = 0
+      while (offset < bytes.length) {
+        const cursor = start === undefined ? undefined : start + offset
+        const { bytesWritten } = await handle.write(bytes, offset, bytes.length - offset, cursor)
+        if (!bytesWritten) throw new Error('No write progress')
+        this.bytesWritten += bytesWritten
+        offset += bytesWritten
       }
-      this._operation(handle => handle.read(Buffer.alloc(length), 0, length, this.pos)).then(({ bytesRead, buffer }) => {
-        if (this.destroyed) return
-        if (this.pos !== undefined) this.pos += bytesRead
-        this.bytesRead += bytesRead
-        this.push(bytesRead ? buffer.subarray(0, bytesRead) : null)
-      }, error => this.destroy(error))
-    }
+    }).then(() => done(), done)
+  }
+  function writev(entries, done) {
+    write.call(this, Buffer.concat(entries.map(entry => entry.chunk)), 'buffer', done)
   }
 
-  class WriteStream extends stream(Writable, true) {
-    _write(bytes, encoding, done) {
-      this._operation(async handle => {
-        let offset = 0
-        while (offset < bytes.length) {
-          const { bytesWritten } = await handle.write(bytes, offset, Math.min(bytes.length - offset, 64 * 1024), this.pos)
-          if (!bytesWritten) throw new Error('No write progress')
-          this.bytesWritten += bytesWritten
-          if (this.pos !== undefined) this.pos += bytesWritten
-          offset += bytesWritten
-        }
-      }).then(() => done(), done)
-    }
-    destroySoon() {
-      this.end()
+  // 文件模块先于流适配器初始化。在首次取用时继承当前会话实际公开的读写构造器。
+  for (const [name, writing] of [['ReadStream', false], ['WriteStream', true]]) {
+    let Type
+    for (const key of [name, 'File' + name]) {
+      let replacement
+      let replaced = false
+      Object.defineProperty(fs, key, {
+        enumerable: true, configurable: true,
+        get() {
+          if (replaced) return replacement
+          return Type ??= stream(writing ? Stream.Writable : Stream.Readable, writing, name)
+        },
+        set(value) {
+          replacement = value
+          replaced = true
+        },
+      })
     }
   }
-  return Object.assign(fs, {
-    ReadStream, FileReadStream: ReadStream, createReadStream: (...args) => new fs.ReadStream(...args),
-    WriteStream, FileWriteStream: WriteStream, createWriteStream: (...args) => new fs.WriteStream(...args),
-  })
+  fs.createReadStream = (file, options) => new fs.ReadStream(file, options)
+  fs.createWriteStream = (file, options) => new fs.WriteStream(file, options)
+  return fs
 }

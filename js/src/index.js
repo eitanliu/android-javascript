@@ -31,6 +31,9 @@ import { httpServer } from './http-server'
 import { http2 } from './http2-settings'
 import { configureCluster } from './cluster'
 import { wasi } from './wasi'
+import { vm } from './vm'
+import { v8 } from './v8-serialization'
+import { repl } from './repl'
 import { socketModules } from './sockets'
 import { dnsModules } from './dns'
 import { webSockets } from './websocket'
@@ -186,7 +189,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     async_hooks: asyncHooks,
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,
-    http, https, http2, wasi,
+    http, https, http2, wasi, vm, v8, repl,
     get cluster() {
       return configureCluster(process, system.childProcesses)
     },

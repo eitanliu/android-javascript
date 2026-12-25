@@ -1,7 +1,76 @@
-import { ReadableStream as WebReadable, WritableStream as WebWritable } from 'web-streams-polyfill'
+import { ReadableStream as WebReadable, ReadableStreamBYOBReader, WritableStream as WebWritable } from 'web-streams-polyfill'
+import { inspect } from 'node-inspect-extracted'
+import { invalidArgumentType } from './platform-operations'
 
 const closedPromise = Symbol.for('nodejs.webstream.isClosedPromise')
 const controllerError = Symbol.for('nodejs.webstream.controllerErrorFunction')
+
+function invalidState(reason) {
+  throw Object.assign(new TypeError('Invalid state: ' + reason), { code: 'ERR_INVALID_STATE' })
+}
+
+function checkIteratorResult(result, name) {
+  if (result === null || typeof result !== 'object') {
+    invalidState('The promise returned by the iterator.' + name + '() method must fulfill with an object')
+  }
+}
+
+// 只在有读取请求时拉取。创建时捕获 next，取消时再查找 return，并将取消原因传回原迭代器。
+Object.assign(WebReadable, {
+  from(iterable) {
+    const factory = iterable[Symbol.asyncIterator] ?? iterable[Symbol.iterator]
+    if (typeof factory !== 'function') {
+      throw Object.assign(new TypeError(inspect(iterable) + ' must be iterable'), { code: 'ERR_ARG_NOT_ITERABLE' })
+    }
+    const iterator = Reflect.apply(factory, iterable, [])
+    if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function')) {
+      invalidState('The iterator method must return an object')
+    }
+    const next = iterator.next
+    return new WebReadable({
+      async pull(controller) {
+        const step = await Reflect.apply(next, iterator, [])
+        checkIteratorResult(step, 'next')
+        if (step.done) controller.close()
+        else {
+          const value = step.value
+          const canAwait = value !== null && (typeof value === 'object' || typeof value === 'function')
+          controller.enqueue(canAwait ? await value : value)
+        }
+      },
+      async cancel(reason) {
+        const finish = iterator.return
+        if (finish !== undefined) checkIteratorResult(await Reflect.apply(finish, iterator, [reason]), 'return')
+      },
+    }, { highWaterMark: 0 })
+  },
+})
+
+// Node 不把字符串、布尔值等转换成读取长度。TypedArray 以元素计，DataView 以字节计。
+const readInto = ReadableStreamBYOBReader.prototype.read
+Object.assign(ReadableStreamBYOBReader.prototype, {
+  read(view, options = undefined) {
+    try {
+      if (!ArrayBuffer.isView(view)) invalidArgumentType('view', 'an instance of Buffer, TypedArray, or DataView', view)
+      if (view.buffer.detached || !view.byteLength) invalidState('View or Viewed ArrayBuffer is zero-length or detached')
+      const min = options?.min ?? 1
+      if (typeof min !== 'number') invalidArgumentType('options.min', 'of type number', min)
+      if (!Number.isInteger(min) || min <= 0) {
+        const reason = Number.isInteger(min) ? 'greater than 0' : 'an integer'
+        const message = "The property 'options.min' must be " + reason + '. Received ' + inspect(min)
+        throw Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_VALUE' })
+      }
+      const field = view instanceof DataView ? 'byteLength' : 'length'
+      if (min > view[field]) {
+        const message = 'The value of "options.min" is out of range. It must be <= view.' + field + '. Received ' + min
+        throw Object.assign(new RangeError(message), { code: 'ERR_OUT_OF_RANGE' })
+      }
+      return readInto.call(this, view, { min })
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  },
+})
 
 // 只桥接当前依赖的流状态。finished 不能为观察关闭而取得读写锁，已释放的 reader.closed 也不能代表流的结束。
 function observeCompletion() {

@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -36,6 +38,8 @@ class SessionWorkers(
         var initial: Packet? = Packet(memory.deliver(options.getValue("data").jsonObject, links), buffers)
         val input = Channel<Packet>(Channel.UNLIMITED)
         val output = Channel<Packet>(Channel.UNLIMITED)
+        // 仅在子会话请求读取后交付输入块，独立于 parentPort 消息。关闭会唤醒挂起的写入。
+        val stdin = Channel<Packet>(Channel.RENDEZVOUS)
         lateinit var job: Job
 
         fun emit(event: String, data: JsonElement = JsonNull, buffers: List<ByteArray> = emptyList()) {
@@ -84,6 +88,7 @@ class SessionWorkers(
                 }
                 pipe.job.invokeOnCompletion {
                     pipe.input.cancel()
+                    pipe.stdin.cancel()
                     pipe.emit("exit", JsonPrimitive(status))
                     pipe.output.close()
                 }
@@ -112,6 +117,24 @@ class SessionWorkers(
                 return deliver(initial)
             }
             "receive" -> return deliver(checkNotNull(parent).input.receive())
+            "stdinWrite" -> children[args[1].jsonPrimitive.long]?.let { pipe ->
+                if (buffers.isEmpty()) {
+                    pipe.stdin.close()
+                } else {
+                    try {
+                        pipe.stdin.send(Packet(buildJsonObject {}, buffers))
+                    } catch (_: CancellationException) {
+                        // 子端不再读入时释放写回调；父会话自身取消仍须传播。
+                        currentCoroutineContext().ensureActive()
+                    }
+                }
+            }
+            "stdinRead" -> {
+                val packet = checkNotNull(parent).stdin.receiveCatching().getOrNull() ?: return JsonNull
+                return deliver(packet)
+            }
+            "stdinClose" -> checkNotNull(parent).stdin.cancel()
+            "stdout", "stderr" -> checkNotNull(parent).emit(args.first().jsonPrimitive.content, buffers = buffers)
             "send", "flush" -> {
                 val pipe = checkNotNull(parent)
                 val data = memory.deliver(args[1].jsonObject, pipe.links)

@@ -7,6 +7,7 @@ import { ResourceReference } from './resources'
 import { uncaught } from './session-process'
 import { packWorkerData, unpackWorkerData } from './worker-data'
 import { SharedLink } from './worker-memory'
+import { installWorkerStdio, workerStdio } from './worker-stdio'
 import { isMarkedAsUntransferable, markAsUncloneable, markAsUntransferable, portTransfers } from './transfer'
 
 function fileName(file, evaluate) {
@@ -31,6 +32,7 @@ function workerClass(request, enabled, environment) {
     #reference = new ResourceReference('Worker')
     #done = Promise.withResolvers()
     #shared = new SharedLink()
+    #stdio
 
     constructor(filename, options = {}) {
       super()
@@ -48,15 +50,19 @@ function workerClass(request, enabled, environment) {
       const env = Object.fromEntries(Object.entries(options.env ?? process.env).map(([key, value]) => [key, String(value)]))
       const data = packWorkerData([options.workerData, environment], options.transferList, this.#shared)
       const start = request('worker', ['start', {
-        entry, evaluate: !!options.eval, name: this.#name, env, argv, data, pid: process.pid,
+        entry, evaluate: !!options.eval, name: this.#name, env, argv, data, pid: process.pid, stdin: !!options.stdin,
       }], data.buffers)
       this.#id = start.id
+      this.#stdio = workerStdio(request, this.#id, options)
       this.#reference.start()
       this.#listen(start.promise).catch(uncaught)
     }
 
     get threadId() { return this.#id }
     get threadName() { return this.#id < 0 ? null : this.#name }
+    get stdin() { return this.#stdio.stdin }
+    get stdout() { return this.#stdio.stdout }
+    get stderr() { return this.#stdio.stderr }
     // AndroidX 只配置整个 isolate 的堆，未提供 V8 各代、代码区或线程栈上限。
     get resourceLimits() { return {} }
 
@@ -73,6 +79,7 @@ function workerClass(request, enabled, environment) {
           }
           try {
             if (event === 'online') this.emit('online')
+            else if (event === 'stdout' || event === 'stderr') this.#stdio.accept(event, buffers)
             else if (event === 'message') this.emit('message', unpackWorkerData(data, this.#shared, buffers))
             else if (event === 'error') this.emit('error', typeof data === 'string' ? new Error(data) : unpackWorkerData(data, undefined, buffers))
           } catch (error) {
@@ -82,6 +89,7 @@ function workerClass(request, enabled, environment) {
       } catch (error) {
         this.emit('error', error)
       } finally {
+        this.#stdio.close()
         this.#shared.close()
         this.#reference.stop()
         this.#id = -1
@@ -143,6 +151,7 @@ export async function workerThreads(request, system) {
     ? unpackWorkerData(await request('worker', ['startup']).promise, upstream)
     : [null, new Map()]
   if (worker) {
+    installWorkerStdio(request, worker.stdin)
     process.argv = [process.execPath, worker.evaluate ? '[worker eval]' : worker.entry, ...worker.argv]
     process.env = Object.assign(Object.create(null), worker.env)
   }

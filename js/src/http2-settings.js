@@ -1,4 +1,5 @@
 import { invalidArgumentType } from './platform-operations'
+import { Http2ServerRequest, Http2ServerResponse } from './http2-compat'
 
 // 仅处理 SETTINGS 载荷，无需套接字。协议常量和默认值与构建时的 Node.js 对齐。
 const constants = {}
@@ -119,4 +120,7 @@ function getUnpackedSettings(buf, options = undefined) {
   return settings
 }
 
-export const http2 = { constants, getDefaultSettings, getPackedSettings, getUnpackedSettings, sensitiveHeaders: Symbol('sensitiveHeaders') }
+export const http2 = {
+  constants, getDefaultSettings, getPackedSettings, getUnpackedSettings, sensitiveHeaders: Symbol('sensitiveHeaders'),
+  Http2ServerRequest, Http2ServerResponse,
+}

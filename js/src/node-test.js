@@ -4,6 +4,7 @@ import { invalidArgumentType } from './platform-operations'
 import { lazy } from './properties'
 import { ResourceReference } from './resources'
 import { MockTracker } from './test-mock'
+import { finishSnapshots, snapshot, snapshotAssertions } from './test-snapshot'
 
 // 每个 isolate 拥有独立的测试注册表。文件发现和跨进程调度由外部执行器负责。
 const custom = new Map()
@@ -101,11 +102,17 @@ function createContext(group) {
     },
   }
   for (const name of hookNames) context[name] = (fn, options) => registerHook(group, name, fn, options)
-  for (const name of [...assertions, ...custom.keys()]) {
+  for (const name of [...assertions, ...Object.keys(snapshotAssertions), ...custom.keys()]) {
     methods[name] = (...args) => {
       group.checks++
-      const fn = custom.get(name) ?? assert.strict[name]
-      return Reflect.apply(fn, context, args)
+      const fn = custom.get(name) ?? snapshotAssertions[name] ?? assert.strict[name]
+      const result = Reflect.apply(fn, context, args)
+      // 内存卷同步比对；授权目录的回包必须在测试结算前检查，即使调用者未显式等待。
+      if (!custom.has(name) && Object.hasOwn(snapshotAssertions, name) && result instanceof Promise) {
+        group.pendingSnapshots ??= []
+        group.pendingSnapshots.push(result.catch(error => { group.snapshotError ??= error }))
+      }
+      return result
     }
   }
   return context
@@ -189,6 +196,8 @@ async function execute(group) {
           for (const p of [...parents].reverse()) await hooks(p.beforeEach, group)
           if (group.fn) await call(group.fn, group.context)
         }
+        if (group.pendingSnapshots) await Promise.all(group.pendingSnapshots)
+        if (group.snapshotError) throw group.snapshotError
         await group.tail
         if (group.failedChildren) throw failure('ERR_TEST_FAILURE', group.failedChildren + ' subtests failed')
         if (group.plan !== undefined && group.plan !== group.checks) {
@@ -206,6 +215,13 @@ async function execute(group) {
         await hooks(group.after, group)
       } catch (error) {
         group.error = error
+        group.passed = false
+      }
+    }
+    if (group.pendingSnapshots && !group.controller.signal.aborted) {
+      await Promise.all(group.pendingSnapshots)
+      if (group.snapshotError) {
+        group.error ??= group.snapshotError
         group.passed = false
       }
     }
@@ -243,6 +259,7 @@ function endBatch() {
     if (tail !== root.tail) return
     try {
       await hooks(root.after.splice(0), root)
+      await finishSnapshots()
     } catch (error) {
       process.exitCode = 1
       write(0, '# ' + String(error))
@@ -316,6 +333,7 @@ Object.assign(nodeTest, {
   getTestContext: () => (building ?? active)?.context,
 })
 lazy(nodeTest, 'mock', () => new MockTracker())
+lazy(nodeTest, 'snapshot', () => snapshot)
 lazy(nodeTest, 'assert', () => ({
   register(name, fn) {
     if (typeof name !== 'string') invalidArgumentType('name', 'of type string', name)

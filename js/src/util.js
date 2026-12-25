@@ -324,6 +324,15 @@ export function utilityMethods(constants) {
     getSystemErrorMap: () => new Map([...errors].map(([code, pair]) => [code, pair.slice()])),
     getSystemErrorName: code => systemError(code)[0],
     getSystemErrorMessage: code => systemError(code)[1],
+    _exceptionWithHostPort(errno, syscall, address, port, additional) {
+      const code = systemError(errno)[0]
+      const remote = address ? ' ' + address + (port > 0 ? ':' + port : '') : ''
+      const local = additional ? ' - Local (' + additional + ')' : ''
+      const error = Object.assign(new Error(syscall + ' ' + code + remote + local), { errno, code, syscall, address })
+      if (port > 0) error.port = port
+      Error.captureStackTrace?.(error, util._exceptionWithHostPort)
+      return error
+    },
     toUSVString: value => new TextDecoder('utf8', { ignoreBOM: true }).decode(new TextEncoder().encode(String(value))),
   }
 }

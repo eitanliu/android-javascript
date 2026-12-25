@@ -125,8 +125,9 @@ export function memoryVolume(heapBytes = 0) {
   const readByPath = fs.promises.readFile
   fs.promises.readFile = async (file, options) => readByPath(file, options)
   attachFileStreams(fs, FileHandle, fd => new FileHandle(volume, fd))
-  volume.ReadStream = fs.ReadStream
-  volume.WriteStream = fs.WriteStream
+  for (const key of ['ReadStream', 'WriteStream']) {
+    Object.defineProperty(volume, key, { configurable: true, get: () => fs[key] })
+  }
   statDates(fs.Stats)
   preciseTimes(fs, store)
   directoryEntries(fs)

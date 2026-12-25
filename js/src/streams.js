@@ -45,8 +45,10 @@ function installDefaultEncoding() {
       return value
     }
     const descriptors = Object.getOwnPropertyDescriptors(Base)
-    // Readable 从 Stream 继承 finished，不能保留依赖加载时复制的旧实现。
-    if (name === 'Readable') delete descriptors.finished
+    // Readable 从 Stream 继承静态方法。移除依赖加载时复制的旧值，使后续替换能沿继承链生效。
+    if (name === 'Readable') {
+      for (const key of Object.keys(stream)) delete descriptors[key]
+    }
     // Writable 的自定义 instanceof 还要识别 Duplex，派生类继续按自身原型判断。
     const instance = descriptors[Symbol.hasInstance]
     if (instance) {
@@ -59,10 +61,6 @@ function installDefaultEncoding() {
     Base.prototype.constructor = Checked
     wrapped.set(Base, Checked)
     stream[name] = Checked
-  }
-  for (const key of Object.keys(stream.Readable)) {
-    const replacement = wrapped.get(stream.Readable[key])
-    if (replacement) stream.Readable[key] = replacement
   }
   const from = stream.Readable.from
   stream.Readable.from = (iterable, options) => {
@@ -311,7 +309,7 @@ export function streamModules(bufferModule, zlib) {
   installPipe()
   installInterop()
   stream.setDefaultHighWaterMark(false, 64 * 1024)
-  stream.duplexPair = (options = {}) => {
+  stream.duplexPair = options => {
     function side() {
       return new stream.Duplex({
         ...options,
@@ -352,6 +350,11 @@ export function streamModules(bufferModule, zlib) {
   installStreamInspection(webStreams)
   return {
     stream,
+    _stream_readable: stream.Readable,
+    _stream_writable: stream.Writable,
+    _stream_duplex: stream.Duplex,
+    _stream_transform: stream.Transform,
+    _stream_passthrough: stream.PassThrough,
     'stream/promises': stream.promises,
     'stream/consumers': consumers,
     'stream/web': webStreams,
