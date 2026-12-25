@@ -6,7 +6,7 @@
 
 初始默认模式的 144 项和内存卷的 86 项见[顶层复核](NODE_API_144.md)。成员路径、函数附加属性、子命名空间及平台差异的原因见[成员复核](NODE_MEMBER_REVIEW.md)。本轮缺项和受限项的验证入口见[剩余接口复核](NODE_FOLLOWUP.md)。
 
-默认模式剩余 2 个成员缺项、1 个描述符差异和 69 个数值差异。内存卷模式分别为 2、1、69 个。补充扫描另列在文末。
+默认模式剩余 2 个成员缺项、1 个描述符差异和 70 个数值差异。内存卷模式分别为 2、1、70 个。补充扫描另列在文末。
 
 统计字符串属性名，排除下划线开头的内部名称、函数自身元数据和 Symbol。顶层按自有属性比较，成员包含构造器、原型链、部分子命名空间和解码器实例。成员按完整路径计数，同一个继承方法可出现多次。部分实例字段在构造后才存在，不能据此断言调用一定失败。
 
@@ -17,7 +17,7 @@
 | assert | 22 | 0 | 0 | 0 | 0 |
 | buffer | 14 | 0 | 0 | 0 | 1 |
 | console | 25 | 0 | 0 | 0 | 0 |
-| constants | 235 | 1 | 0 | 0 | 68 |
+| constants | 235 | 1 | 0 | 0 | 69 |
 | crypto | 77 | 0 | 0 | 0 | 0 |
 | dgram | 2 | 0 | 0 | 0 | 0 |
 | diagnostics_channel | 6 | 0 | 0 | 0 | 0 |
@@ -61,7 +61,7 @@
 ## constants
 
 - 缺少的顶层名称 `SIGINFO`
-- 数值差异 `EADDRINUSE (48 → 98)`、`EADDRNOTAVAIL (49 → 99)`、`EAFNOSUPPORT (47 → 97)`、`EAGAIN (35 → 11)`、`EALREADY (37 → 114)`、`EBADMSG (94 → 74)`、`ECANCELED (89 → 125)`、`ECONNABORTED (53 → 103)`、`ECONNREFUSED (61 → 111)`、`ECONNRESET (54 → 104)`、`EDEADLK (11 → 35)`、`EDESTADDRREQ (39 → 89)`、`EDQUOT (69 → 122)`、`EHOSTUNREACH (65 → 113)`、`EIDRM (90 → 43)`、`EILSEQ (92 → 84)`、`EINPROGRESS (36 → 115)`、`EISCONN (56 → 106)`、`ELOOP (62 → 40)`、`EMSGSIZE (40 → 90)`、`EMULTIHOP (95 → 72)`、`ENAMETOOLONG (63 → 36)`、`ENETDOWN (50 → 100)`、`ENETRESET (52 → 102)`、`ENETUNREACH (51 → 101)`、`ENOBUFS (55 → 105)`、`ENODATA (96 → 61)`、`ENOLCK (77 → 37)`、`ENOLINK (97 → 67)`、`ENOMSG (91 → 42)`、`ENOPROTOOPT (42 → 92)`、`ENOSR (98 → 63)`、`ENOSTR (99 → 60)`、`ENOSYS (78 → 38)`、`ENOTCONN (57 → 107)`、`ENOTEMPTY (66 → 39)`、`ENOTSOCK (38 → 88)`、`ENOTSUP (45 → 95)`、`EOPNOTSUPP (102 → 95)`、`EOVERFLOW (84 → 75)`、`EPROTO (100 → 71)`、`EPROTONOSUPPORT (43 → 93)`、`EPROTOTYPE (41 → 91)`、`ESTALE (70 → 116)`、`ETIME (101 → 62)`、`ETIMEDOUT (60 → 110)`、`OPENSSL_VERSION_NUMBER (810549408 → 269488255)`、`O_APPEND (8 → 1024)`、`O_CREAT (512 → 64)`、`O_DSYNC (4194304 → 4096)`、`O_EXCL (2048 → 128)`、`O_NOCTTY (131072 → 256)`、`O_NOFOLLOW (256 → 32768)`、`O_NONBLOCK (4 → 2048)`、`O_SYNC (128 → 1052672)`、`O_TRUNC (1024 → 512)`、`RTLD_GLOBAL (8 → 256)`、`RTLD_LOCAL (4 → 0)`、`SIGBUS (10 → 7)`、`SIGCHLD (20 → 17)`、`SIGCONT (19 → 18)`、`SIGIO (23 → 29)`、`SIGSTOP (17 → 19)`、`SIGSYS (12 → 31)`、`SIGTSTP (18 → 20)`、`SIGURG (16 → 23)`、`SIGUSR1 (30 → 10)`、`SIGUSR2 (31 → 12)`
+- 数值差异 `EADDRINUSE (48 → 98)`、`EADDRNOTAVAIL (49 → 99)`、`EAFNOSUPPORT (47 → 97)`、`EAGAIN (35 → 11)`、`EALREADY (37 → 114)`、`EBADMSG (94 → 74)`、`ECANCELED (89 → 125)`、`ECONNABORTED (53 → 103)`、`ECONNREFUSED (61 → 111)`、`ECONNRESET (54 → 104)`、`EDEADLK (11 → 35)`、`EDESTADDRREQ (39 → 89)`、`EDQUOT (69 → 122)`、`EHOSTUNREACH (65 → 113)`、`EIDRM (90 → 43)`、`EILSEQ (92 → 84)`、`EINPROGRESS (36 → 115)`、`EISCONN (56 → 106)`、`ELOOP (62 → 40)`、`EMSGSIZE (40 → 90)`、`EMULTIHOP (95 → 72)`、`ENAMETOOLONG (63 → 36)`、`ENETDOWN (50 → 100)`、`ENETRESET (52 → 102)`、`ENETUNREACH (51 → 101)`、`ENOBUFS (55 → 105)`、`ENODATA (96 → 61)`、`ENOLCK (77 → 37)`、`ENOLINK (97 → 67)`、`ENOMSG (91 → 42)`、`ENOPROTOOPT (42 → 92)`、`ENOSR (98 → 63)`、`ENOSTR (99 → 60)`、`ENOSYS (78 → 38)`、`ENOTCONN (57 → 107)`、`ENOTEMPTY (66 → 39)`、`ENOTSOCK (38 → 88)`、`ENOTSUP (45 → 95)`、`EOPNOTSUPP (102 → 95)`、`EOVERFLOW (84 → 75)`、`EPROTO (100 → 71)`、`EPROTONOSUPPORT (43 → 93)`、`EPROTOTYPE (41 → 91)`、`ESTALE (70 → 116)`、`ETIME (101 → 62)`、`ETIMEDOUT (60 → 110)`、`OPENSSL_VERSION_NUMBER (810549408 → 269488255)`、`O_APPEND (8 → 1024)`、`O_CREAT (512 → 64)`、`O_DIRECTORY (1048576 → 16384)`、`O_DSYNC (4194304 → 4096)`、`O_EXCL (2048 → 128)`、`O_NOCTTY (131072 → 256)`、`O_NOFOLLOW (256 → 32768)`、`O_NONBLOCK (4 → 2048)`、`O_SYNC (128 → 1052672)`、`O_TRUNC (1024 → 512)`、`RTLD_GLOBAL (8 → 256)`、`RTLD_LOCAL (4 → 0)`、`SIGBUS (10 → 7)`、`SIGCHLD (20 → 17)`、`SIGCONT (19 → 18)`、`SIGIO (23 → 29)`、`SIGSTOP (17 → 19)`、`SIGSYS (12 → 31)`、`SIGTSTP (18 → 20)`、`SIGURG (16 → 23)`、`SIGUSR1 (30 → 10)`、`SIGUSR2 (31 → 12)`
 
 ## crypto
 

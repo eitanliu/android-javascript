@@ -344,14 +344,14 @@
 
 ## 数字常量
 
-[设备快照](NODE_API_AUDIT.md)逐项给出 69 个数值在原生与 Android 的取值。平台常量保留 Android 实际语义。
+[设备快照](NODE_API_AUDIT.md)逐项给出 70 个数值在原生与 Android 的取值。平台常量保留 Android 实际语义。
 
 | 项目 | 数量 | 仍有差异的原因 |
 | --- | ---: | --- |
 | buffer.kMaxLength | 1 | 原生为 9007199254740991，当前 Buffer 实现上限为 2147483647。可分配大小还受会话堆约束。 |
 | constants.OPENSSL_VERSION_NUMBER | 1 | 原生使用构建时的版本宏，系统 Conscrypt 使用对应平台的 BoringSSL 兼容值。单独更新的系统组件或厂商分支可能与 AOSP 基线不同。 |
 | constants 的 E 开头错误号 | 46 | Darwin 与 Android/Linux 的系统错误编号分配不同，脚本应按错误名称处理。 |
-| constants 的 O_ 打开标志 | 9 | 路径与句柄操作传给 Android 系统，组合标志使用目标平台的位值。 |
+| constants 的 O_ 打开标志 | 10 | 路径与句柄操作传给 Android 系统，组合标志使用目标平台的位值。设备的 `O_DIRECTORY` 为 16384，已核对普通文件和命名管道均返回 `ENOTDIR`。 |
 | constants.RTLD_GLOBAL 和 RTLD_LOCAL | 2 | 加载标志取决于目标 ABI。只公开常量，不提供装载任意原生代码的权限。 |
 | constants 的 SIG 开头信号 | 10 | Android/Linux 的信号编号与 macOS 不同，会话信号和退出码按 Android 表解释。 |
 
