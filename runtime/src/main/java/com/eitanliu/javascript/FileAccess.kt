@@ -140,7 +140,17 @@ class FileAccess(
                 continue
             }
             current = current.resolve(part)
-            if (!Files.isSymbolicLink(current)) continue
+            // Files.exists 会把 ENOTDIR 和 ENOENT 都折叠为 false。前者必须停止查找，不能回退到近似文件名。
+            val mode = try {
+                Os.lstat(current.toString()).st_mode
+            } catch (error: ErrnoException) {
+                if (error.errno == OsConstants.ENOENT) continue
+                throw IllegalStateException(OsConstants.errnoName(error.errno) ?: "EIO", error)
+            }
+            if (!OsConstants.S_ISLNK(mode)) {
+                check(index == parts.lastIndex || OsConstants.S_ISDIR(mode)) { "ENOTDIR" }
+                continue
+            }
             check(links) { "EACCES" }
             if (keepLast && index == parts.lastIndex) continue
             val link = current
