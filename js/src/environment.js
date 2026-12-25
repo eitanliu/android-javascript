@@ -1,6 +1,7 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
 import { Writable, Readable } from '@jspm/core/nodelibs/stream'
-import { performance } from './diagnostics'
+import { diagnosticModules, performance } from './diagnostics'
+import { installEnvironmentGlobals } from './web-globals'
 import { umask } from './file-metadata'
 import { accessors, lazy } from './properties'
 import { processConfiguration } from './signals'
@@ -79,6 +80,7 @@ export function environment({
     },
   })
   releaseInfo(process, useNodeReleaseMetadata)
+  installEnvironmentGlobals(diagnosticModules.perf_hooks, { arch, parallelism, version: process.version })
   Object.defineProperty(process, 'pid', { value: sessionId, enumerable: true })
   accessors(process.features, ['cached_builtins', 'require_module', 'quic', 'typescript'])
   lazy(process, 'stdout', () => output(text => console.log(text)))
@@ -94,10 +96,18 @@ export function environment({
     version: () => ('Android ' + release).trim(),
     endianness: () => new Uint8Array(new Uint16Array([1]).buffer)[0] === 1 ? 'LE' : 'BE',
     EOL: '\n', devNull: '/dev/null',
-    homedir: () => '/',
-    tmpdir: () => '/tmp',
+    homedir: () => String(process.env.HOME ?? '/'),
+    tmpdir() {
+      const path = String(process.env.TMPDIR || process.env.TMP || process.env.TEMP || '/tmp')
+      return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path
+    },
     hostname: () => 'localhost',
-    userInfo: () => ({ username: 'sandbox', homedir: '/', uid: -1, gid: -1, shell: null }),
+    userInfo(options) {
+      const bytes = options?.encoding === 'buffer'
+      const username = bytes ? Buffer.from('sandbox') : 'sandbox'
+      const homedir = bytes ? Buffer.from('/') : '/'
+      return { username, homedir, uid: -1, gid: -1, shell: null }
+    },
     availableParallelism: () => parallelism,
     getPriority(pid = 0) {
       if (pid !== 0 && pid !== sessionId) throw Object.assign(new Error('Host PID access denied'), { code: 'EACCES' })
@@ -108,11 +118,20 @@ export function environment({
     loadavg: () => [0, 0, 0],
     totalmem: () => heapBytes,
     freemem: () => 0,
-    uptime,
+    uptime: () => uptime(),
     constants: {
       UV_UDP_REUSEADDR: constants.UV_UDP_REUSEADDR, dlopen: group(/^RTLD_/),
       signals: group(/^SIG[A-Z0-9]+$/), errno: group(/^E[A-Z0-9]+$/), priority: group(/^PRIORITY_/),
     },
+  }
+  for (const field of ['EOL', 'devNull']) Object.defineProperty(os, field, { writable: false })
+  // 转换时调用原查询函数。uptime 和 freemem 等动态值不能在初始化时缓存。
+  for (const name of [
+    'arch', 'availableParallelism', 'endianness', 'freemem', 'homedir', 'hostname', 'machine',
+    'platform', 'release', 'tmpdir', 'totalmem', 'type', 'uptime', 'version',
+  ]) {
+    const query = os[name]
+    query[Symbol.toPrimitive] = () => query()
   }
   for (const query of [os.homedir, os.hostname, os.uptime]) query.withoutStackTrace = query.bind(os)
   return { process, os }

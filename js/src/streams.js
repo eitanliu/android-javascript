@@ -5,6 +5,8 @@ import { installBuffer } from './binary'
 import { MemoryBlob, MemoryFile } from './blob'
 import { compressionStream, installWebAdapters, ReadableStreamTee } from './stream-web'
 import { constructorNames } from './properties'
+import { invalidArgumentType } from './platform-operations'
+import EventEmitter from './events'
 
 function bytes(chunk) {
   if (ArrayBuffer.isView(chunk)) {
@@ -36,9 +38,14 @@ function installDefaultEncoding() {
     const Base = stream[name]
     function Checked(options) {
       options = checked(options)
-      return new.target ? Reflect.construct(Base, [options], new.target) : Base.call(this, options)
+      const value = new.target ? Reflect.construct(Base, [options], new.target) : Base.call(this, options)
+      // 依赖内部的事件构造器没有转发选项。沿用通用拒绝处理，交由流自己的拒绝钩子销毁实例。
+      EventEmitter.init.call(value ?? this, options)
+      return value
     }
     const descriptors = Object.getOwnPropertyDescriptors(Base)
+    // Readable 从 Stream 继承 finished，不能保留依赖加载时复制的旧实现。
+    if (name === 'Readable') delete descriptors.finished
     // Writable 的自定义 instanceof 还要识别 Duplex，派生类继续按自身原型判断。
     const instance = descriptors[Symbol.hasInstance]
     if (instance) {
@@ -57,7 +64,12 @@ function installDefaultEncoding() {
     if (replacement) stream.Readable[key] = replacement
   }
   const from = stream.Readable.from
-  stream.Readable.from = (iterable, options) => from(iterable, checked(options))
+  stream.Readable.from = (iterable, options) => {
+    const settings = { ...options }
+    const value = from(iterable, checked(settings))
+    EventEmitter.init.call(value, settings)
+    return value
+  }
   for (const State of [stream.Readable.ReadableState, stream.Writable.WritableState]) {
     const values = new WeakMap()
     Object.defineProperty(State.prototype, 'defaultEncoding', {
@@ -151,6 +163,52 @@ function installPipe() {
   }
 }
 
+class AbortError extends Error {
+  constructor(options) {
+    super('The operation was aborted', options)
+    this.code = 'ABORT_ERR'
+    this.name = 'AbortError'
+  }
+}
+
+class StreamIterFlagError extends TypeError {
+  constructor() {
+    super('The stream/iter API requires the --experimental-stream-iter flag')
+    this.code = 'ERR_STREAM_ITER_MISSING_FLAG'
+  }
+  toString() {
+    return this.name + ' [' + this.code + ']: ' + this.message
+  }
+}
+
+function installInterop() {
+  const { Readable, Writable, finished } = stream
+  constructorNames({ AbortError })
+  Object.defineProperty(StreamIterFlagError.prototype, 'constructor', { get: () => TypeError })
+  // 默认 Node 环境公开协议方法，但只有进程启动时启用实验选项才能使用批量迭代。
+  Readable.prototype[Symbol.for('Stream.toAsyncStreamable')] = function () {
+    throw new StreamIterFlagError()
+  }
+  // Duplex 继承读取侧的释放方式。读取侧只忽略本次取消，写入侧也忽略已有的取消错误。
+  for (const Type of [Readable, Writable]) {
+    const reading = Type === Readable
+    Type.prototype[Symbol.asyncDispose] = async function () {
+      let reason
+      if (!this.destroyed) {
+        const complete = reading ? this.readableEnded : this.writableFinished
+        reason = complete ? null : new AbortError()
+        this.destroy(reason)
+      }
+      await new Promise((resolve, reject) => {
+        finished(this, error => {
+          if (error && (reading ? error !== reason : error.name !== 'AbortError')) reject(error)
+          else resolve()
+        })
+      })
+    }
+  }
+}
+
 // end() 停止接收新写入，仍可能有尚未完成的异步写入。无自动销毁时要等待 finish。
 function installCompletion() {
   const original = stream.finished
@@ -188,9 +246,7 @@ function installCompletion() {
       if (!value.writableFinished) done(Object.assign(new Error('Premature close'), { code: 'ERR_STREAM_PREMATURE_CLOSE' }))
     }
     function abort() {
-      done(Object.assign(new Error('The operation was aborted'), {
-        code: 'ABORT_ERR', name: 'AbortError', cause: signal.reason,
-      }))
+      done(new AbortError({ cause: signal.reason }))
     }
     value.once('finish', complete)
     value.once('close', close)
@@ -200,12 +256,19 @@ function installCompletion() {
     return cleanup
   }
   stream.finished = finished
-  stream.promises.finished = (value, options) => {
+  stream.promises.finished = function (value, options) {
     if (!pending(value, options)) return promise(value, options)
+    if (options?.cleanup && typeof options.cleanup !== 'boolean') {
+      invalidArgumentType('cleanup', 'of type boolean', options.cleanup)
+    }
     return new Promise((resolve, reject) => {
       finished(value, options, error => error ? reject(error) : resolve())
     })
   }
+  constructorNames({ eos: finished, finished: stream.promises.finished, pipeline: stream.pipeline })
+  constructorNames({ pipeline: stream.promises.pipeline })
+  const custom = Symbol.for('nodejs.util.promisify.custom')
+  Object.defineProperty(finished, custom, Object.getOwnPropertyDescriptor(original, custom))
 }
 
 async function buffer(input) {
@@ -245,6 +308,7 @@ export function streamModules(bufferModule, zlib) {
   installDefaultEncoding()
   installChunks()
   installPipe()
+  installInterop()
   stream.setDefaultHighWaterMark(false, 64 * 1024)
   stream.duplexPair = (options = {}) => {
     function side() {

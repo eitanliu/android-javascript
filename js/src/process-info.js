@@ -63,7 +63,8 @@ function installPriority(process, os, request, changePriority) {
     if (result.code) priorityError(method, result)
     priority = result.priority
   }
-  os.getPriority = (pid = 0) => {
+  os.getPriority = pid => {
+    if (pid === undefined) pid = 0
     target(pid, 'getPriority')
     return priority
   }

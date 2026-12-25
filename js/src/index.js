@@ -33,7 +33,7 @@ import { dnsModules } from './dns'
 import { webSockets } from './websocket'
 import { execute } from './execute'
 import { accessors, constructorNames, lazy } from './properties'
-import { MessageChannel, MessagePort } from './message-channel'
+import { BroadcastChannel, MessageChannel, MessagePort } from './message-channel'
 import { workerThreads, startWorker } from './worker-threads'
 import { installWasmModules } from './wasm-modules'
 import { installWorkerMemory } from './worker-memory'
@@ -148,6 +148,9 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const dns = dnsModules(request, system.dnsServers)
   const webSocket = webSockets(request)
   Object.assign(globalThis, webSocket)
+  Object.defineProperty(globalThis, 'BroadcastChannel', {
+    value: BroadcastChannel, configurable: true, writable: true,
+  })
   globalThis.MessageChannel ??= MessageChannel
   globalThis.MessagePort ??= MessagePort
   const http = Object.assign(httpClient('http:', request), httpServer(sockets.net, false), webSocket)

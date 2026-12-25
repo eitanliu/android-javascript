@@ -1,11 +1,17 @@
 import { TextDecoder as Decoder, TextEncoder as Encoder, TextEncoderStream as EncoderStream } from '@exodus/bytes/encoding.js'
 import { AbortController, AbortSignal, CustomEvent, Event, EventTarget } from './event-target'
 import * as streams from 'web-streams-polyfill'
+import { inspect } from 'node-inspect-extracted'
 import { constructorNames } from './properties'
 import { DOMException } from './dom-exception'
+import { installNavigator } from './navigator'
 
 function invalid(name) {
   throw Object.assign(new TypeError('Invalid ' + name), { code: 'ERR_INVALID_ARG_TYPE' })
+}
+
+function invalidReceiver(type) {
+  throw Object.assign(new TypeError('Value of "this" must be of type ' + type), { code: 'ERR_INVALID_THIS' })
 }
 
 function decoderOptions(value) {
@@ -20,6 +26,11 @@ class TextEncoder {
   }
   get [Symbol.toStringTag]() {
     return 'TextEncoder'
+  }
+  [inspect.custom](depth, options) {
+    if (this == null || typeof this !== 'object' || !(#encoder in this)) invalidReceiver('TextEncoder')
+    if (depth < 0) return options?.stylize?.('[' + this.constructor.name + ']', 'special') ?? this
+    return inspect({ encoding: this.encoding }, options)
   }
   encode(value = '') {
     return this.#encoder.encode(value)
@@ -55,6 +66,18 @@ class TextDecoder {
   }
   get [Symbol.toStringTag]() {
     return 'TextDecoder'
+  }
+  [inspect.custom](depth, options) {
+    if (this == null || typeof this !== 'object' || !(#decoder in this)) invalidReceiver('TextDecoder')
+    if (depth < 0) return options?.stylize?.('[' + this.constructor.name + ']', 'special') ?? this
+    const { encoding, fatal, ignoreBOM } = this
+    const fields = { encoding, fatal, ignoreBOM }
+    if (options.showHidden) {
+      fields[Symbol('flags')] = (fatal ? 2 : 0) | (ignoreBOM ? 4 : 0)
+      // 系统引擎没有 Node 的 ICU Converter 句柄，不暴露底层解码器。
+      fields[Symbol('handle')] = undefined
+    }
+    return this.constructor.name + ' ' + inspect(fields)
   }
   decode(value = undefined, options) {
     const settings = decoderOptions(options)
@@ -148,3 +171,25 @@ globalThis.TextDecoder ??= TextDecoder
 globalThis.TextEncoder ??= TextEncoder
 globalThis.TextDecoderStream ??= TextDecoderStream
 globalThis.TextEncoderStream ??= TextEncoderStream
+
+// 与 perf_hooks 复用同一组构造器，替换全局 performance 不会改变模块持有的对象。
+export function installEnvironmentGlobals(perf, system) {
+  installNavigator(system)
+  for (const [name, value] of Object.entries(perf)) {
+    if (name.startsWith('Performance') && !(name in globalThis)) {
+      Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
+    }
+  }
+  if (!('performance' in globalThis)) {
+    let current = perf.performance
+    const binding = {
+      get performance() {
+        return current
+      },
+      set performance(value) {
+        current = value
+      },
+    }
+    Object.defineProperty(globalThis, 'performance', Object.getOwnPropertyDescriptor(binding, 'performance'))
+  }
+}

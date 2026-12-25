@@ -1,33 +1,137 @@
-import { defineEventAttribute, getEventAttributeValue, setEventAttributeValue } from 'event-target-shim'
-import { Event, EventTarget } from './event-target'
-import EventEmitter from './events'
+import {
+  clearTargetListeners, CustomEvent, Event, EventTarget, nodeEventValues, nodeListener, nodeOnceListener,
+  targetEventNames, targetListeners,
+} from './event-target'
+import EventEmitter, { nodeTargetLimits } from './events'
+import { constructorNames } from './properties'
+import { invalidArgumentType } from './platform-operations'
 import { ResourceReference } from './resources'
 import { structuredClone } from './transfer'
 
 const permission = Symbol()
 const peer = Symbol()
 const receive = Symbol()
+const collected = new FinalizationRegistry(resource => resource.stop())
 
 export function receiveMessageOnPort(port) {
-  if (!(port instanceof MessagePort)) {
+  if (!(port instanceof MessagePort || port instanceof BroadcastChannel)) {
     throw Object.assign(new TypeError('Expected a MessagePort'), { code: 'ERR_INVALID_ARG_TYPE' })
   }
   return port[receive]()
 }
 
+class NodeEventTarget extends EventTarget {
+  constructor() {
+    super()
+    nodeTargetLimits.set(this, EventEmitter.defaultMaxListeners)
+  }
+  setMaxListeners(n) {
+    EventEmitter.setMaxListeners(n, this)
+  }
+  getMaxListeners() {
+    return nodeTargetLimits.get(this)
+  }
+  eventNames() {
+    return targetEventNames(this)
+  }
+  listenerCount(type) {
+    return targetListeners(this, type).length
+  }
+  on(type, listener) {
+    this.addEventListener(type, listener, nodeListener)
+    return this
+  }
+  once(type, listener) {
+    this.addEventListener(type, listener, nodeOnceListener)
+    return this
+  }
+  addListener(type, listener) {
+    return this.on(type, listener)
+  }
+  off(type, listener, options) {
+    this.removeEventListener(type, listener, options)
+    return this
+  }
+  removeListener(type, listener, options) {
+    return this.off(type, listener, options)
+  }
+  removeAllListeners(type) {
+    for (const name of arguments.length ? [type] : this.eventNames()) clearTargetListeners(this, name)
+    return this
+  }
+  emit(type, value) {
+    if (typeof type !== 'string') invalidArgumentType('type', 'of type string', type)
+    if (!this.listenerCount(type)) return false
+    const event = type === 'message' || type === 'messageerror'
+      ? new MessageEvent(type, { data: value })
+      : new CustomEvent(type, { detail: value })
+    nodeEventValues.set(event, value)
+    try {
+      this.dispatchEvent(event)
+    } finally {
+      nodeEventValues.delete(event)
+    }
+    return true
+  }
+}
+
+// 属性监听器保留注册时的先后顺序，替换处理函数不会先移除再追加。
+function messageAttributes(prototype) {
+  for (const name of ['message', 'messageerror']) {
+    const handlers = new WeakMap()
+    Object.defineProperty(prototype, 'on' + name, {
+      enumerable: true, configurable: true,
+      get() {
+        return handlers.get(this)?.handler ?? null
+      },
+      set(value) {
+        let entry = handlers.get(this)
+        if (typeof value !== 'function') {
+          if (entry) this.removeEventListener(name, entry)
+          handlers.delete(this)
+        } else {
+          if (!entry) {
+            entry = function eventHandler(event) {
+              return entry.handler.call(this, event)
+            }
+            handlers.set(this, entry)
+            this.addEventListener(name, entry)
+          }
+          entry.handler = value
+        }
+      },
+    })
+  }
+}
+
+class MessagePortCloseEvent extends Event {}
+
 // 消息队列属于当前 isolate，不与宿主命名端口共享数据或权限。
-export class MessagePort extends EventTarget {
-  #events = new EventEmitter()
+export class MessagePort extends NodeEventTarget {
   #resource = new ResourceReference('MessagePort')
   #queue = []
   #started = false
   #scheduled = false
+  #closing = false
   #closed = false
   #ref = false
+  #activate = type => {
+    if (type !== 'message') return
+    this.start()
+    this.ref()
+  }
+  #deactivate = type => {
+    if (type !== 'message') return
+    this.#started = false
+    this.unref()
+  }
 
-  constructor(token) {
+  constructor(token = undefined) {
     super()
     if (token !== permission) throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
+    collected.register(this, this.#resource, this)
+    super.addEventListener('newListener', this.#activate)
+    super.addEventListener('removeListener', this.#deactivate)
   }
   start() {
     this.#started = true
@@ -45,52 +149,23 @@ export class MessagePort extends EventTarget {
   hasRef() {
     return this.#ref
   }
-  get onmessage() {
-    return getEventAttributeValue(this, 'message')
+  addEventListener(type, listener, options = undefined) {
+    const first = type === 'message' && !this.listenerCount(type)
+    super.addEventListener(...arguments)
+    if (first && this.listenerCount(type) && targetListeners(this, 'newListener').includes(this.#activate)) this.#activate(type)
   }
-  set onmessage(handler) {
-    setEventAttributeValue(this, 'message', handler)
-    if (this.onmessage) {
-      this.start()
-      this.ref()
-    } else if (!this.#events.listenerCount('message')) this.unref()
-  }
-  on(name, fn) {
-    this.#events.on(name, fn)
-    if (name === 'message') {
-      this.start()
-      this.ref()
-    }
-    return this
-  }
-  once(name, fn) {
-    const wrapped = (...args) => {
-      this.off(name, wrapped)
-      fn.apply(this, args)
-    }
-    wrapped.listener = fn
-    return this.on(name, wrapped)
-  }
-  off(name, fn) {
-    this.#events.off(name, fn)
-    if (name === 'message' && !this.#events.listenerCount(name) && !this.onmessage) this.unref()
-    return this
-  }
-  addListener(name, fn) {
-    return this.on(name, fn)
-  }
-  removeListener(name, fn) {
-    return this.off(name, fn)
-  }
-  addEventListener(type, listener, options) {
-    super.addEventListener(type, listener, options)
-    if (type === 'message' && listener) {
-      this.start()
-      this.ref()
+  removeEventListener(type, listener, options = undefined) {
+    const active = type === 'message' && this.listenerCount(type)
+    super.removeEventListener(...arguments)
+    if (active && !this.listenerCount(type) && targetListeners(this, 'removeListener').includes(this.#deactivate)) {
+      this.#deactivate(type)
     }
   }
-  postMessage(value, transfer) {
-    if (this.#closed) return
+  postMessage(value = undefined, transfer = undefined) {
+    if (!arguments.length) {
+      throw Object.assign(new TypeError('Not enough arguments to MessagePort.postMessage'), { code: 'ERR_MISSING_ARGS' })
+    }
+    if (this.#closing || this.#closed) return
     const destination = this[peer]
     if (!destination || destination.#closed) return false
     const copy = structuredClone(value, Array.isArray(transfer) ? { transfer } : transfer)
@@ -102,40 +177,42 @@ export class MessagePort extends EventTarget {
     if (this.#queue.length) return { message: this.#queue.shift() }
   }
   #drain() {
-    if (this.#closed || this.#scheduled || !this.#started || !this.#queue.length) return
+    if (this.#closed || this.#closing || this.#scheduled || !this.#started || !this.#queue.length) return
     this.#scheduled = true
     setImmediate(() => {
       this.#scheduled = false
-      if (this.#closed || !this.#queue.length) return
-      const data = this.#queue.shift()
+      if (this.#closed || this.#closing || !this.#started || !this.#queue.length) return
+      this.emit('message', this.#queue.shift())
       this.#drain()
-      this.dispatchEvent(new MessageEvent('message', { data }))
-      this.#events.emit('message', data)
     })
   }
   close(callback) {
     if (this.#closed) return
-    if (callback) this.once('close', callback)
-    const other = this[peer]
-    this[peer] = undefined
-    if (other) other[peer] = undefined
-    this.#finish()
-    other?.#finish()
+    if (typeof callback === 'function') this.once('close', callback)
+    if (this.#closing) return
+    this.#closing = true
+    setImmediate(() => {
+      const other = this[peer]
+      this[peer] = undefined
+      this.#finish()
+      if (!other || other.#closed) return
+      other[peer] = undefined
+      // 关闭发送端之前排队的消息先于对端 close 事件交付。
+      while (other.#started && !other.#closing && other.#queue.length) {
+        other.emit('message', other.#queue.shift())
+      }
+      other.#finish()
+    })
   }
   #finish() {
     if (this.#closed) return
     this.#closed = true
     this.unref()
+    collected.unregister(this)
     this.#queue.length = 0
-    setImmediate(() => {
-      this.dispatchEvent(new Event('close'))
-      this.#events.emit('close')
-      this.#events.removeAllListeners()
-    })
+    this.dispatchEvent(new MessagePortCloseEvent('close'))
   }
 }
-
-defineEventAttribute(MessagePort.prototype, 'messageerror')
 
 export class MessageChannel {
   constructor() {
@@ -145,5 +222,80 @@ export class MessageChannel {
     right[peer] = left
     this.port1 = left
     this.port2 = right
+  }
+}
+
+// 注册表由当前会话独占。不同的 AndroidX isolate 没有共享的广播总线。
+const groups = new Map()
+function leave({ name, member }) {
+  const group = groups.get(name)
+  if (group?.delete(member) && !group.size) groups.delete(name)
+}
+const abandoned = new FinalizationRegistry(leave)
+
+export class BroadcastChannel extends EventTarget {
+  #name
+  #member
+  #channel
+
+  constructor(name) {
+    super()
+    if (!arguments.length) {
+      throw Object.assign(new TypeError('The "name" argument must be specified'), { code: 'ERR_MISSING_ARGS' })
+    }
+    this.#name = '' + name
+    this.#member = new WeakRef(this)
+    let group = groups.get(this.#name)
+    if (!group) groups.set(this.#name, group = new Set())
+    group.add(this.#member)
+    abandoned.register(this, { name: this.#name, member: this.#member }, this)
+    this.#channel = new MessageChannel()
+    this.#channel.port2.on('message', data => {
+      if (this.#channel) this.dispatchEvent(new MessageEvent('message', { data }))
+    })
+  }
+  get name() {
+    return this.#name
+  }
+  postMessage(message) {
+    if (!arguments.length) {
+      throw Object.assign(new TypeError('The "message" argument must be specified'), { code: 'ERR_MISSING_ARGS' })
+    }
+    if (!this.#channel) throw new DOMException('BroadcastChannel is closed.', 'InvalidStateError')
+    const copy = structuredClone(message)
+    for (const member of groups.get(this.#name) ?? []) {
+      if (member !== this.#member) member.deref()?.#channel?.port1.postMessage(copy)
+    }
+  }
+  [receive]() {
+    return receiveMessageOnPort(this.#channel?.port2)
+  }
+  ref() {
+    this.#channel?.port2.ref()
+    return this
+  }
+  unref() {
+    this.#channel?.port2.unref()
+    return this
+  }
+  close() {
+    if (!this.#channel) return
+    leave({ name: this.#name, member: this.#member })
+    abandoned.unregister(this)
+    this.#channel.port2.close()
+    this.#channel = undefined
+  }
+}
+
+constructorNames({ NodeEventTarget, MessagePort, MessagePortCloseEvent, MessageChannel, BroadcastChannel })
+for (const Type of [MessagePort, BroadcastChannel]) messageAttributes(Type.prototype)
+for (const [tag, Type] of Object.entries({ NodeEventTarget, MessagePort, MessageChannel, BroadcastChannel })) {
+  const prototype = Type.prototype
+  if (Type !== NodeEventTarget) {
+    Object.defineProperty(prototype, Symbol.toStringTag, { value: tag, configurable: true })
+  }
+  for (const name of Object.getOwnPropertyNames(prototype)) {
+    if (name === 'constructor' || (Type === BroadcastChannel && ['ref', 'unref'].includes(name))) continue
+    Object.defineProperty(prototype, name, { enumerable: true })
   }
 }

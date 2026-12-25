@@ -286,6 +286,11 @@ export function utf8Stream(fs, host = false) {
     destroy() {
       this.#finish(false)
     }
+    [Symbol.dispose]() {
+      // 同步宿主流的 destroy 是调用点转换入口。释放协议直接发起关闭，完成时仍通过 close 通知。
+      if (host && this.sync) this.#closeFile(false).catch(error => this.emit('error', error))
+      else this.destroy()
+    }
   }
   return Utf8Stream
 }

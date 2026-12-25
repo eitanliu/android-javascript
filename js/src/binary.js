@@ -86,7 +86,16 @@ function transcode(input, from, to) {
 export function installBuffer(api) {
   const native = api.Buffer
   const prototype = native.prototype
+  const warnings = new Set()
+  function deprecated(code, message) {
+    if (warnings.has(code) || !globalThis.process || process.noDeprecation) return
+    warnings.add(code)
+    const warning = Object.assign(new Error(message), { name: 'DeprecationWarning', code })
+    process.nextTick(() => process.emitWarning(warning))
+  }
   function create(input, encoding, length) {
+    deprecated('DEP0005', 'Buffer() is deprecated due to security and usability issues. ' +
+      'Please use the Buffer.alloc(), Buffer.allocUnsafe(), or Buffer.from() methods instead.')
     if (typeof input !== 'number') return Buffer.from(input, encoding, length)
     if (typeof encoding === 'string') invalidArgumentType('string', 'of type string', input)
     return Buffer.alloc(input)
@@ -110,6 +119,7 @@ export function installBuffer(api) {
     return Math.trunc(size)
   }
   function SlowBuffer(length) {
+    deprecated('DEP0030', 'SlowBuffer() is deprecated. Please use Buffer.allocUnsafeSlow()')
     return Buffer.allocUnsafeSlow(length)
   }
   Object.setPrototypeOf(SlowBuffer, Uint8Array)

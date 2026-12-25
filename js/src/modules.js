@@ -8,6 +8,7 @@ import { prepareCalls, processPattern, randomPattern, socketPattern } from './ho
 import { alternateCall, exposedOperation, hostOperation, isHostOperation, operationTarget } from './host-sync'
 import { identityChanges, usageQueries } from './process-info'
 import { prepareContexts } from './context-calls'
+import { moduleAPI } from './module-api'
 
 function moduleFiles(sources, fs, links = {}, nativeAddons = [], moduleData) {
   const resolveLink = projectPaths(links)
@@ -161,9 +162,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
   }
 
-  function importPath(name, directory) {
-    const specifier = String(name)
-    return resolve(specifier.startsWith('file:') ? builtins.url.fileURLToPath(specifier) : specifier, directory, 'import')
+  function importPath(name, directory, parent, loading = true) {
+    return lookup(String(name), directory, 'import', parent, loading)
   }
 
   function requiredGraph(file) {
@@ -192,7 +192,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
 
   function context(file, namespace, chain = []) {
     const dir = path.dirname(file)
-    const resolveImport = name => importPath(name, dir)
+    const resolveImport = name => importPath(name, dir, file)
     function link(target) {
       const origin = evaluating.get(file)
       if (!origin) return
@@ -229,12 +229,12 @@ export function createLoader(sources, builtins, memory, resources = false, links
         registerMap(source, file, url, offset, files)
       },
       meta: {
-        url: builtins.url.pathToFileURL(file).href,
+        url: lookup.url(file),
         filename: file,
         dirname: dir,
         resolve(name) {
-          const target = resolveImport(name)
-          return target.startsWith('node:') ? target : builtins.url.pathToFileURL(target).href
+          const target = importPath(name, dir, file, false)
+          return lookup.url(target)
         },
       },
       async load(name, options) {
@@ -407,11 +407,10 @@ export function createLoader(sources, builtins, memory, resources = false, links
 
     _compile(source, file) {
       const host = source === files.get(file) ? plan(file) : prepare(source, path.dirname(file))
-      const compile = compileCommonJs(
-        (host?.source ?? source).replace(/^#![^\n]*/, '') + '\n//# sourceURL=' + encodeURI(file),
-        context(file, {}),
-        host,
-      )
+      const body = (host?.source ?? source).replace(/^#![^\n]*/, '') + '\n//# sourceURL=' + encodeURI(file)
+      const compile = !host && lookup.customWrapper()
+        ? new Function('return ' + Module.wrap(body))()
+        : compileCommonJs(body, context(file, {}), host)
       const args = [this.exports, this.require, this, file, path.dirname(file)]
       if (host) args.push(host.target)
       const result = compile.apply(this.exports, args)
@@ -424,7 +423,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
       if (typeof filename !== 'string' || !filename.startsWith('/')) {
         throw Object.assign(new TypeError('Expected an absolute path or file URL'), { code: 'ERR_INVALID_ARG_VALUE' })
       }
-      return loader(canonical(path.dirname(filename.endsWith('/') ? filename + 'index.js' : filename)))
+      const parent = filename.endsWith('/') ? filename + 'index.js' : filename
+      return loader(canonical(path.dirname(parent)), null, parent)
     }
 
     static isBuiltin(name) {
@@ -432,7 +432,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
 
     static runMain(entry = '.') {
-      const file = resolve(files.has('/' + entry) ? './' + entry : entry, '/')
+      const file = lookup(files.has('/' + entry) ? './' + entry : entry, '/', 'require')
       if (resolve.isModule(file)) {
         globalThis.process.argv[1] = file
         return importFile(file, [])
@@ -526,12 +526,13 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
   }
 
-  function loader(dir, parent = null) {
+  function loader(dir, parent = null, filename = parent?.filename) {
+    const locate = (name, loading = true) => lookup(name, dir, 'require', filename, loading)
     function requireModule(name) {
-      return load(resolve(name, dir), parent)
+      return load(locate(name), parent)
     }
-    if (hasHostCalls) alternateCall(requireModule, name => load(resolve(name, dir), parent, false, true))
-    requireModule.resolve = name => resolve(name, dir)
+    if (hasHostCalls) alternateCall(requireModule, name => load(locate(name), parent, false, true))
+    requireModule.resolve = name => locate(name, false)
     requireModule.resolve.paths = name => Module.isBuiltin(name) ? null : modulePaths(dir)
     requireModule.cache = cache
     requireModule.extensions = extensions
@@ -557,6 +558,10 @@ export function createLoader(sources, builtins, memory, resources = false, links
     ? (name = '.env') => loadEnvironment(builtins.fs.readFileSync(name, 'utf8'))
     : hostOperation('loadEnvFile', async (name = '.env') => loadEnvironment(await builtins.fs.promises.readFile(name, 'utf8')))
   Module.Module = Module
+  const lookup = moduleAPI(Module, files, builtins.url, resolve, file => cache[file] || completed.has(file), file => {
+    plans.delete(file)
+    requirements.delete(file)
+  })
   for (const key of ['isBuiltin', 'createRequire', 'runMain']) {
     Object.defineProperty(Module, key, { enumerable: true })
   }

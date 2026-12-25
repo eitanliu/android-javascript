@@ -1,6 +1,6 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
 import { Duplex } from '@jspm/core/nodelibs/stream'
-import { consumeSocket, createServerTypes } from './server'
+import { consumeSocket, createServerTypes, disposeListener, enumerableMethods } from './server'
 import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
 import { checkServerIdentity, X509Certificate } from './certificates'
 import { applyIdentity, convertALPNProtocols, setIdentity, tlsContext, tlsPolicy } from './tls-context'
@@ -494,7 +494,8 @@ export function socketModules(request, system) {
       return this
     }
 
-    bind(port = 0, host, callback) {
+    bind(port, host, callback = undefined) {
+      if (port === undefined) port = 0
       if (this.closed) throw Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' })
       if (this.pending) throw Object.assign(new Error('Socket already bound'), { code: 'ERR_SOCKET_ALREADY_BOUND' })
       if (typeof port === 'function') {
@@ -699,12 +700,17 @@ export function socketModules(request, system) {
     }
 
     close(callback) {
+      if (this.closed) throw Object.assign(new Error('Not running'), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' })
       if (callback) this.once('close', callback)
       this.closed = true
       this.#resource.stop()
-      const cleanup = this.peer ? close(this.peer.id) : Promise.resolve()
-      cleanup.then(() => this.emit('close'))
+      const cleanup = this.peer ? call('close', this.peer.id) : Promise.resolve()
+      this.peer = undefined
+      cleanup.catch(error => this.emit('error', error)).finally(() => this.emit('close'))
       return this
+    }
+    async [Symbol.asyncDispose]() {
+      if (!this.closed) await disposeListener(this)
     }
   }
 
@@ -787,6 +793,19 @@ export function socketModules(request, system) {
     }
   }
 
+  enumerableMethods(DatagramSocket, [
+    'bind', 'connect', 'disconnect', 'send', 'sendto', 'close', 'address', 'remoteAddress',
+    'setBroadcast', 'setTTL', 'setMulticastTTL', 'setMulticastLoopback', 'setMulticastInterface',
+    'ref', 'unref', 'setRecvBufferSize', 'setSendBufferSize', 'getRecvBufferSize', 'getSendBufferSize',
+    'getSendQueueSize', 'getSendQueueCount', Symbol.asyncDispose,
+  ])
+  // send 可接收两套签名，宿主同步方法另有私有调度参数。公开长度保留 Node 的调用约定。
+  for (const [name, value] of Object.entries({
+    send: 6, sendto: 6, bindSync: 0, connectSync: 2,
+    addMembership: 2, dropMembership: 2, addSourceSpecificMembership: 3, dropSourceSpecificMembership: 3,
+  })) {
+    Object.defineProperty(DatagramSocket.prototype[name], 'length', { value })
+  }
   for (const name of ['getSession', 'setSession']) {
     Object.defineProperty(TLSSocket.prototype, name, { enumerable: true })
   }

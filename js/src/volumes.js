@@ -45,6 +45,7 @@ export class Dir {
   #readdir
   #index = 0
   #closed = false
+  #pending = 0
 
   constructor(folder, rows, Entry, readdir) {
     this.#path = folder
@@ -74,25 +75,49 @@ export class Dir {
 
   readSync() {
     if (this.#closed) throw failure('ERR_DIR_CLOSED', this.path)
+    if (this.#pending) throw failure('ERR_DIR_CONCURRENT_OPERATION', this.path)
+    return this.#next()
+  }
+
+  #next() {
     return this.#index < this.#rows.length ? this.#rows[this.#index++] : null
   }
 
   read(callback) {
-    const task = Promise.resolve().then(() => this.readSync())
+    this.#pending++
+    const task = Promise.resolve().then(() => {
+      this.#pending--
+      if (this.#closed) throw failure('ERR_DIR_CLOSED', this.path)
+      return this.#next()
+    })
     if (callback) return asCallback(task, callback)
     return task
   }
 
   closeSync() {
     if (this.#closed) throw failure('ERR_DIR_CLOSED', this.path)
+    if (this.#pending) throw failure('ERR_DIR_CONCURRENT_OPERATION', this.path)
     this.#closed = true
     this.#rows = []
   }
 
   close(callback) {
-    const task = Promise.resolve().then(() => this.closeSync())
+    const task = this.#close()
     if (callback) return asCallback(task, callback)
     return task
+  }
+
+  async #close() {
+    if (this.#pending) await Promise.resolve()
+    this.closeSync()
+  }
+
+  [Symbol.dispose]() {
+    if (!this.#closed) this.closeSync()
+  }
+
+  async [Symbol.asyncDispose]() {
+    if (!this.#closed) await this.#close()
   }
 
   async *entries() {
@@ -115,11 +140,17 @@ Dir.prototype.readSyncRecursive = hostMethod('readSyncRecursive', function (entr
 export function commonFiles(fs) {
   fs.Dir = Dir
   fs.promises.constants = fs.constants
-  fs.promises.opendir = async (folder, options) => {
+  async function openDirectory(folder, options) {
     const rows = await fs.promises.readdir(folder, { ...options, withFileTypes: true })
     return new Dir(folder, rows, fs.Dirent, fs.promises.readdir)
   }
-  fs.opendir = (folder, ...args) => asCallback(fs.promises.opendir(folder, ...args.slice(0, -1)), args.at(-1))
+  fs.opendir = function opendir(folder, options, callback) {
+    if (typeof options === 'function') {
+      callback = options
+      options = undefined
+    }
+    asCallback(openDirectory(folder, options), callback)
+  }
   installGlob(fs)
   return fs
 }

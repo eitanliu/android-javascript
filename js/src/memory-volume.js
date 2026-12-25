@@ -122,6 +122,8 @@ export function memoryVolume(heapBytes = 0) {
   const fs = createFsFromVolume(volume)
   volumeChanges.set(fs, store.changes)
   const { FileHandle } = fs.promises
+  const readByPath = fs.promises.readFile
+  fs.promises.readFile = async (file, options) => readByPath(file, options)
   attachFileStreams(fs, FileHandle, fd => new FileHandle(volume, fd))
   volume.ReadStream = fs.ReadStream
   volume.WriteStream = fs.WriteStream

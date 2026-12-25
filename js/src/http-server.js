@@ -1,6 +1,6 @@
 import { HTTPParser } from 'http-parser-js'
 import { Readable, Writable } from '@jspm/core/nodelibs/stream'
-import { serverApi, serverOptions } from './server'
+import { disposeListener, enumerableMethods, serverApi, serverOptions } from './server'
 
 const STATUS_CODES = NODE_HTTP_STATUS_CODES
 export const maxHeaders = 16 * 1024
@@ -527,6 +527,13 @@ export function httpServer(base, secure) {
       this.on(secure ? 'secureConnection' : 'connection', socket => handleConnection(this, socket))
     }
 
+    close(...args) {
+      this.closeIdleConnections()
+      return super.close(...args)
+    }
+    async [Symbol.asyncDispose]() {
+      await disposeListener(this)
+    }
     closeAllConnections() {
       this._destroyConnections()
     }
@@ -539,6 +546,25 @@ export function httpServer(base, secure) {
       return this
     }
   })
+  enumerableMethods(api.Server, ['close', 'closeAllConnections', 'closeIdleConnections', 'setTimeout', Symbol.asyncDispose])
+  // HTTPS 沿用 TLS 的拒绝处理。HTTP 只有在响应尚未提交时才允许改写成 500。
+  if (!secure) {
+    const rejection = Symbol.for('nodejs.rejection')
+    api.Server.prototype[rejection] = function (failure, event, ...args) {
+      if (event !== 'request') {
+        base.Server.prototype[rejection].call(this, failure, event, ...args)
+        return
+      }
+      const response = args[1]
+      if (response.headersSent || response.writableEnded) {
+        response.destroy()
+        return
+      }
+      for (const name of response.getHeaderNames()) response.removeHeader(name)
+      response.statusCode = 500
+      response.end(STATUS_CODES[500])
+    }
+  }
   return {
     ...api, IncomingMessage, ServerResponse, OutgoingMessage, STATUS_CODES, METHODS: HTTPParser.methods.slice(),
     isValidHeaderName, isValidHeaderValue, validateHeaderName, validateHeaderValue, maxHeaderSize: maxHeaders,

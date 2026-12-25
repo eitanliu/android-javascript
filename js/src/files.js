@@ -10,6 +10,33 @@ import { creationMode, fileMode, ownership, statDates, StatFs, timestamp } from 
 import { fileWatches } from './file-watch'
 import { utf8Stream } from './utf8-stream'
 import { hostOperation } from './host-sync'
+import { invalidArgumentType } from './platform-operations'
+
+// exists 的回调只接收布尔值，不使用普通的 error-first 回调约定。
+function installFilePromises(fs) {
+  const custom = Symbol.for('nodejs.util.promisify.custom')
+  fs.exists = function exists(file, callback) {
+    if (typeof callback !== 'function') invalidArgumentType('cb', 'of type function', callback)
+    try {
+      fs.access(rawPath(file), fs.constants.F_OK, error => callback(!error))
+    } catch {
+      return callback(false)
+    }
+  }
+  Object.defineProperty(fs.exists, custom, {
+    value: function exists(file) {
+      return new Promise(resolve => fs.exists(file, resolve))
+    },
+  })
+  const open = fs.opendir
+  fs.promises.opendir = function opendir(folder, options, callback) {
+    return new Promise((resolve, reject) => {
+      open(folder, options, (error, directory) => error ? reject(error) : resolve(directory))
+    })
+  }
+  Object.defineProperty(fs.promises.opendir, custom, { value: fs.promises.opendir, configurable: true })
+  return fs
+}
 
 export function rawPath(value) {
   if (value instanceof URL) value = pathModules.url.fileURLToPath(value)
@@ -50,7 +77,7 @@ export function memoryFiles(sources, heapBytes, links = {}, wasmFiles = []) {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.symlinkSync(target, file)
   }
-  return fs
+  return installFilePromises(fs)
 }
 
 const modeTypes = new Map([
@@ -345,12 +372,7 @@ export function fileSystem(request, root) {
     },
   }
   const constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1, COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4 }
-  const fs = {
-    ...constants, constants, Dirent, Stats, promises,
-    exists(file, callback) {
-      promises.access(file).then(() => callback(true), () => callback(false))
-    },
-  }
+  const fs = { ...constants, constants, Dirent, Stats, promises }
   for (const [name, fn] of Object.entries(promises)) {
     fs[name] = (...args) => {
       const callback = args.pop()
@@ -380,5 +402,5 @@ export function fileSystem(request, root) {
   })
   fs.Utf8Stream = utf8Stream(fs, true)
   installFileBlobs(fs, filename)
-  return fileHandles(commonFiles(fs), request, filename, watches.ready)
+  return installFilePromises(fileHandles(commonFiles(fs), request, filename, watches.ready))
 }

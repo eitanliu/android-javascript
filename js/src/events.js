@@ -9,6 +9,8 @@ const capture = Symbol('captureRejections')
 const rejection = Symbol.for('nodejs.rejection')
 const monitor = Symbol('events.errorMonitor')
 const limits = new WeakMap()
+// MessagePort 的实例上限与 events.getMaxListeners(port) 所读取的默认上限独立。
+export const nodeTargetLimits = new WeakMap()
 const baseListenerCount = Base.listenerCount
 
 function listenerCount(emitter, name) {
@@ -147,7 +149,8 @@ Object.assign(EventEmitter, {
     checkLimit(value)
     if (!targets.length) EventEmitter.defaultMaxListeners = value
     for (const target of targets) {
-      if (target instanceof EventTarget) limits.set(target, value)
+      if (nodeTargetLimits.has(target)) nodeTargetLimits.set(target, value)
+      else if (target instanceof EventTarget) limits.set(target, value)
       else if (typeof target.setMaxListeners === 'function') target.setMaxListeners(value)
       else invalidArgumentType('eventTargets', 'an instance of EventEmitter or EventTarget', target)
     }

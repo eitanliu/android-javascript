@@ -7,6 +7,21 @@ setWarningHandler(({ code, message, args }) => {
 })
 
 const registrations = new WeakMap()
+// NodeEventTarget 的 on 与 addEventListener 共用同一份注册表。仅内部 emit 派发时传递原始参数。
+export const nodeListener = Object.freeze({})
+export const nodeOnceListener = Object.freeze({ once: true })
+export const nodeEventValues = new WeakMap()
+
+export function targetEventNames(target) {
+  return [...(registrations.get(target)?.keys() ?? [])]
+}
+
+export function clearTargetListeners(target, name) {
+  const entries = registrations.get(target)?.get(name)
+  for (const { listener, capture } of entries?.slice() ?? []) {
+    EventTarget.prototype.removeEventListener.call(target, name, listener, { capture })
+  }
+}
 const targets = new WeakMap()
 const protectedAbort = Symbol('protectedAbort')
 const createSignal = Symbol('createSignal')
@@ -130,9 +145,11 @@ export class EventTarget extends Base {
       if (signal) (existing.aborts ??= []).push(addAbortListener(signal, remove))
       return
     }
+    const raw = options === nodeListener || options === nodeOnceListener
     const invoke = event => {
       if (once) remove()
-      if (typeof listener === 'function') listener.call(this, event)
+      if (raw && typeof listener === 'function' && nodeEventValues.has(event)) listener.call(this, nodeEventValues.get(event))
+      else if (typeof listener === 'function') listener.call(this, event)
       else listener.handleEvent?.(event)
     }
     const item = { listener, invoke, capture: useCapture, protected: !!options?.[protectedAbort] }

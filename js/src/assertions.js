@@ -168,13 +168,24 @@ function Assert(settings) {
   }
 }
 
+let warnedFail = false
 function fail(actual, expected, message, operator, start) {
   const automatic = arguments.length < 2 && actual == null
   if (automatic) message = 'Failed'
   else if (arguments.length === 1) {
     message = actual
     actual = undefined
-  } else if (arguments.length === 2) operator = '!='
+  } else {
+    if (!warnedFail) {
+      warnedFail = true
+      const warning = new Error('assert.fail() with more than one argument is deprecated. ' +
+        'Please use assert.strictEqual() instead or only pass a message.')
+      warning.name = 'DeprecationWarning'
+      warning.code = 'DEP0094'
+      process.nextTick(() => process.emitWarning(warning))
+    }
+    if (arguments.length === 2) operator = '!='
+  }
   const error = assertionFailure(actual, expected, operator ?? 'fail', message, start ?? fail, this?.[optionsKey]?.diff)
   if (automatic) error.generatedMessage = true
   throw error

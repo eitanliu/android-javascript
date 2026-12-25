@@ -1,5 +1,13 @@
+import { inspect } from 'node-inspect-extracted'
+
 const fileBacked = new WeakSet()
 const duplicate = Symbol('duplicate')
+
+// 只格式化元数据。即便是文件支持的 Blob，也不触发底层文件读取。
+function inspectBlob(type, values, options) {
+  const depth = options.depth == null ? null : options.depth - 1
+  return type + ' ' + inspect(values, { ...options, depth })
+}
 
 export function copyBlob(blob) {
   return new MemoryBlob(blob, duplicate)
@@ -129,6 +137,11 @@ export class MemoryBlob {
     return this.#size
   }
 
+  [inspect.custom](depth, options) {
+    if (depth < 0) return options?.stylize?.('[' + this.constructor.name + ']', 'special') ?? this
+    return inspectBlob('Blob', { size: this.size, type: this.type }, options)
+  }
+
   // 分片只在实例内部共享。跨越多个文件与内存片段时不提前合并或读取。
   slice(start = 0, end = this.size, type = '') {
     const result = new MemoryBlob([], { type })
@@ -222,6 +235,13 @@ export class MemoryFile extends MemoryBlob {
 
   get lastModified() {
     return this.#lastModified
+  }
+
+  [inspect.custom](depth, options) {
+    if (depth < 0) return options?.stylize?.('[' + this.constructor.name + ']', 'special') ?? this
+    return inspectBlob('File', {
+      size: this.size, type: this.type, name: this.#name, lastModified: this.#lastModified,
+    }, options)
   }
 }
 

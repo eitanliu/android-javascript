@@ -1,4 +1,6 @@
 import ipaddr from 'ipaddr.js'
+import { inspect } from 'node-inspect-extracted'
+import { invalidArgumentType } from './platform-operations'
 
 export const isIPv4 = address => typeof address === 'string' && ipaddr.IPv4.isValidFourPartDecimal(address)
 export const isIPv6 = address => typeof address === 'string' && ipaddr.IPv6.isValid(address)
@@ -12,32 +14,58 @@ function numberOf(address) {
   return ipaddr.parse(address).toByteArray().reduce((number, byte) => (number << 8n) | BigInt(byte), 0n)
 }
 
+function addressText(address) {
+  const ip = ipaddr.parse(address)
+  if (ip.kind() === 'ipv6' && ip.isIPv4MappedAddress()) return '::ffff:' + ip.toIPv4Address()
+  return ip.toString()
+}
+
+function integer(name, value, max) {
+  if (typeof value !== 'number') invalidArgumentType(name, 'of type number', value)
+  if (!Number.isInteger(value) || value < 0 || value > max) {
+    throw Object.assign(new RangeError('The value of "' + name + '" is out of range. It must be >= 0 && <= ' +
+      max + '. Received ' + value), { code: 'ERR_OUT_OF_RANGE' })
+  }
+}
+
+function nested(value, options) {
+  return inspect(value, { ...options, depth: options.depth == null ? null : options.depth - 1 })
+}
+
 export class SocketAddress {
   #address
   #port
   #family
   #flowlabel
 
-  constructor({ family = 'ipv4', address, port = 0, flowlabel = 0 } = {}) {
+  constructor(options = {}) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      invalidArgumentType('options', 'of type object', options)
+    }
+    const { family = 'ipv4', address = family === 'ipv4' ? '127.0.0.1' : '::', port = 0, flowlabel = 0 } = options
     this.#family = String(family).toLowerCase()
     if (!['ipv4', 'ipv6'].includes(this.#family)) throw invalid('ERR_INVALID_ARG_VALUE', 'Invalid address family')
-    address ??= this.#family === 'ipv4' ? '127.0.0.1' : '::'
-    if ('ipv' + isIP(address) !== this.#family) throw invalid('ERR_INVALID_ADDRESS', 'Invalid IP address')
-    if (!Number.isInteger(+port) || port < 0 || port > 65535) throw invalid('ERR_SOCKET_BAD_PORT', 'Invalid port')
-    if (!Number.isInteger(flowlabel) || flowlabel < 0 || flowlabel > 0xfffff) throw new RangeError('Invalid flow label')
-    this.#address = ipaddr.parse(address).toString()
+    if (typeof address !== 'string') invalidArgumentType('options.address', 'of type string', address)
+    if (!['number', 'string'].includes(typeof port) || !String(port).trim() || !Number.isInteger(+port) ||
+        port < 0 || port > 65535) {
+      throw Object.assign(new RangeError('Invalid port'), { code: 'ERR_SOCKET_BAD_PORT' })
+    }
+    integer('options.flowlabel', flowlabel, 0xfffff)
+    if ('ipv' + isIP(address) !== this.#family) {
+      throw Object.assign(new Error('Invalid socket address'), { code: 'ERR_INVALID_ADDRESS' })
+    }
+    this.#address = addressText(address)
     this.#port = Number(port)
     this.#flowlabel = this.#family === 'ipv6' ? flowlabel : 0
   }
 
   static parse(input) {
     if (typeof input !== 'string') throw invalid('ERR_INVALID_ARG_TYPE', 'Expected address text')
-    const parts = /^(?:\[([^\]]+)\]|([\d.]+))(?::(\d+))?$/.exec(input)
-    if (!parts) return undefined
     try {
-      return new SocketAddress({
-        address: parts[1] ?? parts[2], port: parts[3], family: parts[1] ? 'ipv6' : 'ipv4',
-      })
+      const { hostname, port } = new URL('http://' + input)
+      const ipv6 = hostname.startsWith('[')
+      const address = ipv6 ? hostname.slice(1, -1) : hostname
+      return new SocketAddress({ address, port: Number(port), family: ipv6 ? 'ipv6' : 'ipv4' })
     } catch {
       return undefined
     }
@@ -63,10 +91,16 @@ export class SocketAddress {
     const { address, port, family, flowlabel } = this
     return { address, port, family, flowlabel }
   }
+  [inspect.custom](depth, options) {
+    return depth < 0 ? this : 'SocketAddress ' + nested(this.toJSON(), options)
+  }
 }
 
 function asAddress(value, family) {
-  return value instanceof SocketAddress ? value : new SocketAddress({ family, address: value })
+  if (value instanceof SocketAddress) return value
+  if (typeof value !== 'string') invalidArgumentType('address', 'of type string', value)
+  if (typeof family !== 'string') invalidArgumentType('family', 'of type string', family)
+  return new SocketAddress({ family, address: value })
 }
 
 export class BlockList {
@@ -91,10 +125,16 @@ export class BlockList {
   toJSON() {
     return this.rules
   }
+  [inspect.custom](depth, options) {
+    return depth < 0 ? this : 'BlockList ' + nested({ rules: this.rules }, options)
+  }
 
   fromJSON(rules) {
-    if (!Array.isArray(rules)) throw invalid('ERR_INVALID_ARG_TYPE', 'Expected a list of rules')
-    for (const rule of [...rules].reverse()) {
+    if (typeof rules === 'string') rules = JSON.parse(rules)
+    if (!Array.isArray(rules) || rules.some(item => typeof item !== 'string')) {
+      invalidArgumentType('data', 'of type string or string[]', rules)
+    }
+    for (const rule of rules) {
       const parts = /^(Address|Range|Subnet): (IPv[46]) (\S+)$/.exec(rule)
       if (!parts) continue
       const [, kind, family, value] = parts
@@ -108,18 +148,23 @@ export class BlockList {
     this.#rules = []
   }
 
-  addAddresses(addresses, family) {
-    for (const address of addresses) this.addAddress(address, family)
+  addAddresses(addresses, family = 'ipv4') {
+    if (!Array.isArray(addresses)) invalidArgumentType('addresses', 'an instance of Array', addresses)
+    const items = addresses.map(address => asAddress(address, family))
+    for (const item of items) this.addAddress(item)
   }
 
   addCIDRs(items) {
-    for (const item of items) this.addCIDR(item)
+    if (!Array.isArray(items)) invalidArgumentType('cidrs', 'an instance of Array', items)
+    const parsed = items.map(item => this.#cidr(item))
+    for (const args of parsed) this.addSubnet(...args)
   }
 
   #cidr(value) {
-    const parts = /^(.+)\/(\d+)$/.exec(value)
-    if (!parts || !isIP(parts[1])) throw invalid('ERR_INVALID_ARG_VALUE', 'Expected an IP prefix')
-    return [parts[1], Number(parts[2]), 'ipv' + isIP(parts[1])]
+    if (typeof value !== 'string') invalidArgumentType('cidr', 'of type string', value)
+    const parts = /^(.+)\/(0|-?[1-9]\d*)$/.exec(value)
+    if (!parts) throw invalid('ERR_INVALID_ARG_VALUE', 'Expected an IP prefix')
+    return [parts[1], Number(parts[2]), parts[1].includes(':') ? 'ipv6' : 'ipv4']
   }
 
   addCIDR(value) {
@@ -135,38 +180,39 @@ export class BlockList {
     const index = this.#rules.findIndex(rule => rule.label === target)
     if (index >= 0) this.#rules.splice(index, 1)
   }
-  removeAddress(value, family) {
+  removeAddress(value, family = 'ipv4') {
     const item = asAddress(value, family)
     this.#remove('Address', item, item.address)
   }
-  removeSubnet(value, prefix, family) {
+  removeSubnet(value, prefix, family = 'ipv4') {
     const item = asAddress(value, family)
+    integer('prefix', prefix, item.family === 'ipv6' ? 128 : 32)
     this.#remove('Subnet', item, item.address + '/' + prefix)
   }
-  removeRange(from, to, family) {
+  removeRange(from, to, family = 'ipv4') {
     const item = asAddress(from, family)
     this.#remove('Range', item, item.address + '-' + asAddress(to, family).address)
   }
 
-  addAddress(value, family) {
+  addAddress(value, family = 'ipv4') {
     const item = asAddress(value, family)
     const number = numberOf(item.address)
     this.#add('Address', item, item.address, number, number)
   }
 
-  addRange(from, to, family) {
+  addRange(from, to, family = 'ipv4') {
     const first = asAddress(from, family)
     const last = asAddress(to, family)
     const begin = numberOf(first.address)
     const end = numberOf(last.address)
-    if (first.family !== last.family || begin > end) throw new RangeError('Invalid range')
+    if (first.family !== last.family || begin > end) throw invalid('ERR_INVALID_ARG_VALUE', 'Invalid range')
     this.#add('Range', first, first.address + '-' + last.address, begin, end)
   }
 
-  addSubnet(value, prefix, family) {
+  addSubnet(value, prefix, family = 'ipv4') {
     const item = asAddress(value, family)
     const bits = item.family === 'ipv6' ? 128 : 32
-    if (!Number.isInteger(prefix) || prefix < 0 || prefix > bits) throw new RangeError('Invalid prefix')
+    integer('prefix', prefix, bits)
     const mask = (1n << BigInt(bits - prefix)) - 1n
     const start = numberOf(item.address) & ~mask
     this.#add('Subnet', item, item.address + '/' + prefix, start, start | mask)
@@ -179,8 +225,11 @@ export class BlockList {
     this.#rules.unshift({ order, family, start, end, label: type + ': IPv' + family.at(-1) + ' ' + label })
   }
 
-  check(value, family) {
-    if (typeof value === 'string' && !isIP(value)) return false
+  check(value, family = 'ipv4') {
+    if (typeof value === 'string' && typeof family === 'string') {
+      family = family.toLowerCase() === 'ipv4' ? 'ipv4' : 'ipv6'
+      if ('ipv' + isIP(value) !== family) return false
+    }
     const item = asAddress(value, family)
     const address = ipaddr.process(item.address)
     const number = numberOf(address.toString())

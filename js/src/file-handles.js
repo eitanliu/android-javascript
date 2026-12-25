@@ -179,7 +179,8 @@ export function fileHandles(fs, request, filename, ready) {
     }
   }
   const readByPath = fs.promises.readFile
-  fs.promises.readFile = (file, ...args) => file instanceof FileHandle ? file.readFile(...args) : readByPath(file, ...args)
+  fs.promises.readFile = async (file, options) =>
+    file instanceof FileHandle ? file.readFile(options) : readByPath(file, options)
   for (const name of ['readFile', 'writeFile', 'appendFile']) {
     const byCallback = fs[name]
     fs[name] = (file, ...args) => {

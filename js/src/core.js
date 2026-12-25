@@ -11,6 +11,7 @@ import punycode from 'punycode/'
 import { createTty, sea } from './non-terminal'
 import { readline, readlinePromises } from './readline'
 import { nodeTest } from './node-test'
+import { testReporters } from './test-reporters'
 
 export function coreModules(constants, Socket) {
   console.Console = Console
@@ -32,7 +33,7 @@ export function coreModules(constants, Socket) {
     ...pathModules,
     punycode, sea, tty: createTty(Socket, readline),
     readline, 'readline/promises': readlinePromises,
-    test: nodeTest,
+    test: nodeTest, 'test/reporters': testReporters,
     querystring, assert, 'assert/strict': assert.strict,
     util, sys: util, 'util/types': util.types, constants, console,
   }

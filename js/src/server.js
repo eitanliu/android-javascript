@@ -4,6 +4,28 @@ import { isIP } from './addresses'
 import { ResourceReference } from './resources'
 
 const reserved = new WeakMap()
+const rejection = EventEmitter.captureRejectionSymbol
+
+// 等到 close 回调后再交还控制权，确保监听资源与尚未结束的连接都已释放。
+export function disposeListener(listener) {
+  return new Promise((resolve, reject) => {
+    listener.once('error', reject)
+    try {
+      listener.close(failure => {
+        listener.off('error', reject)
+        if (failure) reject(failure)
+        else resolve()
+      })
+    } catch (failure) {
+      listener.off('error', reject)
+      reject(failure)
+    }
+  })
+}
+
+export function enumerableMethods(Type, names) {
+  for (const name of names) Object.defineProperty(Type.prototype, name, { enumerable: true })
+}
 
 function getSocket(object) {
   const state = reserved.get(object)
@@ -272,9 +294,9 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
 
     close(callback) {
       const listener = this.#listener
-      if (callback) {
+      if (typeof callback === 'function') {
         this.once('close', () => {
-          if (listener) callback()
+          if (listener) callback.call(this)
           else callback(error('ERR_SERVER_NOT_RUNNING', 'Server is not running.'))
         })
       }
@@ -290,16 +312,27 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       return this
     }
 
+    async [Symbol.asyncDispose]() {
+      // Android 的监听操作经端口异步完成，立即释放时也必须收回正在创建的句柄。
+      if (this.#binding && !this.#closing) await this.#binding
+      if (this.#listener) await disposeListener(this)
+    }
+
+    [rejection](failure, event, socket) {
+      if (event === 'connection') socket.destroy(failure)
+      else this.emit('error', failure)
+    }
+
     async #release(listener) {
       try {
         if (listener) await call('close', listener.id)
         else await Promise.resolve()
       } catch (failure) {
         this.emit('error', failure)
-        return
+      } finally {
+        this.#released = true
+        this.#drain()
       }
-      this.#released = true
-      this.#drain()
     }
 
     #drain() {
@@ -317,10 +350,19 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
     }
   })
 
+  enumerableMethods(net.Server, [
+    'listen', 'listening', 'address', 'getConnections', 'close', 'ref', 'unref', Symbol.asyncDispose, rejection,
+  ])
+
   const tls = serverApi(class Server extends net.Server {
     #contexts = new Map()
     #alpn
     #sni
+    [rejection](failure, event, socket) {
+      if (event === 'secureConnection') socket.destroy(failure)
+      else super[rejection](failure, event, socket)
+    }
+
     constructor(options, listener) {
       const [settings, handler] = serverOptions(options, listener)
       super(settings)
@@ -401,8 +443,6 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       }
     }
   })
-  for (const name of ['getTicketKeys', 'setTicketKeys']) {
-    Object.defineProperty(tls.Server.prototype, name, { enumerable: true })
-  }
+  enumerableMethods(tls.Server, ['getTicketKeys', 'setTicketKeys', 'setSecureContext', 'addContext', rejection])
   return { net: { ...net, BoundSocket }, tls }
 }
