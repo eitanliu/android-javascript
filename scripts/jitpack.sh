@@ -18,7 +18,7 @@ download https://unofficial-builds.nodejs.org/download/release/v24.24.0/node-v24
     node.tar.xz 49e08a93c946511a92b25ee77e35b7856089c5c8c654c01f69a59b8b273e4855
 
 unzip -qo "$tools/cmake.whl" 'cmake/data/*' -d "$tools"
-unzip -qoj "$tools/ninja.whl" 'ninja/data/bin/ninja' -d "$tools/cmake/data/bin"
+unzip -qoj "$tools/ninja.whl" 'ninja-*.data/scripts/ninja' -d "$tools/cmake/data/bin"
 mkdir -p "$tools/node"
 tar -xJf "$tools/node.tar.xz" -C "$tools/node" --strip-components=1
 export PATH="$tools/node/bin:$tools/cmake/data/bin:$PATH"
