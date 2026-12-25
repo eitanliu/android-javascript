@@ -1,0 +1,162 @@
+package com.eitanliu.javascript
+
+import android.system.OsConstants
+import android.util.Base64
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedSendChannelException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 宿主核准的脚本参数不含可执行文件名。只装入传入的模块和环境，cwd 是项目内的逻辑路径。
+ * 支持 -e、项目入口和 --import 预加载。--max-heap-size 按 MiB 配置系统引擎，需提供程序支持。
+ * 子会话没有真实目录、网络或再启动命令的授权。标准流的管道与忽略模式沿用原请求。
+ */
+data class ScriptCommand(
+    val arguments: List<String>,
+    val modules: Map<String, String> = emptyMap(),
+    val environment: Map<String, String> = emptyMap(),
+    val cwd: String = "/",
+)
+
+/** 由 JavaScriptRuntime.scriptProcesses 绑定到当前运行库，系统命令仍需分别授权。 */
+class ScriptProcessAccess(
+    private val systemCommands: ChildProcessAccess?,
+    val authorize: (ChildProcessRequest) -> ScriptCommand?,
+    val open: suspend (SessionOptions) -> JavaScriptSession,
+) : ChildProcessAccess {
+    override fun prepare(request: ChildProcessRequest) = systemCommands?.prepare(request)
+
+    override fun allowSystemPid(request: ChildProcessRequest) = systemCommands?.allowSystemPid(request) == true
+}
+
+/** 每条命令使用新 isolate。管道在父子两侧传递原始字节，读取不会阻塞沙箱消息调度器。 */
+class ScriptProcess(
+    scope: CoroutineScope,
+    command: ScriptCommand,
+    stdio: List<String>,
+    open: suspend (SessionOptions) -> JavaScriptSession,
+) : AutoCloseable {
+    private val input = Channel<JsonPrimitive>(Channel.BUFFERED)
+    private val output = Channel<JsonPrimitive>(Channel.BUFFERED)
+    private val errors = Channel<JsonPrimitive>(Channel.BUFFERED)
+    private val status = CompletableDeferred<Int>()
+    private val signal = AtomicInteger()
+
+    // 堆参数必须在创建 isolate 前确定。跳过预加载模块名，不把脚本内容或用户参数当作启动选项。
+    private fun heapBytes(args: List<String>): Long {
+        var bytes = 0L
+        var index = 0
+        while (index < args.size) {
+            val flag = args[index++]
+            when {
+                flag == "--" || flag == "-e" || flag == "--eval" || !flag.startsWith('-') -> break
+                flag == "--import" -> index++
+                flag.startsWith("--max-heap-size=") -> {
+                    val size = flag.substringAfter('=').toLong()
+                    bytes = Math.multiplyExact(size, 1024L * 1024)
+                }
+            }
+        }
+        return bytes
+    }
+
+    private val job = scope.launch(Dispatchers.IO) {
+        val code = try {
+            if (stdio[0] == "ignore") input.close()
+            val args = command.arguments.toList()
+            val spec = buildJsonObject {
+                put("args", JsonArray(args.map(::JsonPrimitive)))
+                put("env", JsonObject(command.environment.mapValues { JsonPrimitive(it.value) }))
+                put("cwd", command.cwd)
+            }
+            val options = SessionOptions(
+                modules = command.modules,
+                heapBytes = heapBytes(args),
+                functions = mapOf(
+                    "command" to { spec },
+                    "stdin" to { input.receiveCatching().getOrNull() ?: JsonNull },
+                    "stdout" to { data ->
+                        if (stdio[1] == "pipe") output.send(data.single().jsonPrimitive)
+                        JsonNull
+                    },
+                    "stderr" to { data ->
+                        if (stdio[2] == "pipe") errors.send(data.single().jsonPrimitive)
+                        JsonNull
+                    },
+                ),
+            )
+            open(options).use { it.evaluate("startCommand()").toInt() and 255 }
+        } catch (exit: JavaScriptExitException) {
+            if (exit.signal != null) 128 - exit.exitCode else exit.exitCode and 255
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (stdio[2] == "pipe") {
+                val message = (failure.message ?: "Script failed") + "\n"
+                errors.send(JsonPrimitive(Base64.encodeToString(message.encodeToByteArray(), Base64.NO_WRAP)))
+            }
+            1
+        }
+        status.complete(code)
+    }
+
+    init {
+        job.invokeOnCompletion {
+            input.cancel()
+            output.close()
+            errors.close()
+            val stopped = signal.get()
+            status.complete(if (stopped > 0) -stopped else -OsConstants.SIGKILL)
+        }
+    }
+
+    suspend fun perform(operation: String, args: JsonArray): JsonElement {
+        when (operation) {
+            "wait" -> return JsonPrimitive(status.await())
+            "stdout" -> return output.receiveCatching().getOrNull() ?: JsonNull
+            "stderr" -> return errors.receiveCatching().getOrNull() ?: JsonNull
+            "stdin" -> {
+                val data = args[2].jsonPrimitive
+                if (data.contentOrNull == null) input.close()
+                else try {
+                    input.send(data)
+                } catch (closed: ClosedSendChannelException) {
+                    error("EPIPE")
+                } catch (cancelled: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    error("EPIPE")
+                }
+            }
+            "stop" -> {
+                val number = args[2].jsonPrimitive.int
+                require(number > 0)
+                signal.compareAndSet(0, number)
+                job.cancel()
+            }
+            "release" -> close()
+            else -> error("Unknown script operation")
+        }
+        return JsonNull
+    }
+
+    override fun close() {
+        job.cancel()
+    }
+}

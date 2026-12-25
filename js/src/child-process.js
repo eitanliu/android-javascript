@@ -14,6 +14,7 @@ let signals
 let errno
 let nativeSignals
 const children = new Map()
+const systemChildren = new Map()
 const start = Symbol('start')
 const stopProcess = Symbol('stop')
 
@@ -27,7 +28,14 @@ export function installChildProcesses(request, constants, native) {
   alternateCall(execSync, (command, options) => execute(command, [], options, true))
   const kill = process.kill
   process.kill = (pid, signal) => {
-    const child = children.get(Number(pid))
+    const id = Number(pid)
+    const logical = children.get(id)
+    const system = systemChildren.get(id)
+    // 系统 PID 仅是宿主授权的临时别名。发生编号冲突时不能向另一个进程发送信号。
+    if (system && ((logical && logical !== system) || id === process.pid)) {
+      throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH', syscall: 'kill', errno: -errno.ESRCH })
+    }
+    const child = logical ?? system
     return child ? child[stopProcess](signal, pid < 0) : kill(pid, signal)
   }
 }
@@ -296,11 +304,35 @@ function inputStream(call) {
   })
 }
 
+// 标准流恢复后要在下一轮定时器之前读出已缓冲的数据。浏览器流的默认 nextTick 使用定时器，
+// 那会让等待退出的调用方在 drain 恢复读取和实际交付数据之间提前结束文件写入。
+class ChildOutput extends Readable {
+  #scheduled = false
+  resume() {
+    if (this.readableFlowing || this.listenerCount('readable')) return super.resume()
+    this.readableFlowing = true
+    super.resume()
+    if (this.#scheduled) return this
+    this.#scheduled = true
+    process.nextTick(() => {
+      this.#scheduled = false
+      if (this.destroyed) return
+      this.read(0)
+      this.emit('resume')
+      while (this.readableFlowing && !this.destroyed && this.read() !== null) {
+        // 监听器再次 pause 时立刻停止。
+      }
+    })
+    return this
+  }
+}
+
 function outputStream(child, call, channel) {
   // 每次 _read 只取一块。消费方暂停时让系统管道施加背压。
-  return new Readable({
+  return new ChildOutput({
     read() {
       call(channel).then(data => {
+        if (this.destroyed) return
         this.push(data === null ? null : Buffer.from(data, 'base64'))
       }, error => {
         // 终止时系统可能先关闭进程管道，再通知 wait。仍要让流读者收到结束事件。
@@ -373,9 +405,9 @@ class ChildProcess extends EventEmitter {
     this.spawnfile = file
     this.spawnargs = [options.argv0 ?? file, ...args]
     // 使用逻辑 PID，脚本只能向当前会话持有的直接子进程发送信号。
-    this.pid = process.pid + launch.id
-    children.set(this.pid, this)
-    if (detached) children.set(-this.pid, this)
+    const pid = this.pid = process.pid + launch.id
+    children.set(pid, this)
+    if (detached) children.set(-pid, this)
     this.#reference.start()
     this.stdin = streams[0] === 'pipe' ? inputStream(call) : null
     this.stdout = streams[1] === 'pipe' ? outputStream(this, call, 'stdout') : null
@@ -392,10 +424,13 @@ class ChildProcess extends EventEmitter {
     if (signal?.aborted) queueMicrotask(abort)
     else signal?.addEventListener('abort', abort, { once: true })
     const complete = async () => {
+      let alias
       try {
-        await launch.promise
+        alias = await launch.promise
+        if (alias > 0) systemChildren.set(alias, this)
         this.emit('spawn')
         const status = await call('wait')
+        if (systemChildren.get(alias) === this) systemChildren.delete(alias)
         if (status < 0) this.signalCode = signalName(-status)
         else if (!nativeSignals && this.#stopping && (status === 137 || status === 143)) this.signalCode = signalName(status - 128)
         else this.exitCode = status
@@ -415,8 +450,9 @@ class ChildProcess extends EventEmitter {
       } finally {
         if (timer) clearTimeout(timer)
         signal?.removeEventListener('abort', abort)
-        children.delete(this.pid)
-        children.delete(-this.pid)
+        children.delete(pid)
+        children.delete(-pid)
+        if (systemChildren.get(alias) === this) systemChildren.delete(alias)
         this.stdin?.destroy()
         this.#call = undefined
         await port('child', ['release', launch.id]).promise

@@ -557,6 +557,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   Module.builtinModules = Object.keys(builtins).flatMap(name => name === 'sqlite' ? ['node:sqlite'] : [name, 'node:' + name])
   return {
     require: loader('/'),
+    preload: specifier => importFile(importPath(specifier, process.cwd()), []),
     prepare: source => prepare(source, '/', false, globalKind),
     execute: (source, host) => executeModule(source, context('/entry.mjs', {}), true, host),
   }

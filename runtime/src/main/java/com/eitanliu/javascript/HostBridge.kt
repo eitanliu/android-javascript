@@ -57,7 +57,7 @@ class HostBridge(
     private val random = SecureRandom()
     private val handles = options.fileAccess?.Handles(options.processAccess.identity)
     private val watches = options.fileAccess?.watches()
-    private val children = options.childProcessAccess?.let(::SessionChildren)
+    private val children = options.childProcessAccess?.let { SessionChildren(it, scope) }
     private val network = options.networkAccess?.Session()
     private val sockets = options.socketAccess?.let { SessionSockets(it, app, options.onConsole) }
     private val webSockets = options.webSocketAccess?.let(::SessionWebSockets)
@@ -232,9 +232,10 @@ class HostBridge(
                 port?.postMessage(Message.createStringMessage(response.toString()))
             } catch (error: Exception) {
                 ensureActive()
-                val code = when (error) {
-                    is SecurityException -> "EACCES"
-                    is BindException -> "EADDRINUSE"
+                val code = when {
+                    error is SecurityException -> "EACCES"
+                    error is BindException -> "EADDRINUSE"
+                    method == "child" && error.message == "EPIPE" -> "EPIPE"
                     else -> error.message?.takeIf { it.startsWith("ERR_TLS_") }
                         ?: if (method == "fetchStream" || method == "fetchRead") networkError(error) else null
                 }

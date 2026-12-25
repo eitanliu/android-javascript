@@ -156,7 +156,7 @@ export async function workerThreads(request, system) {
 }
 
 // 等待脚本同步部分和已引用资源都结束。再让出一轮，保留最后一个回调触发的微任务和消息。
-function waitForIdle(request) {
+export function waitForIdle(request) {
   return new Promise(resolve => {
     let scheduled = false
     function check() {

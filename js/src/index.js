@@ -17,6 +17,7 @@ import { structuredClone } from './transfer'
 import { hasExited, sessionProcess } from './session-process'
 import { processInfo } from './process-info'
 import { childProcess, installChildProcesses } from './child-process'
+import { startCommand } from './script-command'
 import { sqliteModule } from './sqlite'
 import { connect, installTimers, queueCallback } from './bridge'
 import { createLoader } from './modules'
@@ -181,6 +182,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   lazy(crypto.constants, 'defaultCipherList', () => constants.defaultCoreCipherList, true)
   globalThis.require = loader.require
   if (system.worker) globalThis.startWorker = () => startWorker(system.worker, request, loader)
+  if (system.scriptCommand) globalThis.startCommand = () => startCommand(request, loader, host)
   globalThis.evaluateScript = async (source, body = false) => {
     milestone('loopStart')
     beginTurn()

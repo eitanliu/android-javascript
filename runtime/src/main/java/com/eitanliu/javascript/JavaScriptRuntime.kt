@@ -133,8 +133,20 @@ class JavaScriptRuntime private constructor(
         }
     }
 
+    /**
+     * 按命令授权在独立系统 isolate 运行 JavaScript。仅使用宿主返回的参数、环境和项目，不继承父会话权限。
+     * 回调在 IO 线程执行。返回 null 才交给可选的系统命令授权器，两者均未批准时拒绝。
+     * 子脚本与系统命令共用标准流和退出通知。关闭父会话、取消或终止命令时关闭子会话。
+     */
+    fun scriptProcesses(
+        systemCommands: ChildProcessAccess? = null,
+        authorize: (ChildProcessRequest) -> ScriptCommand?,
+    ): ChildProcessAccess = ScriptProcessAccess(systemCommands, authorize) { createSession(it, true) }
+
     /** Worker 共享本次导入的源码快照和运行库设置，各自使用新会话。不会继承宿主函数、文件、进程或网络授权。 */
-    suspend fun openSession(options: SessionOptions = SessionOptions()): JavaScriptSession {
+    suspend fun openSession(options: SessionOptions = SessionOptions()): JavaScriptSession = createSession(options, false)
+
+    private suspend fun createSession(options: SessionOptions, command: Boolean): JavaScriptSession {
         val modules = options.modules
         val snapshot = if (modules.isEmpty()) null else withContext(Dispatchers.Default) {
             Json.encodeToString(modules).encodeToByteArray()
@@ -144,13 +156,14 @@ class JavaScriptRuntime private constructor(
                 wasmFiles.putAll(modules.wasmFiles)
             }
         } else emptyMap()
-        return openSession(options.copy(modules = metadata), null, snapshot)
+        return openSession(options.copy(modules = metadata), null, snapshot, command)
     }
 
     private suspend fun openSession(
         options: SessionOptions,
         parent: SessionWorkers.Pipe?,
         snapshot: ByteArray?,
+        command: Boolean = false,
     ): JavaScriptSession {
         val workers = SessionWorkers(parent) { pipe ->
             val child = SessionOptions(
@@ -183,7 +196,7 @@ class JavaScriptRuntime private constructor(
             }.also { sessions.add(it) }
         }
         try {
-            session.initialize(sandbox, bootstrap, app, snapshot)
+            session.initialize(sandbox, bootstrap, app, snapshot, command)
             return session
         } catch (error: Throwable) {
             session.close()
@@ -226,7 +239,13 @@ private class Session(
         close()
     }
 
-    suspend fun initialize(sandbox: JavaScriptSandbox, source: String, context: Context, snapshot: ByteArray?) {
+    suspend fun initialize(
+        sandbox: JavaScriptSandbox,
+        source: String,
+        context: Context,
+        snapshot: ByteArray?,
+        command: Boolean,
+    ) {
         val wasmCodecs = sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER) &&
             sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_WASM_COMPILATION)
         bridge.attach(sandbox, isolate) { resource, name ->
@@ -287,6 +306,7 @@ private class Session(
                 put("changeIdentity", options.processAccess.changeIdentity)
                 put("changePriority", options.processAccess.changePriority)
                 put("childProcesses", options.childProcessAccess != null)
+                put("scriptCommand", command)
                 put("nativeChildSignals", Build.VERSION.SDK_INT >= 34)
                 put("useNodeReleaseMetadata", options.useNodeReleaseMetadata)
                 put("release", Build.VERSION.RELEASE)

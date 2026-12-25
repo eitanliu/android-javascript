@@ -5,6 +5,7 @@ import android.os.Build
 import android.system.ErrnoException
 import android.system.OsConstants
 import android.util.Base64
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.ensureActive
@@ -41,11 +42,18 @@ data class ChildProcessRequest(
  */
 fun interface ChildProcessAccess {
     fun prepare(request: ChildProcessRequest): ProcessBuilder?
+
+    /** Android 14 起允许本会话用已批准的直接子进程自报的正 PID 发信号。默认只识别逻辑编号。 */
+    fun allowSystemPid(request: ChildProcessRequest): Boolean = false
 }
 
 /** 只接受本会话启动时分配的请求编号，不接受系统 PID。 */
-class SessionChildren(private val access: ChildProcessAccess) : AutoCloseable {
+class SessionChildren @JvmOverloads constructor(
+    private val access: ChildProcessAccess,
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO),
+) : AutoCloseable {
     private val processes = mutableMapOf<Long, Process>()
+    private val scripts = mutableMapOf<Long, ScriptProcess>()
     private var closed = false
 
     suspend fun perform(id: Long, args: JsonArray): JsonElement = withContext(Dispatchers.IO) {
@@ -61,7 +69,19 @@ class SessionChildren(private val access: ChildProcessAccess) : AutoCloseable {
                 stdio = spec.getValue("stdio").jsonArray.map { it.jsonPrimitive.content },
             )
             require(request.stdio.size == 3 && request.stdio.all { it == "pipe" || it == "ignore" })
+            if (access is ScriptProcessAccess) {
+                val command = access.authorize(request)
+                if (command != null) {
+                    ensureActive()
+                    synchronized(this@SessionChildren) {
+                        check(!closed) { "Session closed" }
+                        scripts[id] = ScriptProcess(scope, command, request.stdio, access.open)
+                    }
+                    return@withContext JsonNull
+                }
+            }
             val builder = access.prepare(request) ?: throw SecurityException("Child process denied")
+            val allowPid = Build.VERSION.SDK_INT >= 34 && access.allowSystemPid(request)
             ensureActive()
             val process = try {
                 if (Build.VERSION.SDK_INT >= 34) NativeChild.launch(builder, request.stdio, request.detached)
@@ -83,9 +103,15 @@ class SessionChildren(private val access: ChildProcessAccess) : AutoCloseable {
                 !closed
             }
             if (!accepted) dispose(process)
-            return@withContext JsonNull
+            return@withContext if (accepted && allowPid) {
+                JsonPrimitive(NativeChild.systemPid(process))
+            } else JsonNull
         }
         val key = args[1].jsonPrimitive.long
+        val script = synchronized(this@SessionChildren) {
+            if (operation == "release") scripts.remove(key) else scripts[key]
+        }
+        if (script != null) return@withContext script.perform(operation, args)
         val process = synchronized(this@SessionChildren) {
             if (operation == "release") processes.remove(key) else processes[key]
         } ?: return@withContext JsonNull
@@ -150,6 +176,8 @@ class SessionChildren(private val access: ChildProcessAccess) : AutoCloseable {
     override fun close() {
         val active = synchronized(this) {
             closed = true
+            scripts.values.forEach { it.close() }
+            scripts.clear()
             processes.values.toList().also { processes.clear() }
         }
         for (process in active) Dispatchers.IO.asExecutor().execute { dispose(process) }

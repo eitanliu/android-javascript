@@ -22,9 +22,13 @@
 
 `child_process` 默认按 [Node.js 权限模型](https://nodejs.org/docs/latest-v24.x/api/permissions.html) 校验参数后同步抛出 `ERR_ACCESS_DENIED`。可选的 [ChildProcessAccess](../runtime/src/main/java/com/eitanliu/javascript/ChildProcessAccess.kt) 只对当前会话生效。每条命令由宿主核对程序、完整参数、环境、工作目录和标准流，明确返回用于本次调用的 ProcessBuilder。返回 null 时向脚本异步发送 `EACCES`。子进程具有应用本身的权限，`FileAccess`、网络来源和当前目录不能约束子进程的系统访问。示例应用不开放此授权。
 
-授权后支持 `spawn`、`ChildProcess.spawn`、`execFile`、`exec` 的异步调用、管道和忽略标准流。可用逻辑 PID 操作本会话的子进程。Android 14 起使用系统进程组和退出状态区分信号与普通退出，较早系统的 ProcessBuilder 只能请求终止直接子进程，不能保证实际信号或进程组行为。会话关闭会终止仍存活的直接子进程。
+授权后支持 `spawn`、`ChildProcess.spawn`、`execFile`、`exec` 的异步调用、管道和忽略标准流。按 [Node.js 的退出与关闭事件](https://nodejs.org/api/child_process.html#event-close)区分进程退出和管道排空。输出流恢复时先交付已缓冲的数据，再运行下一轮定时器。会话关闭会终止仍存活的直接子进程。
 
-同一授权下，可识别的 `spawnSync`、`execFileSync` 和 `execSync` 调用等待真实进程退出并读完管道，交付普通值或抛出错误。覆盖文本和二进制输入、编码、超时、maxBuffer、非零退出及宿主拒绝。等待期间事件循环仍可执行其他任务。动态生成代码和不可转换的同步回调在启动前报 `ERR_SYNC_CALL_UNSUPPORTED`。系统没有随附桌面 Node 可执行文件，`fork`、IPC 和继承宿主描述符仍不可用。详见[默认权限](../js/test/contracts/parity-child-process.js)和[管道及退出](../js/test/host-contracts/child-commands.js)对照。
+`child.pid` 是当前会话的逻辑编号。Android 14 起可通过 `allowSystemPid(request)` 为某条已批准的命令额外接受其直接子进程自报的正 PID。[process.kill](https://nodejs.org/docs/latest-v24.x/api/process.html#processkillpid-signal) 根据本会话的存活句柄发信号，编号冲突时拒绝，进程退出后撤销。系统进程组与信号退出状态同样需要 Android 14。较早系统的 ProcessBuilder 只能请求终止直接子进程，不能保证实际信号或进程组行为。
+
+使用 `runtime.scriptProcesses` 可由宿主检查请求并返回 [ScriptCommand](../runtime/src/main/java/com/eitanliu/javascript/ScriptProcess.kt)，在独立的系统 JavaScriptEngine 会话运行项目入口或 `-e` 脚本。仅注入核准的模块、参数、逻辑目录和环境，支持 `--import`、`--max-heap-size` 和标准流。父会话的目录、网络、宿主函数与命令授权不会传给子脚本。脚本授权器返回 null 时才检查可选的系统命令授权。该模式不创建操作系统进程，不提供完整 Node CLI、运行时 TypeScript 编译、`fork`、IPC 或继承宿主描述符。
+
+可识别的 `spawnSync`、`execFileSync` 和 `execSync` 调用等命令结束并读完管道，交付普通值或抛出错误。覆盖文本和二进制输入、编码、超时、maxBuffer、非零退出及宿主拒绝。等待期间事件循环仍可执行其他任务。调度器明确等待的已登记回调可调用这些接口，动态生成代码和必须立即取值的未知调用仍在启动前报 `ERR_SYNC_CALL_UNSUPPORTED`。详见[默认权限](../js/test/contracts/parity-child-process.js)、[管道及退出](../js/test/host-contracts/child-commands.js)和[设备授权检查](../runtime/src/androidTest/java/com/eitanliu/javascript/ChildProcessTest.kt)。
 
 ### Worker
 

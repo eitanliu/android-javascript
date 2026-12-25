@@ -67,7 +67,7 @@ object NativeChild {
     }
 
     private class Handle(
-        private val pid: Int,
+        val pid: Int,
         private val group: Boolean,
         stdin: ParcelFileDescriptor,
         stdout: ParcelFileDescriptor,
@@ -111,6 +111,9 @@ object NativeChild {
         override fun destroy() = signal(OsConstants.SIGTERM, false)
         override fun destroyForcibly() = apply { signal(OsConstants.SIGKILL, true) }
     }
+
+    /** 仅查询已启动的直接子进程。发信号仍须持有同一个 Handle，不能用数字创建句柄。 */
+    fun systemPid(process: Process) = (process as Handle).pid
 
     fun signal(process: Process, number: Int, group: Boolean) {
         require(number > 0)

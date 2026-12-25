@@ -22,6 +22,23 @@ assert.equal(child.exitCode, 0)
 assert.equal(child.kill(), false)
 assert.ok(Buffer.concat(chunks).equals(bytes))
 
+// 在管道仍有数据时先排入定时器再恢复读取，resume 与 data 都应早于该定时器。
+const paused = spawn('cat', [], { env: {} })
+const pausedClose = once(paused, 'close')
+const trace = []
+paused.stdout.on('data', part => trace.push(part.toString()))
+paused.stdout.pause()
+paused.stdout.read(0)
+paused.stdin.write('buffered')
+while (!paused.stdout.readableLength) await new Promise(resolve => setTimeout(resolve, 2))
+paused.stdout.once('resume', () => trace.push('resume'))
+const tick = new Promise(resolve => setTimeout(() => { trace.push('tick'); resolve() }, 0))
+paused.stdout.resume()
+await tick
+paused.stdin.end()
+await pausedClose
+assert.deepEqual(trace, ['resume', 'buffered', 'tick'])
+
 const command = promisify(exec)('printf done', { env: {} })
 assert.equal(typeof command.child.pid, 'number')
 assert.deepEqual(await command, { stdout: 'done', stderr: '' })
