@@ -1,24 +1,30 @@
 package com.eitanliu.javascript
 
+import android.app.Instrumentation
+import android.os.Bundle
+import android.util.Base64
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 
 class PiDurableTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
-    private val expected by lazy {
-        context.assets.open("pi-fixtures/durable.json").bufferedReader().use {
-            Json.parseToJsonElement(it.readText()).jsonObject
-        }
+    private fun fixture(name: String) = context.assets.open("pi-fixtures/$name.json").bufferedReader().use {
+        Json.parseToJsonElement(it.readText()).jsonObject
     }
 
     // 普通工具不读取 QuickJS。对照原生 Node.js 的内置沙箱、分支状态、逆序回包、取消和异常恢复。
     @Test
     fun compareDurableWithNode() = runBlocking {
+        val expected = fixture("durable")
         val modules = NodeProject.load(context.assets, "pi-ai") as NodeProject.Sources
         val name = "node_modules/quickjs-wasi/quickjs.wasm"
         val load = modules.wasmFiles.getValue(name)
@@ -49,6 +55,103 @@ class PiDurableTest {
                     assertEquals("72", edited)
                     assertEquals(1, reads.get())
                 }
+            }
+        }
+    }
+
+    // 每一步使用新的系统 isolate。只读查看保留残行，重新打开后继续之前的工具任务，已执行的乘法不能重做。
+    @Test
+    fun recoverCodeModeFromDisk() = runBlocking {
+        val reference = fixture("recovery")
+        val modules = NodeProject.load(context.assets, "pi-ai")
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "recovery").toFile()
+        try {
+            JavaScriptRuntime.connect(context).use { runtime ->
+                suspend fun execute(script: String, writable: Boolean = false): JsonObject {
+                    val options = SessionOptions(
+                        modules = modules,
+                        fileAccess = FileAccess(directory, writable = writable),
+                        timeoutMillis = 30000,
+                    )
+                    return runtime.openSession(options).use { session ->
+                        Json.parseToJsonElement(session.execute(script)).jsonObject
+                    }
+                }
+                val start = execute("import { park } from './recovery.mjs'; await park('/state')", writable = true)
+                val ticket = start.getValue("ticket")
+                assertEquals(reference.getValue("start"), JsonObject(start - "ticket"))
+                if (InstrumentationRegistry.getArguments().getString("recoveryPeer") == "node") {
+                    // 仅导出本次测试生成的离线算术任务日志，供原生进程接续。
+                    fun send(name: String, data: ByteArray) {
+                        val content = Base64.encodeToString(data, Base64.NO_WRAP)
+                        InstrumentationRegistry.getInstrumentation().sendStatus(0, Bundle().apply {
+                            putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\nRECOVERY $name $content\n")
+                        })
+                    }
+                    send("ticket.json", ticket.toString().encodeToByteArray())
+                    for (file in directory.resolve("state").listFiles().orEmpty()) {
+                        if (file.extension == "jsonl") send(file.name, file.readBytes())
+                    }
+                }
+                val log = directory.resolve("state/main.jsonl")
+                log.appendText("""{"torn":""")
+                val torn = log.readBytes()
+                val observe = "import { observe } from './test/recovery.mjs'; await observe('/state', $ticket)"
+                assertEquals(reference.getValue("pending"), execute(observe))
+                assertArrayEquals(torn, log.readBytes())
+                val resumed = execute(
+                    "import { resume } from './recovery.mjs'; await resume('/state', $ticket)",
+                    writable = true,
+                )
+                assertEquals(reference.getValue("resumed"), resumed)
+                log.forEachLine { assertEquals(JsonPrimitive("commit"), Json.parseToJsonElement(it).jsonObject["type"]) }
+                assertEquals(reference.getValue("completed"), execute(observe))
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    // 直接载入原生 Node.js 在工具挂起时生成的完整日志，验证代码重放与持久化格式可以跨端恢复。
+    @Test
+    fun resumeNodeLogOnAndroid() = runBlocking {
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "nativeLog").toFile()
+        try {
+            val state = directory.resolve("state")
+            state.mkdir()
+            val snapshot = "pi-fixtures/recovery/state"
+            for (file in context.assets.list(snapshot).orEmpty()) {
+                context.assets.open("$snapshot/$file").use { input -> Files.copy(input, state.resolve(file).toPath()) }
+            }
+            val ticket = fixture("recovery/ticket")
+            val options = SessionOptions(
+                modules = NodeProject.load(context.assets, "pi-ai"),
+                fileAccess = FileAccess(directory, writable = true),
+                timeoutMillis = 30000,
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val output = session.execute("import { resume } from './recovery.mjs'; await resume('/state', $ticket)")
+                    assertEquals(fixture("recovery").getValue("resumed"), Json.parseToJsonElement(output))
+                }
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    // 内存卷在单个系统会话中反复开关日志，不依赖宿主文件权限。
+    @Test
+    fun recoverCodeModeInMemory() = runBlocking {
+        val options = SessionOptions(
+            modules = NodeProject.load(context.assets, "pi-ai"),
+            memoryFileSystem = true,
+            timeoutMillis = 30000,
+        )
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(options).use { session ->
+                val output = session.execute("import { reopenInMemory } from './test/recovery.mjs'; await reopenInMemory()")
+                assertEquals(fixture("recovery"), Json.parseToJsonElement(output))
             }
         }
     }

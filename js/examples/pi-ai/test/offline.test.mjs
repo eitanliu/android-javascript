@@ -55,6 +55,7 @@ test('piAiExample', async t => {
 test('piAiNativeParity', async t => {
   const { modules, wasmFiles } = await project('test')
   const durable = JSON.parse(await readFile(join(output, 'pi-fixtures/durable.json')))
+  const recovery = JSON.parse(await readFile(join(output, 'pi-fixtures/recovery.json')))
   for (const memoryFileSystem of [false, true]) {
     for (const useNodeReleaseMetadata of [false, true]) {
       const run = await sandbox(modules, {}, { memoryFileSystem, useNodeReleaseMetadata, wasmFiles })
@@ -63,6 +64,10 @@ test('piAiNativeParity', async t => {
       assert.deepEqual(JSON.parse(actual), expected)
       const result = await run("import { durableFixtures } from './test/durable.mjs'; await durableFixtures()", true)
       assert.deepEqual(JSON.parse(result), durable)
+      if (memoryFileSystem) {
+        const log = await run("import { reopenInMemory } from './test/recovery.mjs'; await reopenInMemory()", true)
+        assert.deepEqual(JSON.parse(log), recovery)
+      }
     }
   }
 })

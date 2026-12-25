@@ -6,7 +6,7 @@ import {
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode'
 
 // 模型只负责发出预定的调用和转述真实结果，执行、记录和去重均由 Harness 负责。
-export async function openDurable({ storage = new MemoryStorage(), sandbox, extensions = [] } = {}) {
+export async function openDurable({ storage = new MemoryStorage(), sandbox, extensions = [], onWake } = {}) {
   const models = createModels()
   const local = fauxProvider()
   models.setProvider(local.provider)
@@ -32,7 +32,7 @@ export async function openDurable({ storage = new MemoryStorage(), sandbox, exte
   registry.install(defineExtension({ name: 'arithmetic', tools: [multiply] }))
   for (const extension of extensions) registry.install(extension)
   if (sandbox) registry.install(createCodemodeExtension({ sandbox, models: false }))
-  const harness = await Harness.open(storage, { models, registry }, context)
+  const harness = await Harness.open(storage, { models, registry, onWake }, context)
   try {
     const agent = { model: { provider: model.provider, modelId: model.id } }
     const root = await harness.root(context, { agent })

@@ -77,6 +77,7 @@ fun Project.piAiAssets(variantName: String, target: String) =
             piAi.file("chat.mjs"),
             piAi.file("durable.mjs"),
             piAi.file("codemode.mjs"),
+            piAi.file("recovery.mjs"),
             piAi.file("LICENSE.pi"),
             piAi.file("LICENSE.quickjs"),
         )

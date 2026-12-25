@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { CodemodeSandbox, InlineCodemodeSandbox, loadQuickJSWasm } from '@earendil-works/pi-codemode'
 import { durableDemo } from '../durable.mjs'
 import { conversation, replay, sandboxLifecycle } from './durable.mjs'
+import { recordRecovery } from './record-recovery.mjs'
 
 const expected = {
   status: 'done', answer: '42', sameSubmission: true, modelCalls: 2,
@@ -39,5 +40,19 @@ test('codeModeLifecycle', { timeout: 15000 }, async () => {
   assert.deepEqual(await sandboxLifecycle(), {
     stopped: 'aborted', aborted: true, failed: 'script', saved: false,
     interrupted: 'timeout', next: 42, output: [{ type: 'text', text: 'undefined' }],
+  })
+})
+
+// 在持久化工具等待信号时结束进程，重新打开日志并重放代码，已成功的工具不能再执行。
+test('recoverCodeModeInNewProcess', { timeout: 30000 }, async () => {
+  const reader = { requestId: 'calculation', error: 'JsonlStorageReadOnlyError' }
+  assert.deepEqual(await recordRecovery(), {
+    start: { modelCalls: 1, products: 1 },
+    pending: { ...reader, status: 'placed' },
+    resumed: {
+      status: 'done', delivery: 'delivered', reason: 'signal', product: 42,
+      answer: '43', sameSubmission: true, duplicateCalls: 0, products: 0, next: '84',
+    },
+    completed: { ...reader, status: 'done' },
   })
 })

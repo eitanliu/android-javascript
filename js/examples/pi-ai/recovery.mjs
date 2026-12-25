@@ -1,0 +1,102 @@
+import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai'
+import { AssistantEntry, defineExtension, defineSignal, defineTool } from '@earendil-works/pi-durable'
+import { openNodeJsonlStorage } from '@earendil-works/pi-durable/storage/jsonl/node'
+import { createSandbox } from './codemode.mjs'
+import { answerFromTool, openDurable, submitRound } from './durable.mjs'
+
+const input = { type: 'input', content: 'Calculate and wait for an increment', requestId: 'calculation' }
+const increment = defineSignal({ name: 'sample.increment', version: 1, schema: { type: 'number' } })
+const code = `const product = await tools.multiply({ a: 6, b: 7 })
+const amount = await tools.increment({ product })
+store('product', product)
+text(product + amount)`
+
+function waitingTool(state) {
+  return defineTool({
+    name: 'increment',
+    description: 'Wait for the next number.',
+    callers: ['tools'],
+    replay: 'safe',
+    parameters: { type: 'object', required: ['product'], properties: { product: { type: 'number' } } },
+    structuredOutputSchema: { type: 'number' },
+    async execute({ product }, api, ctx) {
+      const signal = await api.readSignal(increment, 'amount', ctx)
+      if (!signal) {
+        state.taskId = api.taskId
+        return { kind: 'sleep', signals: [increment.key('amount')], checkpoint: { product } }
+      }
+      if (signal.kind !== 'value' || api.checkpoint?.product !== product) throw Error('Invalid checkpoint')
+      state.product = api.checkpoint.product
+      state.reason = api.wake.reason
+      return { output: [{ type: 'text', text: String(signal.value) }], structuredOutput: signal.value }
+    },
+  })
+}
+
+// 两次打开使用独立的模型、注册表、沙箱和日志句柄。关闭 Harness 也会关闭其存储。
+async function withLog(directory, action) {
+  const sandbox = await createSandbox()
+  try {
+    const state = {}
+    const parked = Promise.withResolvers()
+    const extensions = [defineExtension({ name: 'waitForNumber', tools: [waitingTool(state)] })]
+    const storage = await openNodeJsonlStorage(directory, context, { fsync: true })
+    const session = await openDurable({
+      storage, sandbox, extensions,
+      onWake(wake) {
+        if (!wake.active && state.taskId !== undefined) parked.resolve()
+      },
+    })
+    try {
+      return await action(session, state, parked.promise)
+    } finally {
+      await session.harness.close(context)
+    }
+  } finally {
+    await sandbox.close()
+  }
+}
+
+// 挂起时不传出计算结果，下一次打开只需要定位提交和工具任务的标识。
+export function park(directory) {
+  return withLog(directory, async ({ root, local, calls }, state, parked) => {
+    const call = fauxToolCall('codemode', { code }, { id: 'call_calculation' })
+    local.setResponses([fauxAssistantMessage(call, { stopReason: 'toolUse' })])
+    const submission = await root.submit(input, context)
+    await Promise.race([parked, submission.wait(context).then(result => {
+      throw Error('Submission ended before parking: ' + result.status)
+    })])
+    return {
+      ticket: { submissionId: submission.id, taskId: state.taskId },
+      modelCalls: local.state.callCount, products: calls.length,
+    }
+  })
+}
+
+export function resume(directory, ticket, amount = 1) {
+  return withLog(directory, async (session, state) => {
+    const { root, harness, local, calls } = session
+    const submission = await harness.submission(ticket.submissionId, context)
+    if (!submission) throw Error('Missing submission')
+    local.setResponses([answerFromTool])
+    harness.resume()
+    const delivery = await harness.signal(ticket.taskId, increment, 'amount', amount, context)
+    if (delivery !== 'delivered') throw Error('Signal not delivered: ' + delivery)
+    const settled = await submission.wait(context)
+    if (settled.status !== 'done') throw Error('Submission ' + settled.status)
+    const entry = await root.commit(tx => tx.entry(AssistantEntry, settled.answer), context)
+    const before = local.state.callCount
+    const again = await root.submit(input, context)
+    const duplicate = await again.wait(context)
+    const duplicateCalls = local.state.callCount - before
+    const next = await submitRound(session, 'read-product', 'codemode', { code: "text(load('product') * 2)" })
+    if (next.result.isError) throw Error('Failed to load product')
+    return {
+      status: settled.status, delivery, reason: state.reason, product: state.product,
+      answer: entry.model[0].content.map(item => item.text).join(''),
+      sameSubmission: again.id === submission.id && duplicate.answer === settled.answer,
+      duplicateCalls, products: calls.length, next: next.answer,
+    }
+  })
+}
