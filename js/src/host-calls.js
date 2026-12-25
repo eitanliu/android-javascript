@@ -118,6 +118,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   const calls = []
   const identifiers = []
   const awaited = new WeakSet()
+  const standalone = new WeakSet()
   const defaults = new Map()
   const statements = new Set()
   const exported = new Map()
@@ -216,6 +217,9 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     scopes.set(node, scope)
     if (node.type === 'ExpressionStatement' && ['Program', 'BlockStatement', 'SwitchCase'].includes(parent.type)) {
       statements.add(node.start)
+      if (owner.node.async) {
+        standalone.add(node.expression.type === 'ChainExpression' ? node.expression.expression : node.expression)
+      }
     }
     if (node.type === 'VariableDeclarator') {
       const target = parent.kind === 'var' ? owner.scope : scope
@@ -394,18 +398,24 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     return frames.get(node)
   }
 
-  // 本地参数的所有读取都必须是 await fn(...)，有其他读取或转交时仍保留原同步边界。
+  // 回调结果已经被等待，或在异步函数的独立语句中调用。后者只对能追踪全部调用方的同步回调插入等待。
+  const discarded = new WeakMap()
+  for (const call of calls) {
+    if (call.node.type === 'CallExpression' && standalone.has(call.node)) discarded.set(call.node.callee, call)
+  }
   for (const { node } of identifiers) {
     for (let scope = scopes.get(node); scope; scope = scope.parent) {
       const binding = scope.names.get(node.name)
       if (!binding) continue
       if (binding.parameter) {
         if (awaited.has(node)) binding.waits = true
+        else if (discarded.has(node)) (binding.effects ??= []).push(discarded.get(node))
         else binding.escapes = true
       }
       break
     }
   }
+  const effects = []
   // 只跟踪可定位的本地函数参数，不执行用户代码，也不改变未知回调的同步边界。
   for (const { node } of calls) {
     if (node.type !== 'CallExpression') continue
@@ -418,7 +428,10 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       if (param?.type !== 'Identifier') continue
       const binding = frame.scope.names.get(param.name)
       const callback = frames.get(argument)
-      if (binding?.waits && !binding.escapes && callback && !argument.generator) {
+      if (binding?.effects) {
+        if (!callback || argument.async || argument.generator) binding.escapes = true
+        else effects.push({ binding, callback, frame })
+      } else if (binding?.waits && !binding.escapes && callback && !argument.generator) {
         callback.callable = true
         callback.detached = true
       }
@@ -466,6 +479,11 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (exportReferences.has(node) || callbackReferences.has(node)) continue
     const frame = kind(node)
     if (frame?.node && !frame.node.async) frame.callable = false
+  }
+  for (const { binding, callback, frame } of effects) {
+    if (!frame.callable || frame.exported || binding.escapes) continue
+    callback.callable = true
+    callback.calls.push(...binding.effects)
   }
   for (const call of calls) {
     const { node, owner } = call
