@@ -1,0 +1,15 @@
+{
+  "name": "android-javascript-durable-verification",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "devDependencies": {
+    "@sinonjs/fake-timers": "15.5.0",
+    "@vitest/expect": "5.1.2",
+    "@vitest/spy": "5.1.2",
+    "expect-type": "1.4.0",
+    "fake-indexeddb": "6.2.9"
+  }
+}

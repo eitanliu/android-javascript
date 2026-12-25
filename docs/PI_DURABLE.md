@@ -2,6 +2,8 @@
 
 2026-12-25 使用原生 Node.js 24.24.0 和 Android API 35 arm64 系统 JavaScriptEngine，WebView 159.0.8154.107。使用项目锁定的 1.11.0 npm 模块，Android 使用主分支 SQLite WASM 方案。接入入口见 [Pi AI 与 Pi Durable](PI_AI.md)。
 
+官方示例 54 组和存储、执行环境一致性检查 176 项均在双端通过。另对照 2348 项上游用例，2311 项双端均通过。下文按用例列出原生端的 2 项失败、Android 的 13 项失败和 20 项无法观测的断言。两端另有相同的 2 项 Windows 条件跳过。
+
 ## 官方示例
 
 按[文档](https://docs.earendil.com/pi/latest/durable)和[同版源码](https://github.com/earendil-works/pi/tree/968e93846beaa5c881d32ed95dd8b7be072e323f/packages/durable/test/examples)核对，共 49 个文件。编号 14 在源码中另有独立示例。18 号展开为六种组合，合计 54 组离线输入，双端全部通过。
@@ -85,8 +87,139 @@
 
 Android 测试等待每阶段脚本结果交付，再由非导出的测试服务在解绑时终止自身。测试确认了进程退出和新进程接续。SQLite WASM 在脚本交付前写回文件，未写回的提交仍可能在进程异常退出时丢失，详见[存储边界](WORKER_SQLITE.md)。
 
+## 文档章节与验证范围
+
+编号指上方的官方示例。表中补充的是[同版测试目录](https://github.com/earendil-works/pi/tree/968e93846beaa5c881d32ed95dd8b7be072e323f/packages/durable/test)中的独立断言，和示例、官方一致性套件有重叠，不相加计算覆盖率。
+
+| 文档主题 | 示例 | 补充核对内容 |
+| --- | --- | --- |
+| 安装与快速开始 | 05、13、15 | 发布入口解析、请求身份和归属标识覆盖、取消等待但保留提交、遥测传播与计数 |
+| 概念与提交 | 00–05、11 | 原子提交、分组提交、只读快照、保留期限、事务撤销、提交回执先于观察者 |
+| 持久化与恢复 | 12、30、40 | 重开、只读、重复请求、模型中断与正常关闭的区别、退避、恢复次数上限、迁移失败与恢复调度 |
+| 睡眠、唤醒和信号 | 38–43 | 宿主唤醒通知、最早期限、事务内投递、先到信号、过期和重复键、按任务或提交唤醒 |
+| 扩展与工具 | 09、10、16、26、29 | 安装顺序、包装、调用者选择、延迟发现、嵌套调用、结构化输出校验、流式输出、不可重放工具中断 |
+| Code Mode | 21 使用工具发现，另有专项测试 | 默认 QuickJS Worker、声明预算、命名空间、等待工具注册、分类和生图调用、重放日志、截止时间及中断。模型工具使用内置测试提供程序 |
+| 系统提示、每会话代理与设置 | 06–08、14、25、27 | 提示段顺序与增量、模型切换、工具选择、按会话覆盖、动态设置、轮次上限 |
+| 环境与重载 | 16–18、25、28–30 | 文件操作、监听、命令参数、独立工作目录、扩展更换时的在途调用、配置持久化 |
+| 会话订阅 | 04、18、20、31、36 | 窗口、增量重建、合并、断点恢复、观察者解绑、监听失败、文档退役 |
+| 忙碌会话 | 19、33、34 | 空闲与忙时策略、撤回、引导、追问、同事务接纳、失败后排队策略、继续运行 |
+| 重置与交接 | 专项测试 | 直接重置、工具决策交接、后续请求可见范围、结束记录区间 |
+| 上下文压缩 | 24 | 自动、手动、溢出后压缩，模型覆盖、失败重试、取消、恢复及用量 |
+| 钩子 | 32、44–46、48 | 请求前后、工具前后、批准与过期、提交答案前、每轮和运行结束、失败上报 |
+| 多会话与分支 | 02、03、07、27、28 | 所有权、历史裁剪、提示及文档继承、提供程序会话 ID 隔离 |
+| 中止与子代理 | 21、22、43 | 前台、后台、中止范围、重启时放弃的工作、子代理交付结果、撤销级联 |
+| 子任务与任务图 | 11、23、42 | 等全部、快速失败、任一完成、父子关系、阻塞、检查、订阅和深度 20,000 的链 |
+| 自定义状态 | 01、10、26 | 可回溯和仅最新文档、分支规则、自定义条目、创建回调、历史版本及迁移 |
+| 用量和成本 | 15、18 | 按模型、工具、会话汇总，失败与中止计入，手工记账和跨重启累计。验证输入的用量记录，不核对服务账单 |
+| 存储 | 12、16、18、35–37 | 四种后端、日志残行、游标、WAL、表前缀、并发事务、适配器结算、缓存与跨进程接续 |
+| 错误 | 33、37、40、44、48 | 会话失败、读请求错误、回调回滚、挂起等待、任务故障、注册冲突和报告回调失败 |
+
+## 上游测试对照
+
+[双端入口](../js/examples/pi-ai/verification/run.mjs)校验测试及辅助脚本的摘要，在两端加载同版发布包。每个文件单独运行，核对用例名称和顺序。测试代码由 esbuild 转译，使用 Vitest 的匹配器和桩函数。[测试运行器](../js/examples/pi-ai/verification/runner.mjs)负责注册、计时、等待和清理。源码条件、子进程及 Worker 的入口改指发布文件。目录竞态和慢写入两组的清理钩子显式声明为异步，保证运行器等待同步风格的删除操作。没有修改 SDK 包内代码或断言。
+
+| 主题 | 文件 | 用例 | Node.js 通过 | Android 通过 | 双端通过 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Code Mode | 8 | 181 | 181 | 181 | 181 |
+| 对话记录 | 1 | 46 | 46 | 46 | 46 |
+| 执行环境 | 6 | 121 | 120 | 109 | 109 |
+| Harness | 61 | 1082 | 1082 | 1073 | 1073 |
+| 图像处理 | 5 | 65 | 65 | 61 | 61 |
+| IndexedDB 测试驱动 | 1 | 73 | 73 | 73 | 73 |
+| JSONL | 1 | 113 | 113 | 113 | 113 |
+| MemoryStorage | 1 | 34 | 34 | 34 | 34 |
+| Session | 13 | 240 | 240 | 234 | 234 |
+| SQLite | 6 | 144 | 143 | 144 | 143 |
+| StoreStorage | 2 | 105 | 104 | 103 | 102 |
+| 工具搜索 | 1 | 7 | 7 | 7 | 7 |
+| 内置工具 | 5 | 137 | 136 | 135 | 135 |
+| 合计 | 111 | 2348 | 2344 | 2313 | 2311 |
+
+另在原生 Node.js 用 Vitest 直接执行 116 个上游测试文件的 2358 项，2354 项通过、2 项失败、2 项仅 Windows 执行。比双端对照多出的 10 项包括一次真实 fork 和 SIGKILL 恢复、4 项源码依赖图检查、5 项类型相关用例。三份类型用例另外通过 TypeScript 静态检查。Android 的独立进程恢复见上文。
+
+以下两个文件需要不同供应商的专用凭据和额外付费请求，未启用。会话 ID、提示顺序和用量记录均有离线检查，不能据此推断服务端缓存命中率。
+
+| 上游文件 | 缺少的验证条件 |
+| --- | --- |
+| provider-session-cache-e2e | 指定 Codex 模型跨轮复用提示缓存的真实读写用量 |
+| system-order-cache-e2e | 指定 Anthropic 模型改变工具后的系统消息顺序和真实缓存用量 |
+
+## 存储与平台差异
+
+- SQLite 版本分别为 Node.js 内置 3.54.1 和 Android WASM 3.55.0。同一条筛选、排序语句改变分页大小后，两端结果行一致，SQLite 重新编译时产生的 SELECT 授权回调次数不同。原生 Vitest 和双端入口均复现下表的两项失败。保留数据库的实际回调，不补发或过滤。
+- 主分支的 `node:fs` 能读取当前会话 SQLite VFS 的真实 WAL 字节和长度。自动检查点、截断、最后一个连接关闭后的移除均有验证。宿主授权目录只保存合并后的主库，其他进程看不到这个活动日志，也不能通过它参与文件锁。
+- 未注入驱动时，两端 `IndexedDbStorage.open()` 均报 `IndexedDB is not available`。上游测试注入 `fake-indexeddb` 后验证适配器协议。另在 Android WebView 的临时页面用真实 IndexedDB 复测 73 项，全部通过。持有独占 Web Lock 时同页第二次非等待申请未获锁，未测跨标签页。该临时来源申请 `navigator.storage.persist()` 返回 false，收尾时剩余数据库数为 0。此页面结果不计入系统 JavaScriptEngine。
+- 双端的 Durable Object 适配器使用上游基于 `node:sqlite` 的测试驱动。另在[本地 workerd](https://github.com/earendil-works/pi/tree/968e93846beaa5c881d32ed95dd8b7be072e323f/packages/durable/test-workers)使用同版发布依赖运行，存储 34 项、图像 5 项、实例驱逐和闹钟唤醒 3 项通过。这 42 项单独计数。原生 Node.js 和 Android 系统引擎均不提供这些平台服务，未部署到云端。
+
+| 上游断言 | Node.js 实测 | Android 实测 | 上游期望 |
+| --- | --- | --- | --- |
+| sqlite-storage 更换分页大小后的行数与额外授权回调次数 | `[1, 4]` | `[1, 0]` | `[1, 0]` |
+| store-storage 更换分页大小及读取首行后的同一指标 | `[1, 5]` | `[1, 0]` | `[1, 0]` |
+
+## 执行环境差异
+
+文档的 `git status --porcelain=v2 -z` 以参数数组调用。原生端在独立仓库准确返回新增文件和零字节分隔符。验证设备没有 Git，启动返回 `spawn_error`。两端调用 `cleanup()` 后本地长命令的退出码为 137。两端的 `NodeExecutionEnv` 均未实现可选的 `listFiles()`，目录读取器可以分页遍历，不能据此推断会应用 Git 忽略规则。
+
+Android 测试只授权指定的本地命令。文件读取器和目录刷新使用真实的命名管道验证了非阻塞行为。宿主授权、同步调用的转换条件、可见路径和进程权限见[模块说明](NODE_MODULES.md)。以下原用例在 Node.js 通过，在 Android 失败。独立补测保留原失败计数。
+
+前 10 项尝试启动白名单外的外壳脚本或桌面程序，设备上缺少相应解释器或可执行文件。最后 3 项在不可暂停的同步测试回调中调用同步进程 API，实际先报 `ERR_SYNC_CALL_UNSUPPORTED`。即使移到可等待的调用点，设备也没有可运行这些启动参数的 Node CLI。
+
+| 上游用例 | 无法直接对齐的原因与补测 |
+| --- | --- |
+| env-node 选择 C 盘 System32 的命令传输方式，未设置 SystemRoot | 用例把平台改成 Windows，要求从临时目录执行转发给 `/bin/bash` 的脚本。设备无该解释器，也未授权执行目录中的任意程序 |
+| env-node 选择 D 盘 WinNT 的 System32，SystemRoot 同目录 | 同一转发脚本依赖，无法验证从标准输入传命令 |
+| env-node 选择 D 盘 WinNT 的 Sysnative，SystemRoot 同目录 | 同一转发脚本依赖，无法验证 Sysnative 路径识别 |
+| env-node 选择 D 盘 WinNT 的 System32，SystemRoot 为空 | 同一转发脚本依赖，无法验证回退到 `-c` |
+| env-node 选择 E 盘 System32，SystemRoot 在 D 盘 | 同一转发脚本依赖，无法验证跨盘时的参数选择 |
+| env-node Windows Bash 超长命令 | 需要 Git Bash 或调用 `/bin/bash` 的替身脚本，设备只有系统 sh。普通环境变量的继承、覆盖、空值和替换已通过 |
+| env-node 中止时忽略 taskkill 启动失败 | 上游用 `/bin/bash` 写入系统 PID 并模拟 Windows 进程树。系统无该程序，脚本只能用当前会话的逻辑 PID。真实本地进程的中止和超时另验 |
+| env-node 跨进程输出块解码 UTF-8 | 原脚本执行 `process.execPath -e`。设备没有 Node CLI。改用系统命令分两次输出同一字符的字节，解码得到 😀 |
+| env-node 保留含非法 UTF-8 的原始输出 | 原脚本执行 Node CLI。系统命令写入后读回 `[102, 128, 0, 111]` |
+| env-node 保存大输出 | 原脚本执行 Node CLI。系统命令的 500000 个字节完整保存并逐字节核对 |
+| env-truncate 无 Buffer 的字节数和截断 | 同步测试回调要求 Node CLI 预加载模块。独立 isolate 在导入前移除全局 Buffer，9 组编码及 7 字节截断均通过 |
+| images-pi-images 空闲计时器不推迟进程退出 | 同步测试回调要求另起 Node 进程。独立检查一小时空闲计时未增加有引用的 Timeout，短时空闲释放两次后均可复用处理器 |
+| tools-images 在 128 MiB 堆内编码 3 MiB 图片 | 同步测试回调要求另起带堆参数的 Node 进程。另以 AndroidX 设置 128 MiB 堆，核对 3147295 字节的编码与 Buffer 完全相同 |
+
+双端按上游平台条件跳过两项。其一为 `env-node` 在 Windows 上等待持有标准流的独立后代进程，其二为 `tools` 通过真实 PowerShell 输出 UTF-8。以上补测见[执行环境脚本](../js/examples/pi-ai/test/environment.mjs)和[设备断言](../runtime/src/androidTest/java/com/eitanliu/javascript/PiDocumentTest.kt)。
+
+## 系统引擎无法观测的断言
+
+下列 20 项在原生 Node.js 通过。AndroidX 未暴露 V8 启动标志、强制回收、回收分析、真实堆统计或同一对象图中的独立执行环境。[测试探针](../js/examples/pi-ai/verification/engine-probes.mjs)仅供注册同一文件中的其他用例，触及缺失能力时单独标为 `unavailable`。运行库未提供 `node:v8` 和 `node:vm`，没有用估算值代替实测。
+
+| 测试组 | 无法验证的断言 |
+| --- | --- |
+| harness-observers | 解绑的会话和任务图观察者能被回收 |
+| harness-observers | 更新后能释放首次观察值及其上下文 |
+| harness-observers | 任务结束后能释放文档订阅 |
+| harness-observers | 任务结束时尚未启动的订阅在 Harness 关闭后能释放引用 |
+| harness-observers | 留存变更对象不会保留整个 Harness |
+| harness-view | 长期订阅能释放已移出窗口的条目 |
+| harness-view-run | 增量文本和工具参数的分配量只随新增内容增长，需要 GCProfiler |
+| harness-view-run | 长流式文本的保留内存只随内容大小增长，需要实际堆统计 |
+| session-deferred-commits | 延迟提交的文档版本只保留到落盘 |
+| session-observers | 文档观察者解绑后能被回收 |
+| session-observers | 订阅仍活跃时能释放永久退役的文档值 |
+| session-watches | 文档退役重建后能释放旧实例 |
+| session-watches | 停止后能释放已退役的会话文档订阅 |
+| session-watches | 保留停止后的订阅句柄时能释放会话和监听器 |
+| store-storage | 底层 Store 仍打开时，已关闭的 StoreStorage 能被回收 |
+| store-storage-commit | 调用结算后批量提交的内容能被回收 |
+| images-pi-images | 空闲时丢弃的 WASM 实例能被回收 |
+| images-pi-images | 在调用线程触发一次回收就释放已丢弃的图片实例 |
+| images-pi-images | 图像处理失败后回收能立即释放原实例的内存 |
+| harness-storage-failure | 拦截另一个 realm 的拒绝 Promise。独立 isolate 只能传递消息，无法保留该 Promise 的身份 |
+
 ## 复测入口
 
 按 [Pi AI 验证说明](PI_AI.md)准备测试 APK。令 `PI_EXAMPLES` 指向上述版本的 `packages/durable/test/examples`，在项目根目录运行 `node js/examples/pi-ai/test/examples/run.mjs --source "$PI_EXAMPLES" --device "$ANDROID_SERIAL"`。可加 `--only 16,18` 指定编号。结果写入 `build/pi-durable/`。例行构建不下载上游仓库。
 
 额外指定 `--live` 会提交一次长诗请求，可能消耗额度。只运行 15 号，省略 `--device` 时使用原生 Node.js，提供设备时只运行 Android。连接配置来自项目的 local.properties。
+
+扩展对照使用同一版本的源码目录，`PI_DURABLE` 指向 `packages/durable`，保留相邻的 `packages/chord/test/sqlite/helpers.ts`。断言库只装在验证目录。运行前使用与工程一致的 Node.js 并安装当前测试 APK。
+
+```sh
+npm --prefix js/examples/pi-ai/verification ci --ignore-scripts
+node js/examples/pi-ai/verification/run.mjs --source "$PI_DURABLE" --device "$ANDROID_SERIAL"
+```
+
+省略设备参数只跑原生端。全量结果在 `build/pi-durable/verification.json` 和同名目录。加 `--only env-node,tools` 可按不带后缀的文件名复测，单独输出到 `verification-selected.json` 和同名目录。有失败或未跑完的文件时返回非零退出码。报告分别统计失败、能力不可用、按条件跳过和未跑完的文件。

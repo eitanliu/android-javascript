@@ -45,12 +45,21 @@ try {
   await import('@earendil-works/pi-codemode/portable')
   if (testing) {
     await import('@earendil-works/chord')
+    await import('@earendil-works/chord/output')
     await import('@earendil-works/chord/sqlite/node')
     await import('@earendil-works/pi-codemode/discovery')
+    await import('@earendil-works/pi-durable/env')
     await import('@earendil-works/pi-durable/env/node')
     await import('@earendil-works/pi-durable/tools')
+    await import('@earendil-works/pi-durable/tool-search')
+    await import('@earendil-works/pi-durable/storage/jsonl')
+    await import('@earendil-works/pi-durable/storage/indexeddb')
+    await import('@earendil-works/pi-durable/storage/sqlite')
+    await import('@earendil-works/pi-durable/storage/sqlite/cloudflare')
     await import('@earendil-works/pi-durable/storage/store')
     await import('@earendil-works/pi-durable/images/fit')
+    await import('@earendil-works/pi-durable/images/node')
+    await import('@earendil-works/pi-durable/images/pi-images')
     await import('@earendil-works/pi-durable/images/pi-images/node')
     await import('@earendil-works/pi-durable/testing')
     await import('@earendil-works/pi-ai/api/openai-decisions')
@@ -68,7 +77,7 @@ const notices = []
 for (const dir of [...packages].sort()) {
   const { name, version } = JSON.parse(await readFile(dir + '/package.json', 'utf8'))
   // Pi 的 npm 包只声明 MIT，完整许可取自对应版本的上游仓库。
-  const license = name.startsWith('@earendil-works/') ? 'LICENSE.pi' : dir + '/LICENSE'
+  const license = name.startsWith('@earendil-works/') ? 'LICENSE.pi' : dir + (name === '@silvia-odwyer/photon' ? '/LICENSE.md' : '/LICENSE')
   notices.push(name + '@' + version + '\n' + await readFile(license, 'utf8'))
   if (name === '@earendil-works/pi-schema') {
     notices.push(await readFile(dir + '/THIRD_PARTY_NOTICES/typebox-LICENSE', 'utf8'))
@@ -92,9 +101,12 @@ files.add('codemode-worker.mjs')
 files.add('recovery.mjs')
 files.add(relative(root, fileURLToPath(import.meta.resolve('quickjs-wasi/quickjs.wasm'))).split(sep).join('/'))
 if (testing) {
+  files.add('node_modules/@silvia-odwyer/photon/photon_rs_bg.wasm')
+  files.add('node_modules/@earendil-works/pi-durable/dist/images/node-worker.js')
   files.add('node_modules/@earendil-works/pi-images/pi-images.wasm')
   files.add('node_modules/@earendil-works/pi-durable/dist/images/pi-images/node-worker.js')
   files.add('test/examples/observe.mjs')
+  files.add('test/environment.mjs')
   files.add('test/conformance.mjs')
   files.add('test/interruption.mjs')
   files.add('test/durable.mjs')

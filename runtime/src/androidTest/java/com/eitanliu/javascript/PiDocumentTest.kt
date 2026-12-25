@@ -68,6 +68,30 @@ class PiDocumentTest {
             "source .venv/bin/activate\necho venv: \$VIRTUAL_ENV",
             "printf out; printf err >&2; printf more",
             "printf x > made.txt; exit 3",
+            "printf ok",
+            "printf out",
+            "printf short",
+            "printf 12345678901234567890",
+            "printf 12345678901234567890; sleep 5",
+            "printf '\\360\\237'; sleep 0.1; printf '\\230\\200'",
+            "printf '\\146\\200\\000\\157'",
+            "head -c 500000 /dev/zero | tr '\\000' x",
+            "touch started; sleep 60",
+            "sleep 5",
+            "exit 7",
+            "kill -9 \$\$",
+            "printf '%020d' 0 | tr 0 a; (sleep 0.2; printf '%01000d' 0 | tr 0 b) &",
+            "i=1; while [ \$i -le 15000 ]; do echo line-\$i; i=\$((i+1)); done",
+            "printf bad; exit 4",
+            "echo started; sleep 30",
+            "i=1; while [ \$i -le 3000 ]; do echo line-\$i; i=\$((i + 1)); done; exit 7",
+            "printf out; printf err >&2",
+            "printf failed; exit 7",
+            "value=hello\nprintf \$value",
+            "i=1; while [ \$i -le 3000 ]; do echo line-\$i; i=\$((i + 1)); done",
+            "i=1; while [ \$i -le 20 ]; do echo line-\$i; i=\$((i + 1)); done",
+            "printf 'a\\nb\\n'",
+            "printf small",
             "i=0; while [ \$i -lt 2000 ]; do echo line-\$i; i=\$((i+1)); done",
             "sleep 2",
             "ln -s target.txt link.txt && ln -s sub dirlink",
@@ -79,16 +103,128 @@ class PiDocumentTest {
                 "-c", "printf \"%s|%s\" \"\$1\" \"\$2\"", "argv0",
                 "it's \$(touch pwned) `touch pwned` *; touch pwned", "a b",
             )
-        val directory = root.resolve(request.cwd.removePrefix("/")).canonicalFile
-        if (request.environment.isNotEmpty() || !directory.startsWith(root.canonicalFile)) return@ChildProcessAccess null
+        val base = root.canonicalFile
+        val cwd = File(request.cwd)
+        val directory = if (cwd.startsWith(base)) cwd.canonicalFile else base.resolve(request.cwd.removePrefix("/")).canonicalFile
+        if (!directory.startsWith(base)) return@ChildProcessAccess null
+        val environment = request.environment
+        val configured = if (args.size == 2 && args[0] == "-c") when (args[1]) {
+            "prefix=ready\n:\n: > prepared-cwd\n" +
+                "printf '%s:%s:%s' \"\$prefix\" \"\${PI_BASH_PREPARE_INHERITED-}\" \"\$PI_BASH_PREPARE_EXPLICIT\"\n" +
+                "printf ':%s' \"\$PWD\"" -> environment == mapOf("PI_BASH_PREPARE_EXPLICIT" to "explicit")
+            "printf '%s' \"\$NODE_ENV_TEST\" > cwd-marker.txt; printf '%s:%s' \"\$PWD\" \"\$NODE_ENV_TEST\"" ->
+                environment == mapOf("NODE_ENV_TEST" to "ok")
+            "printf '%s:%s|%s|%s' \"\${PI_SESSION_FILE+x}\" \"\${PI_SESSION_FILE-}\" \"\$PI_CODING_AGENT\" \"\$PI_NODE_ENV_PRESERVED_TEST\"" ->
+                environment.size == 3 && environment["PI_CODING_AGENT"] == "true" &&
+                    environment["PI_NODE_ENV_PRESERVED_TEST"] == "preserved" &&
+                    environment["PI_SESSION_FILE"] in listOf("/stale/parent.jsonl", "", "/sessions/current.jsonl")
+            "printf '%s:%s:%s' \"\${PI_NODE_ENV_INHERITED_TEST-}\" \"\${PI_NODE_ENV_CONFIGURED_TEST-}\" \"\${PI_NODE_ENV_EXPLICIT_TEST-}\"" ->
+                environment == mapOf("PI_NODE_ENV_EXPLICIT_TEST" to "explicit")
+            else -> false
+        } else false
+        if (!configured && environment.isNotEmpty()) return@ChildProcessAccess null
+        val pipe = args.singleOrNull()?.takeIf {
+            it.matches(Regex("/tmp/pi-durable-env-(?:readers-[A-Za-z0-9]{6}|[0-9]+-[a-z0-9]+)/pipe"))
+        }
+        val arguments = if (request.file == "mkfifo" && pipe != null) {
+            val target = base.resolve(pipe.removePrefix("/")).canonicalFile
+            if (!target.startsWith(base)) return@ChildProcessAccess null
+            listOf(target.path)
+        } else args
         val program = when {
-            request.file == "sh" && shell && request.stdio == listOf("ignore", "pipe", "pipe") -> "/system/bin/sh"
+            request.file == "sh" && (shell || configured) && request.stdio == listOf("ignore", "pipe", "pipe") -> "/system/bin/sh"
             request.file == "which" && args == listOf("bash") && request.stdio == listOf("ignore", "pipe", "ignore") -> "/system/bin/which"
+            request.file == "git" && args == listOf("status", "--porcelain=v2", "-z") &&
+                request.stdio == listOf("ignore", "pipe", "pipe") -> "/system/bin/git"
+            request.file == "mkfifo" && pipe != null && request.stdio == listOf("pipe", "pipe", "pipe") -> "/system/bin/mkfifo"
             else -> return@ChildProcessAccess null
         }
-        ProcessBuilder(listOf(program) + args).directory(directory).apply {
+        ProcessBuilder(listOf(program) + arguments).directory(directory).apply {
             environment().clear()
+            environment().putAll(request.environment)
             environment()["PATH"] = "/system/bin"
+        }
+    }
+
+    // 在未注入浏览器存储的系统会话中观察实际环境，验证命令清理和 WASM 实例空闲释放。
+    @Test
+    fun verifyExecutionEnvironment() = runBlocking {
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "execution").toFile()
+        try {
+            directory.resolve("tmp").mkdir()
+            val options = SessionOptions(
+                modules = NodeProject.load(context.assets, "pi-ai"),
+                fileAccess = FileAccess(directory, writable = true),
+                childProcessAccess = commands(directory),
+                timeoutMillis = 15000,
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val output = session.execute(
+                        """
+                        import { commandOutput, environment, imageLifetime } from './test/environment.mjs'
+                        const assert = require('node:assert/strict')
+                        assert.deepEqual(await commandOutput('/'), {
+                          text: '😀', bytes: [102, 128, 0, 111], size: 500000, uniform: true,
+                        })
+                        ;({ ...await environment('/'), drops: await imageLifetime() })
+                        """.trimIndent(),
+                    )
+                    val result = Json.parseToJsonElement(output).jsonObject
+                    assertEquals("137", result.getValue("exit").jsonPrimitive.content)
+                    assertEquals("2", result.getValue("drops").jsonPrimitive.content)
+                    assertEquals("IndexedDB is not available", result.getValue("database").jsonPrimitive.content)
+                    assertEquals("undefined", result.getValue("listFiles").jsonPrimitive.content)
+                    val git = result.getValue("git")
+                    if (File("/system/bin/git").canExecute()) {
+                        assertEquals("128", git.jsonObject.getValue("code").jsonPrimitive.content)
+                    } else assertEquals("spawn_error", git.jsonPrimitive.content)
+                }
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    // 在独立会话加载截断工具前移除全局 Buffer，检查孤立代理项、跨字节字符及截断边界。
+    @Test
+    fun truncateWithoutBuffer() = runBlocking {
+        val options = SessionOptions(modules = NodeProject.load(context.assets, "pi-ai"), timeoutMillis = 15000)
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(options).use { session ->
+                val output = session.execute(
+                    """
+                    Reflect.deleteProperty(globalThis, 'Buffer')
+                    const { truncateHead, utf8ByteLength } = await import('./node_modules/@earendil-works/pi-durable/dist/truncate.js')
+                    const inputs = ['', 'ascii', 'é', '中', '🙂', '\ud83d', '\ude42', 'a\ud83d\ude42b', '\u07ff\u0800\uffff']
+                    const head = truncateHead('aé🙂\nb', { maxBytes: 7, maxLines: 10 })
+                    ;['Buffer' in globalThis, inputs.map(utf8ByteLength), head.content, head.outputBytes, head.truncatedBy]
+                    """.trimIndent(),
+                )
+                assertEquals("""[false,[0,5,2,3,4,3,3,6,8],"aé🙂",7,"bytes"]""", output)
+            }
+        }
+    }
+
+    // 在单独设置 128 MiB 堆的系统 isolate 中运行图片工具的三兆字节编码检查。
+    @Test
+    fun encodeImageWithinHeap() = runBlocking {
+        val options = SessionOptions(
+            modules = NodeProject.load(context.assets, "pi-ai"),
+            heapBytes = 128L * 1024 * 1024,
+            timeoutMillis = 30000,
+        )
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(options).use { session ->
+                val output = session.execute(
+                    """
+                    import { toBase64 } from './node_modules/@earendil-works/pi-durable/dist/tools/image-processor.js'
+                    const data = Uint8Array.from({ length: 3147295 }, (_, index) => index * 37 % 256)
+                    toBase64(data) === Buffer.from(data).toString('base64')
+                    """.trimIndent(),
+                )
+                assertEquals("true", output)
+            }
         }
     }
 
@@ -147,21 +283,44 @@ class PiDocumentTest {
         val ticket = InstrumentationRegistry.getArguments().getString("durableExamples")?.let(UUID::fromString)
         val batch = context.cacheDir.resolve("examples-$ticket")
         JavaScriptRuntime.connect(context).use { runtime ->
-            suspend fun execute(body: String, args: String, transport: String, live: JsonObject? = null): JsonObject {
+            suspend fun execute(
+                body: String,
+                args: String,
+                transport: String,
+                live: JsonObject? = null,
+                exclude: String? = null,
+                worker: String? = null,
+                exposeRealPaths: Boolean = false,
+                changeMode: Boolean = false,
+            ): JsonObject {
                 val directory = Files.createTempDirectory(context.cacheDir.toPath(), "document").toFile()
                 try {
                     directory.resolve("tmp").mkdir()
-                    modules["example.mjs"] = body
+                    val project = if (exclude == null && worker == null) modules else {
+                        val prefix = exclude?.let { "node_modules/$it/" }
+                        NodeProject.Sources(emptyMap()).apply {
+                            putAll(modules.filterKeys { prefix == null || !it.startsWith(prefix) })
+                            wasmFiles.putAll(modules.wasmFiles.filterKeys { prefix == null || !it.startsWith(prefix) })
+                        }
+                    }
+                    project["example.mjs"] = body
+                    if (worker != null) project["image-worker.mjs"] = worker
                     val options = if (live == null) SessionOptions(
-                        modules = modules,
-                        fileAccess = FileAccess(directory, writable = true),
+                        modules = project,
+                        fileAccess = FileAccess(
+                            directory,
+                            writable = true,
+                            links = true,
+                            changeMode = changeMode,
+                            exposeRealPaths = exposeRealPaths,
+                        ),
                         childProcessAccess = commands(directory),
-                        timeoutMillis = 90000,
+                        timeoutMillis = 180000,
                     ) else {
                         val base = live.getValue("baseUrl").jsonPrimitive.content.toHttpUrl()
                         val origin = base.newBuilder().encodedPath("/").build().toString()
                         SessionOptions(
-                            modules = modules,
+                            modules = project,
                             networkAccess = NetworkAccess(setOf(origin), retryDefaultTlsSite = true),
                             functions = mapOf("connection" to { live }),
                             timeoutMillis = 180000,
@@ -206,6 +365,10 @@ class PiDocumentTest {
                             job.getValue("args").toString(),
                             if (live == null) job["transport"].toString() else "await host.connection()",
                             live,
+                            job["exclude"]?.jsonPrimitive?.content,
+                            job["worker"]?.jsonPrimitive?.content,
+                            exposeRealPaths = key == "tools" || key == "env-node",
+                            changeMode = key == "env-node",
                         )
                     } catch (error: Exception) {
                         results[key] = buildJsonObject {

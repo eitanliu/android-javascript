@@ -1,19 +1,14 @@
 import assert from 'node:assert/strict'
-import { execFile, execFileSync } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { stripTypeScriptTypes } from 'node:module'
-import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { parseArgs, promisify } from 'node:util'
+import { parseArgs } from 'node:util'
 import { configuration } from '../../live.mjs'
 import { comparable } from './compare.mjs'
+import { device, native, report, root } from './peer.mjs'
 
-const root = fileURLToPath(new URL('../../', import.meta.url))
-const report = resolve(root, '../../../build/pi-durable')
 const name = '@earendil-works/pi-durable'
-const runner = 'com.eitanliu.javascript.test'
 const { values } = parseArgs({
   options: {
     source: { type: 'string' },
@@ -67,60 +62,6 @@ async function examples(directory) {
   return jobs
 }
 
-// 每次启动一个干净的 Node，主目录、当前目录和临时文件都放进本次临时空间。
-async function native(job, connection) {
-  const folder = await mkdtemp(join(tmpdir(), 'durable-example-'))
-  try {
-    const cwd = join(folder, 'workspace')
-    await mkdir(join(cwd, 'tmp'), { recursive: true })
-    await symlink(join(root, 'node_modules'), join(folder, 'node_modules'), 'dir')
-    const file = join(folder, 'example.mjs')
-    await writeFile(file, job.body)
-    const script = `
-      import { readFileSync } from 'node:fs'
-      import { observe } from ${JSON.stringify(new URL('./observe.mjs', import.meta.url).href)}
-      const output = await observe(...JSON.parse(readFileSync(0, 'utf8')))
-      process.stdout.write(JSON.stringify(output))
-    `
-    const options = [pathToFileURL(file).href, job.args, connection ?? job.transport]
-    const output = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-      cwd, env: { HOME: folder, TMPDIR: folder, PATH: '/usr/bin:/bin' },
-      encoding: 'utf8', timeout: connection ? 180000 : 90000, input: JSON.stringify(options), stdio: 'pipe',
-    })
-    return JSON.parse(output)
-  } finally {
-    await rm(folder, { recursive: true, force: true })
-  }
-}
-
-async function device(jobs, connection) {
-  const adb = (args, input) => execFileSync('adb', ['-s', values.device, ...args], { input, encoding: 'utf8', timeout: 45000 })
-  const ticket = randomUUID()
-  const path = 'cache/examples-' + ticket
-  const shell = (command, input) => adb(['shell', '-T', 'run-as ' + runner + ' sh -c \'' + command + '\''], input)
-  try {
-    shell('cat > ' + path, JSON.stringify(jobs))
-    const args = [
-      '-s', values.device, 'shell', 'am', 'instrument', '-w', '-e', 'durableExamples', ticket,
-      ...(connection ? ['-e', 'live', 'true'] : []),
-      '-e', 'class', 'com.eitanliu.javascript.PiDocumentTest#compareExamples',
-      runner + '/androidx.test.runner.AndroidJUnitRunner',
-    ]
-    if (connection) shell('mkfifo ' + path + '.pipe')
-    const running = promisify(execFile)('adb', args)
-    if (connection) {
-      // 启动参数和离线任务文件都不带凭据。只对这批用例创建的应用私有 FIFO 写入一次。
-      const pipe = path + '.pipe'
-      shell('test -p ' + pipe + ' && cat > ' + pipe, JSON.stringify(connection) + '\n')
-    }
-    const { stdout: result } = await running
-    assert.match(result, /OK \(1 test\)/, result)
-    return JSON.parse(shell('cat ' + path + '.json'))
-  } finally {
-    shell('rm -f ' + path + ' ' + path + '.json ' + path + '.pipe')
-  }
-}
-
 assert.ok(values.source, 'Specify --source pointing to packages/durable/test/examples at v1.11.0')
 const jobs = await examples(resolve(values.source))
 await mkdir(report, { recursive: true })
@@ -128,7 +69,7 @@ if (values.live) {
   const config = configuration(await readFile(values.properties, 'utf8'), { model: values.model, api: 'openai-responses' })
   const [job] = jobs
   const side = values.device ? 'android' : 'node'
-  const result = values.device ? (await device(jobs, config))[job.key] : await native(job, config)
+  const result = values.device ? (await device(values.device, jobs, config))[job.key] : await native(job, config)
   if (result.failure) throw Error('Device execution failed')
   await writeFile(join(report, 'live-' + side + '.json'), JSON.stringify(result))
   console.log(side, result)
@@ -149,7 +90,7 @@ for (const job of jobs) {
 }
 await writeFile(join(report, 'node.json'), JSON.stringify(expected, null, 2))
 if (values.device) {
-  const actual = await device(jobs)
+  const actual = await device(values.device, jobs)
   await writeFile(join(report, 'android.json'), JSON.stringify(actual, null, 2))
   for (const { key } of jobs) {
     try {
