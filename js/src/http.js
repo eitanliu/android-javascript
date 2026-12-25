@@ -8,6 +8,8 @@ import { tlsPolicy } from './tls-context'
 import { exchangeHttp } from './http-socket'
 import { securePoolName } from './https-pool'
 import { checkServerIdentity } from './certificates'
+import { isIP } from './addresses'
+import { invalidArgumentType } from './platform-operations'
 
 const sessionIds = new WeakMap()
 let nextSessionId = 1
@@ -45,7 +47,12 @@ class Agent extends EventEmitter {
   }
 
   #updateCount() {
-    const active = new Set([...this.#active].map(item => item.request.socket ?? item.request))
+    // 外部请求以已分配的套接字计数；宿主 HTTP 请求仍按活动任务计数。
+    const active = new Set()
+    for (const item of this.#active) {
+      if (!item.external) active.add(item.request.socket ?? item.request)
+      else if (item.socket) active.add(item.socket)
+    }
     for (const group of Object.values(this.sockets)) for (const socket of group) active.add(socket)
     this.totalSocketCount = active.size
   }
@@ -107,7 +114,21 @@ class Agent extends EventEmitter {
 
   addRequest(request, options, port, localAddress) {
     if (typeof options === 'string') options = { host: options, port, localAddress }
-    const item = { key: this.getName(options), request }
+    // 外部请求通过 onSocket 接收套接字，内置请求继续沿用当前的宿主 HTTP 传输。
+    const external = typeof request._dispatch !== 'function'
+    if (external) {
+      options = { ...options, ...this.options }
+      options.path = options.socketPath || null
+      if (!options.servername && options.servername !== '') {
+        const host = request.getHeader('host')
+        if (host && typeof host !== 'string') invalidArgumentType('options.headers.host', 'of type string', host)
+        let name = options.host
+        if (host && host.startsWith('[')) name = host.includes(']') ? host.slice(1, host.indexOf(']')) : host
+        else if (host) name = host.split(':', 1)[0]
+        options.servername = isIP(name) ? '' : name
+      }
+    }
+    const item = { key: this.getName(options), request, options, external }
     this.#queue.push(item)
     const pending = this.requests[item.key] ??= []
     pending.push(request)
@@ -119,24 +140,49 @@ class Agent extends EventEmitter {
       if (this.#active.size >= this.maxTotalSockets) return
       const active = [...this.#active].filter(other => other.key === item.key).length
       if (active >= this.maxSockets) continue
-      this.#queue.splice(this.#queue.indexOf(item), 1)
+      // 同步 onSocket 回调可再次 addRequest，内层调度可能已取走当前项。
+      const index = this.#queue.indexOf(item)
+      if (index === -1) continue
+      this.#queue.splice(index, 1)
       const pending = this.requests[item.key]
       pending.shift()
       if (!pending.length) delete this.requests[item.key]
       if (item.request.destroyed) continue
       this.#active.add(item)
       this.#updateCount()
-      item.request._dispatch().finally(() => {
+      const release = (defer = false) => {
         this.#active.delete(item)
         this.#updateCount()
-        this.#drain()
-      })
+        if (defer) queueMicrotask(() => this.#drain())
+        else this.#drain()
+      }
+      if (item.external) {
+        try {
+          this.createSocket(item.request, item.options, (error, socket) => {
+            if (error) {
+              release(true)
+              item.request.onSocket(undefined, error)
+              return
+            }
+            item.socket = socket
+            this.#updateCount()
+            socket.once('close', () => release())
+            item.request.onSocket(socket)
+            const timeout = item.request.timeout
+            if (timeout !== undefined && timeout !== (this.options.timeout ?? 0)) socket.setTimeout(timeout)
+          })
+        } catch (error) {
+          this.#active.delete(item)
+          this.#updateCount()
+          throw error
+        }
+      } else item.request._dispatch().finally(release)
     }
   }
 
   destroy() {
     if (sessionIds.has(this)) sessionIds.set(this, nextSessionId++)
-    for (const item of [...this.#queue.splice(0), ...this.#active]) item.request.destroy()
+    for (const item of [...this.#queue.splice(0), ...this.#active]) item.request.destroy?.()
     for (const key of Object.keys(this.requests)) delete this.requests[key]
     for (const registry of [this.sockets, this.freeSockets]) {
       for (const group of Object.values(registry)) for (const socket of [...group]) socket.destroy()

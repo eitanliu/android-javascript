@@ -102,7 +102,14 @@ class FetchEncodingTest {
                         val peer = async(Dispatchers.IO) {
                             server.accept().use { serve(it, name, fields.jsonObject, secure, received) }
                         }
-                        val result = session.execute("require('./encoding.cjs').check('$origin', '$name', host.received)")
+                        val result = session.execute(
+                            """
+                            require('./encoding.cjs').check('$origin', '$name', host.received).catch(error => {
+                              const cause = error.cause ?? error
+                              throw Error('$protocol $name ' + (cause.code ?? cause.name) + ' ' + cause.message, { cause: error })
+                            })
+                            """.trimIndent(),
+                        )
                         assertEquals("$protocol $name", "ok", result)
                         peer.await()
                     }

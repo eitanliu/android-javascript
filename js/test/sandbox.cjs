@@ -11,7 +11,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   const codecRequests = []
   const runtimeRequests = []
   const modules = new Map()
-  const { wasmFiles = {}, ...features } = system
+  const { wasmFiles = {}, fetchTransport, ...features } = system
   let exit
   const termination = new Promise(resolve => { exit = resolve })
   const port = {
@@ -68,7 +68,10 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
         }, args[0]))
         return
       }
-      Promise.resolve().then(() => functions[args[0]](...args[1])).then(
+      Promise.resolve().then(() => {
+        if (fetchTransport && method.startsWith('fetch')) return fetchTransport(method, args, id)
+        return functions[args[0]](...args[1])
+      }).then(
         result => reply({ result }),
         error => reply({ error: error.message }),
       )

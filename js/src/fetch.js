@@ -1,4 +1,4 @@
-import { Duplex, Readable } from '@jspm/core/nodelibs/stream'
+import { Stream } from '@jspm/core/nodelibs/stream'
 import { formatWithOptions } from 'node-inspect-extracted'
 import { performance } from './diagnostics'
 import { bodyMimeType, FormData, multipart, parseForm } from './form-data'
@@ -222,7 +222,7 @@ function iterableBody(source) {
 function bodyStream(body, headers) {
   if (body == null) return null
   if (body instanceof ReadableStream) {
-    if (body.locked || Readable.isDisturbed(body)) throw new TypeError('Response body object should not be disturbed or locked')
+    if (body.locked || Stream.Readable.isDisturbed(body)) throw new TypeError('Response body object should not be disturbed or locked')
     return body
   }
   if (typeof body[Symbol.asyncIterator] === 'function') return iterableBody(body)
@@ -259,7 +259,7 @@ class Body {
   }
 
   get bodyUsed() {
-    return Readable.isDisturbed(this.#body)
+    return Stream.Readable.isDisturbed(this.#body)
   }
 
   #available() {
@@ -534,7 +534,8 @@ function decodeBody(source, decoders, zlib, signal, finish) {
             flush: zlib.constants.Z_SYNC_FLUSH,
             finishFlush: name === 'BrotliDecompress' ? zlib.constants.BROTLI_OPERATION_FLUSH : zlib.constants.Z_SYNC_FLUSH,
           })
-          const pair = Duplex.toWeb(codec)
+          // 会话初始化后公开的 Duplex 才安装了与当前 Web Streams 配套的转换方法。
+          const pair = Stream.Duplex.toWeb(codec)
           codec.write(value)
           reader.releaseLock()
           source = source.pipeThrough(pair)

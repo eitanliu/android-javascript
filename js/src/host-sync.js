@@ -12,7 +12,9 @@ const alternates = new WeakMap()
 export function hostOperation(name, task, validate) {
   const method = {
     [name](...args) {
-      validate?.(args)
+      // 路径校验已能确定的结果无需等待宿主端口，合法路径仍走原调用点检查。
+      const local = validate?.(args)
+      if (local !== undefined) return local
       if (this !== entry) {
         throw Object.assign(new Error(name + ' requires a supported script call site'), {
           code: 'ERR_SYNC_CALL_UNSUPPORTED', syscall: name,
@@ -276,6 +278,12 @@ export function hostSyncFiles(fs, descriptor) {
     try {
       await io.access(file)
       return true
+    } catch {
+      return false
+    }
+  }, args => {
+    try {
+      validateFileCall('exists', args)
     } catch {
       return false
     }

@@ -1,4 +1,6 @@
 import { constructorNames } from './properties'
+import { invalidArgumentType } from './platform-operations'
+import { inspect } from 'node-inspect-extracted'
 
 const fieldNames = ['dev', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'blksize', 'ino', 'size', 'blocks']
 const times = ['atime', 'mtime', 'ctime', 'birthtime']
@@ -83,16 +85,25 @@ export class StatFs {
   }
 }
 
-export function fileMode(value) {
-  if (typeof value === 'string') {
-    if (!/^[0-7]+$/.test(value)) throw Object.assign(new TypeError('Invalid octal mode'), { code: 'ERR_INVALID_ARG_VALUE' })
-    value = Number.parseInt(value, 8)
-  }
-  if (typeof value !== 'number') throw Object.assign(new TypeError('Invalid mode'), { code: 'ERR_INVALID_ARG_TYPE' })
-  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
-    throw Object.assign(new RangeError('Mode out of range'), { code: 'ERR_OUT_OF_RANGE' })
+export function fileInteger(name, value, min, max) {
+  if (typeof value !== 'number') invalidArgumentType(name, 'of type number', value)
+  if (!Number.isInteger(value) || value < min || value > max) {
+    const expected = Number.isInteger(value) ? '>= ' + min + ' && <= ' + max : 'an integer'
+    const message = 'The value of "' + name + '" is out of range. It must be ' + expected + '. Received ' + value
+    throw Object.assign(new RangeError(message), { code: 'ERR_OUT_OF_RANGE' })
   }
   return value
+}
+
+export function fileMode(value) {
+  if (typeof value === 'string') {
+    if (!/^[0-7]+$/.test(value)) {
+      const message = "The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received " + inspect(value)
+      throw Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_VALUE' })
+    }
+    value = Number.parseInt(value, 8)
+  }
+  return fileInteger('mode', value ?? undefined, 0, 0xffffffff) + 0
 }
 
 // 只影响当前会话后续创建的文件，不调用进程全局的 umask。
@@ -108,12 +119,8 @@ export function creationMode(mode = 0o666) {
 }
 
 export function ownership(uid, gid) {
-  for (const id of [uid, gid]) {
-    if (typeof id !== 'number') throw Object.assign(new TypeError('Invalid owner'), { code: 'ERR_INVALID_ARG_TYPE' })
-    if (!Number.isInteger(id) || id < -1 || id > 0xffffffff) {
-      throw Object.assign(new RangeError('Owner out of range'), { code: 'ERR_OUT_OF_RANGE' })
-    }
-  }
+  fileInteger('uid', uid, -1, 0xffffffff)
+  fileInteger('gid', gid, -1, 0xffffffff)
   return [uid, gid]
 }
 

@@ -1,3 +1,4 @@
+import { tokenizer } from 'acorn'
 import { CryptoKey } from './web-keys'
 import { KeyObject } from './keys'
 
@@ -52,15 +53,45 @@ function getter(Type, name) {
   return branded(Object.getOwnPropertyDescriptor(Type.prototype, name).get)
 }
 
-// 迭代器不能调用 next 来试探类型，Promise 也不能调用 then 来测试，否则会丢失元素或消耗拒绝。
-function prototypeTag(value) {
-  if (value == null || proxies.has(value)) return
-  let prototype = Object.getPrototypeOf(value)
-  while (prototype && !proxies.has(prototype)) {
-    const descriptor = Object.getOwnPropertyDescriptor(prototype, Symbol.toStringTag)
-    if (descriptor) return descriptor.value
-    prototype = Object.getPrototypeOf(prototype)
+// 通过当前会话的内建原型识别，不能读取用户标签、消费迭代器或给 Promise 注册处理器。
+function inherited(...prototypes) {
+  return value => {
+    if (value === null || typeof value !== 'object') return false
+    while (value && !proxies.has(value)) {
+      value = Object.getPrototypeOf(value)
+      if (prototypes.includes(value)) return true
+    }
+    return false
   }
+}
+
+// bind 和修改原型都不会改变函数自身的语法种类。只检查函数开头的词法单元，不执行函数体。
+const sourceOf = Function.prototype.toString
+const functionKinds = new WeakMap()
+function functionKind(value) {
+  if (typeof value !== 'function' || proxies.has(value)) return
+  if (functionKinds.has(value)) return functionKinds.get(value)
+  const source = Reflect.apply(sourceOf, value, [])
+  const tokens = tokenizer(source, { ecmaVersion: 'latest' })
+  const next = () => tokens.getToken().type.label
+  const head = tokens.getToken()
+  let async = head.type.label === 'name' && head.value === 'async'
+  let token = async ? next() : head.type.label
+  if (async && token === '(') {
+    // async(x) {} 是名为 async 的普通方法，async (x) => x 才是异步函数。
+    let depth = 1
+    while (depth) {
+      const item = next()
+      if (item === 'eof') return
+      if (item === '(') depth++
+      if (item === ')') depth--
+    }
+    async = next() === '=>'
+  } else if (token === '=>') async = false
+  if (token === 'function') token = next()
+  const kind = { async, generator: token === '*' }
+  functionKinds.set(value, kind)
+  return kind
 }
 
 function ordinaryTag(value, tag) {
@@ -83,22 +114,22 @@ export function utilityTypes() {
   const predicates = {
     isArgumentsObject: value => ordinaryTag(value, '[object Arguments]'),
     isArrayBuffer: arrayBuffer,
-    isAsyncFunction: value => typeof value === 'function' && ['AsyncFunction', 'AsyncGeneratorFunction'].includes(prototypeTag(value)),
+    isAsyncFunction: value => functionKind(value)?.async === true,
     ...boxed,
     isDate: branded(Date.prototype.getTime),
     // 系统会话不向脚本提供 V8 External 对象。
     isExternal: () => false,
-    isGeneratorFunction: value => typeof value === 'function' && ['GeneratorFunction', 'AsyncGeneratorFunction'].includes(prototypeTag(value)),
-    isGeneratorObject: value => ['Generator', 'AsyncGenerator'].includes(prototypeTag(value)),
+    isGeneratorFunction: value => functionKind(value)?.generator === true,
+    isGeneratorObject: inherited(Object.getPrototypeOf(function* () {}.prototype), Object.getPrototypeOf(async function* () {}.prototype)),
     isMap: getter(Map, 'size'),
-    isMapIterator: value => prototypeTag(value) === 'Map Iterator',
+    isMapIterator: inherited(Object.getPrototypeOf(new Map().entries())),
     isModuleNamespaceObject: value => namespaces.has(value),
     isNativeError: Error.isError ? value => Error.isError(value) : value => ordinaryTag(value, '[object Error]'),
-    isPromise: value => prototypeTag(value) === 'Promise',
+    isPromise: inherited(Promise.prototype),
     isProxy: value => proxies.has(value),
     isRegExp: getter(RegExp, 'source'),
     isSet: getter(Set, 'size'),
-    isSetIterator: value => prototypeTag(value) === 'Set Iterator',
+    isSetIterator: inherited(Object.getPrototypeOf(new Set().values())),
     isSharedArrayBuffer: sharedBuffer,
     isWeakMap: branded(WeakMap.prototype.has),
     isWeakSet: branded(WeakSet.prototype.has),

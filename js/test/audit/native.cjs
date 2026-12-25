@@ -23,7 +23,6 @@ const folder = path.join(__dirname, '../contracts')
 const output = path.join(__dirname, '../../../build/node-audit')
 fs.mkdirSync(output, { recursive: true })
 process.chdir(output)
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const exits = path.join(__dirname, '../process-exit')
 
 // 原生握手前后区分 undefined 和 null，连接期间只检查类型和两端对应关系。
@@ -490,6 +489,17 @@ for (const name of fs.readdirSync(exits).filter(file => file.endsWith('.js'))) {
     if (name.startsWith('interrupt-')) assert.match(result.stderr, /KEYBOARD_INTERRUPT/)
   })
 }
+// 定时器替身、资源时间线、信号监听和异步钩子会改变同一进程中后续观察到的行为。
+// 每份契约都从普通 Node 进程开始，并确认最后一个异步断言已经完成。
+async function runContract(name, source) {
+  const { NodeReferenceAdapter } = await import('../../compat/node.mjs')
+  const adapter = new NodeReferenceAdapter()
+  await adapter.initialize()
+  const result = await adapter.execute({ id: name, filename: name, source: source + '\nreturn "done"' })
+  assert.equal(result.status, 'pass', result.error?.stack ?? result.error?.message ?? result.stderr)
+  assert.equal(result.value, 'done')
+}
+
 for (const name of fs.readdirSync(folder).filter(file => file.startsWith('parity-') && file.endsWith('.js'))) {
   // 原生进程执行与 Android 测试 APK 相同的断言，避免将本机隔离上下文误当作 Node 基线。
   test(name, async () => {
@@ -513,17 +523,7 @@ for (const name of fs.readdirSync(folder).filter(file => file.startsWith('parity
       assert.equal(result.stdout, 'done')
       return
     }
-    if (name === 'parity-domain.js' || name === 'parity-domain-context.js' || name === 'parity-signals.js' ||
-        name === 'parity-scheduling-surface.js' || name === 'parity-memory-module-register.js' ||
-        name.startsWith('parity-memory-test-')) {
-      // 独立进程隔离异常捕获器和信号监听，也避免外层 --test-name-pattern 过滤 run() 的内部测试。
-      const script = '(async () => { ' + source + '\n })().then(() => process.stdout.write("done"))'
-      const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 5000 })
-      assert.equal(result.status, 0, result.stderr)
-      assert.equal(result.stdout, 'done')
-      return
-    }
-    await new AsyncFunction('require', source)(require)
+    await runContract(name, source)
   })
 }
 
@@ -532,25 +532,16 @@ for (const name of fs.readdirSync(host).filter(file => file.endsWith('.js'))) {
   // 原生文件用例和 Android 仪器测试各使用独占的空目录。
   test(name, async () => {
     const source = fs.readFileSync(path.join(host, name), 'utf8')
+    if (name !== 'report-signal.js') return runContract(name, source)
     const dir = fs.mkdtempSync(path.join(output, 'host-'))
     try {
-      process.chdir(dir)
-      if (name.includes('-module-register')) {
-        // 异步加载钩子在注册后持续生效，每例单独启动，避免改写后续用例的导入。
-        const program = '(async () => { ' + source + '\n })().then(() => process.stdout.write("done"))'
-        const result = spawnSync(process.execPath, ['-e', program], { encoding: 'utf8', timeout: 10000 })
-        assert.equal(result.status, 0, result.error?.message ?? result.stderr)
-        assert.equal(result.stdout, 'done')
-      } else if (name === 'report-signal.js') {
-        // 测试运行器会自行安装报告信号，单独启动普通 Node 进程核对默认状态和事件。
-        const setup = "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url)\n"
-        const result = spawnSync(process.execPath, ['--input-type=module', '-e', setup + source], {
-          encoding: 'utf8', timeout: 5000,
-        })
-        assert.equal(result.status, 0, result.error?.message ?? result.stderr)
-      } else await new AsyncFunction('require', source)(require)
+      // 进程报告用例要求 ESM 主入口，核对默认状态和信号事件。
+      const setup = "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url)\n"
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', setup + source], {
+        cwd: dir, encoding: 'utf8', timeout: 5000,
+      })
+      assert.equal(result.status, 0, result.error?.message ?? result.stderr)
     } finally {
-      process.chdir(output)
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })

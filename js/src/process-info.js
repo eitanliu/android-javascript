@@ -1,4 +1,5 @@
 import { alternateCall, hostOperation } from './host-sync'
+import { invalidArgumentType } from './platform-operations'
 
 export const usageQueries = new Set(['availableMemory', 'resourceUsage', 'cpuUsage', 'threadCpuUsage'])
 export const identityChanges = new Set(['setuid', 'seteuid', 'setgid', 'setegid', 'setgroups', 'initgroups'])
@@ -10,12 +11,16 @@ function denied() {
 function previousUsage(value) {
   if (!value) return
   for (const key of ['user', 'system']) {
-    if (typeof value[key] !== 'number' || Array.isArray(value)) {
-      throw Object.assign(new TypeError('Invalid previous CPU usage'), { code: 'ERR_INVALID_ARG_TYPE' })
+    const sample = value[key]
+    if (typeof sample === 'number' && sample >= 0 && sample <= Number.MAX_SAFE_INTEGER) continue
+    if (key === 'user' && (typeof value !== 'object' || Array.isArray(value))) {
+      invalidArgumentType('prevValue', 'of type object', value)
     }
-    if (!Number.isFinite(value[key]) || value[key] < 0 || value[key] > Number.MAX_SAFE_INTEGER) {
-      throw Object.assign(new RangeError('Invalid previous CPU usage'), { code: 'ERR_INVALID_ARG_VALUE' })
-    }
+    const field = 'prevValue.' + key
+    if (typeof sample !== 'number') invalidArgumentType(field, 'of type number', sample)
+    throw Object.assign(new RangeError("The property '" + field + "' is invalid. Received " + sample), {
+      code: 'ERR_INVALID_ARG_VALUE',
+    })
   }
 }
 

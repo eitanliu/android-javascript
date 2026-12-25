@@ -1,5 +1,6 @@
 import { invalidArgumentType } from './platform-operations'
-import { fileMode, ownership } from './file-metadata'
+import { fileInteger, fileMode, ownership } from './file-metadata'
+import { pathModules } from './paths'
 import { constructorNames } from './properties'
 
 // 同步入口与回调入口共用参数槽。回调版多出最后一个回调，带默认形参的入口只公开默认值之前的长度。
@@ -23,15 +24,11 @@ function signature(fn, name, length) {
 }
 
 export function validateDescriptor(fd) {
-  if (typeof fd !== 'number') invalidArgumentType('fd', 'of type number', fd)
-  if (!Number.isInteger(fd) || fd < 0 || fd > 0x7fffffff) {
-    throw Object.assign(new RangeError('The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received ' +
-      fd), { code: 'ERR_OUT_OF_RANGE' })
-  }
+  fileInteger('fd', fd, 0, 0x7fffffff)
 }
 
 function validatePath(value, label = 'path') {
-  if (value instanceof URL) return
+  if (value instanceof URL) value = pathModules.url.fileURLToPath(value)
   if (typeof value !== 'string' && !ArrayBuffer.isView(value)) {
     invalidArgumentType(label, 'of type string or an instance of Buffer or URL', value)
   }
@@ -81,8 +78,16 @@ function validateOptions(name, args) {
   }
 }
 
-export function validateFileCall(name, args) {
+export function validateFileCall(name, args, callback = false) {
   const first = args[0]
+  // 这两个入口先校验权限或身份参数，再检查回调，最后由文件描述符入口验证 fd。
+  if (name === 'fchmod' || name === 'fchown') {
+    if (name === 'fchmod') fileMode(args[1])
+    else ownership(args[1], args[2])
+    const fn = args[signatures[name]]
+    if (callback && typeof fn !== 'function') invalidArgumentType('cb', 'of type function', fn)
+    return validateDescriptor(first)
+  }
   if (descriptors.has(name) || (dual.has(name) && typeof first === 'number')) validateDescriptor(first)
   else if (name !== 'glob') validatePath(first, name === 'rename' ? 'oldPath' : 'path')
   if (secondPath.has(name)) validatePath(args[1], name === 'rename' ? 'newPath' : 'path')
@@ -105,6 +110,10 @@ function defaultClose(error) {
 
 function callbackApi(name, slots, original) {
   return signature(function (...args) {
+    if (name === 'fchmod' || name === 'fchown') {
+      validateFileCall(name, args, true)
+      return original(...args.slice(0, slots + 1))
+    }
     let callback
     if (name === 'close' && args[1] === undefined) {
       args.length = 1
