@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { compareGaps, evidenceText, gapsMarkdown } from './gaps.mjs'
 
 const fields = {
   PASS: 'passed', FAIL: 'failed', ERROR: 'errors', PARTIAL: 'partial', SKIP: 'skipped',
@@ -42,11 +43,22 @@ function compareTest(test, reference, target, metadata) {
   if (!Array.isArray(rules) || rules.some(rule => !['cwd', 'eol'].includes(rule))) {
     throw Error('用例包含未知的规范化规则 ' + id)
   }
+  if (test.verifiedApis !== undefined && (!Array.isArray(test.verifiedApis) ||
+      test.verifiedApis.some(path => typeof path !== 'string' || !path))) {
+    throw Error('用例的 verifiedApis 须为 API 路径数组 ' + id)
+  }
+  if (test.verificationTypes !== undefined && (!test.verificationTypes || typeof test.verificationTypes !== 'object' ||
+      Array.isArray(test.verificationTypes) || Object.values(test.verificationTypes).some(type => typeof type !== 'string' || !type))) {
+    throw Error('用例的 verificationTypes 须按 API 路径指定核验类型 ' + id)
+  }
   const differences = []
   const result = (status, reason) => ({
     id, category, filename, status, reason, differences, normalize: rules,
     ...(platformReason ? { platformReason } : {}),
     ...(test.packageName ? { packageName: test.packageName, packageVersion: test.packageVersion, level: test.level } : {}),
+    ...(test.mode ? { mode: test.mode } : {}),
+    ...(test.verifiedApis ? { verifiedApis: [...new Set(test.verifiedApis)] } : {}),
+    ...(test.verificationTypes ? { verificationTypes: test.verificationTypes } : {}),
     modules: [...new Set(test.modules)], apis: [...new Set(test.apis)],
     reference: reference ?? null, target: target ?? null,
   })
@@ -220,8 +232,13 @@ function junit(tests) {
 }
 
 // 报告可直接从磁盘打开。数据放在非执行脚本里，测试输出和模块名只用 textContent 写入页面。
-function dashboard(report) {
-  const { sources, ...display } = report
+function dashboard(report, gaps) {
+  const { sources, structureEvidence, ...display } = report
+  display.gapSummary = gaps.summary
+  display.gaps = [...gaps.rows, ...gaps.newGaps].map(row => ({
+    ...row, status: row.to, samples: evidenceText(row.after.evidence),
+    differences: [...new Set([...(row.before?.differences ?? []), ...row.after.differences].map(item => item.field))],
+  }))
   const data = JSON.stringify(display).replaceAll('<', '\\u003c')
   return `<!doctype html>
 <html lang="zh-CN">
@@ -296,17 +313,22 @@ small { display:block; font-size:13px; color:var(--muted); margin-top:5px }
 <main>
   <header>
     <div><h1>Node.js 兼容性报告</h1><p id="versions"></p></div>
-    <div class="line"><a href="compatibility.json">完整 JSON</a><a href="junit.xml">JUnit XML</a></div>
+    <div class="line">
+      ${report.structureSummary ? '<a href="structure-evidence.json">结构操作证据</a>' : ''}
+      <a href="api-gaps.md">逐项说明</a><a href="api-gaps.json">缺口 JSON</a><a href="compatibility.json">完整 JSON</a><a href="junit.xml">JUnit XML</a>
+    </div>
   </header>
   <div id="cards"></div>
   <p id="counts"></p>
   <p class="label">结构仅核对可见导出，行为由独立用例判定。计划通过率保留跳过、平台限制和未测项。点击行名查看两端记录。</p>
+  <p class="label" id="gapNote" hidden></p>
   <section>
     <nav aria-label="报告视图"></nav>
     <div id="filters">
       <input id="query" type="search" aria-label="搜索名称和差异" placeholder="搜索模块、API、用例或差异">
       <select id="group" aria-label="按模块筛选"></select>
       <select id="category" aria-label="按用例类别筛选" hidden></select>
+      <select id="prior" aria-label="按基线状态筛选" hidden></select>
       <select id="status" aria-label="按判定筛选"></select>
     </div>
     <div class="scroll">
@@ -339,7 +361,8 @@ function renderDashboard() {
     if (className) element.className = className
     return element
   }
-  const { summary, metadata, apis, modules, tests, regressions, baseline } = JSON.parse($('#results').textContent)
+  const { summary, metadata, apis, modules, tests, regressions, baseline,
+    gaps, gapSummary, gapBaseline, structureSummary } = JSON.parse($('#results').textContent)
   const { behavior } = summary
   const fmt = value => value == null ? '—' : value.toLocaleString('zh-CN')
   const ratio = (count, total) => fmt(count) + ' / ' + fmt(total)
@@ -369,7 +392,7 @@ function renderDashboard() {
     PASS: '通过', PARTIAL: '部分匹配', MISSING: '缺失', FAIL: '不一致', ERROR: '执行错误',
     TIMEOUT: '超时', CRASH: '崩溃', SKIP: '跳过', UNSUPPORTED: '不支持', UNTESTED: '未测',
     REFERENCE_FAILED: '基准异常', PLATFORM_LIMITED: '平台受限', UNKNOWN: '未知状态',
-    STUB: '占位实现', REMOVED: '已移除',
+    STUB: '占位实现', REMOVED: '已移除', NEW: '基线未列出',
   }
   const groups = { official: '官方', behavior: '行为', differential: '差异', integration: '集成', platform: '平台', npm: 'npm' }
   const label = (status, kind) => status === 'PASS' && kind !== 'tests' ? '结构一致' : labels[status] ?? status
@@ -388,22 +411,30 @@ function renderDashboard() {
   if (metadata.official?.discovered != null) {
     summaryItems.push('纳入官方测试 ' + ratio(metadata.official.selected, metadata.official.discovered))
   }
+  if (structureSummary) summaryItems.push('结构操作一致 ' + ratio(structureSummary.matched, structureSummary.total))
   for (const [key, count] of Object.entries(Object.groupBy(tests, row => row.status))) {
     if (key !== 'PASS') summaryItems.push(label(key, 'tests') + ' ' + count.length)
   }
   $('#counts').textContent = join(summaryItems)
+  $('#gapNote').textContent = (gapBaseline
+    ? '缺口基线 ' + join([gapBaseline.referenceVersion, gapBaseline.generatedAt]) + ' 追踪 ' + fmt(gapSummary.tracked) + ' 项，仍缺失或部分匹配 ' +
+      fmt(gapSummary.remaining) + ' 项，另有 ' + fmt(gapSummary.newGaps) + ' 项新进入缺口。'
+    : '未提供基线，仅列本次缺失或部分匹配的路径。') +
+    '“仅关联”不能证明实际调用。已核验只表示对应样本双端通过。'
 
   const entries = table => Object.entries(table).map(([id, item]) => ({ id, ...item }))
   const views = {
     modules: ['模块', entries(modules), ['模块或全局对象', '加载结构', 'API 存在', '结构匹配', '行为通过 / 计划']],
     apis: ['API', entries(apis), ['API 标识', '结构', '参考类型', '目标类型', '关联通过 / 计划']],
     tests: ['行为用例', tests, ['用例', '判定', '类别', '目标耗时', '说明']],
+    gaps: ['缺口追踪', gaps, ['API 标识', '本次结构', '基线结构', '本次差异或说明', '用例证据']],
     regressions: ['回归', regressions, ['项目', '范围', '基线', '本次', '说明']],
   }
   const query = $('#query')
   const group = $('#group')
   const status = $('#status')
   const category = $('#category')
+  const prior = $('#prior')
   const limit = 40
   let kind = 'modules'
   let page = 0
@@ -412,9 +443,10 @@ function renderDashboard() {
     select.replaceChildren(new Option(title, ''))
     for (const value of [...new Set(values)].sort()) select.add(new Option(display(value), value))
   }
-  const allModules = Object.keys(modules).concat(tests.flatMap(test => test.modules))
+  const allModules = Object.keys(modules).concat(tests.flatMap(test => test.modules), gaps.map(row => row.module))
   options(group, '全部模块', allModules, value => value)
   options(category, '全部类别', Object.keys(summary.categories), categoryName)
+  options(prior, '全部基线状态', gaps.map(row => row.from).filter(Boolean), value => label(value, 'gaps'))
   const type = entry => entry ? entry.kind + (entry.arity == null ? '' : ' (' + entry.arity + ')') : '—'
   const progress = (count, total) => {
     const cell = create('td', total ? ratio(count, total) : '未测')
@@ -447,7 +479,12 @@ function renderDashboard() {
       const mark = create('td')
       mark.append(badge(item.status, kind))
       row.append(mark)
-      if (kind === 'tests') {
+      if (kind === 'gaps') {
+        if (item.differences.length) cell.append(create('small', item.differences.join('、')))
+        const samples = create('td', item.samples.length ? null : '未关联')
+        for (const sample of item.samples) samples.append(create('small', sample))
+        row.append(create('td', item.from ? label(item.from, kind) : '未提供'), create('td', item.reason), samples)
+      } else if (kind === 'tests') {
         if (item.modules.length) cell.append(create('small', item.modules.join('、')))
         const duration = item.target?.durationMs
         const levels = { import: '导入', basic: '基础调用', scenario: '应用场景', suite: '包内测试' }
@@ -470,9 +507,11 @@ function renderDashboard() {
     const needle = query.value.toLowerCase().trim()
     const filtered = views[kind][1].filter(item => {
       if (status.value && (item.status ?? item.to) !== status.value) return false
+      if (prior.value && item.from !== prior.value) return false
       if (category.value && item.category !== category.value) return false
       if (group.value && !(item.modules ?? [item.module ?? item.id]).includes(group.value)) return false
-      return !needle || [item.id, item.reason, item.filename, ...(item.differences ?? []), ...(item.apis ?? [])]
+      return !needle || [item.id, item.reason, item.filename, ...(item.differences ?? []), ...(item.apis ?? []),
+        ...(item.samples ?? []), ...(item.verifiedApis ?? [])]
         .some(text => text?.toLowerCase().includes(needle))
     })
     tbody.replaceChildren()
@@ -501,6 +540,9 @@ function renderDashboard() {
     group.hidden = key === 'regressions'
     category.value = ''
     category.hidden = key !== 'tests'
+    prior.value = ''
+    prior.hidden = key !== 'gaps' || !gapBaseline
+    $('#gapNote').hidden = key !== 'gaps'
     const [, rows, headings] = views[key]
     options(status, '全部判定', rows.map(row => row.status ?? row.to), value => label(value, key))
     for (const button of $('nav').children) button.setAttribute('aria-pressed', button.value === key)
@@ -515,7 +557,7 @@ function renderDashboard() {
     button.onclick = () => activate(key)
     $('nav').append(button)
   }
-  for (const input of [query, group, status, category]) input.oninput = resetPage
+  for (const input of [query, group, status, category, prior]) input.oninput = resetPage
   $('#prev').onclick = () => { page--; render() }
   $('#next').onclick = () => { page++; render() }
   activate('modules')
@@ -524,6 +566,7 @@ function renderDashboard() {
 /** 汇总一批计划用例。基线使用前一次 compatibility.json，结果按 ID 而非执行顺序配对。 */
 export async function writeReport(directory, {
   reference, target, comparison, tests, referenceResults, targetResults, baseline, metadata = {}, sourceApis,
+  structureEvidence, structureSummary, gapBaseline = baseline,
 }) {
   const refs = byId(referenceResults)
   const targets = byId(targetResults)
@@ -558,16 +601,21 @@ export async function writeReport(directory, {
   }
   const report = {
     ...version, summary, modules, apis, tests: rows, sources, extra: comparison.extra ?? [], ...regression,
+    structureEvidence, structureSummary,
     probeErrors: { reference: reference.errors ?? [], target: target.errors ?? [] },
   }
   const missing = entries => Object.keys(entries).filter(id => entries[id].status === 'MISSING')
+  const gaps = compareGaps(gapBaseline, report)
+  report.gapBaseline = gaps.baseline
   const files = {
     'compatibility.json': json(report),
     'missing-api.json': json({ ...version, modules: missing(modules), apis: missing(apis) }),
     'behavior-diff.json': json({ ...version, summary: summary.behavior, tests: rows.filter(row => row.status !== 'PASS') }),
     'regression.json': json({ ...version, ...regression }),
+    'api-gaps.json': json(gaps),
+    'api-gaps.md': gapsMarkdown(gaps),
     'junit.xml': junit(rows),
-    'dashboard.html': dashboard(report),
+    'dashboard.html': dashboard(report, gaps),
   }
   await mkdir(directory, { recursive: true })
   await Promise.all(Object.entries(files).map(([name, text]) => writeFile(join(directory, name), text)))

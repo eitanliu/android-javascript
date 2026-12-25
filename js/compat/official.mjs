@@ -74,6 +74,10 @@ const portable = new Set(`
   whatwg-encoding-custom-textdecoder-utf16-surrogates whatwg-writablestream-close
   whatwg-readablestream-tee-cancel-settle whatwg-transformstream-parked-write-error
   domexception-cause event-target eventtarget-custom-inspect-does-not-throw eventtarget-once-twice
+  compile-cache-api-error diagnostics-channel-many-channels
+  domain-add-remove domain-ee-error-listener domain-ee-implicit domain-intercept domain-run
+  domain-bind-timeout domain-nexttick domain-timer domain-multiple-errors domain-timers
+  domain-timers-uncaught-exception
   global-domexception global-encoder global-webstreams webstream-string-tag os-constants-signals os-eol tojson-perf_hooks
   pipe-return-val readable-from readable-from-web-enqueue-then-close readable-single-end
   webstreams-abort-controller webstreams-compression-buffer-source webstreams-finished
@@ -86,6 +90,8 @@ const portable = new Set(`
   stream-pipe-await-drain-push-while-write stream-pipe-await-drain stream-pipe-deadlock
   stream-readable-destroy stream-readable-event stream-readable-to-web-byob stream-readable-to-web-termination
   stream-transform-split-objectmode stream-writable-final-async
+  stream-drop-take stream-forEach stream-filter stream-map
+  stream-readable-object-multi-push-async stream-unshift-read-race stream-push-order stream-push-strings
   stream-destroy-event-order stream-duplexpair stream-end-of-streams stream-error-once
   stream-pipe-await-drain-manual-resume stream-pipe-flow stream-pipe-multiple-pipes
   stream-readable-data stream-readable-dispose stream-readable-emittedReadable stream-readable-needReadable
@@ -157,8 +163,20 @@ const portable = new Set(`
   whatwg-url-custom-inspect
 `.trim().split(/\s+/).map(name => 'test/parallel/test-' + name + '.js'))
 
-// 仅放行已审阅的内存设置、事件、序列化、空集群断开和当前上下文脚本。上游内容变化后重新审阅。
+// 这些受限模块用例只检查内存设置、参数、事件、序列化、空集群断开或当前上下文脚本。上游内容变化后重新审阅。
 const localOnly = new Map([
+  ['test/parallel/test-file-validate-mode-flag.js', 'fbf79aa9b680769fd9895b4a8e75fd18997649ef7b1483d7116647db3cd8f922'],
+  ['test/parallel/test-fs-buffertype-writesync.js', 'ccde529acb830e75686b2b2e2f4a7f5f48d6b332bd990387dae0d1d50f37ee0e'],
+  ['test/parallel/test-fs-constants.js', '2d7f389c601e1c3f0d9e13fa20de60244ac7c7fa829f3a6378432bd3d7ccb764'],
+  ['test/parallel/test-fs-mkdtemp-prefix-check.js', '05a9f89ae18b39a192b382843105ff1dc8678eb0ceff3d1306e8cc0f50126875'],
+  ['test/parallel/test-fs-promises-exists.js', 'b130d3309350ff36d05a804f4986b50d0f46ff392dc7ff58f956ee9c3b9bc223'],
+  ['test/parallel/test-fs-promises-statfs-validate-path.js', '16920a804765b7a66e0cdbfb9ae88b53826ca5925ddbd63e622876fd344f6b65'],
+  ['test/parallel/test-fs-read-file-assert-encoding.js', 'd2d6698995c860226543271747859b9bfe0859df33c5ac88d9756a1a679bbc39'],
+  ['test/parallel/test-fs-readlink-type-check.js', 'f877bca38486af032fc81bed430000bd28063472259c420b9d55665037b5ca55'],
+  ['test/parallel/test-fs-rename-type-check.js', 'dcdd39d61f755b9de58db7909841f84dbd8872ba39d18aa4d18817d79603ea40'],
+  ['test/parallel/test-fs-rmdir-type-check.js', 'd478ba0b4dfdb462e9c1c5753c0867252aa69da8fc38746312ce1da390937308'],
+  ['test/parallel/test-fs-unlink-type-check.js', 'b0f4c39a55421e4c64ddfb43c7f2fb8672d1a4cd5b044ef73f221f0ad2088c45'],
+  ['test/parallel/test-fs-write-no-fd.js', '179a237ab97fdbcf7cdb9e5b05faeefe8ba9cd9edd5791392bb6c89ee130a9af'],
   ['test/parallel/test-v8-deserialize-buffer.js', '2a670b9a140d114675ef4225acce11367cd59524657968d1ab63c9145bf3743a'],
   ['test/parallel/test-vm-new-script-this-context.js', '478800a1554845403480fcbcab0d03deaba92634b7da419bb0248cce53f0d44e'],
   ['test/parallel/test-vm-static-this.js', 'f6c28a13ad9adc184cfb52d01b0c35a2fa0cffc667eaf4b49c6989ec81b13816'],
@@ -180,7 +198,7 @@ for (const name of [
 }
 
 const compatibleImports = new Set([
-  'process',
+  'process', 'fs', 'fs/promises',
   '_stream_duplex', '_stream_passthrough', '_stream_readable', '_stream_transform', '_stream_writable',
   'assert', 'assert/strict', 'async_hooks', 'buffer', 'diagnostics_channel', 'domain', 'events',
   'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/web', 'string_decoder',
@@ -336,8 +354,8 @@ function classify(filename, source, entry) {
   if (has(/^internal(?:\/|$)/) || /\binternalBinding\s*\(|\bprocess\.(?:binding|_linkedBinding)\s*\(/.test(source)) {
     return ['internal', '依赖 Node 内部接口']
   }
-  if (has(/^(?:fs|child_process|worker_threads)(?:\/|$)/) || /test-permission-/.test(filename) ||
-      (!verifiedLocal && has(/^cluster(?:\/|$)/))) {
+  if (has(/^(?:child_process|worker_threads)(?:\/|$)/) || /test-permission-/.test(filename) ||
+      (!verifiedLocal && has(/^(?:cluster|fs)(?:\/|$)/))) {
     return ['permission', '需要授权目录、进程或专用隔离配置']
   }
   if (entry.flags.some(flag => !['--no-warnings', '--pending-deprecation'].includes(flag))) {

@@ -11,6 +11,8 @@ import { writeReport } from './report.mjs'
 import { selectionPlan, selectTests } from './selection.mjs'
 import { extractSources, syncSources } from './sources.mjs'
 import { differentialCases } from './differential.mjs'
+import { surfaceCases } from './surface.mjs'
+import { writeSurface } from './check-surface.mjs'
 
 const root = resolve(import.meta.dirname, '../../build/node-compat')
 const { values } = parseArgs({
@@ -19,6 +21,7 @@ const { values } = parseArgs({
     out: { type: 'string' },
     cache: { type: 'string', default: join(root, 'upstream') },
     baseline: { type: 'string' },
+    'gap-baseline': { type: 'string' },
     only: { type: 'string' },
     strict: { type: 'boolean' },
     'check-latest': { type: 'boolean' },
@@ -30,6 +33,8 @@ if (process.version !== runtimeVersion) throw Error('Expected ' + runtimeVersion
 if (!!values.device === !!values['reference-only']) throw Error('Specify --device SERIAL or --reference-only')
 const baseline = values.baseline === undefined ? undefined : JSON.parse(await readFile(values.baseline, 'utf8'))
 const { filters, destination } = selectionPlan(values, baseline)
+const gapBaseline = values['gap-baseline'] === undefined ? baseline : JSON.parse(await readFile(values['gap-baseline'], 'utf8'))
+if (gapBaseline !== baseline) selectionPlan(values, gapBaseline)
 const directory = resolve(values.out ?? join(root, destination))
 const resources = await syncSources(values.cache, { offline: values.offline, checkLatest: values['check-latest'] })
 const { sourceDir, docsPath, typesDir, ...upstream } = resources
@@ -40,7 +45,8 @@ const official = await officialCases(sourceDir, catalog)
 const tests = selectTests([...official, ...ecosystem, ...differential], filters)
 if (!tests.length) throw Error('No tests selected')
 const probes = reflectionCases()
-const plan = [...probes, ...tests]
+const structure = await surfaceCases()
+const plan = [...probes, ...structure, ...tests]
 const metadata = {
   referenceVersion: runtimeVersion, upstream,
   official: {
@@ -52,7 +58,7 @@ const metadata = {
   selection: filters ?? null,
 }
 console.log('Node.js', process.version, '官方文件', metadata.official.discovered, '纳入', metadata.official.selected,
-  '结构探测', probes.length, '行为用例', tests.length)
+  '结构探测', probes.length, '结构操作组', structure.length, '行为用例', tests.length)
 if (resources.latest) console.log('同系列 LTS', resources.latest)
 
 async function save(name, data) {
@@ -64,15 +70,17 @@ async function save(name, data) {
 async function run(adapter) {
   const records = await executeSuite(adapter, plan)
   const snapshot = mergeReflection(records)
-  const results = records.slice(probes.length)
+  const structureResults = records.slice(probes.length, probes.length + structure.length)
+  const results = records.slice(probes.length + structure.length)
   const folder = adapter.name === 'node' ? 'reference' : adapter.name
   await Promise.all([
     save(folder + '/runtime.json', snapshot),
+    save(folder + '/structure.json', structureResults),
     save(folder + '/results.json', results),
   ])
   console.log(adapter.name, '公开路径', Object.keys(snapshot.apis).length, '脚本执行成功',
     results.filter(row => row.status === 'pass').length + '/' + tests.length)
-  return { snapshot, results, metadata: adapter.metadata }
+  return { snapshot, results, structureResults, metadata: adapter.metadata }
 }
 
 const [reference, target] = await Promise.all([
@@ -100,18 +108,23 @@ const apis = Object.fromEntries(Object.entries(reference.snapshot.apis).map(([id
 await save('manifest/api.json', { referenceVersion: runtimeVersion, modules: reference.snapshot.modules, apis })
 
 if (target) {
+  const details = { ...metadata, ...target.metadata, targetVersion: target.metadata.runtimeVersion }
+  const surface = await writeSurface(directory, {
+    tests: structure, referenceResults: reference.structureResults, targetResults: target.structureResults, metadata: details,
+  })
   const report = await writeReport(directory, {
     reference: reference.snapshot, target: target.snapshot, sourceApis: sources.apis,
     comparison: compareReflection(reference.snapshot, target.snapshot),
-    tests, referenceResults: reference.results, targetResults: target.results, baseline,
-    metadata: { ...metadata, ...target.metadata, targetVersion: target.metadata.runtimeVersion },
+    tests, referenceResults: reference.results, targetResults: target.results, baseline, gapBaseline,
+    structureSummary: surface.summary, structureEvidence: surface.evidence, metadata: details,
   })
   const { behavior } = report.summary
   console.log(JSON.stringify(report.summary))
   console.log('报告', join(directory, 'dashboard.html'))
-  if (report.regressions.length || behavior.referenceFailed || behavior.errors || behavior.timeout ||
+  if (surface.summary.errors || report.regressions.length || behavior.referenceFailed || behavior.errors || behavior.timeout ||
       behavior.crash || behavior.unknown || behavior.untested || reference.snapshot.errors.length ||
       target.snapshot.errors.length || (values.strict && (behavior.failed || behavior.partial))) process.exitCode = 1
-} else if (reference.snapshot.errors.length || reference.results.some(r => !['pass', 'skip'].includes(r.status))) {
+} else if (reference.snapshot.errors.length || reference.structureResults.some(r => r.status !== 'pass') ||
+    reference.results.some(r => !['pass', 'skip'].includes(r.status))) {
   process.exitCode = 1
 }

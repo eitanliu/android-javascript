@@ -36,12 +36,13 @@ test('officialDiscovery', async t => {
     'parallel/test-http2-getpackedsettings.js': "require('node:http2').getPackedSettings()",
     'parallel/test-cluster-setup-primary-emit.js': "require('node:cluster').setupPrimary()",
     'parallel/test-cluster-setup-primary.js': "require('cluster')",
+    'parallel/test-fs-promises-exists.js': "require('node:fs/promises')",
     'parallel/test-v8-deserialize-buffer.js': "require('node:v8')",
     'parallel/test-vm-static-this.js': "require('node:vm')",
     'fixtures/test-other.js': "throw Error()",
   })
   const byName = name => catalog.tests.find(item => item.filename.endsWith(name))
-  assert.equal(catalog.tests.length, 11)
+  assert.equal(catalog.tests.length, 12)
   const path = byName('test-path-join.js')
   assert.deepEqual(path.apis, ['global.ReadableStream.prototype.getReader', 'node:path.posix.join'])
   assert.deepEqual(catalog.byModule['node:path'], [path.id])
@@ -55,8 +56,40 @@ test('officialDiscovery', async t => {
   assert.equal(byName('test-http2-getpackedsettings.js').category, 'network')
   assert.equal(byName('test-cluster-setup-primary-emit.js').category, 'permission')
   assert.equal(byName('test-cluster-setup-primary.js').category, 'permission')
+  assert.equal(byName('test-fs-promises-exists.js').category, 'permission')
   assert.equal(byName('test-v8-deserialize-buffer.js').category, 'v8-specific')
   assert.equal(byName('test-vm-static-this.js').category, 'v8-specific')
+})
+
+// 域处理器必须实际接收监视器看到的异常，不能因为安装了处理器就放过错误或缺失的断言。
+test('officialDomainExceptionHandling', async t => {
+  const { root, catalog } = await tree(t, {
+    'parallel/test-domain-nexttick.js': `
+      const d = require('domain').create()
+      const expected = Error('captured')
+      d.on('error', require('../common').mustCall(e => require('assert').strictEqual(e, expected)))
+      d.run(() => process.nextTick(() => { throw expected }))
+    `,
+    'parallel/test-domain-timer.js': `
+      const d = require('domain').create()
+      d.on('error', () => {})
+      d.run(() => setTimeout(() => { throw Error('unverified') }, 1))
+    `,
+    'parallel/test-domain-bind-timeout.js': `
+      const d = require('domain').create()
+      d.on('error', require('../common').mustCall(() => require('assert').fail('wrong error')))
+      setTimeout(d.bind(() => { throw Error('captured') }), 1)
+    `,
+  })
+  const rows = await executeSuite(new NodeReferenceAdapter(), await officialCases(root, catalog))
+  const row = name => rows.find(item => item.id.endsWith(name))
+  assert.equal(row('nexttick.js').status, 'pass')
+  assert.equal(row('timer.js').error.message, 'unverified')
+  // 原生进程在域错误处理器内部再次抛错时直接退出，断言内容在标准错误中。
+  const failure = row('bind-timeout.js')
+  assert.equal(failure.status, 'fail')
+  assert.notEqual(failure.exitCode, 0)
+  assert.match(failure.stderr, /AssertionError.*wrong error/)
 })
 
 // 模块脚本复用目标内置模块的默认、命名和命名空间导入。顶层异步断言失败不得提前交付结果。

@@ -1,0 +1,637 @@
+{
+  "source": {
+    "report": "previous611.json",
+    "sha256": "36945aa1a527eb6252b5f615028bd3fb8aee304b1e784676870e36f88cc916b1",
+    "generatedAt": "2026-12-25T21:46:52.629Z",
+    "referenceVersion": "v24.24.0",
+    "status": "PARTIAL"
+  },
+  "modules": {
+    "node:assert": {
+      "prototype": [
+        "AssertionError.captureStackTrace",
+        "AssertionError.prepareStackTrace",
+        "AssertionError.isError",
+        "AssertionError.stackTraceLimit",
+        "AssertionError.prototype.name",
+        "AssertionError.prototype.message"
+      ]
+    },
+    "node:assert/strict": {
+      "prototype": [
+        "AssertionError.captureStackTrace",
+        "AssertionError.prepareStackTrace",
+        "AssertionError.isError",
+        "AssertionError.stackTraceLimit",
+        "AssertionError.prototype.name",
+        "AssertionError.prototype.message"
+      ]
+    },
+    "node:buffer": {
+      "prototype": [
+        "SlowBuffer.BYTES_PER_ELEMENT",
+        "SlowBuffer.of",
+        "SlowBuffer.from",
+        "SlowBuffer[Symbol.species]"
+      ],
+      "constant": [
+        "constants.MAX_LENGTH"
+      ],
+      "descriptor": [
+        "Blob.prototype[Symbol.toStringTag]",
+        "File.prototype[Symbol.toStringTag]"
+      ]
+    },
+    "node:child_process": {
+      "descriptor": [
+        "ChildProcess.prototype.spawn",
+        "ChildProcess.prototype.ref",
+        "ChildProcess.prototype.unref",
+        "ChildProcess.prototype[Symbol.dispose]",
+        "exec[Symbol.for(\"nodejs.util.promisify.custom\")]",
+        "execFile[Symbol.for(\"nodejs.util.promisify.custom\")]"
+      ],
+      "descriptor+signature": [
+        "ChildProcess.prototype.kill"
+      ]
+    },
+    "node:constants": {
+      "constant": [
+        "OPENSSL_VERSION_NUMBER"
+      ]
+    },
+    "node:crypto": {
+      "signature": [
+        "checkPrime",
+        "checkPrimeSync",
+        "createCipheriv",
+        "createDecipheriv",
+        "createDiffieHellman",
+        "generatePrimeSync",
+        "getCipherInfo",
+        "generateKeyPairSync",
+        "randomFill",
+        "randomFillSync",
+        "randomUUIDv7",
+        "scrypt",
+        "scryptSync",
+        "timingSafeEqual",
+        "hash",
+        "Cipheriv",
+        "Cipheriv.toWeb",
+        "Decipheriv",
+        "Decipheriv.toWeb",
+        "DiffieHellman",
+        "DiffieHellmanGroup"
+      ],
+      "prototype": [
+        "Cipheriv.isDisturbed",
+        "Cipheriv.isErrored",
+        "Cipheriv.isReadable",
+        "Cipheriv.Readable",
+        "Cipheriv.Writable",
+        "Cipheriv.Duplex",
+        "Cipheriv.Transform",
+        "Cipheriv.PassThrough",
+        "Cipheriv.pipeline",
+        "Cipheriv.addAbortSignal",
+        "Cipheriv.finished",
+        "Cipheriv.destroy",
+        "Cipheriv.compose",
+        "Cipheriv.Stream",
+        "Decipheriv.isDisturbed",
+        "Decipheriv.isErrored",
+        "Decipheriv.isReadable",
+        "Decipheriv.Readable",
+        "Decipheriv.Writable",
+        "Decipheriv.Duplex",
+        "Decipheriv.Transform",
+        "Decipheriv.PassThrough",
+        "Decipheriv.pipeline",
+        "Decipheriv.addAbortSignal",
+        "Decipheriv.finished",
+        "Decipheriv.destroy",
+        "Decipheriv.compose",
+        "Decipheriv.Stream"
+      ],
+      "descriptor+prototype": [
+        "Cipheriv.prototype.update",
+        "Cipheriv.prototype.final",
+        "Decipheriv.prototype.update",
+        "Decipheriv.prototype.final",
+        "DiffieHellman.prototype.generateKeys",
+        "DiffieHellman.prototype.computeSecret",
+        "DiffieHellman.prototype.getPrime",
+        "DiffieHellman.prototype.getGenerator",
+        "DiffieHellman.prototype.getPublicKey",
+        "DiffieHellman.prototype.getPrivateKey",
+        "DiffieHellmanGroup.prototype.generateKeys",
+        "DiffieHellmanGroup.prototype.computeSecret",
+        "DiffieHellmanGroup.prototype.getPrime",
+        "DiffieHellmanGroup.prototype.getGenerator",
+        "DiffieHellmanGroup.prototype.getPublicKey",
+        "DiffieHellmanGroup.prototype.getPrivateKey"
+      ],
+      "descriptor+prototype+signature": [
+        "Cipheriv.prototype.setAutoPadding",
+        "Cipheriv.prototype.setAAD",
+        "Decipheriv.prototype.setAutoPadding",
+        "Decipheriv.prototype.setAAD"
+      ],
+      "descriptor": [
+        "Cipheriv.prototype.getAuthTag",
+        "Cipheriv.prototype.compose",
+        "Decipheriv.prototype.compose",
+        "DiffieHellman.prototype.setPublicKey",
+        "DiffieHellman.prototype.setPrivateKey",
+        "ECDH.convertKey",
+        "ECDH.prototype.computeSecret",
+        "ECDH.prototype.setPrivateKey",
+        "ECDH.prototype.setPublicKey",
+        "ECDH.prototype.getPrivateKey",
+        "ECDH.prototype.generateKeys",
+        "Hash.prototype.compose",
+        "Hmac.prototype.compose"
+      ],
+      "descriptor+signature": [
+        "Decipheriv.prototype.setAuthTag",
+        "ECDH.prototype.getPublicKey"
+      ],
+      "constant": [
+        "constants.OPENSSL_VERSION_NUMBER"
+      ]
+    },
+    "node:diagnostics_channel": {
+      "signature": [
+        "Channel.prototype.unsubscribe",
+        "Channel.prototype.unbindStore",
+        "Channel.prototype.publish"
+      ]
+    },
+    "node:domain": {
+      "descriptor": [
+        "Domain.prototype.members",
+        "Domain.prototype.enter",
+        "Domain.prototype.exit",
+        "Domain.prototype.add",
+        "Domain.prototype.remove",
+        "Domain.prototype.run",
+        "Domain.prototype.intercept",
+        "Domain.prototype.bind",
+        "active"
+      ],
+      "signature": [
+        "Domain.prototype.emit"
+      ]
+    },
+    "node:fs": {
+      "signature": [
+        "appendFile",
+        "appendFileSync",
+        "access",
+        "accessSync",
+        "chown",
+        "chownSync",
+        "chmod",
+        "chmodSync",
+        "closeSync",
+        "copyFile",
+        "copyFileSync",
+        "cp",
+        "cpSync",
+        "existsSync",
+        "fchown",
+        "fchownSync",
+        "fchmod",
+        "fchmodSync",
+        "fdatasync",
+        "fdatasyncSync",
+        "fstatSync",
+        "fsync",
+        "fsyncSync",
+        "ftruncateSync",
+        "futimes",
+        "futimesSync",
+        "globSync",
+        "lchown",
+        "lchownSync",
+        "lchmod",
+        "lchmodSync",
+        "link",
+        "linkSync",
+        "lstat",
+        "lstatSync",
+        "lutimes",
+        "lutimesSync",
+        "mkdir",
+        "mkdirSync",
+        "mkdtemp",
+        "mkdtempSync",
+        "mkdtempDisposableSync",
+        "open",
+        "openSync",
+        "readdir",
+        "readdirSync",
+        "read",
+        "readSync",
+        "readv",
+        "readvSync",
+        "readFile",
+        "readFileSync",
+        "readlink",
+        "readlinkSync",
+        "realpath",
+        "realpath.native",
+        "realpathSync",
+        "realpathSync.native",
+        "rename",
+        "renameSync",
+        "rm",
+        "rmSync",
+        "rmdir",
+        "rmdirSync",
+        "stat",
+        "statfs",
+        "statSync",
+        "statfsSync",
+        "symlink",
+        "symlinkSync",
+        "truncate",
+        "truncateSync",
+        "unlink",
+        "unlinkSync",
+        "utimes",
+        "utimesSync",
+        "writeFile",
+        "writeFileSync",
+        "write",
+        "writeSync",
+        "writev",
+        "writevSync",
+        "Stats",
+        "Dir",
+        "opendirSync",
+        "promises.copyFile",
+        "promises.cp",
+        "promises.glob",
+        "promises.rm",
+        "promises.rmdir",
+        "promises.lstat",
+        "promises.stat",
+        "promises.statfs",
+        "promises.mkdtempDisposable"
+      ],
+      "descriptor": [
+        "Stats.prototype.isDirectory",
+        "Stats.prototype.isFile",
+        "Stats.prototype.isBlockDevice",
+        "Stats.prototype.isCharacterDevice",
+        "Stats.prototype.isSymbolicLink",
+        "Stats.prototype.isFIFO",
+        "Stats.prototype.isSocket",
+        "Dir.prototype.readSyncRecursive",
+        "FileReadStream.prototype.compose",
+        "ReadStream.prototype.compose"
+      ]
+    },
+    "node:fs/promises": {
+      "signature": [
+        "copyFile",
+        "cp",
+        "glob",
+        "rm",
+        "rmdir",
+        "lstat",
+        "stat",
+        "statfs",
+        "mkdtempDisposable"
+      ]
+    },
+    "node:http": {
+      "prototype": [
+        "IncomingMessage.isDisturbed",
+        "IncomingMessage.isErrored",
+        "IncomingMessage.isReadable",
+        "IncomingMessage.Readable",
+        "IncomingMessage.Writable",
+        "IncomingMessage.Duplex",
+        "IncomingMessage.Transform",
+        "IncomingMessage.PassThrough",
+        "IncomingMessage.pipeline",
+        "IncomingMessage.addAbortSignal",
+        "IncomingMessage.finished",
+        "IncomingMessage.destroy",
+        "IncomingMessage.compose",
+        "IncomingMessage.Stream",
+        "CloseEvent.prototype.preventDefault",
+        "CloseEvent.prototype.cancelable",
+        "CloseEvent.prototype.defaultPrevented",
+        "CloseEvent.prototype.returnValue",
+        "CloseEvent.prototype.bubbles",
+        "CloseEvent.prototype.composed",
+        "MessageEvent.prototype.preventDefault",
+        "MessageEvent.prototype.cancelable",
+        "MessageEvent.prototype.defaultPrevented",
+        "MessageEvent.prototype.returnValue",
+        "MessageEvent.prototype.bubbles",
+        "MessageEvent.prototype.composed"
+      ],
+      "descriptor": [
+        "IncomingMessage.prototype.compose",
+        "CloseEvent.prototype.wasClean",
+        "CloseEvent.prototype.code",
+        "CloseEvent.prototype.reason",
+        "MessageEvent.prototype.data",
+        "MessageEvent.prototype.origin",
+        "MessageEvent.prototype.lastEventId",
+        "MessageEvent.prototype.source",
+        "MessageEvent.prototype.ports",
+        "MessageEvent.prototype.initMessageEvent",
+        "WebSocket.prototype.close",
+        "WebSocket.prototype.send",
+        "WebSocket.prototype.readyState",
+        "WebSocket.prototype.bufferedAmount",
+        "WebSocket.prototype.url",
+        "WebSocket.prototype.extensions",
+        "WebSocket.prototype.protocol",
+        "WebSocket.prototype.binaryType"
+      ],
+      "signature": [
+        "validateHeaderName",
+        "validateHeaderName.withoutStackTrace",
+        "validateHeaderValue",
+        "validateHeaderValue.withoutStackTrace"
+      ],
+      "descriptor+prototype": [
+        "CloseEvent.prototype.isTrusted",
+        "MessageEvent.prototype.isTrusted"
+      ]
+    },
+    "node:http2": {
+      "prototype": [
+        "Http2ServerRequest.isDisturbed",
+        "Http2ServerRequest.isErrored",
+        "Http2ServerRequest.isReadable",
+        "Http2ServerRequest.Readable",
+        "Http2ServerRequest.Writable",
+        "Http2ServerRequest.Duplex",
+        "Http2ServerRequest.Transform",
+        "Http2ServerRequest.PassThrough",
+        "Http2ServerRequest.pipeline",
+        "Http2ServerRequest.addAbortSignal",
+        "Http2ServerRequest.finished",
+        "Http2ServerRequest.destroy",
+        "Http2ServerRequest.compose",
+        "Http2ServerRequest.Stream"
+      ],
+      "descriptor+prototype": [
+        "Http2ServerRequest.prototype.read"
+      ],
+      "descriptor": [
+        "Http2ServerRequest.prototype.compose"
+      ]
+    },
+    "node:https": {
+      "prototype": [
+        "Agent.prototype.createConnection",
+        "Agent.prototype.addRequest",
+        "Agent.prototype.keepSocketAlive",
+        "Agent.prototype.getName"
+      ]
+    },
+    "node:module": {
+      "namespace": [
+        "wrap",
+        "wrapper"
+      ]
+    },
+    "node:net": {
+      "signature": [
+        "createServer"
+      ],
+      "prototype": [
+        "Socket.prototype.end",
+        "Socket.prototype.pause",
+        "Socket.prototype.resume",
+        "Socket.prototype.read",
+        "Stream.prototype.end",
+        "Stream.prototype.pause",
+        "Stream.prototype.resume",
+        "Stream.prototype.read"
+      ],
+      "descriptor": [
+        "Socket.prototype.compose",
+        "Stream.prototype.compose"
+      ]
+    },
+    "node:process": {
+      "signature": [
+        "cpuUsage",
+        "threadCpuUsage",
+        "chdir"
+      ],
+      "entry": [
+        "mainModule"
+      ]
+    },
+    "node:repl": {
+      "signature": [
+        "REPLServer.prototype.emit"
+      ]
+    },
+    "node:stream": {
+      "descriptor": [
+        "Readable.prototype.compose",
+        "Duplex.prototype.compose",
+        "Transform.prototype.compose",
+        "PassThrough.prototype.compose"
+      ]
+    },
+    "node:stream/web": {
+      "descriptor": [
+        "ReadableStream.prototype[Symbol.for(\"nodejs.stream.disturbed\")]",
+        "ReadableStream.prototype[Symbol.for(\"nodejs.stream.errored\")]",
+        "ReadableStream.prototype[Symbol.for(\"nodejs.stream.readable\")]",
+        "ReadableStream.prototype[Symbol.for(\"nodejs.webstream.controllerErrorFunction\")]",
+        "ReadableStream.prototype[Symbol.for(\"nodejs.webstream.isClosedPromise\")]",
+        "WritableStream.prototype[Symbol.for(\"nodejs.stream.errored\")]",
+        "WritableStream.prototype[Symbol.for(\"nodejs.stream.writable\")]",
+        "WritableStream.prototype[Symbol.for(\"nodejs.webstream.controllerErrorFunction\")]",
+        "WritableStream.prototype[Symbol.for(\"nodejs.webstream.isClosedPromise\")]"
+      ]
+    },
+    "node:sys": {
+      "signature": [
+        "debug",
+        "debuglog",
+        "styleText",
+        "MIMEType"
+      ],
+      "descriptor": [
+        "TextDecoder.prototype[Symbol.toStringTag]",
+        "TextEncoder.prototype[Symbol.toStringTag]"
+      ],
+      "prototype": [
+        "MIMEType.prototype.type",
+        "MIMEType.prototype.subtype",
+        "MIMEType.prototype.essence",
+        "MIMEType.prototype.toString"
+      ]
+    },
+    "node:timers": {
+      "descriptor": [
+        "setTimeout[Symbol.for(\"nodejs.util.promisify.custom\")]",
+        "setImmediate[Symbol.for(\"nodejs.util.promisify.custom\")]"
+      ],
+      "signature": [
+        "promises.setTimeout",
+        "promises.setImmediate"
+      ]
+    },
+    "node:timers/promises": {
+      "signature": [
+        "setTimeout",
+        "setImmediate"
+      ]
+    },
+    "node:tls": {
+      "signature": [
+        "createSecureContext",
+        "TLSSocket.prototype.exportKeyingMaterial",
+        "createServer"
+      ],
+      "prototype": [
+        "TLSSocket.prototype.end",
+        "TLSSocket.prototype.pause",
+        "TLSSocket.prototype.resume",
+        "TLSSocket.prototype.read"
+      ],
+      "descriptor": [
+        "TLSSocket.prototype.compose"
+      ]
+    },
+    "node:tty": {
+      "prototype": [
+        "ReadStream.prototype.end",
+        "ReadStream.prototype.pause",
+        "ReadStream.prototype.resume",
+        "ReadStream.prototype.read",
+        "WriteStream.prototype.end",
+        "WriteStream.prototype.pause",
+        "WriteStream.prototype.resume",
+        "WriteStream.prototype.read"
+      ],
+      "descriptor": [
+        "ReadStream.prototype.compose",
+        "WriteStream.prototype.compose"
+      ]
+    },
+    "node:util": {
+      "signature": [
+        "debug",
+        "debuglog",
+        "styleText",
+        "types.isArgumentsObject",
+        "types.isArrayBuffer",
+        "types.isAsyncFunction",
+        "types.isBigIntObject",
+        "types.isBooleanObject",
+        "types.isDate",
+        "types.isGeneratorFunction",
+        "types.isGeneratorObject",
+        "types.isMap",
+        "types.isMapIterator",
+        "types.isNativeError",
+        "types.isNumberObject",
+        "types.isPromise",
+        "types.isRegExp",
+        "types.isSet",
+        "types.isSetIterator",
+        "types.isSharedArrayBuffer",
+        "types.isStringObject",
+        "types.isSymbolObject",
+        "types.isWeakMap",
+        "types.isWeakSet",
+        "types.isAnyArrayBuffer",
+        "types.isBoxedPrimitive",
+        "MIMEType"
+      ],
+      "descriptor": [
+        "types.isExternal",
+        "types.isModuleNamespaceObject",
+        "types.isProxy",
+        "types.isKeyObject",
+        "types.isCryptoKey",
+        "TextDecoder.prototype[Symbol.toStringTag]",
+        "TextEncoder.prototype[Symbol.toStringTag]"
+      ],
+      "prototype": [
+        "MIMEType.prototype.type",
+        "MIMEType.prototype.subtype",
+        "MIMEType.prototype.essence",
+        "MIMEType.prototype.toString"
+      ]
+    },
+    "node:util/types": {
+      "signature": [
+        "isArgumentsObject",
+        "isArrayBuffer",
+        "isAsyncFunction",
+        "isBigIntObject",
+        "isBooleanObject",
+        "isDate",
+        "isGeneratorFunction",
+        "isGeneratorObject",
+        "isMap",
+        "isMapIterator",
+        "isNativeError",
+        "isNumberObject",
+        "isPromise",
+        "isRegExp",
+        "isSet",
+        "isSetIterator",
+        "isSharedArrayBuffer",
+        "isStringObject",
+        "isSymbolObject",
+        "isWeakMap",
+        "isWeakSet",
+        "isAnyArrayBuffer",
+        "isBoxedPrimitive"
+      ],
+      "descriptor+namespace": [
+        "isExternal",
+        "isModuleNamespaceObject",
+        "isProxy"
+      ],
+      "descriptor": [
+        "isKeyObject",
+        "isCryptoKey"
+      ]
+    },
+    "node:worker_threads": {
+      "prototype": [
+        "MessagePort.prototype.addEventListener",
+        "MessagePort.prototype.removeEventListener"
+      ],
+      "signature": [
+        "Worker.prototype.postMessage",
+        "Worker.prototype.terminate"
+      ]
+    },
+    "node:zlib": {
+      "descriptor": [
+        "Deflate.prototype.compose",
+        "Inflate.prototype.compose",
+        "Gzip.prototype.compose",
+        "Gunzip.prototype.compose",
+        "DeflateRaw.prototype.compose",
+        "InflateRaw.prototype.compose",
+        "Unzip.prototype.compose",
+        "BrotliCompress.prototype.compose",
+        "BrotliDecompress.prototype.compose",
+        "ZstdCompress.prototype.compose",
+        "ZstdDecompress.prototype.compose"
+      ]
+    }
+  }
+}

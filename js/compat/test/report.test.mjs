@@ -219,3 +219,181 @@ test('reportUsesNullForEmptyRates', async t => {
   assert.equal(report.summary.apis.shapeRate, null)
   assert.match(await read('junit.xml'), /tests="0"/)
 })
+
+// 旧 ID 分母固定，参考端删除、新增缺口和目标退步各自保留，不互相抵消。
+test('reportTracksGapTransitionsAcrossVersions', async t => {
+  const old = await run(t, [], {
+    reference: {
+      ...reference,
+      apis: { ...reference.apis, 'node:path.retired': method, 'node:path.newSignature': method },
+    },
+    target: { ...target, apis: { ...target.apis, 'node:path.newSignature': { ...method, arity: 2 } } },
+  })
+  const baseline = await old.parse('compatibility.json')
+  const current = {
+    ...reference, version: 'v25.0.0',
+    apis: { ...reference.apis, 'node:path.newSignature': { ...method, arity: 2 }, 'node:path.fresh': method },
+  }
+  const { parse, read, report } = await run(t, [], {
+    baseline, reference: current,
+    target: {
+      ...reference,
+      apis: {
+        'node:path.join': method,
+        'node:path.newSignature': { ...method, arity: 2 },
+        'node:events.once': { ...method, module: 'node:events', arity: 4 },
+      },
+    },
+  })
+  const gaps = await parse('api-gaps.json')
+  assert.equal(gaps.baseline.referenceVersion, 'v24.24.0')
+  assert.equal(gaps.metadata.referenceVersion, 'v25.0.0')
+  assert.equal(gaps.rows.length, 4)
+  assert.equal(new Set(gaps.rows.map(row => row.id)).size, 4)
+  assert.deepEqual(gaps.summary.transitions, {
+    MISSING: { total: 2, to: { PARTIAL: 1, REMOVED: 1 } },
+    PARTIAL: { total: 2, to: { PASS: 2 } },
+  })
+  assert.equal(gaps.summary.remaining, 1)
+  assert.equal(gaps.summary.current, 3)
+  assert.deepEqual(gaps.newGaps.map(row => [row.id, row.from, row.to]), [
+    ['node:path.basename', 'PASS', 'MISSING'], ['node:path.fresh', 'NEW', 'MISSING'],
+  ])
+  const find = id => gaps.rows.find(row => row.id === id)
+  assert.deepEqual(find('node:path.join').before.differences, [{ field: 'arity', reference: 1, target: 2 }])
+  assert.equal(find('node:path.join').targetChanged, true)
+  assert.equal(find('node:path.newSignature').referenceChanged, true)
+  assert.equal(find('node:path.newSignature').targetChanged, false)
+  assert.match(find('node:path.newSignature').reason, /参考结构已变化/)
+  assert.deepEqual(find('node:events.once').after.differences, [{ field: 'arity', reference: 1, target: 4 }])
+  assert.equal(find('node:path.retired').to, 'REMOVED')
+  assert.deepEqual(report.regressions.map(item => item.id), ['node:path.basename'])
+  const md = await read('api-gaps.md')
+  for (const row of [...gaps.rows, ...gaps.newGaps]) assert.ok(md.includes(row.id))
+  assert.match(md, /函数 length 1 → 4/)
+  assert.match(md, /退出原生清单/)
+  const page = await read('dashboard.html')
+  assert.match(page, /href="api-gaps.md"/)
+  assert.match(page, /href="api-gaps.json"/)
+  const data = JSON.parse(page.match(/<script id="results" type="application\/json">(.+?)<\/script>/s)[1])
+  assert.equal(data.gaps.length, 6)
+  assert.deepEqual(data.gapSummary, gaps.summary)
+})
+
+// 静态引用、原型或签名核验和行为样本独立统计，跳过、基准失败和返回值不一致都不能证明双端通过。
+test('reportRequiresExplicitPassingEvidence', async t => {
+  const id = 'node:path.join'
+  const linked = { id: 'static', apis: [id] }
+  const check = (name, type) => ({
+    id: name, apis: [id], verifiedApis: [id, id], verificationTypes: { [id]: type },
+  })
+  const old = await run(t, [linked])
+  const tests = [
+    linked, check('signature', 'signature'), check('prototype', 'prototype'), check('getter', 'getter'),
+    check('skip', 'call'), check('reference-failure', 'call'), check('mismatch', 'call'),
+    { ...check('error', 'error'), apis: [], mode: 'memory' },
+  ]
+  const { parse, read, report } = await run(t, tests, {
+    baseline: await old.parse('compatibility.json'),
+    referenceResults: tests.map(row => result(row.id, row.id === 'reference-failure' ? 'fail' : 'pass')),
+    targetResults: tests.map(row => result(row.id, row.id === 'skip' ? 'skip' : 'pass',
+      row.id === 'mismatch' ? { value: 'different' } : {})),
+  })
+  const gaps = await parse('api-gaps.json')
+  const row = gaps.rows.find(row => row.id === id)
+  assert.equal(row.before.evidence.behavior, 0)
+  assert.equal(row.before.evidence.linked, 1)
+  assert.equal(row.after.evidence.linked, 7)
+  assert.equal(row.after.evidence.behavior, 2)
+  assert.equal(row.after.evidence.structure, 2)
+  assert.deepEqual(row.after.evidence.cases.filter(item => item.verified).map(item => item.id),
+    ['signature', 'prototype', 'getter', 'error'])
+  assert.equal(row.after.evidence.cases.at(-1).mode, 'memory')
+  assert.equal(gaps.summary.withBehaviorSamples, 1)
+  assert.equal(gaps.summary.withStructureSamples, 1)
+  assert.deepEqual(gaps.summary.verifiedPathsByType, { signature: 1, prototype: 1, getter: 1, error: 1 })
+  assert.equal(report.apis[id].behavior.planned, 7)
+  assert.equal(report.summary.behavior.failed, 1)
+  assert.equal(report.summary.behavior.referenceFailed, 1)
+  assert.deepEqual((await parse('compatibility.json')).tests[1].verifiedApis, [id])
+  assert.match(await read('api-gaps.md'), /仅关联 · static · PASS/)
+  assert.match(await read('api-gaps.md'), /错误路径已核验 · error · PASS/)
+  await assert.rejects(run(t, [{ id: 'bad', verifiedApis: id }]), /verifiedApis/)
+  await assert.rejects(run(t, [{ id: 'bad', verificationTypes: ['call'] }]), /verificationTypes/)
+})
+
+// 平台常量、原生探测失败和明确缺失不可混淆，非 Android 报告不能沿用 Android 限制。
+test('reportSeparatesUnavailableAndPlatformSpecificGaps', async t => {
+  const id = 'node:constants.SIGINFO'
+  const api = { module: 'node:constants', kind: 'number', constant: 29 }
+  const ref = { modules: { 'node:constants': info }, apis: { [id]: api }, platform: 'darwin' }
+  const actual = { modules: ref.modules, apis: {}, platform: 'android' }
+  const initial = await run(t, [], { reference: ref, target: actual })
+  const baseline = await initial.parse('compatibility.json')
+  const first = await initial.parse('api-gaps.json')
+  assert.equal(first.baseline, null)
+  assert.equal(first.summary.transitions, null)
+  assert.match(first.rows[0].reason, /Android 没有 SIGINFO/)
+  assert.match(await initial.read('api-gaps.md'), /未提供 --baseline/)
+  const other = await run(t, [], { reference: ref, target: { ...actual, platform: 'other' }, baseline })
+  assert.doesNotMatch((await other.parse('api-gaps.json')).rows[0].reason, /Android/)
+  const unavailable = await run(t, [], {
+    reference: { ...ref, apis: {}, errors: [{ id: api.module, status: 'error' }] }, target: actual, baseline,
+  })
+  assert.equal((await unavailable.parse('api-gaps.json')).rows[0].to, 'UNTESTED')
+  const limited = await run(t, [], {
+    reference: ref, target: { ...actual, apis: { [id]: { ...api, constant: 30 } } }, baseline,
+  })
+  const gaps = await limited.parse('api-gaps.json')
+  assert.deepEqual(gaps.summary.outcomes, { PLATFORM_LIMITED: 1 })
+  assert.match(gaps.rows[0].reason, /29 → 30/)
+  assert.equal(limited.report.regressions.length, 0)
+})
+
+// 带符号键的路径可直接搜索，包含 HTML 或表格分隔符的路径不会破坏文档与离线页面。
+test('gapExportsKeepLiteralPathsSafe', async t => {
+  const symbol = 'node:path.file_name[Symbol.dispose]'
+  const unsafe = 'node:path["<script>|\n[link](https://invalid)"]'
+  const { parse, read } = await run(t, [], {
+    reference: { ...reference, apis: { [symbol]: method, [unsafe]: method } },
+  })
+  const md = await read('api-gaps.md')
+  assert.ok(md.includes(symbol))
+  assert.match(md, /&lt;script&gt;&#124;/)
+  assert.doesNotMatch(md, /<script>|\[link\]\(/)
+  assert.deepEqual((await parse('api-gaps.json')).rows.map(row => row.id), [symbol, unsafe])
+  const page = await read('dashboard.html')
+  assert.equal(page.match(/<\/script>/g).length, 2)
+})
+
+// 固定缺口集合可与近期回归基线分离。逐路径结构证据不进入行为分母或 JUnit。
+test('reportKeepsStructureEvidenceAndBaselinesIndependent', async t => {
+  const path = 'node:path.join'
+  const structureEvidence = [{
+    id: 'structure/' + path, status: 'PASS', category: 'structure',
+    reference: { status: 'pass' }, target: { status: 'pass' },
+    apis: [path], verifiedApis: [path], verificationTypes: { [path]: 'signature' },
+  }]
+  const structureSummary = { matched: 1, total: 1, different: 0, errors: 0 }
+  const first = await run(t, [], { metadata: { generatedAt: 'first' }, structureEvidence, structureSummary })
+  const second = await run(t, [entry('removed')], { metadata: { generatedAt: 'second' }, target: reference })
+  const { read, parse, report } = await run(t, [entry('current')], {
+    target: reference, baseline: await second.parse('compatibility.json'),
+    gapBaseline: await first.parse('compatibility.json'), structureEvidence, structureSummary,
+  })
+  assert.equal(report.baseline.generatedAt, 'second')
+  assert.equal(report.gapBaseline.generatedAt, 'first')
+  assert.deepEqual(report.regressions.map(row => row.id), ['removed'])
+  assert.equal(report.summary.behavior.planned, 1)
+  assert.equal(report.apis[path].behavior.planned, 0)
+  const gaps = await parse('api-gaps.json')
+  assert.equal(gaps.summary.tracked, 2)
+  assert.equal(gaps.summary.withStructureSamples, 1)
+  assert.equal(gaps.summary.withBehaviorSamples, 0)
+  const row = gaps.rows.find(row => row.id === path)
+  assert.equal(row.before.evidence.structure, 1)
+  assert.equal(row.after.evidence.structure, 1)
+  assert.match(await read('dashboard.html'), /href="structure-evidence.json"/)
+  assert.match(await read('api-gaps.md'), /结构操作证据/)
+  assert.doesNotMatch(await read('junit.xml'), /structure\//)
+})

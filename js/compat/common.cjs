@@ -11,12 +11,18 @@ module.exports = function officialHarness(load, file, usesThreadPool, observesRe
   const pending = new Set()
   const originalExit = new Set(process.listeners('exit'))
   const failures = []
+  const domainErrors = []
   function fail(error) {
     failures.push(error)
   }
   // 保留上游针对订阅失败安装的异常处理器。其余异步异常必须使该文件失败。
   function monitor(error) {
-    if (!process.listenerCount('uncaughtException')) fail(error)
+    if (process.listenerCount('uncaughtException')) return
+    // 监视器先于 domain 的 error 事件触发。只有实际进入同一 domain 的登记回调才能确认已处理。
+    const owner = process.domain
+    if (owner?.listenerCount('error') && process.hasUncaughtExceptionCaptureCallback()) {
+      domainErrors.push({ owner, error })
+    } else fail(error)
   }
   function observe(value) {
     if (!(value instanceof Promise)) return
@@ -37,10 +43,12 @@ module.exports = function officialHarness(load, file, usesThreadPool, observesRe
     const call = function (...args) {
       record.calls++
       if (record.calls === count) record.complete?.()
+      const index = domainErrors.findIndex(item => item.owner === this && Object.is(item.error, args[0]))
+      if (index >= 0) domainErrors.splice(index, 1)
       try {
         return Reflect.apply(fn, this, args)
       } catch (error) {
-        if (this === process && error?.code === 'ERR_ASSERTION') fail(error)
+        if (index >= 0 || (this === process && error?.code === 'ERR_ASSERTION')) fail(error)
         throw error
       }
     }
@@ -178,6 +186,7 @@ module.exports = function officialHarness(load, file, usesThreadPool, observesRe
         await callback.call(process, 0)
       }
       if (failures.length) throw failures[0]
+      if (domainErrors.length) throw domainErrors[0].error
       if (originalKeys) {
         const leaked = Object.keys(globalThis).filter(key => !originalKeys.has(key) && !knownGlobals.has(globalThis[key]))
         if (leaked.length) assert.fail('Unexpected global(s) found: ' + leaked.join(', '))

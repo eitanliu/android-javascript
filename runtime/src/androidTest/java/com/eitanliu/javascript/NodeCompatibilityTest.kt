@@ -95,7 +95,11 @@ class NodeCompatibilityTest {
             val options = SessionOptions(
                 modules = modules,
                 memoryFileSystem = mode == "memory",
-                fileAccess = if (mode == "files" || fixtures.isNotEmpty()) FileAccess(directory, writable = true) else null,
+                fileAccess = when {
+                    mode == "links" -> FileAccess(directory, writable = true, links = true)
+                    mode == "files" || fixtures.isNotEmpty() -> FileAccess(directory, writable = true)
+                    else -> null
+                },
                 socketAccess = if (mode == "loopback") {
                     SocketAccess(
                         listeners = setOf(ListenEndpoint(0)),

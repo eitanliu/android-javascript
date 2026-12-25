@@ -1,4 +1,44 @@
 import { readFile } from 'node:fs/promises'
+import { evidence } from './behavior-evidence.mjs'
+
+const hostFiles = new Set(['parity-fs-overloads', 'parity-stream-write', 'parity-path-component'])
+const checks = {
+  ...evidence,
+  'parity-domain-context': {
+    'node:domain.Domain.prototype.members': 'value',
+    'node:domain.Domain.prototype.bind': 'call',
+    'node:domain.Domain.prototype.run': 'call',
+    'node:domain.Domain.prototype.enter': 'call',
+    'node:domain.Domain.prototype.exit': 'call',
+    'node:domain.Domain.prototype.add': 'call',
+    'node:domain.Domain.prototype.remove': 'call',
+    'node:domain.Domain.prototype.intercept': 'call',
+    'node:domain.active': 'value',
+    'node:domain.Domain.prototype.emit': 'event',
+  },
+  'parity-scheduling-surface': {
+    'node:module.wrap': 'call',
+    'node:module.wrapper': 'value',
+    ...Object.fromEntries(['module', 'module.Module'].flatMap(prefix =>
+      ['enableCompileCache', 'getCompileCacheDir', 'flushCompileCache'].map(name => ['node:' + prefix + '.' + name, 'call']))),
+    ...Object.fromEntries(['threadCpuUsage', 'cpuUsage', 'chdir'].map(name => ['node:process.' + name, 'signature'])),
+    ...Object.fromEntries(['publish', 'unsubscribe', 'unbindStore'].map(name =>
+      ['node:diagnostics_channel.Channel.prototype.' + name, 'call'])),
+    ...Object.fromEntries(['setImmediate', 'setTimeout'].flatMap(name => [
+      ['node:timers.' + name + '[Symbol.for("nodejs.util.promisify.custom")]', 'getter'],
+      ['node:timers.promises.' + name, 'call'],
+      ['node:timers/promises.' + name, 'call'],
+    ])),
+  },
+  'parity-buffer-limit': {
+    'node:buffer.constants.MAX_LENGTH': 'value',
+    'node:buffer.kMaxLength': 'value',
+    'node:buffer.Buffer.alloc': 'call',
+    'node:buffer.Buffer.allocUnsafe': 'call',
+    'node:buffer.Buffer.allocUnsafeSlow': 'call',
+    'node:buffer.Buffer.concat': 'call',
+  },
+}
 
 // 共享契约含断言。额外的差分样本直接传回实际值，避免只比较脚本有没有抛异常。
 const contracts = {
@@ -118,10 +158,20 @@ export async function differentialCases() {
     'worker_threads.Worker.prototype.stdin', 'worker_threads.Worker.prototype.stdout',
     'worker_threads.Worker.prototype.stderr', 'worker_threads.Worker.prototype.terminate', 'stream/consumers.buffer',
   ], workerStdio + "\nreturn 'ok'"))
-  for (const [name, paths] of Object.entries(contracts)) {
-    const source = await readFile(new URL('../test/contracts/' + name + '.js', import.meta.url), 'utf8')
-    const test = example('behavior', name, paths, source + "\nreturn 'ok'")
-    if (name.startsWith('parity-memory-')) test.mode = 'memory'
+  for (const name of new Set([...Object.keys(contracts), ...Object.keys(checks)])) {
+    const host = hostFiles.has(name)
+    const folder = host ? 'host-contracts' : 'contracts'
+    const source = await readFile(new URL('../test/' + folder + '/' + name + '.js', import.meta.url), 'utf8')
+    const paths = new Set(contracts[name])
+    const verification = checks[name]
+    for (const path of Object.keys(verification ?? {})) paths.add(path.replace(/^node:/, ''))
+    const test = example('behavior', name, [...paths], source + "\nreturn 'ok'")
+    if (name === 'parity-memory' || name.startsWith('parity-memory-')) test.mode = 'memory'
+    if (host) test.mode = name === 'parity-path-component' ? 'links' : 'files'
+    if (verification) {
+      test.verifiedApis = Object.keys(verification)
+      test.verificationTypes = verification
+    }
     cases.push(test)
   }
   cases.push(example('differential', 'events-order', ['events.EventEmitter.prototype.once', 'events.EventEmitter.prototype.emit'], `
