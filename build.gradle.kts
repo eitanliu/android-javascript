@@ -74,6 +74,7 @@ fun Project.piAiAssets(variantName: String, target: String) =
             piAi.file("package-lock.json"),
             piAi.file("prepare.mjs"),
             piAi.file("lookup.mjs"),
+            piAi.file("quick-start.mjs"),
             piAi.file("chat.mjs"),
             piAi.file("durable.mjs"),
             piAi.file("codemode.mjs"),

@@ -4,11 +4,18 @@ import android.content.Context
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import com.eitanliu.javascript.FileAccess
 import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.NodeProject
 import com.eitanliu.javascript.SessionOptions
 import com.eitanliu.javascript.webview.PageEngine
 import com.eitanliu.javascript.webview.WebPage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import java.nio.file.Files
 
 enum class Example(val title: Int, val hint: Int, val code: String) {
     Sandbox(
@@ -61,20 +68,108 @@ enum class Example(val title: Int, val hint: Int, val code: String) {
         button.textContent
         """.trimIndent(),
     ),
+    PiDurable(
+        R.string.pi_durable,
+        R.string.pi_durable_hint,
+        """
+        import { quickStart } from
+          './quick-start.mjs'
+
+        const { role, status, text } =
+          await quickStart('Pi Durable')
+
+        role + ' · ' + status +
+          '\n' + text
+        """.trimIndent(),
+    ),
+    PiRecovery(
+        R.string.pi_recovery,
+        R.string.pi_recovery_hint,
+        """
+        import { resume } from
+          './recovery.mjs'
+        const amount = 1
+        const { product, answer, next } =
+          await resume('/state',
+            await host.ticket(), amount)
+
+        product + ' + ' + amount +
+          ' = ' + answer + '\n' +
+          product + ' × 2 = ' + next
+        """.trimIndent(),
+    ),
+    CodeMode(
+        R.string.pi_code_mode,
+        R.string.pi_code_mode_hint,
+        """
+        const product =
+          await tools.multiply({
+            a: 6,
+            b: 7
+          })
+
+        store('product', product)
+        text(load('product'))
+        """.trimIndent(),
+    );
+
+    val tab: Example get() = when (this) {
+        PiDurable, PiRecovery, CodeMode -> PiAi
+        else -> this
+    }
+
+    companion object {
+        val tabs = entries.filter { it.tab == it }
+        val piExamples = entries.filter { it.tab == PiAi }
+    }
 }
 
 suspend fun piModules(context: Context) = NodeProject.load(context.assets, "pi-ai")
+
+/** 只给演示任务提供临时目录。两次执行之间关闭旧会话，完成、失败或取消后删除本次日志。 */
+private suspend fun runDurable(context: Context, code: String) = withContext(Dispatchers.IO) {
+    val directory = Files.createTempDirectory(context.cacheDir.toPath(), "pi-durable-").toFile()
+    try {
+        val options = SessionOptions(
+            modules = piModules(context),
+            fileAccess = FileAccess(directory, writable = true),
+        )
+        JavaScriptRuntime.connect(context).use { runtime ->
+            val ticket = runtime.openSession(options).use { session ->
+                val output = session.execute("import { park } from './recovery.mjs'; await park('/state')")
+                Json.parseToJsonElement(output).jsonObject.getValue("ticket")
+            }
+            val resumed = options.copy(functions = mapOf("ticket" to { ticket }))
+            runtime.openSession(resumed).use { session -> session.execute(code) }
+        }
+    } finally {
+        directory.deleteRecursively()
+    }
+}
+
+// 可编辑的 Code Mode 源码仅作为数据传入，宿主脚本固定，不向 QuickJS 暴露 Android 接口。
+private val codeModeScript = """
+    import { codeModeDemo } from './codemode.mjs'
+    const result = await codeModeDemo(await host.script())
+    const calls = result.nested.map(([name, status]) => name + ' · ' + status)
+    ;[...calls, result.answer].join('\n')
+""".trimIndent()
 
 suspend fun runExample(context: Context, example: Example, code: String): String {
     val options = when (example) {
         Example.Sandbox -> SessionOptions(functions = mapOf("echo" to { args -> args.first() }))
         Example.Node -> SessionOptions(modules = NodeProject.load(context.assets, "node-demo"))
-        Example.PiAi -> SessionOptions(modules = piModules(context))
+        Example.PiAi, Example.PiDurable -> SessionOptions(modules = piModules(context))
+        Example.PiRecovery -> return runDurable(context, code)
+        Example.CodeMode -> SessionOptions(
+            modules = piModules(context),
+            functions = mapOf("script" to { JsonPrimitive(code) }),
+        )
         Example.Dom -> error("DOM requires a page")
     }
     return JavaScriptRuntime.connect(context).use { runtime ->
         runtime.openSession(options).use { session ->
-            session.execute(code)
+            session.execute(if (example == Example.CodeMode) codeModeScript else code)
         }
     }
 }

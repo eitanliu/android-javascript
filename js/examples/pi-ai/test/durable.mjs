@@ -1,5 +1,39 @@
 import { calculation, durableDemo, openDurable, submitRound } from '../durable.mjs'
 import { createSandbox } from '../codemode.mjs'
+import { createModels } from '@earendil-works/pi-ai/models'
+import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
+import { quickStart } from '../quick-start.mjs'
+import { textReplies } from './responses.mjs'
+
+// 按官方快速开始运行原始提供程序和 SDK。此用例只在传输层提供固定回复，测试密钥不发往网络。
+export async function documentedQuickStart() {
+  const models = createModels({
+    authContext: {
+      env: async name => name === 'OPENAI_API_KEY' ? 'local-example' : undefined,
+      fileExists: async () => false,
+    },
+  })
+  models.setProvider(openaiProvider())
+  const model = { provider: 'openai', modelId: 'gpt-6-sol' }
+  const { responses } = textReplies('Pa', 'ris')
+  const original = globalThis.fetch
+  const requests = []
+  try {
+    globalThis.fetch = async (url, init) => {
+      const data = JSON.parse(init.body)
+      const headers = new Headers(init.headers)
+      requests.push({
+        path: new URL(url).pathname, model: data.model, stream: data.stream,
+        question: data.input.at(-1).content[0].text, authenticated: headers.get('authorization') === 'Bearer local-example',
+      })
+      return new Response(responses.first + responses.last, { headers: { 'content-type': 'text/event-stream' } })
+    }
+    const result = await quickStart('What is the capital of France?', { models, model })
+    return { requests, result }
+  } finally {
+    globalThis.fetch = original
+  }
+}
 
 // 只比较持久化语义，剔除每次运行都会变化的 ID、计时和模型生成时间。
 export async function conversation(sandbox) {
@@ -91,6 +125,7 @@ export async function sandboxLifecycle() {
 }
 
 export async function durableFixtures() {
+  const quick = await documentedQuickStart()
   const plain = await durableDemo()
   const sandbox = await createSandbox()
   try {
@@ -98,7 +133,7 @@ export async function durableFixtures() {
     const branch = await conversation(sandbox)
     const ordered = await replay(sandbox)
     const lifecycle = await sandboxLifecycle()
-    return { plain, code, branch, ordered, lifecycle }
+    return { quick, plain, code, branch, ordered, lifecycle }
   } finally {
     await sandbox.close()
   }

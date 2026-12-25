@@ -26,7 +26,14 @@
     <string name="dom">DOM</string>
     <string name="sandbox_hint">支持 await，默认返回最后一个表达式的值。</string>
     <string name="node_hint">加载内置示例包，可使用 require 和 Node.js 兼容模块。</string>
-    <string name="pi_ai_hint">离线示例，无需密钥。</string>
+    <string name="pi_ai_hint">离线查询本地模型目录，无需密钥。</string>
+    <string name="pi_lookup">模型查询</string>
+    <string name="pi_durable">Pi Durable</string>
+    <string name="pi_durable_hint">离线提交消息，从会话记录读取本地模型的回显。</string>
+    <string name="pi_recovery">挂起与恢复</string>
+    <string name="pi_recovery_hint">修改 amount，唤醒已保存的任务。</string>
+    <string name="pi_code_mode">Code Mode</string>
+    <string name="pi_code_mode_hint">在内置 QuickJS 沙箱中调用乘法工具，用 text() 输出结果。</string>
     <string name="dom_hint">在本地页面中操作文档，运行后可与页面交互。</string>
     <string name="script">JavaScript</string>
     <string name="reset">恢复示例</string>

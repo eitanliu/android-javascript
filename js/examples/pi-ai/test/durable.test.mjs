@@ -2,13 +2,26 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { CodemodeSandbox, InlineCodemodeSandbox, loadQuickJSWasm } from '@earendil-works/pi-codemode'
 import { durableDemo } from '../durable.mjs'
-import { conversation, replay, sandboxLifecycle } from './durable.mjs'
+import { conversation, documentedQuickStart, replay, sandboxLifecycle } from './durable.mjs'
+import { quickStart } from '../quick-start.mjs'
 import { recordRecovery } from './record-recovery.mjs'
 
 const expected = {
   status: 'done', answer: '42', sameSubmission: true, modelCalls: 2,
   calls: [{ a: 6, b: 7, value: 42 }], nested: [],
 }
+
+// 官方快速开始的提供程序、流式请求与 AssistantEntry 提交结果。
+test('durableQuickStart', { timeout: 15000 }, async () => {
+  assert.deepEqual(await documentedQuickStart(), {
+    requests: [{
+      path: '/v1/responses', model: 'gpt-6-sol', stream: true,
+      question: 'What is the capital of France?', authenticated: true,
+    }],
+    result: { status: 'done', role: 'assistant', text: 'Paris' },
+  })
+  assert.deepEqual(await quickStart('Pi Durable'), { status: 'done', role: 'assistant', text: 'Echo · Pi Durable' })
+})
 
 // 普通工具的完整回合，重复同一 requestId 不应再发模型请求或运行工具。
 test('durableSubmission', { timeout: 15000 }, async () => {

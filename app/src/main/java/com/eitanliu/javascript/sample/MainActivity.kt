@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,11 +18,16 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
@@ -32,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +101,9 @@ private fun Playground(chat: PiChatViewModel) {
         mutableStateOf(Example.entries.find { it.name == restored?.first() } ?: initial)
     }
     var drafts by rememberSaveable { mutableStateOf(restored?.drop(1) ?: Example.entries.map { it.code }) }
+    var piExample by rememberSaveable {
+        mutableStateOf(example.takeIf { it.tab == Example.PiAi } ?: Example.PiAi)
+    }
     var output by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
     var task by remember { mutableStateOf<Job?>(null) }
@@ -168,10 +178,12 @@ private fun Playground(chat: PiChatViewModel) {
         output = output,
         failed = failed,
         page = page,
-        onSelect = {
-            if (example != it) {
+        onSelect = { selected ->
+            val next = if (selected == Example.PiAi && example.tab != Example.PiAi) piExample else selected
+            if (example != next) {
                 reset()
-                example = it
+                example = next
+                if (next.tab == Example.PiAi) piExample = next
             }
         },
         onEdit = { text ->
@@ -239,6 +251,10 @@ private fun Editor(
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val shape = RoundedCornerShape(16.dp)
+    val result = remember { BringIntoViewRequester() }
+    LaunchedEffect(output, running) {
+        if (example.tab == Example.PiAi && !running && output != null) result.bringIntoView()
+    }
     Surface(Modifier.fillMaxSize()) {
         Column(
             Modifier.safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -261,15 +277,15 @@ private fun Editor(
             if (WebViewSelection.state == WebViewSelection.State.FAILED) {
                 Text(stringResource(R.string.kernel_failed), style = type.bodySmall, color = colors.error)
             }
-            PrimaryTabRow(selectedTabIndex = example.ordinal) {
-                Example.entries.forEach { item ->
+            PrimaryTabRow(selectedTabIndex = Example.tabs.indexOf(example.tab)) {
+                Example.tabs.forEach { item ->
                     Tab(
-                        selected = item == example,
+                        selected = item == example.tab,
                         modifier = Modifier.heightIn(min = 48.dp),
                         enabled = !running,
                         onClick = {
                             focus.clearFocus()
-                            onSelect(item)
+                            if (example.tab != item) onSelect(item)
                         },
                     ) {
                         Text(
@@ -280,31 +296,31 @@ private fun Editor(
                     }
                 }
             }
-            if (example == Example.PiAi) {
+            if (example.tab == Example.PiAi) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        stringResource(example.hint),
-                        modifier = Modifier.weight(1f),
-                        style = type.bodyMedium,
-                        color = colors.onSurfaceVariant,
-                    )
-                    OutlinedButton(enabled = !running, onClick = onChat) {
+                    PiExamples(example, !running, Modifier.weight(1f)) {
+                        focus.clearFocus()
+                        onSelect(it)
+                    }
+                    OutlinedButton(enabled = !running, onClick = {
+                        focus.clearFocus()
+                        onChat()
+                    }) {
                         Text(stringResource(R.string.pi_online))
                     }
                 }
-            } else {
-                Text(stringResource(example.hint), style = type.bodyMedium, color = colors.onSurfaceVariant)
             }
+            Text(stringResource(example.hint), style = type.bodyMedium, color = colors.onSurfaceVariant)
             OutlinedTextField(
                 value = code,
                 onValueChange = onEdit,
                 modifier = Modifier.fillMaxWidth(),
                 readOnly = running,
-                label = { Text(stringResource(R.string.script)) },
+                label = { Text(stringResource(if (example == Example.CodeMode) R.string.pi_code_mode else R.string.script)) },
                 textStyle = type.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                 minLines = 8,
@@ -327,7 +343,7 @@ private fun Editor(
             }
             Text(stringResource(R.string.output), style = type.titleMedium)
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(result),
                 shape = shape,
                 color = if (failed) colors.errorContainer else colors.surfaceContainer,
             ) {
@@ -351,6 +367,36 @@ private fun Editor(
                         modifier = Modifier.fillMaxWidth().height(100.dp).clip(shape),
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PiExamples(example: Example, enabled: Boolean, modifier: Modifier, onSelect: (Example) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    fun label(item: Example) = if (item == Example.PiAi) R.string.pi_lookup else item.title
+    Box(modifier) {
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
+            enabled = enabled,
+            onClick = { expanded = true },
+        ) {
+            Text(stringResource(label(example)), Modifier.weight(1f))
+            ExposedDropdownMenuDefaults.TrailingIcon(expanded)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            Example.piExamples.forEach { item ->
+                DropdownMenuItem(
+                    text = {
+                        val colors = MaterialTheme.colorScheme
+                        Text(stringResource(label(item)), color = if (item == example) colors.primary else colors.onSurface)
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(item)
+                    },
+                )
             }
         }
     }
@@ -382,6 +428,30 @@ private fun PiAiPreview() {
             code = Example.PiAi.code,
             output = "Pi AI 1.11.0 · faux · stop\nlookup_model → gpt-4o-mini\nopenai-responses · 128000 tokens",
         )
+    }
+}
+
+@Preview
+@Composable
+private fun PiDurablePreview() {
+    SampleTheme {
+        Editor("159", Example.PiDurable, Example.PiDurable.code, output = "assistant · done\nEcho · Pi Durable")
+    }
+}
+
+@Preview
+@Composable
+private fun PiRecoveryPreview() {
+    SampleTheme {
+        Editor("159", Example.PiRecovery, Example.PiRecovery.code, output = "42 + 1 = 43\n42 × 2 = 84")
+    }
+}
+
+@Preview
+@Composable
+private fun CodeModePreview() {
+    SampleTheme {
+        Editor("159", Example.CodeMode, Example.CodeMode.code, output = "multiply · ok\n42")
     }
 }
 

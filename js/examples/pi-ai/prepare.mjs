@@ -29,6 +29,9 @@ const hooks = registerHooks({
 })
 try {
   await import('@earendil-works/pi-ai')
+  await import('@earendil-works/pi-ai/models')
+  await import('@earendil-works/pi-ai/providers/openai')
+  await import('@earendil-works/pi-ai/providers/faux')
   await import('@earendil-works/pi-ai/providers/all')
   await import('@earendil-works/pi-ai/api/openai-responses')
   await import('@earendil-works/pi-ai/api/openai-completions')
@@ -64,6 +67,7 @@ for (const dir of [...packages].sort()) {
   }
 }
 files.add('lookup.mjs')
+files.add('quick-start.mjs')
 files.add('chat.mjs')
 files.add('durable.mjs')
 files.add('codemode.mjs')
