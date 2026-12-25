@@ -1,0 +1,221 @@
+import { FRAME, FLAGS } from './http2-frames'
+import { h2Error, outgoingFields } from './http2-fields'
+import { invalidArgumentType } from './platform-operations'
+import { constructorNames } from './properties'
+
+export function makeHttp2Streams(Duplex, api) {
+  class Http2Stream extends Duplex {
+    #timer
+    #credit = 0
+    #readSize = 0
+    #waiting
+    #timeout = 0
+    #received = 0
+    #expected
+    #trailersReady = false
+
+    constructor(session, id) {
+      super({ allowHalfOpen: true, autoDestroy: false })
+      this.session = session
+      this.id = id
+      this.rstCode = 0
+      this.aborted = false
+      this.endAfterHeaders = false
+      this.sentInfoHeaders = []
+      this._localEnd = false
+      this._remoteEnd = false
+      this._sendWindow = session._remote.initialWindowSize
+      this._recvWindow = session._local.initialWindowSize
+      this.once('finish', () => this._complete())
+      this.once('end', () => this._complete())
+    }
+
+    get pending() { return this.id === undefined }
+    get headersSent() { return this.sentHeaders !== undefined }
+    get state() {
+      if (this.pending || this.destroyed) return {}
+      const state = this._localEnd ? this._remoteEnd ? 7 : 5 : this._remoteEnd ? 6 : 2
+      return {
+        state, localClose: Number(this._localEnd), remoteClose: Number(this._remoteEnd),
+        localWindowSize: this._recvWindow, weight: this._weight ?? 16, sumDependencyWeight: 0,
+      }
+    }
+
+    _ready() {
+      this.emit('ready')
+      const waiting = this.#waiting
+      this.#waiting = undefined
+      waiting?.resume()
+    }
+    _touch() {
+      clearTimeout(this.#timer)
+      if (this.#timeout && !this.destroyed) this.#timer = setTimeout(() => this.emit('timeout'), this.#timeout)
+    }
+    setTimeout(ms, callback) {
+      if (typeof ms !== 'number') invalidArgumentType('msecs', 'of type number', ms)
+      this.#timeout = ms
+      if (callback) this.once('timeout', callback)
+      this._touch()
+      return this
+    }
+
+    // 入站帧由连接驱动。Readable 预取时调用 _read 并不代表应用已消费字节。
+    _read() {}
+    read(size) {
+      const chunk = super.read(size)
+      if (chunk !== null) this.#readSize = 0
+      else if (Number.isInteger(size) && size > 0) this.#readSize = size
+      this.#releaseCredit()
+      return chunk
+    }
+    #releaseCredit() {
+      if (!this.#credit || this._remoteEnd || this.destroyed) return
+      // setEncoding 后 readableLength 以字符计，只在解码缓冲排空后结算对应的字节。
+      const consumed = this.readableEncoding && this.readableLength ? 0 : this.#credit - this.readableLength
+      // 显式 read(n) 会等待凑齐 n 字节。若应用的请求大于协商窗口，只补足本次读取缺少的额度。
+      const demand = this.#readSize - this.readableLength - this._recvWindow
+      const bytes = Math.min(this.#credit, Math.max(consumed, demand))
+      if (bytes > 0) {
+        this.#credit -= bytes
+        this.session._consume(this, bytes)
+      }
+    }
+    _data(chunk, size) {
+      this._touch()
+      this.#received += chunk.length
+      this.#credit += size
+      if (chunk.length) this.push(chunk)
+      // 流动模式可能直接派发 data 而不经过 read()，填充字节也不计入应用缓冲。
+      this.#releaseCredit()
+    }
+    _expect(headers) {
+      if (headers['content-length'] !== undefined && !this.headRequest && headers[':status'] !== 304) {
+        this.#expected = Number(headers['content-length'])
+      }
+    }
+    _endRemote() {
+      if (this._remoteEnd) return
+      if (this.#expected !== undefined && this.#expected !== this.#received) {
+        this.close(1)
+        return
+      }
+      this._remoteEnd = true
+      this.push(null)
+      if (!this.readableLength) this.read(0)
+      this._complete()
+    }
+
+    _write(chunk, encoding, done) {
+      if (this.pending) {
+        this.#waiting = { resume: () => this._write(chunk, encoding, done), done }
+        return
+      }
+      try {
+        if (!this.headersSent) this.respond()
+        if (this._localEnd) throw h2Error('ERR_HTTP2_STREAM_CLOSED', 'The stream is already closed')
+        this._touch()
+        this.session._scheduleData(this, chunk, done)
+      } catch (error) {
+        done(error)
+      }
+    }
+    _final(done) {
+      if (this.pending) {
+        this.#waiting = { resume: () => this._final(done), done }
+        return
+      }
+      try {
+        if (!this.headersSent) this.respond({}, { endStream: true })
+        if (!this._localEnd && this._waitForTrailers) {
+          this.#trailersReady = true
+          process.nextTick(() => {
+            if (!this.destroyed && !this.emit('wantTrailers')) this.sendTrailers({})
+          })
+        } else if (!this._localEnd) {
+          this.session._writeFrame(FRAME.DATA, FLAGS.END_STREAM, this.id)
+          this._localEnd = true
+        }
+        done()
+      } catch (error) {
+        done(error)
+      }
+    }
+    sendTrailers(headers) {
+      if (this.sentTrailers) throw h2Error('ERR_HTTP2_TRAILERS_ALREADY_SENT', 'Trailing headers have already been sent')
+      if (!this.#trailersReady) throw h2Error('ERR_HTTP2_TRAILERS_NOT_READY', 'Trailing headers are not ready')
+      const fields = outgoingFields(headers, 'trailers', api.sensitiveHeaders, {}, this.session._strictFields)
+      if (fields.pairs.length) this.session._headers(this.id, fields, true)
+      else this.session._writeFrame(FRAME.DATA, FLAGS.END_STREAM, this.id)
+      this.sentTrailers = fields.headers
+      this._localEnd = true
+      this._complete()
+    }
+
+    _complete() {
+      if (this._localEnd && this._remoteEnd && this.writableFinished && this.readableEnded) this.destroy()
+    }
+    close(code = 0, callback) {
+      if (typeof code !== 'number') invalidArgumentType('code', 'of type number', code)
+      if (callback) this.once('close', callback)
+      if (this.destroyed) return
+      this.rstCode = code
+      const error = code && code !== 8 ? h2Error('ERR_HTTP2_STREAM_ERROR', 'Stream closed with code ' + code) : undefined
+      this.destroy(error)
+    }
+    _destroy(error, done) {
+      clearTimeout(this.#timer)
+      if (!this.writableEnded && !this.aborted) {
+        this.aborted = true
+        this.emit('aborted')
+      }
+      if (error && !this.rstCode) this.rstCode = error.name === 'AbortError' ? 8 : 2
+      this.session._retire(this, error)
+      if (this.#waiting) process.nextTick(this.#waiting.done, error)
+      this.#waiting = undefined
+      done(error)
+    }
+  }
+
+  class ClientHttp2Stream extends Http2Stream {}
+
+  class ServerHttp2Stream extends Http2Stream {
+    get pushAllowed() {
+      return !this.destroyed && !this.session.closed && this.session._remote.enablePush && this.id % 2 === 1
+    }
+    pushStream(headers, options, callback) {
+      if (typeof options === 'function') {
+        callback = options
+        options = {}
+      }
+      if (typeof callback !== 'function') invalidArgumentType('callback', 'of type function', callback)
+      if (!this.pushAllowed) throw h2Error('ERR_HTTP2_PUSH_DISABLED', 'HTTP/2 client has disabled push streams')
+      this.session._push(this, headers, options ?? {}, callback)
+    }
+    respond(headers = {}, options = {}) {
+      if (this.destroyed) throw h2Error('ERR_HTTP2_INVALID_STREAM', 'The stream has been destroyed')
+      if (this.headersSent) throw h2Error('ERR_HTTP2_HEADERS_SENT', 'Response has already been initiated.')
+      const fields = outgoingFields(headers, 'response', api.sensitiveHeaders, {
+        sendDate: options.sendDate !== false,
+      }, this.session._strictFields)
+      const status = fields.headers[':status']
+      if (status < 200) throw h2Error('ERR_HTTP2_INFO_STATUS_NOT_ALLOWED', 'Informational status not allowed', RangeError)
+      const empty = this.headRequest || status === 204 || status === 205 || status === 304
+      this._waitForTrailers = !empty && !!options.waitForTrailers
+      const end = empty || !!options.endStream
+      this._localEnd = end && !this._waitForTrailers
+      this.session._headers(this.id, fields, this._localEnd)
+      this.sentHeaders = fields.headers
+      if (end && !this.writableEnded) this.end()
+    }
+    additionalHeaders(headers) {
+      if (this.headersSent) throw h2Error('ERR_HTTP2_HEADERS_AFTER_RESPOND', 'Response has already been initiated.')
+      const fields = outgoingFields(headers, 'response', api.sensitiveHeaders, {}, this.session._strictFields)
+      if (fields.headers[':status'] >= 200) throw h2Error('ERR_HTTP2_INVALID_INFO_STATUS', 'Invalid informational status', RangeError)
+      this.session._headers(this.id, fields, false)
+      this.sentInfoHeaders.push(fields.headers)
+    }
+  }
+
+  constructorNames({ Http2Stream, ClientHttp2Stream, ServerHttp2Stream })
+  return { ClientHttp2Stream, ServerHttp2Stream }
+}

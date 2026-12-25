@@ -151,7 +151,9 @@ export function createLoader(sources, builtins, memory, resources = false, links
     if (compiled) return { ...compiled, target: operationTarget }
   }
   function plan(file) {
-    if (!hasHostCalls || wasmPaths.has(file) || file.endsWith('.json') || file.endsWith('.node') || file.startsWith('node:')) return
+    // 启动时尚未注册的钩子可能生成新的宿主调用，必须以本次实际源码为准。
+    if (!hasHostCalls && !lookup.hasSource(file)) return
+    if (wasmPaths.has(file) || file.endsWith('.json') || file.endsWith('.node') || file.startsWith('node:')) return
     if (plans.has(file)) return plans.get(file) ?? undefined
     plans.set(file, null)
     try {
@@ -268,13 +270,14 @@ export function createLoader(sources, builtins, memory, resources = false, links
         },
       },
       async load(name, options) {
-        const target = resolveImport(name)
         if (options !== undefined && (options == null || typeof options !== 'object')) throw new TypeError('Invalid import options')
+        const target = lookup.async ? await lookup.async(name, dir, file, options?.with) : resolveImport(name)
         validateAttributes(target, options?.with)
         return importFile(target, chain)
       },
       async loadStatic(name, attributes) {
-        const target = links?.get(file)?.get(name) ?? resolveImport(name)
+        const target = links?.get(file)?.get(name) ??
+          (lookup.async ? await lookup.async(name, dir, file, attributes) : resolveImport(name))
         validateAttributes(target, attributes)
         const partial = link(target)
         if (partial) return partial
@@ -702,10 +705,10 @@ export function createLoader(sources, builtins, memory, resources = false, links
     ? (name = '.env') => loadEnvironment(builtins.fs.readFileSync(name, 'utf8'))
     : hostOperation('loadEnvFile', async (name = '.env') => loadEnvironment(await builtins.fs.promises.readFile(name, 'utf8')))
   Module.Module = Module
-  const lookup = moduleAPI(Module, files, builtins.url, resolve, file => cache[file] || completed.has(file), file => {
+  const lookup = moduleAPI(Module, files, builtins.url, resolve, file => cache[file] || completed.has(file) || namespaces.has(file), file => {
     plans.delete(file)
     requirements.delete(file)
-  })
+  }, builtins.worker_threads.Worker)
   for (const key of ['isBuiltin', 'createRequire', 'runMain']) {
     Object.defineProperty(Module, key, { enumerable: true })
   }

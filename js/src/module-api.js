@@ -1,7 +1,8 @@
 import path from 'path-browserify'
 import { canonical, modulePaths } from './resolver'
 import { stripTypeScriptTypes, typeScriptFile, typeScriptLoader } from './module-types'
-import { detectsModule } from './esm'
+import { detectsModule, moduleRequirements } from './esm'
+import { hookWorker } from './module-register'
 
 function invalid(code, message) {
   throw Object.assign(new TypeError(message), { code })
@@ -33,7 +34,7 @@ function chain(hooks, key, value, context, fallback) {
   return invoke(hooks.length - 1, value, context)
 }
 
-export function moduleAPI(Module, files, url, resolve, cached, invalidate) {
+export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worker) {
   const prefix = '(function (exports, require, module, __filename, __dirname) { '
   const suffix = '\n});'
   let wrapper = [prefix, suffix]
@@ -195,6 +196,9 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate) {
         source: sourceFile.startsWith('node:') ? null : read(sourceFile),
       }
     })
+    return normalizeSource(address, context, result)
+  }
+  function normalizeSource(address, context, result) {
     if (address.startsWith('node:')) return
     let source = result.source
     if (ArrayBuffer.isView(source) || source instanceof ArrayBuffer) source = new TextDecoder().decode(source)
@@ -207,6 +211,157 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate) {
     }
     return { source, format: kind }
   }
+
+  function dataModule(address) {
+    const { pathname } = new URL(address)
+    const comma = pathname.indexOf(',')
+    const metadata = pathname.slice(0, comma)
+    if (comma < 0 || !/^(?:text|application)\/javascript(?:;|$)/i.test(metadata)) {
+      invalid('ERR_UNKNOWN_MODULE_FORMAT', 'Expected a JavaScript data URL')
+    }
+    const text = decodeURIComponent(pathname.slice(comma + 1))
+    return /;base64$/i.test(metadata) ? Buffer.from(text, 'base64').toString() : text
+  }
+
+  // 只有内存卷或导入的项目文件表参与解析。默认加载绝不把钩子给出的路径交给宿主文件端口。
+  function defaultResolve(name, context) {
+    const parent = context.parentURL ?? 'data:'
+    if (name.startsWith('data:')) return { url: new URL(name).href, format: 'module' }
+    if (/^[a-z][\w+.-]*:/i.test(name) && !/^(?:node|file):/.test(name)) {
+      return { url: new URL(name).href }
+    }
+    if (!parent.startsWith('file:') && !name.startsWith('file:') && !Module.isBuiltin(name)) {
+      invalid('ERR_UNSUPPORTED_RESOLVE_REQUEST', 'Cannot resolve ' + name + ' from ' + parent)
+    }
+    const origin = parent.startsWith('file:') ? toFile(parent) : '/entry.mjs'
+    try {
+      const file = resolve(toFile(name), path.dirname(origin), 'import', origin)
+      return { url: toURL(file), format: format(file) }
+    } catch (error) {
+      if (error.code === 'MODULE_NOT_FOUND') error.code = 'ERR_MODULE_NOT_FOUND'
+      throw error
+    }
+  }
+  function defaultLoad(address, context) {
+    if (address.startsWith('node:')) return { format: 'builtin', source: null }
+    if (address.startsWith('data:')) return { format: 'module', source: dataModule(address) }
+    if (!address.startsWith('file:')) {
+      throw Object.assign(new Error('Unsupported URL ' + address), { code: 'ERR_UNSUPPORTED_ESM_URL_SCHEME' })
+    }
+    const file = canonical(toFile(address))
+    const source = read(file)
+    if (source === undefined) {
+      throw Object.assign(new Error('Cannot find module ' + file), { code: 'ERR_MODULE_NOT_FOUND' })
+    }
+    return { format: context.format ?? format(file), source }
+  }
+
+  // 只将注册模块及其静态源码依赖传入独立 Worker。挂钩模块的私有全局变量和初始化数据留在子会话。
+  function hookSources(entry) {
+    const records = new Map()
+    function visit(target) {
+      if (records.has(target.url) || target.format === 'builtin') return
+      const result = normalizeSource(target.url, target, defaultLoad(target.url, target))
+      const record = { ...result, url: target.url, links: [] }
+      records.set(target.url, record)
+      if (result.format !== 'module') return
+      for (const dependency of moduleRequirements(record.source).dependencies) {
+        const child = defaultResolve(dependency, { parentURL: target.url })
+        record.links.push([dependency, child.url])
+        visit(child)
+      }
+    }
+    visit(entry)
+    return [...records.values()]
+  }
+
+  let remote
+  const registrations = new Set()
+  const loading = new Map()
+  Module.register = function register(specifier, parentURL = 'data:', options) {
+    if (parentURL && typeof parentURL === 'object' && !(parentURL instanceof URL)) {
+      options = parentURL
+      parentURL = options.parentURL ?? 'data:'
+    }
+    const input = { specifier: String(specifier), parentURL: String(parentURL), data: options?.data, records: [] }
+    try {
+      const entry = defaultResolve(input.specifier, input)
+      input.records = hookSources(entry)
+      input.address = entry.url
+    } catch (error) {
+      // 已有钩子可以自行解析此名称或提供虚拟模块，最终由子会话中的链决定是否失败。
+      if (!remote) throw error
+    }
+    const first = !remote
+    remote ??= hookWorker(Worker, (action, input, context) => {
+      if (action === 'resolve') return defaultResolve(input, context)
+      if (action !== 'load') invalid('ERR_INVALID_ARG_VALUE', 'Unknown loader operation')
+      const value = defaultLoad(input, context)
+      if (typeof value.source === 'string') value.source = new TextEncoder().encode(value.source)
+      return value
+    })
+    // 系统端口不能同步等待另一会话。register 返回 undefined，由下一次异步导入等待初始化和接收错误。
+    let pending
+    try {
+      pending = remote('register', input, undefined, options?.transferList)
+    } catch (error) {
+      // 首条消息无法克隆时，还没有已安装的钩子，不保留空闲 Worker。
+      if (first) {
+        remote.terminate(error)
+        remote = undefined
+      }
+      throw error
+    }
+    registrations.add(pending)
+    pending.then(() => registrations.delete(pending), () => {})
+    lookup.async = importWithHooks
+  }
+
+  async function importWithHooks(name, directory, parent, attributes) {
+    for (const registration of registrations) {
+      try {
+        await registration
+      } finally {
+        registrations.delete(registration)
+      }
+    }
+    const context = {
+      parentURL: toURL(parent || path.join(directory, 'entry.mjs')),
+      conditions: ['node', 'import', 'module-sync'],
+      importAttributes: attributes ?? {},
+    }
+    const synchronous = hooks.slice()
+    const invoke = (action, value, options) => chain(synchronous, action, value, options,
+      (input, fields) => remote(action, input, fields))
+    const result = await invoke('resolve', String(name), context)
+    if (typeof result?.url !== 'string') invalid('ERR_INVALID_RETURN_PROPERTY_VALUE', 'Expected a URL')
+    const address = new URL(result.url).href
+    const builtin = address.startsWith('node:')
+    const file = builtin ? resolve(address, directory, 'import') : address.startsWith('file:')
+      ? canonical(toFile(address)) : '/@hooks//' + encodeURIComponent(address) + '.js'
+    if (!builtin && !address.startsWith('file:')) virtual.set(file, address)
+    if (cached(file)) return file
+    if (loading.has(file)) return loading.get(file)
+    const options = { format: result.format, importAttributes: result.importAttributes ?? context.importAttributes }
+    const job = Promise.resolve().then(async () => {
+      const loaded = await invoke('load', address, options)
+      if (!builtin) {
+        const record = normalizeSource(address, options, loaded)
+        if (!['module', 'commonjs', 'json'].includes(record.format)) {
+          invalid('ERR_UNKNOWN_MODULE_FORMAT', 'Unknown format for ' + address)
+        }
+        sources.set(file, record)
+        invalidate(file)
+      }
+      return file
+    })
+    loading.set(file, job)
+    try {
+      return await job
+    } finally {
+      loading.delete(file)
+    }
+  }
   // 直接调用实例 load 不经过 resolve，也不能污染普通 require 的源码缓存。
   lookup.manualSource = file => {
     if (!hooks.some(hook => hook.load)) return moduleText(file)
@@ -217,6 +372,7 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate) {
     }).source
   }
   lookup.url = toURL
+  lookup.hasSource = file => sources.has(file)
   lookup.hasHooks = () => hooks.length > 0
   lookup.customWrapper = () => wrap !== defaultWrap || wrapper[0] !== prefix || wrapper[1] !== suffix
   return lookup

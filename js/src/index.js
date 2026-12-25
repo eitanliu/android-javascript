@@ -29,10 +29,13 @@ import { httpClient } from './http'
 import { installProxy } from './proxy'
 import { httpServer } from './http-server'
 import { http2 } from './http2-settings'
+import { createHttp2Transport } from './http2-transport'
+import { inspector, inspectorPromises } from './inspector'
 import { configureCluster } from './cluster'
 import { wasi } from './wasi'
 import { vm } from './vm'
 import { v8 } from './v8-serialization'
+import { v8Runtime } from './v8-runtime'
 import { repl } from './repl'
 import { socketModules } from './sockets'
 import { dnsModules } from './dns'
@@ -173,6 +176,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   if (system.childProcesses) installChildProcesses(request, os.constants, system.nativeChildSignals)
   processInfo(process, os, request, system)
   const sockets = socketModules(request, system)
+  Object.assign(http2, createHttp2Transport(sockets.net, sockets.tls, http2))
+  Object.assign(v8, v8Runtime)
   accessors(sockets.net, ['BlockList', 'SocketAddress'])
   constants.defaultCoreCipherList = sockets.tls.DEFAULT_CIPHERS
   crypto.constants.defaultCoreCipherList = constants.defaultCoreCipherList
@@ -216,6 +221,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,
     http, https, http2, wasi, vm, v8,
+    inspector, 'inspector/promises': inspectorPromises,
     get repl() {
       loadDomain()
       return repl

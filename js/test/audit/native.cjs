@@ -514,7 +514,8 @@ for (const name of fs.readdirSync(folder).filter(file => file.startsWith('parity
       return
     }
     if (name === 'parity-domain.js' || name === 'parity-domain-context.js' || name === 'parity-signals.js' ||
-        name === 'parity-scheduling-surface.js' || name.startsWith('parity-memory-test-')) {
+        name === 'parity-scheduling-surface.js' || name === 'parity-memory-module-register.js' ||
+        name.startsWith('parity-memory-test-')) {
       // 独立进程隔离异常捕获器和信号监听，也避免外层 --test-name-pattern 过滤 run() 的内部测试。
       const script = '(async () => { ' + source + '\n })().then(() => process.stdout.write("done"))'
       const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 5000 })
@@ -534,7 +535,13 @@ for (const name of fs.readdirSync(host).filter(file => file.endsWith('.js'))) {
     const dir = fs.mkdtempSync(path.join(output, 'host-'))
     try {
       process.chdir(dir)
-      if (name === 'report-signal.js') {
+      if (name.endsWith('-module-register.js')) {
+        // 异步加载钩子在注册后持续生效，每例单独启动，避免改写后续用例的导入。
+        const program = '(async () => { ' + source + '\n })().then(() => process.stdout.write("done"))'
+        const result = spawnSync(process.execPath, ['-e', program], { encoding: 'utf8', timeout: 10000 })
+        assert.equal(result.status, 0, result.error?.message ?? result.stderr)
+        assert.equal(result.stdout, 'done')
+      } else if (name === 'report-signal.js') {
         // 测试运行器会自行安装报告信号，单独启动普通 Node 进程核对默认状态和事件。
         const setup = "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url)\n"
         const result = spawnSync(process.execPath, ['--input-type=module', '-e', setup + source], {
