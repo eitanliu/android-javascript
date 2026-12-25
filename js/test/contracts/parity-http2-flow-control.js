@@ -100,6 +100,38 @@ try {
   assert.equal(headers['x-value'], 'a, b')
   response.end('accepted')
   await ending
+
+  // 非零复位只终止该请求，回调收到协议错误码，连接仍可使用。
+  const failing = once(server, 'stream')
+  const rejected = client.request({ ':path': '/reset' })
+  const rejectedError = once(rejected, 'error')
+  const [bad] = await failing
+  const resetError = once(bad, 'error')
+  bad.close(h2.constants.NGHTTP2_PROTOCOL_ERROR)
+  for (const [error] of await Promise.all([resetError, rejectedError])) {
+    assert.equal(error.code, 'ERR_HTTP2_STREAM_ERROR')
+    assert.equal(error.message, 'Stream closed with error code NGHTTP2_PROTOCOL_ERROR')
+  }
+  assert.equal(rejected.rstCode, h2.constants.NGHTTP2_PROTOCOL_ERROR)
+  assert.equal(rejected.session, undefined)
+
+  // 正常 close 不能截断已交给 end 的大响应，即使最初的窗口只能发出其中一小部分。
+  const finalStream = once(server, 'stream')
+  const download = client.request({ ':path': '/final' })
+  const pieces = []
+  download.on('data', chunk => pieces.push(chunk))
+  const finished = once(download, 'end')
+  const [outbound] = await finalStream
+  assert.throws(() => outbound.close(-1), { code: 'ERR_OUT_OF_RANGE' })
+  assert.throws(() => outbound.close(0, 1), { code: 'ERR_INVALID_ARG_TYPE' })
+  const body = Buffer.alloc(150003, 87)
+  outbound.respond({ ':status': 200, 'content-length': body.length })
+  outbound.end(body)
+  outbound.close()
+  assert.equal(outbound.closed, true)
+  await finished
+  assert.deepEqual(Buffer.concat(pieces), body)
+  assert.equal(download.rstCode, h2.constants.NGHTTP2_NO_ERROR)
 } finally {
   client.destroy()
   server.destroy()

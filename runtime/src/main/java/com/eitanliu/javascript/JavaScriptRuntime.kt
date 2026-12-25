@@ -176,20 +176,12 @@ class JavaScriptRuntime private constructor(
             )
             openSession(child, pipe, snapshot)
         }
+        val heapBytes = options.heapBytes
         val session = synchronized(sessions) {
             check(!closed) { "Runtime closed" }
-            val settings = IsolateStartupParameters()
-            if (options.heapBytes > 0) {
-                if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_ISOLATE_MAX_HEAP_SIZE)) {
-                    settings.maxHeapSizeBytes = options.heapBytes
-                } else error("Heap limit unsupported")
-            }
-            // AndroidX 对求值结果和消息端口共用同一参数，使用其可表示的完整范围。
-            if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_EVALUATE_WITHOUT_TRANSACTION_LIMIT)) {
-                settings.maxEvaluationReturnSizeBytes = Int.MAX_VALUE
-            }
-            val isolate = sandbox.createIsolate(settings)
-            Session(isolate, options.copy(functions = options.functions.toMap()), app, workers) {
+            val isolate = createIsolate(heapBytes)
+            val contexts = SessionContexts { createIsolate(heapBytes) }
+            Session(isolate, options.copy(functions = options.functions.toMap()), app, workers, contexts) {
                 synchronized(sessions) {
                     sessions.remove(it)
                 }
@@ -202,6 +194,20 @@ class JavaScriptRuntime private constructor(
             session.close()
             throw error
         }
+    }
+
+    private fun createIsolate(heapBytes: Long): JavaScriptIsolate {
+        val settings = IsolateStartupParameters()
+        if (heapBytes > 0) {
+            if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_ISOLATE_MAX_HEAP_SIZE)) {
+                settings.maxHeapSizeBytes = heapBytes
+            } else error("Heap limit unsupported")
+        }
+        // AndroidX 对求值结果和消息端口共用同一参数，使用其可表示的完整范围。
+        if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_EVALUATE_WITHOUT_TRANSACTION_LIMIT)) {
+            settings.maxEvaluationReturnSizeBytes = Int.MAX_VALUE
+        }
+        return sandbox.createIsolate(settings)
     }
 
     override fun close() {
@@ -220,6 +226,7 @@ private class Session(
     private val options: SessionOptions,
     app: Context,
     private val workers: SessionWorkers,
+    contexts: SessionContexts,
     private val onClose: (Session) -> Unit,
 ) : JavaScriptSession {
     companion object {
@@ -232,7 +239,7 @@ private class Session(
     private class ExitStatus(val code: Int, val signal: String?)
     private val exit = AtomicReference<ExitStatus?>()
     private val stopped = CompletableDeferred<Unit>()
-    private val bridge = HostBridge(options, app, ::recordExit, workers)
+    private val bridge = HostBridge(options, app, ::recordExit, workers, contexts)
 
     private fun recordExit(code: Int) {
         exit.compareAndSet(null, ExitStatus(code, bridge.exitSignal))

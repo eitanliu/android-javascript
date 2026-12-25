@@ -4,6 +4,12 @@ import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 
 export function makeHttp2Streams(Duplex, api) {
+  const resetNames = new Map([
+    'PROTOCOL_ERROR', 'INTERNAL_ERROR', 'FLOW_CONTROL_ERROR', 'SETTINGS_TIMEOUT', 'STREAM_CLOSED',
+    'FRAME_SIZE_ERROR', 'REFUSED_STREAM', 'COMPRESSION_ERROR', 'CONNECT_ERROR', 'ENHANCE_YOUR_CALM',
+    'INADEQUATE_SECURITY', 'HTTP_1_1_REQUIRED',
+  ].map(name => [api.constants['NGHTTP2_' + name], 'NGHTTP2_' + name]))
+
   class Http2Stream extends Duplex {
     #timer
     #credit = 0
@@ -13,6 +19,7 @@ export function makeHttp2Streams(Duplex, api) {
     #received = 0
     #expected
     #trailersReady = false
+    #closing = false
 
     constructor(session, id) {
       super({ allowHalfOpen: true, autoDestroy: false })
@@ -31,6 +38,7 @@ export function makeHttp2Streams(Duplex, api) {
     }
 
     get pending() { return this.id === undefined }
+    get closed() { return this.#closing || this.destroyed || this._localEnd && this._remoteEnd }
     get headersSent() { return this.sentHeaders !== undefined }
     get state() {
       if (this.pending || this.destroyed) return {}
@@ -141,6 +149,7 @@ export function makeHttp2Streams(Duplex, api) {
       }
     }
     sendTrailers(headers) {
+      if (this.destroyed) throw h2Error('ERR_HTTP2_INVALID_STREAM', 'The stream has been destroyed')
       if (this.sentTrailers) throw h2Error('ERR_HTTP2_TRAILERS_ALREADY_SENT', 'Trailing headers have already been sent')
       if (!this.#trailersReady) throw h2Error('ERR_HTTP2_TRAILERS_NOT_READY', 'Trailing headers are not ready')
       const fields = outgoingFields(headers, 'trailers', api.sensitiveHeaders, {}, this.session._strictFields)
@@ -152,14 +161,28 @@ export function makeHttp2Streams(Duplex, api) {
     }
 
     _complete() {
-      if (this._localEnd && this._remoteEnd && this.writableFinished && this.readableEnded) this.destroy()
+      if (this._localEnd && this.writableFinished && (this.#closing || this._remoteEnd && this.readableEnded)) {
+        this.destroy()
+      }
     }
     close(code = 0, callback) {
       if (typeof code !== 'number') invalidArgumentType('code', 'of type number', code)
+      if (!Number.isInteger(code) || code < 0 || code > 0xffffffff) {
+        throw h2Error('ERR_OUT_OF_RANGE', 'Invalid HTTP/2 reset code', RangeError)
+      }
+      if (callback !== undefined && typeof callback !== 'function') {
+        invalidArgumentType('callback', 'of type function', callback)
+      }
+      if (this.destroyed || this.#closing && !this._peerReset) return
       if (callback) this.once('close', callback)
-      if (this.destroyed) return
+      this.#closing = true
+      this.setTimeout(0)
+      this.removeAllListeners('timeout')
       this.rstCode = code
-      const error = code && code !== 8 ? h2Error('ERR_HTTP2_STREAM_ERROR', 'Stream closed with code ' + code) : undefined
+      // 正常关闭必须排在已经调用 end() 提交的全部 DATA 帧之后。显式销毁、非零错误和对端复位无需等待。
+      if (!code && !this._peerReset && this.writableEnded && !this.writableFinished) return
+      const error = code && code !== 8 ? h2Error('ERR_HTTP2_STREAM_ERROR',
+        'Stream closed with error code ' + (resetNames.get(code) ?? code)) : undefined
       this.destroy(error)
     }
     _destroy(error, done) {
@@ -170,6 +193,7 @@ export function makeHttp2Streams(Duplex, api) {
       }
       if (error && !this.rstCode) this.rstCode = error.name === 'AbortError' ? 8 : 2
       this.session._retire(this, error)
+      this.session = undefined
       if (this.#waiting) process.nextTick(this.#waiting.done, error)
       this.#waiting = undefined
       done(error)

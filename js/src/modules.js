@@ -4,7 +4,7 @@ import { compileCommonJs, executeModule, moduleRequirements } from './esm'
 import { findSourceMap, getSourceMapsSupport, registerMap, setSourceMapsSupport, SourceMap } from './source-maps'
 import { onVolumeChange } from './memory-volume'
 import { bindings } from './bindings'
-import { prepareCalls, processPattern, randomPattern, socketPattern } from './host-calls'
+import { contextPattern, prepareCalls, processPattern, randomPattern, socketPattern } from './host-calls'
 import { alternateCall, exposedOperation, hostOperation, isHostOperation, operationTarget } from './host-sync'
 import { identityChanges, usageQueries } from './process-info'
 import { prepareContexts } from './context-calls'
@@ -93,6 +93,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
     for (const file of requirements.keys()) if (!completed.has(file)) requirements.delete(file)
   })
   const aliases = new Map([
+    [builtins.vm, 'vm'], [builtins.vm.Script, 'scriptFactory'], [builtins.vm.createScript, 'scriptFactory'],
+    [builtins.vm.runInContext, 'control'], [builtins.vm.runInNewContext, 'control'],
     [builtins.child_process, 'child_process'],
     [builtins.zlib, 'zlib'],
     [builtins.fs, 'fs'], [builtins.fs.promises, 'promises'], [builtins.process, 'process'],
@@ -122,7 +124,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     const value = descriptor.value
     return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
   }
-  const platformCall = text => socketPattern.test(text) || randomPattern.test(text) || processPattern.test(text) ||
+  const platformCall = text => contextPattern.test(text) || socketPattern.test(text) || randomPattern.test(text) || processPattern.test(text) ||
     /\b(?:zlib|Atomics|node:sqlite|child_process|AsyncLocalStorage|async_hooks)\b/.test(text)
   const hasHostCalls = resources || lazyReads || Object.values(sources).some(text =>
     platformCall(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))

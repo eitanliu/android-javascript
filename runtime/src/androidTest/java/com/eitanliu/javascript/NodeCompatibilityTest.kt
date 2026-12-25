@@ -92,10 +92,28 @@ class NodeCompatibilityTest {
             val modules = if (test.getValue("npm").jsonPrimitive.boolean) {
                 NodeProject.load(context.assets, "npm-fixture/project")
             } else emptyMap()
+            // 仅允许脚本命令用例启动各自的 CommonJS 样本，不授权系统命令和运行期磁盘访问。
+            val scripts = if (mode == "script-command") {
+                val project = NodeProject.load(directory)
+                val permitted = when (test.getValue("id").jsonPrimitive.content) {
+                    "behavior/process-script-no-warnings" -> listOf("--no-warnings", "process-warnings.cjs")
+                    "behavior/process-commonjs-entry" -> listOf("process-main.cjs")
+                    else -> error("Unknown script command case")
+                }
+                runtime.scriptProcesses { request ->
+                    if (request.file == "/android-javascript" && request.arguments == permitted &&
+                        request.cwd == "/" && request.environment.isEmpty() &&
+                        request.stdio == listOf("pipe", "pipe", "pipe") && !request.detached
+                    ) ScriptCommand(permitted, project) else null
+                }
+            } else null
             val options = SessionOptions(
                 modules = modules,
                 memoryFileSystem = mode == "memory",
+                useNodeReleaseMetadata = mode == "node-release-metadata",
+                childProcessAccess = scripts,
                 fileAccess = when {
+                    mode == "script-command" -> null
                     mode == "links" -> FileAccess(directory, writable = true, links = true)
                     mode == "files" || fixtures.isNotEmpty() -> FileAccess(directory, writable = true)
                     else -> null

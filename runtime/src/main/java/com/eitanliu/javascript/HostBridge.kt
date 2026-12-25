@@ -48,6 +48,7 @@ class HostBridge(
     app: Context? = null,
     private val onExit: (Int) -> Unit = {},
     private val workers: SessionWorkers? = null,
+    private val contexts: SessionContexts? = null,
 ) : AutoCloseable {
     private val dispatcher = Dispatchers.Default.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -189,6 +190,7 @@ class HostBridge(
                         output = packet.buffers
                         packet.value
                     }
+                    "context" -> checkNotNull(contexts).perform(args)
                     "atomic" -> checkNotNull(workers).memory.atomic(args)
                     "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
@@ -233,6 +235,7 @@ class HostBridge(
             } catch (error: Exception) {
                 ensureActive()
                 val code = when {
+                    error is SessionContexts.Failure -> error.code
                     error is SecurityException -> "EACCES"
                     error is BindException -> "EADDRINUSE"
                     method == "child" && error.message == "EPIPE" -> "EPIPE"
@@ -272,6 +275,7 @@ class HostBridge(
     @Synchronized
     override fun close() {
         scope.cancel()
+        contexts?.close()
         workers?.close()
         handles?.close()
         watches?.close()

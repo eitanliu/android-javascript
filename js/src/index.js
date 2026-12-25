@@ -33,7 +33,7 @@ import { createHttp2Transport } from './http2-transport'
 import { inspector, inspectorPromises } from './inspector'
 import { configureCluster } from './cluster'
 import { wasi } from './wasi'
-import { vm } from './vm'
+import { createVM } from './vm'
 import { v8 } from './v8-serialization'
 import { v8Runtime } from './v8-runtime'
 import { repl } from './repl'
@@ -220,7 +220,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     async_hooks: asyncHooks,
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,
-    http, https, http2, wasi, vm, v8,
+    http, https, http2, wasi, vm: createVM(request), v8,
     inspector, 'inspector/promises': inspectorPromises,
     get repl() {
       loadDomain()

@@ -139,6 +139,8 @@ export class RemoteValues {
 
   releaseGroup(group) {
     parameter(group)
+    // 空名称表示没有分组，只能按 objectId 单独释放或在断开时统一清理。
+    if (!group) return
     for (const [id, entry] of this.#objects) if (entry.group === group) this.#objects.delete(id)
   }
 

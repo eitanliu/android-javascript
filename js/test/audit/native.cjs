@@ -535,7 +535,7 @@ for (const name of fs.readdirSync(host).filter(file => file.endsWith('.js'))) {
     const dir = fs.mkdtempSync(path.join(output, 'host-'))
     try {
       process.chdir(dir)
-      if (name.endsWith('-module-register.js')) {
+      if (name.includes('-module-register')) {
         // 异步加载钩子在注册后持续生效，每例单独启动，避免改写后续用例的导入。
         const program = '(async () => { ' + source + '\n })().then(() => process.stdout.write("done"))'
         const result = spawnSync(process.execPath, ['-e', program], { encoding: 'utf8', timeout: 10000 })

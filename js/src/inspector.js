@@ -36,27 +36,37 @@ function validateExecution(params) {
   }
 }
 
+// 等待脚本 Promise 的处理器只捕获可清空的任务槽，断开后不再保留会话或用户回调。
+function observe(promise, task) {
+  Promise.prototype.then.call(promise,
+    value => task.settle?.(value, false),
+    error => task.settle?.(error, true))
+}
+
 class Session extends EventEmitter {
   #values
   #unsubscribe
   #runtimeEnabled = false
   #consoleEnabled = false
   #messages = []
-  #pending = new Set()
+  #pending = new Map()
   #scripts = new Map()
-  #events = new LocalEvents((method, params) => this.#notify(method, params))
+  #events
 
   connect() {
     if (this.#values) fail('ERR_INSPECTOR_ALREADY_CONNECTED', 'The inspector session is already connected')
-    this.#values = new RemoteValues()
+    const store = this.#values = new RemoteValues()
+    this.#events = new LocalEvents((method, params) => {
+      if (store === this.#values) this.#notify(method, params)
+    })
     // 回放范围仅限当前连接的存续期，断开后不会向新连接泄露此前的控制台数据。
     this.#unsubscribe = subscribeConsole((type, values, timestamp, context) => {
-      if (!this.#values) return
+      if (store !== this.#values) return
       if (type === 'clear') this.#discardMessages()
       const entry = { type, values: values.slice(), timestamp, context }
       this.#messages.push(entry)
       if (this.#consoleEnabled) this.#sendMessage(entry)
-      if (this.#runtimeEnabled) this.#sendArguments(entry)
+      if (store === this.#values && this.#runtimeEnabled) this.#sendArguments(entry)
     })
   }
 
@@ -75,34 +85,42 @@ class Session extends EventEmitter {
     this.#unsubscribe = undefined
     this.#messages.length = 0
     this.#events.disconnect()
+    this.#events = undefined
     this.#values.clear()
     this.#values = undefined
     const pending = [...this.#pending]
     this.#pending.clear()
-    for (const finish of pending) finish(commandError('Execution context was destroyed.'))
+    for (const [task, finish] of pending) {
+      task.settle = undefined
+      finish(commandError('Execution context was destroyed.'))
+    }
   }
 
   #notify(method, params) {
+    const store = this.#values
     const notification = { method, params }
     try {
       this.emit(method, notification)
-      this.emit('inspectorNotification', notification)
+      if (store === this.#values) this.emit('inspectorNotification', notification)
     } catch (error) {
       process.emitWarning(error)
     }
   }
 
   #sendMessage({ type, values }) {
-    this.#notify('Console.messageAdded', { message: consoleMessage(type, values) })
+    const store = this.#values
+    const message = consoleMessage(type, values)
+    if (store === this.#values) this.#notify('Console.messageAdded', { message })
   }
 
   #sendArguments({ type, values, timestamp, context }) {
+    const store = this.#values
     const params = {
       type, timestamp, executionContextId: contextId,
-      args: values.map(value => this.#values.encode(value, { objectGroup: 'console', generatePreview: true })),
+      args: values.map(value => store.encode(value, { objectGroup: 'console', generatePreview: true })),
     }
     if (context) params.context = context
-    this.#notify('Runtime.consoleAPICalled', params)
+    if (store === this.#values) this.#notify('Runtime.consoleAPICalled', params)
   }
 
   #discardMessages() {
@@ -112,22 +130,24 @@ class Session extends EventEmitter {
 
   #enableConsole() {
     if (this.#consoleEnabled) return
+    const store = this.#values
     this.#consoleEnabled = true
     for (const entry of this.#messages.slice()) {
-      if (!this.#consoleEnabled) break
+      if (!this.#consoleEnabled || store !== this.#values) break
       this.#sendMessage(entry)
     }
   }
 
   #enable() {
     if (this.#runtimeEnabled) return
+    const store = this.#values
     this.#runtimeEnabled = true
     const previous = this.#messages.slice()
     this.#notify('Runtime.executionContextCreated', {
       context: { id: contextId, origin: '', name: process.title + '[' + process.pid + ']', auxData: { isDefault: true } },
     })
     for (const entry of previous) {
-      if (!this.#runtimeEnabled) break
+      if (!this.#runtimeEnabled || store !== this.#values) break
       this.#sendArguments(entry)
     }
   }
@@ -140,16 +160,20 @@ class Session extends EventEmitter {
   #answer(value, options, finish) {
     const store = this.#values
     if (!options.awaitPromise) return { result: store.encode(value, options) }
-    this.#pending.add(finish)
-    const settle = (result, failed) => {
-      if (!this.#pending.delete(finish)) return
+    const promise = Promise.resolve(value)
+    if (store !== this.#values) throw commandError('Execution context was destroyed.')
+    const task = {}
+    task.settle = (result, failed) => {
+      if (!this.#pending.delete(task)) return
+      task.settle = undefined
       try {
         finish(null, failed ? store.exception(result, options, true) : { result: store.encode(result, options) })
       } catch (error) {
         finish(error)
       }
     }
-    Promise.resolve(value).then(result => settle(result, false), error => settle(error, true))
+    observe(promise, task)
+    this.#pending.set(task, finish)
   }
 
   #execute(params, finish, call) {

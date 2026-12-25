@@ -16,6 +16,7 @@ const datagramCalls = new Set([
 export const socketPattern = /\b(?:bindSync|connectSync|(?:add|drop)(?:SourceSpecific)?Membership|exportKeyingMaterial)\b/
 export const randomPattern = /\b(?:randomBytes|prng|pseudoRandomBytes|rng|randomFillSync|getRandomValues|checkPrimeSync|generatePrimeSync|createDiffieHellman|DiffieHellman)\b/
 export const processPattern = /\b(?:setuid|seteuid|setgid|setegid|setgroups|initgroups|setPriority|getPriority)\b/
+export const contextPattern = /\b(?:runInContext|runInNewContext)\b/
 
 function property(node) {
   const key = node.property ?? node.key
@@ -25,6 +26,7 @@ function property(node) {
 }
 
 function moduleName(name) {
+  if (name === 'node:vm' || name === 'vm') return 'vm'
   if (name === 'node:sqlite') return 'sqlite'
   if (name === 'child_process' || name === 'node:child_process') return 'child_process'
   if (name === 'fs' || name === 'node:fs') return 'fs'
@@ -39,6 +41,10 @@ function moduleName(name) {
 }
 
 function builtinMember(kind, key) {
+  if (kind === 'vm' && key === 'default') return 'vm'
+  if (kind === 'vm' && (key === 'Script' || key === 'createScript')) return 'scriptFactory'
+  if (kind === 'vm' && (key === 'runInContext' || key === 'runInNewContext')) return 'control'
+  if (kind === 'vmScript' && (key === 'runInContext' || key === 'runInNewContext')) return 'hostMethod'
   if (kind === 'child_process') {
     if (key === 'default') return kind
     if (['spawnSync', 'execSync', 'execFileSync'].includes(key)) return 'control'
@@ -106,7 +112,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (lazyReads && owner === 'fs' && key === 'readFileSync') return 'moduleRead'
     return builtinMember(owner, key)
   }
-  if (!source.includes('Atomics') && !socketPattern.test(source) && !randomPattern.test(source) && !processPattern.test(source) && !(globalKind && source.includes('(')) &&
+  if (!source.includes('Atomics') && !socketPattern.test(source) && !randomPattern.test(source) && !processPattern.test(source) && !contextPattern.test(source) && !(globalKind && source.includes('(')) &&
       !/Sync\b|\b(?:await|Promise|then|catch|finally|chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|memoryUsage|import)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
@@ -376,6 +382,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (node.type === 'ImportExpression') return dependency(staticText(node.source), 'import')
     if (node.type === 'NewExpression' && ['sqliteClass', 'sqliteDerived'].includes(kind(node.callee))) return 'sqliteDb'
     if (node.type === 'NewExpression' && kind(node.callee) === 'udpFactory') return 'udp'
+    if (node.type === 'NewExpression' && kind(node.callee) === 'scriptFactory') return 'vmScript'
     if (node.type === 'NewExpression' && kind(node.callee) === 'tlsFactory') return 'tlsSocket'
     if (node.type === 'NewExpression' && kind(node.callee) === 'logClass') {
       const options = node.arguments[0]
@@ -399,6 +406,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       const callee = kind(node.callee)
       if (callee === 'filesArray' || callee === 'asyncArray') return 'array'
       if (callee === 'udpFactory') return 'udp'
+      if (callee === 'scriptFactory') return 'vmScript'
       if (callee === 'tlsFactory') return 'tlsSocket'
       if (callee === 'openDir' || callee === 'openDirSync') return 'dir'
       if (callee === 'require') return dependency(staticText(node.arguments[0]))
@@ -544,7 +552,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     }
     const name = callee === 'require' ? staticText(node.arguments[0]) : undefined
     if (node.callee.type === 'MemberExpression' && (callee === 'sqliteOpen' ||
-        callee === 'hostMethod' && (!memory || ['udp', 'tlsSocket'].includes(kind(node.callee.object))))) {
+        callee === 'hostMethod' && (!memory || ['udp', 'tlsSocket', 'vmScript'].includes(kind(node.callee.object))))) {
       call.receiver = node.callee.object
       owner.active = true
       continue
