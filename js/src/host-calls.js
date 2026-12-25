@@ -196,7 +196,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       const frame = {
         node, callable: !node.generator && (node.async || local), active: false, calls: [],
         start: parent.type === 'Property' && parent.method ? parent.start : node.start,
-        parent,
+        parent, enclosing: owner,
       }
       frames.set(node, frame)
       scope = { parent: scope, names: new Map() }
@@ -583,6 +583,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   for (const frame of delayed) {
     const { node, parent } = frame
     if (frame.deferred || node.async || node.generator || frame.callable) continue
+    if (parent.type === 'NewExpression' && parent.callee === node) continue
     if (parent.type === 'MethodDefinition' || parent.type === 'PropertyDefinition') continue
     if (parent.type === 'Property' && (parent.kind !== 'init' || parent.method &&
         (parent.computed || property(parent) === '__proto__' || /\bsuper\b/.test(source.slice(node.start, node.end))))) continue
@@ -633,7 +634,8 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (!operation && !wait && !receiver && !deferredCall) {
       if (node.type !== 'CallExpression') continue
       const fn = node.callee
-      if (fn.type === 'Identifier' && scheduled.has(node) && fn.name !== 'eval') {
+      if (scheduled.has(node) && ((fn.type === 'Identifier' && fn.name !== 'eval') ||
+          (fn.type === 'CallExpression' && !optionalReceiver(fn)))) {
         insert(fn.start, name + '.awaited(')
         insert(fn.end, ')')
       } else if (fn.type === 'MemberExpression' && property(fn) === 'bind' && kind(fn.object)?.deferred) {
@@ -686,25 +688,29 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     pieces.push(source.slice(cursor, end))
     return pieces.join('')
   }
-  // 从内向外保留嵌套函数自己的改写。声明的可等待实现与原声明一起提升，放在指令序言之后。
-  for (const { node, parent, deferred } of [...frames.values()].reverse()) {
+  // 嵌套回调只在最近的可等待副本中登记，避免内层副本同时复制进外层的两条路径。
+  // 原函数仍保留本来就能等待的嵌套函数。声明与原函数一起提升，放在指令序言之后。
+  for (const { node, parent, deferred, enclosing } of [...frames.values()].reverse()) {
     if (!deferred?.size) continue
+    let outer = enclosing
+    while (outer && !outer.deferred) outer = outer.enclosing
+    const register = (index, text, before) => insert(index, text, before, outer?.deferred)
     for (const [index, text] of edits) {
       if (index > node.start && index < node.end) insert(index, text, false, deferred)
     }
     const body = render(node.start, node.end, deferred)
     if (node.type === 'FunctionDeclaration') {
       const first = parent.body.find(statement => !statement.directive)
-      insert(first.start, ';' + name + '.callback("",' + node.id.name + ',async ' + body + ');', true)
+      register(first.start, ';' + name + '.callback("",' + node.id.name + ',async ' + body + ');', true)
     } else if (parent.type === 'Property' && parent.method) {
       const key = JSON.stringify(String(property(parent)))
-      insert(node.start, ':' + name + '.callback(' + key + ',{' + key)
-      insert(node.end, '}[' + key + '],async function' + body + ')')
+      register(node.start, ':' + name + '.callback(' + key + ',{' + key)
+      register(node.end, '}[' + key + '],async function' + body + ')')
     } else {
       const inferred = parent.type === 'VariableDeclarator' ? parent.id.name :
         parent.type === 'Property' ? property(parent) : parent.type === 'AssignmentExpression' ? parent.left.name : ''
-      insert(node.start, name + '.callback(' + JSON.stringify(inferred ?? '') + ',')
-      insert(node.end, ',async ' + body + ')')
+      register(node.start, name + '.callback(' + JSON.stringify(inferred ?? '') + ',')
+      register(node.end, ',async ' + body + ')')
     }
   }
   const exposed = new Set()

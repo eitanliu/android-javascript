@@ -75,6 +75,33 @@ test('storedCallbacksUseAwaitingConsumers', async t => {
   assert.equal(reads, 1)
   assert.equal(await run("import { drain } from './scheduler.mjs'; await drain()", true), '[0]')
   assert.equal(reads, 2)
+  assert.equal(await run(`
+    const read = require('fs').readFileSync
+    const readers = [read]
+    const bytes = await readers[0]('/${name}')
+    const fromPromise = await Promise.resolve('/${name}').then(read)
+    ;[bytes[0], fromPromise[0]]
+  `, true), '[0,0]')
+  assert.equal(reads, 4)
+})
+
+// 回调登记下一层回调时，每层只生成一份可等待实现，闭包中的读取和副作用各执行一次。
+test('nestedCallbackQueue', async t => {
+  let reads = 0
+  const run = await sandbox({}, {}, { wasmFiles: { [name]: () => { reads++; return bytes } } })
+  t.after(run.close)
+  const depth = 28
+  const register = Array.from({ length: depth }, (_, index) =>
+    `queue.push(() => { order.push(${index} + read('/${name}')[0])\n`).join('')
+  const result = await run(`
+    const { readFileSync: read } = require('node:fs')
+    const queue = [], order = []
+    ${register}${'})\n'.repeat(depth)}
+    while (queue.length) await queue.shift()()
+    order
+  `, true)
+  assert.deepEqual(JSON.parse(result), Array.from({ length: depth }, (_, i) => i))
+  assert.equal(reads, depth)
 })
 
 for (const memoryFileSystem of [false, true]) {

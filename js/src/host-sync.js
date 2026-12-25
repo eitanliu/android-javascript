@@ -43,7 +43,7 @@ operationTarget.callback = (name, fn, task) => {
   callbacks.set(fn, task)
   return fn
 }
-operationTarget.awaited = fn => callbacks.get(fn) ?? fn
+operationTarget.awaited = fn => callbacks.get(fn) ?? operationTarget(fn)
 
 const reactions = new Set([Promise.prototype.then, Promise.prototype.catch, Promise.prototype.finally])
 operationTarget.scheduled = receiver => receiver == null ? receiver : new Proxy(Object.create(null), {

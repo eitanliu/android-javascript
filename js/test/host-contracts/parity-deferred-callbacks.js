@@ -35,6 +35,9 @@ assert.equal(executions, 5)
 const missing = null
 assert.equal(await missing?.nested.run(), undefined)
 assert.equal(await missing?.run(), undefined)
+const readers = [fs.readFileSync]
+assert.equal((await readers[0](file)).toString(), '39')
+assert.equal((await Promise.resolve(file).then(fs.readFileSync)).toString(), '39')
 
 // 同一个函数由同步和可等待的调用方共用，普通分支不能返回 Promise。
 const read = function (now) {
