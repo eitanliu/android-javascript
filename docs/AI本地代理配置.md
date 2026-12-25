@@ -40,13 +40,21 @@ python3 scripts/save_ai_config.py --serial "$ANDROID_SERIAL" --model "$MODEL_ID"
 python3 scripts/save_ai_config.py --serial "$ANDROID_SERIAL" --model "$MODEL_ID" --verify-only
 ```
 
-脚本会启动调试版，进入「在线对话」，打开设置并通过应用私有管道发送配置。有模型名时自动应用。未指定模型时停在配置界面，可手动输入模型或在列表中选择，随后点击「应用」。更改连接会清空当前对话，生成过程中不会覆盖配置。
+脚本会启动调试版，进入对话设置并通过应用私有管道发送配置。有模型名时自动应用。未指定模型时停在配置界面，可手动输入模型或在列表中选择，随后点击「应用」。普通对话与 Durable 对话共用连接设置，分别保存历史。更改连接会清空两边的历史，生成过程中不会覆盖配置。
+
+使用 `--durable` 进入「Pi AI → Pi Durable → Durable 对话」。模型配置完成后可以用「工具示例」让模型调用内置 Code Mode 沙箱。只有手动发送消息或显式运行[真实推理命令](PI_AI.md)才会发起推理。
+
+```sh
+python3 scripts/save_ai_config.py --durable --serial "$ANDROID_SERIAL" --model "$MODEL_ID" --api openai-responses
+python3 scripts/save_ai_config.py --durable --serial "$ANDROID_SERIAL" --model "$MODEL_ID" --verify-only
+```
 
 | 参数 | 行为 |
 | --- | --- |
 | `--properties PATH` 或 `--new-api-properties PATH` | 显式指定属性文件。相对路径按启动命令时的工作目录解析 |
 | `--serial SERIAL` | 优先于 `ANDROID_SERIAL`。均未设置时只在有一台在线设备的情况下自动选择 |
 | `--api` | 默认 `openai-completions`，还支持 `openai-responses`、`anthropic-messages` |
+| `--durable` | 进入 Durable 对话，核对前台模型和 Code Mode 开关。可与 `--test` 或 `--verify-only` 配合使用 |
 | `--model ID` | 本次选择优先于 `ai-model`，不回写属性文件 |
 | `--list-models` | 仅从电脑请求模型列表，不操作设备 |
 | `--test` | 通过设备端的系统引擎请求模型列表，从列表中选定指定模型。服务不提供列表时可去掉该参数，直接指定模型 |

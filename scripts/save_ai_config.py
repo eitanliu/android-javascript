@@ -102,12 +102,14 @@ class Device:
         run("android", "input", "tap", self.option, "--wait=3000", selector(text),
             error="无法点击目标控件，请检查设备是否解锁、界面是否被遮挡。")
 
-    def open_settings(self):
+    def open_settings(self, durable=False):
         self.adb("run-as", PACKAGE, "id", error="请先安装本项目的 Debug 示例，Release 不提供配置导入。")
         self.adb("am", "start", "-W", "--activity-single-top", "-n", PACKAGE + "/.MainActivity",
                  error="无法启动示例应用。")
         labels = self.wait(bool, "未找到示例界面。")
-        for _ in range(5):
+        visited = set()
+        while frozenset(labels) not in visited:
+            visited.add(frozenset(labels))
             if STRINGS["stop"] in labels:
                 raise SetupError("当前仍在执行脚本或对话，请先等待结束或在界面停止。")
             if STRINGS["pi_importing"] in labels:
@@ -116,7 +118,17 @@ class Device:
                 self.tap(STRINGS["pi_import"])
                 self.wait(lambda text: STRINGS["pi_importing"] in text, "未能打开应用私有管道。")
                 return
-            for key in ("pi_setup", "pi_settings", "pi_online", "pi_ai"):
+            keys = ("pi_setup", "pi_settings", "pi_durable_chat", "pi_online", "pi_ai")
+            if durable:
+                if STRINGS["pi_back"] in labels and STRINGS["pi_durable"] not in labels and (
+                    STRINGS["pi_use_tool"] in labels or STRINGS["pi_ai"] in labels
+                ):
+                    keys = ("pi_back",)
+                elif {STRINGS["pi_lookup"], STRINGS["pi_recovery"], STRINGS["pi_durable"]} <= labels:
+                    keys = ("pi_durable",)
+                elif STRINGS["pi_online"] in labels and STRINGS["pi_lookup"] in labels:
+                    keys = ("pi_lookup",)
+            for key in keys:
                 if STRINGS[key] in labels:
                     self.tap(STRINGS[key])
                     break
@@ -128,17 +140,26 @@ class Device:
 
     def test_models(self, model):
         self.tap(STRINGS["pi_models"])
-        self.wait(lambda text: text and STRINGS["pi_base_url"] not in text,
-                  "设备未能打开模型列表，请查看连接设置中的错误。", seconds=30)
+        labels = self.wait(lambda text: text and STRINGS["pi_base_url"] not in text,
+                           "设备未能打开模型列表，请查看连接设置中的错误。", seconds=30)
         if model:
-            if model not in self.labels():
-                run("android", "input", "scroll", self.option, "--dir=down", "--until=" + selector(model),
-                    "--wait=10000", "scrollable=true", error="设备返回的列表中未找到指定模型。")
+            # 一次快速滚动可能越过目标。保留前后页的重叠区域，逐页核对可见文本。
+            seen = set()
+            while model not in labels:
+                page = frozenset(labels)
+                if page in seen:
+                    raise SetupError("设备返回的列表中未找到指定模型。")
+                seen.add(page)
+                run("android", "input", "scroll", self.option, "--dir=down", "--amount=0.55",
+                    "--speed=730", "scrollable=true", error="无法滚动模型列表。")
+                labels = self.labels()
             self.tap(model)
 
-    def verify(self, model):
-        self.wait(lambda text: model in text and STRINGS["pi_new"] in text,
-                  "未能确认在线对话中选择了指定模型。")
+    def verify(self, model, durable=False):
+        required = {model, STRINGS["pi_new"]}
+        if durable:
+            required.add(STRINGS["pi_code_mode"])
+        self.wait(lambda text: required <= text, "未能确认在线对话中选择了指定模型。")
 
 
 def main():
@@ -147,6 +168,7 @@ def main():
                         help="属性文件，默认使用项目根目录 local.properties")
     parser.add_argument("--model", help="覆盖 ai-model，省略时可在设备上选择")
     parser.add_argument("--api", choices=PROTOCOLS, default=PROTOCOLS[0], help="接口协议")
+    parser.add_argument("--durable", action="store_true", help="进入 Pi Durable 对话并核对 Code Mode 入口")
     parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"), help="目标设备序列号")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--list-models", action="store_true", help="只在电脑查询模型列表")
@@ -165,10 +187,10 @@ def main():
     if args.verify_only:
         if not model:
             raise SetupError("请用 --model 或 ai-model 指定需要核对的模型。")
-        device.verify(model)
+        device.verify(model, args.durable)
         print("前台模型与指定模型一致。")
         return
-    device.open_settings()
+    device.open_settings(args.durable)
     run(*flags, "--device", device.serial, error="配置传输失败，请确认设备处于等待导入状态。")
     labels = device.wait(lambda text: STRINGS["pi_import"] in text, "调试版没有确认导入。")
     if STRINGS["pi_import_failed"] in labels:
@@ -179,7 +201,7 @@ def main():
         print("已填写服务地址和密钥，请在设备上选择模型并点击应用。")
         return
     device.tap(STRINGS["pi_apply"])
-    device.verify(model)
+    device.verify(model, args.durable)
     print("设备已查询模型并应用配置。" if args.test else "设备已应用配置。")
 
 
