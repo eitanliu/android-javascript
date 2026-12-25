@@ -1,0 +1,7 @@
+jdk:
+  - openjdk17
+before_install:
+  - sdkmanager "platforms;android-37.1" "build-tools;36.0.0" "ndk;30.0.16248370"
+  - python3 -m pip install --target build/tools cmake==4.4.5 ninja==1.13.2
+install:
+  - PATH="$PWD/build/tools/cmake/data/bin:$PWD/build/tools/ninja/data/bin:$PATH" ./gradlew publishToMavenLocal

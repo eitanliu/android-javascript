@@ -1,3 +1,4 @@
+import com.android.build.api.dsl.LibraryExtension
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
 import com.android.build.api.variant.LibraryAndroidComponentsExtension
 import com.github.gradle.node.npm.task.NpmTask
@@ -121,6 +122,28 @@ subprojects {
         tasks.named("check").configure { dependsOn(testPiAi) }
     }
     pluginManager.withPlugin("com.android.library") {
+        pluginManager.apply("maven-publish")
+        if (providers.environmentVariable("JITPACK").orNull.toBoolean()) {
+            val owner = providers.environmentVariable("GROUP").get()
+            val repository = providers.environmentVariable("ARTIFACT").get()
+            group = "$owner.$repository"
+            version = providers.environmentVariable("VERSION").get()
+        } else {
+            group = providers.gradleProperty("ARTIFACT_GROUP").get()
+            version = providers.gradleProperty("ARTIFACT_VERSION").get()
+        }
+        extensions.configure<LibraryExtension> {
+            publishing.singleVariant("release")
+        }
+        afterEvaluate {
+            val release = components["release"]
+            extensions.configure<PublishingExtension> {
+                publications.create<MavenPublication>("release") {
+                    from(release)
+                }
+            }
+        }
+
         val js = rootProject.layout.projectDirectory.dir("js")
         val module = project.name
         val usesJavaScriptBundle = module in setOf("runtime", "webview")
