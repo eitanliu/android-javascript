@@ -1,4 +1,4 @@
-# Pi AI 在 Android 系统引擎上的验证
+# Pi AI 与 Pi Durable 在 Android 系统引擎上的验证
 
 ## 运行示例
 
@@ -44,7 +44,7 @@ node js/examples/pi-ai/live.mjs --model "$MODEL_ID" --device "$ANDROID_SERIAL"
 
 ### 离线脚本
 
-在编辑器直接点击「运行」仍使用离线示例。该会话不接收连接配置和网络授权。
+在「Pi AI」页通过下拉菜单选择示例，每项独立保留草稿。「运行」只执行离线示例。可编辑脚本不接收连接配置或网络授权。选择「模型查询」可重跑原来的模型目录示例。
 
 [入口脚本](../app/src/main/java/com/eitanliu/javascript/sample/Examples.kt)导入官方 `fauxProvider()`。[本地工具](../js/examples/pi-ai/lookup.mjs)用 `complete()` 生成工具调用，用 `validateToolCall()` 校验参数，查出 `builtinModels()` 中的实际模型，再将工具结果提交给 `stream()` 并逐段拼接文本。默认结果如下。
 
@@ -56,11 +56,55 @@ openai-responses · 128000 tokens
 
 将最后两个参数改为 `'anthropic', 'claude-haiku-4-5'` 可查到 `anthropic-messages` 和 200000。数字表示目录中的上下文窗口。回复来自[官方离线测试提供程序](https://docs.earendil.com/pi/latest/ai#faux-provider-for-tests)，不消耗云端令牌。换成不存在的模型会报告 `Unknown model`。点击「恢复示例」可还原默认查询。
 
+## Pi Durable
+
+按 [Pi Durable 官方文档](https://docs.earendil.com/pi/latest/durable)接入。普通 Pi AI 对话和 Durable 对话共用连接配置，分别保留历史。切换服务、密钥、协议或模型会清空两边的历史。
+
+### 快速开始
+
+1. 选择「Pi AI → 模型查询 ▾ → Pi Durable」，点击「运行」。默认显示 `assistant · done` 和 `Echo · Pi Durable`。修改输入再运行，观察返回的助手消息。离线回显使用官方 `fauxProvider()`。
+2. [快速开始脚本](../js/examples/pi-ai/quick-start.mjs)通过 `Harness.open` 打开 `MemoryStorage`，创建根会话，提交输入并等待结算。只在输入完成后通过 `root.commit` 读取对应的 `AssistantEntry`，最后关闭 Harness。
+3. [提供程序对照](../js/examples/pi-ai/test/durable.mjs)使用文档中的 `openaiProvider()`、`gpt-6-sol` 和法国首都问题。原生 Node.js 与 Android 都经过官方 SDK 生成流式请求，传输层返回固定的两段文本，提交记录为 `Paris`。此用例不调用该模型的真实服务。
+
+### 挂起与恢复
+
+选择「挂起与恢复」并运行。[示例](../js/examples/pi-ai/recovery.mjs)在第一个系统会话里通过 Code Mode 执行 `6 × 7`，工具等待增量信号时保存检查点和 JSONL 日志。调度器报告没有活动任务后关闭会话。第二个系统会话只接收任务和提交编号，使用同一目录重新打开日志并调用 `resume()`。发送增量后，已完成的乘法不会再次执行。
+
+默认显示 `42 + 1 = 43`、`42 × 2 = 84`。把 `amount` 改为 5 后，第一行变成 `42 + 5 = 47`，下一轮从 `load('product')` 读取的仍是 42。每次点击「运行」使用新的应用私有临时目录，结束、失败或取消后清理。此示例验证同一任务在两个独立会话间接续，不在应用重启后保留用户对话。
+
+原生测试依次启动四个进程，Android 磁盘测试依次创建四个 isolate，分别挂起、只读查看、恢复和复查。只读打开跳过残缺尾行且不改动文件，可写打开修复残行。相同 `requestId` 命中原提交，不增加模型调用。内存卷在同一会话内重开日志。另用两端各自生成的挂起日志在另一端继续执行，验证双向兼容。存储采用官方 `openNodeJsonlStorage`，磁盘用例开启 `fsync`，本轮未覆盖 SQLite。
+
+### Code Mode
+
+选择「Code Mode」后，编辑器接收 QuickJS 脚本。只能调用示例注册的乘法工具，不能访问宿主的 `process`、`require`、`host`、`android` 或 `fetch`。可运行 `text(await api('multiply'))` 查询签名，也可以用下例验证两个并行工具。预期输出两条 `multiply · ok` 和 `42,72`。
+
+```js
+const products = await Promise.all([
+  tools.multiply({ a: 6, b: 7 }),
+  tools.multiply({ a: 8, b: 9 }),
+])
+text(products.join(','))
+```
+
+| 内置沙箱 | 原生 Node.js | Android 系统 JavaScriptEngine |
+| --- | --- | --- |
+| `CodemodeSandbox` | 默认 Worker 模式通过工具、状态、分支和重放对照 | 已调用官方主入口。启动时无法跨 isolate 传递已编译的 `WebAssembly.Module`，AndroidX 也不能共享中断标志所用的 `SharedArrayBuffer`，返回 `sandbox` 错误 |
+| `InlineCodemodeSandbox` | 通过 | [在线工具与恢复示例](../js/examples/pi-ai/codemode.mjs)在当前 isolate 中运行独立 QuickJS VM。计算期间调用线程会被占用，内置中断预算可中止持续计算 |
+| `RemoteCodemodeSandbox` | 通过 | [编辑器](../js/examples/pi-ai/isolated.mjs)用本地 Worker 连接[官方服务端入口](../js/examples/pi-ai/codemode-worker.mjs)。子会话自行按需编译 WASM，父会话执行工具。无需远程服务 |
+
+三种实现都使用原包的 QuickJS VM。脚本失败不会提交本次写入。分支从分叉点继承状态，后续写入相互独立。确定性测试传入相同时钟与随机种子，把序号 2 的结果先交付，仍按 1、2 消费。只有虚拟机指纹一致的执行环境才能接续同一份脚本重放记录。
+
+### Durable 对话
+
+在「Pi Durable」「挂起与恢复」或「Code Mode」下进入「Durable 对话」。先配置连接，再发送普通问题。点击「工具示例」会开启 Code Mode 并填入乘法请求，点击「发送」后可核对工具输出、回复、成功次数和用量。模型决定是否调用工具。这里的代码由模型提供，离线编辑器里的草稿不会上传。
+
+[在线入口](../js/examples/pi-ai/durable-chat.mjs)通过 `root.watch()` 读取生成中的文本，使用已提交的助手记录补齐尾段。每轮在新的内存卷恢复上一轮的 JSONL 快照。只有成功结束才会交还新快照，停止或失败不覆盖上一轮历史。新对话、配置变更或应用进程退出后不再保留对应历史。
+
 ## 包和加载
 
-[依赖锁](../js/examples/pi-ai/package-lock.json)固定 `@earendil-works/pi-ai` 1.11.0。[准备脚本](../js/examples/pi-ai/prepare.mjs)跟踪构建时 Node.js 加载的文件，逐个复制到 APK 的 `assets/pi-ai/` 下。入口为 `chat.mjs` 和 `lookup.mjs`，依赖按原有 `node_modules/` 路径存放，包括包清单、`.manifest.json` 和 `_vendor/`。Android 使用 `NodeProject.load(context.assets, "pi-ai")` 读取目录，在运行时解析 `exports` 的 `import` 条件、子路径、重导出及带类型属性的 JSON。
+[依赖锁](../js/examples/pi-ai/package-lock.json)固定 `@earendil-works/pi-ai`、`pi-durable`、`pi-codemode` 和 `chord` 1.11.0。Code Mode 使用上游锁定的 `quickjs-wasi` 3.6.2。[准备脚本](../js/examples/pi-ai/prepare.mjs)跟踪构建时 Node.js 加载的文件，逐个复制到 APK 的 `assets/pi-ai/` 下。入口、依赖、包清单、`.manifest.json`、`_vendor/` 和 `quickjs.wasm` 均保留相对路径。Android 使用 `NodeProject.load(context.assets, "pi-ai")` 登记项目，在运行时解析 `exports` 的 `import` 条件、子路径、重导出及带类型属性的 JSON。WASM 通过官方 `loadQuickJSWasm()` 按需读取和编译。
 
-Debug 和 Release 各有 630 个原始模块文件。运行库的测试 APK 另有八个测试脚本和七个分类、图像协议依赖，共 645 个模块文件。回环数据和二进制样本单独位于 `assets/pi-fixtures/`，不会作为项目模块加载。
+Debug 和 Release 的 `assets/pi-ai/` 各有 731 个文件，运行库测试 APK 有 749 个，均不计许可文件。回环数据、挂起日志和图片样本单独位于测试 APK 的 `assets/pi-fixtures/`，不会作为项目模块加载。
 
 应用声明联网权限，在线会话只授权用户选择的来源。示例包含 OpenAI 7.59.0、Anthropic SDK 0.129.0 及对应依赖。Android 直接运行原始 npm 文件，SDK 通过标准 `fetch` 读写请求。应用包与测试包分别生成 `assets/pi-ai/NOTICE.txt`，包含[对应版本的上游许可](https://github.com/earendil-works/pi/blob/v1.11.0/LICENSE)和实际所用的第三方声明。三个发布 AAR 不包含示例模块。
 
@@ -109,6 +153,20 @@ Debug 和 Release 各有 630 个原始模块文件。运行库的测试 APK 另�
 | 工具历史 | 逐项核对成功与失败的工具消息。Responses 在 `function_call_output` 中携带图片，Chat Completions 在工具结果后追加含图用户消息，Messages 将错误结果中的图片移到工具结果之后 |
 | 失败与取消 | 生图用例禁用自动重试，核对 429、不支持的输入、缺少提示和错误模型类型。预先取消不会发送请求，中途取消返回 `aborted` 且无图片，服务端观察到连接关闭 |
 
+### Pi Durable 协议与真实推理
+
+2026-12-25 使用 Node.js 24.24.0、API 35 arm64 完整模拟器和系统 WebView 159.0.8154.107。以下两组结果分别来自固定响应和真实模型。
+
+- [固定响应](../js/examples/pi-ai/test/durable-exchange.mjs)覆盖 Chat Completions、Responses、Anthropic Messages。回环服务收到首段 `Pi ` 的回执后才发出末段 `你好`。第二轮从上一轮快照恢复内容，第三次请求带有内置沙箱执行的乘法结果 `1702`。首轮用量 8 个 Token，工具回合 16 个。两端核对协议、请求路径和正文，单独检查 Responses 缓存标识在恢复前后一致，忽略工具输出中的实际耗时数值。另验 401、收到首段后取消、请求中断及免密请求没有认证头。
+- [真实服务](../js/examples/pi-ai/test/live-durable.mjs)沿用本项目配置，两种协议使用同一模型 `deepseek-flash`。第一轮询问法国首都，第二轮要求模型通过 `codemode` 调用 `tools.multiply`。两端均匹配 `Paris` 和 `1702`，工具回合各有 1 次成功的 Code Mode 记录、1 次嵌套乘法和 1 次本地执行。最后一次复测每轮只观察到一次文本更新，分段到达由上面的回环用例验证。
+
+| 协议 | Node.js 首轮 / 工具回合 Token | Android 首轮 / 工具回合 Token |
+| --- | --- | --- |
+| Responses | 55 / 1550 | 54 / 1476 |
+| Anthropic Messages | 60 / 1564 | 59 / 1558 |
+
+表中数字是最后一次独立请求返回的用量。模型每次生成可能不同，不能据此比较两端速度或费用。未对 Durable 的 Chat Completions 发起真实推理。
+
 ### 同一模型的两种真实协议
 
 2026-12-25 使用本项目的同一服务和 `deepseek-flash`，分别在 Node.js 24.24.0 和 API 35 的系统 JavaScriptEngine 上执行两次。每次从新对话开始，先要求只回复「Pi AI 流式对话验证成功。」，再携带这一轮历史请求 `multiply(37, 46)`。每组共三次请求，第二回合用量包含模型提出工具调用和收到结果后的两次推理。
@@ -153,8 +211,14 @@ Debug 和 Release 各有 630 个原始模块文件。运行库的测试 APK 另�
 ./gradlew testPiAi :runtime:assembleDebugAndroidTest
 adb -s "$ANDROID_SERIAL" install -r runtime/build/outputs/apk/androidTest/debug/runtime-debug-androidTest.apk
 adb -s "$ANDROID_SERIAL" shell am instrument -w \
-  -e class com.eitanliu.javascript.PiAiTest,com.eitanliu.javascript.PiImageTest,com.eitanliu.javascript.NetworkTest,com.eitanliu.javascript.HttpStreamTest,com.eitanliu.javascript.HttpUploadTest,com.eitanliu.javascript.FetchEncodingTest,com.eitanliu.javascript.HttpsHandshakeTest \
+  -e class com.eitanliu.javascript.PiAiTest,com.eitanliu.javascript.PiDurableTest,com.eitanliu.javascript.PiImageTest,com.eitanliu.javascript.WorkerTest,com.eitanliu.javascript.NetworkTest,com.eitanliu.javascript.HttpStreamTest,com.eitanliu.javascript.HttpUploadTest,com.eitanliu.javascript.FetchEncodingTest,com.eitanliu.javascript.HttpsHandshakeTest \
   com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+运行库测试包含 Node.js 写出、Android 接续的样本。反向验证需保持上述测试 APK 已安装。下面的命令只交换离线测试日志，Android 挂起乘法任务，原生 Node.js 传入增量 5，检查返回 47、后续返回 84 且乘法未重跑。
+
+```sh
+npm --prefix js/examples/pi-ai run test:recovery-device -- "$ANDROID_SERIAL"
 ```
 
 ### 独立 Node.js 网络脚本
@@ -166,11 +230,36 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w \
 adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb -s "$ANDROID_SERIAL" shell am instrument -w \
-  -e class com.eitanliu.javascript.sample.NodeClientTest \
+  -e class com.eitanliu.javascript.sample.NodeClientTest,com.eitanliu.javascript.sample.PiExampleTest \
   com.eitanliu.javascript.sample.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-需要在真实的 OpenAI 兼容来源核对模型列表时，在上面的仪器命令中加入 `-e live true`。启动后 60 秒内，在另一个终端从项目根目录执行 `node js/examples/pi-ai/live.mjs --device "$ANDROID_SERIAL"`。测试仅接收地址和凭据用于模型列表请求，结果只记录状态、条数和比较结果。
+需要在真实的 OpenAI 兼容来源核对模型列表时，将上面的测试类限定为 `com.eitanliu.javascript.sample.NodeClientTest` 并加入 `-e live true`。启动后 60 秒内，在另一个终端从项目根目录执行 `node js/examples/pi-ai/live.mjs --device "$ANDROID_SERIAL"`。测试仅接收地址和凭据用于模型列表请求，结果只记录状态、条数和比较结果。
+
+### Durable 真实推理
+
+以下命令会实际向已配置的服务提交问题，可能消耗额度。每次验证包含一次普通输入和一次 Code Mode 工具输入。原生脚本使用测试专属临时目录，退出时删除。Android 使用内存卷和独立的调试管道，凭据不会进入命令行或测试输出。
+
+```sh
+node js/examples/pi-ai/live.mjs --live --durable --model deepseek-flash --api openai-responses
+node js/examples/pi-ai/live.mjs --live --durable --model deepseek-flash --api anthropic-messages
+```
+
+Android 端先安装上面的调试应用及其配套测试 APK。在第一个终端运行指定方法。
+
+```sh
+adb -s "$ANDROID_SERIAL" shell am instrument -w \
+  -e class 'com.eitanliu.javascript.sample.PiExampleTest#checkDurableChat' -e live true \
+  com.eitanliu.javascript.sample.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+60 秒内在另一个终端传入配置。第一轮完成后重新启动测试并将协议改为 `anthropic-messages`。
+
+```sh
+node js/examples/pi-ai/live.mjs --device "$ANDROID_SERIAL" --model deepseek-flash --api openai-responses
+```
+
+两条结果都应有 `match=true` 和 `stop=stop`。工具回合还要求 `code=1 nested=1 products=1`，分别表示成功的 Code Mode 调用、已提交的嵌套乘法和本地工具实际执行次数。只想配置应用并手动测试时使用[设置脚本](AI本地代理配置.md)的 `--durable` 选项。
 
 ### 真实推理
 

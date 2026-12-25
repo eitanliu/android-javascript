@@ -292,3 +292,19 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 | [二进制](../js/test/contracts/parity-buffer.js)与[响应类型](../js/test/contracts/parity-fetch.js) | 验证含空白或多余填充的 Base64 和 Base64URL 长度、无效输入，以及图片 MIME 参数、引号内逗号和多个 Content-Type 的选择 |
 | 回归 | 本机隔离测试 185 项、原生 Node.js 103 项、示例 23 项、配置脚本 5 项通过。设备运行库 265 项、WebView 5 项、独立客户端 1 项通过。另验双向 TLS 握手 26 次，设备公开 API 与剩余接口复核表未变 |
 | 产物 | check、assembleRelease、示例及测试 APK 通过。独立目录关闭配置和构建缓存后执行 559 个任务，模块、许可、运行库脚本、图像样本、请求记录和三个发布 AAR 的 classes.jar 与工作区一致。示例 APK 各保留 630 个模块文件，运行库测试 APK 共 645 个。发布 AAR 不含示例与测试资源 |
+
+## 2026-12-25 Pi Durable、Code Mode 与 Worker
+
+使用 Node.js 24.24.0 和 Android 系统 JavaScriptEngine。优先检查的 API 37 apksim 未能连接系统沙箱。以下设备结果来自 API 35 arm64 完整模拟器，系统 WebView 159.0.8154.107。脚本、复测命令和两种真实协议的用量见 [Pi AI 与 Pi Durable](PI_AI.md)。
+
+| 检查 | 结果 |
+| --- | --- |
+| [项目资源](../js/test/module-data.test.cjs) | 路径解析和普通工具运行不读取 WASM，内置加载器在同一会话只读一次。核对并发读取、同步调用、取消、失败重试、内存卷覆盖和导入后的换链拒绝 |
+| [独立会话](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt) | 验证文件及字符串入口、父子双向传输、异常、退出码、计算中终止和父级关闭。子任务不能使用父级宿主函数或授权目录。共享内存和已编译引擎对象不能跨 AndroidX 端口传递 |
+| [内置沙箱](../runtime/src/androidTest/java/com/eitanliu/javascript/PiDurableTest.kt) | 原生默认 Worker、内联和独立沙箱通过。Android 内联和独立沙箱通过，默认 Worker 在传输编译对象时报错。并行乘法返回 42 与 72。固定时钟、种子和逆序交付的结果与原生一致 |
+| 挂起恢复 | 原生四个进程、Android 四次磁盘会话以及单会话内存卷分别验证。原生日志在设备恢复得到 43，设备日志在原生恢复得到 47，下一轮均为 84。没有重做已完成的乘法，重复提交未增加模型调用 |
+| [协议对照](../js/examples/pi-ai/test/durable-exchange.mjs) | 三种协议的首段回执、历史恢复、嵌套工具、结果回传和精确用量一致。验证慢回调、取消、401 和免密请求。另在原生和设备上以相同配置实测 Responses 和 Anthropic Messages，均返回 1702 |
+| 示例与配置 | 在 720 × 1280 屏幕核对示例切换、结果滚入视野、Durable 对话和 Code Mode 工具执行。设置脚本从首页和普通对话进入 Durable 设置，设备查询、选择并核对指定模型，管道已移除 |
+| 全量回归 | 原生 106 项、隔离脚本 196 项、Pi AI 专项 36 项、设置脚本 9 项通过。Android 运行库 283 项、应用 4 项、WebView 5 项通过。原有 29 个模块的两份复核表与设备生成结果完全一致。另验双向 TLS 握手 26 次 |
+| 构建与产物 | `check` 和 `assembleRelease` 通过，独立目录无本机配置且关闭配置及构建缓存后执行 559 项任务。示例各 731 个文件，运行库测试包 749 个，不计许可。原始模块、WASM 和许可一致，三个发布 AAR 没有示例资源。未在核对的 APK 和 AAR 中发现本机服务地址或密钥 |
+| 既有提示 | 运行库 Lint 无问题。其余模块共 9 条既有提示，独立构建另有 DNS 接口和构建工具弃用提示 |
