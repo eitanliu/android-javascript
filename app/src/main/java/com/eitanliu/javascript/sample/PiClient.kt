@@ -55,7 +55,15 @@ fun Resources.piMessage(error: Exception) = when (error) {
     else -> getString(R.string.pi_execution_error)
 }
 
-class PiReply(val history: JsonArray, val calls: Int, val deltas: Int, val tokens: Int, val stop: String)
+class PiReply(
+    val history: JsonArray,
+    val calls: Int,
+    val deltas: Int,
+    val tokens: Int,
+    val stop: String,
+    val codeCalls: Int,
+    val nested: Int,
+)
 
 /** 只执行随应用打包的模块。每次请求单独授权来源，成功后返回历史，取消或失败时连同网络读取一起回收。 */
 class PiClient(private val context: Context) {
@@ -67,15 +75,19 @@ class PiClient(private val context: Context) {
         history: JsonArray,
         prompt: String,
         useTool: Boolean,
+        durable: Boolean = false,
         onEvent: (JsonObject) -> Unit,
     ): PiReply {
-        val response = request(connection, "chat", history, prompt, useTool, onEvent)
+        val action = if (durable) "durable" else "chat"
+        val response = request(connection, action, history, prompt, useTool, onEvent)
         return PiReply(
             history = response.getValue("messages").jsonArray,
             calls = response.getValue("calls").jsonPrimitive.int,
             deltas = response.getValue("deltas").jsonPrimitive.int,
             tokens = response.getValue("tokens").jsonPrimitive.int,
             stop = response.getValue("stop").jsonPrimitive.content,
+            codeCalls = response["codeCalls"]?.jsonPrimitive?.int ?: 0,
+            nested = response["nested"]?.jsonPrimitive?.int ?: 0,
         )
     }
 
@@ -94,6 +106,7 @@ class PiClient(private val context: Context) {
         }
         val options = SessionOptions(
             modules = piModules(context),
+            memoryFileSystem = action == "durable",
             networkAccess = NetworkAccess(setOf(origin), retryDefaultTlsSite = true),
             functions = mapOf(
                 "input" to {
@@ -106,6 +119,7 @@ class PiClient(private val context: Context) {
                         put("history", history)
                         put("prompt", prompt)
                         put("useTool", useTool)
+                        if (action == "durable") put("directory", "/conversation")
                     }
                 },
                 "update" to { args ->

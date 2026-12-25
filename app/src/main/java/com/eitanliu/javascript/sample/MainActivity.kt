@@ -161,7 +161,12 @@ private fun Playground(chat: PiChatViewModel) {
     }
 
     if (chatting) {
-        PiChatPage(chat.state, chat.viewModelScope, onBack = { chatting = false })
+        PiChatPage(
+            state = if (example == Example.PiAi) chat.state else chat.durable,
+            scope = chat.viewModelScope,
+            onConfigure = chat::configure,
+            onBack = { chatting = false },
+        )
         return
     }
     Editor(
@@ -194,7 +199,10 @@ private fun Playground(chat: PiChatViewModel) {
             drafts = drafts.toMutableList().apply { set(example.ordinal, example.code) }
         },
         onRun = ::run,
-        onChat = { chatting = true },
+        onChat = {
+            if (example == Example.CodeMode) chat.durable.useTool = true
+            chatting = true
+        },
     )
     fun reportFailure() {
         failed = true
@@ -310,7 +318,7 @@ private fun Editor(
                         focus.clearFocus()
                         onChat()
                     }) {
-                        Text(stringResource(R.string.pi_online))
+                        Text(stringResource(if (example == Example.PiAi) R.string.pi_online else R.string.pi_durable_chat))
                     }
                 }
             }

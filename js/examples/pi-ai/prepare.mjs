@@ -70,11 +70,13 @@ files.add('lookup.mjs')
 files.add('quick-start.mjs')
 files.add('chat.mjs')
 files.add('durable.mjs')
+files.add('durable-chat.mjs')
 files.add('codemode.mjs')
 files.add('recovery.mjs')
 files.add(relative(root, fileURLToPath(import.meta.resolve('quickjs-wasi/quickjs.wasm'))).split(sep).join('/'))
 if (testing) {
   files.add('test/durable.mjs')
+  files.add('test/durable-exchange.mjs')
   files.add('test/recovery.mjs')
   files.add('test/offline.mjs')
   files.add('test/exchange.mjs')
@@ -97,7 +99,7 @@ if (testing) {
   const { offline } = await import('./test/offline.mjs')
   const { attachment } = await import('./test/operations.mjs')
   const { writeSamples } = await import('./test/image-fixtures.mjs')
-  const { replies, expected, refusal, toolReplies } = await import('./test/responses.mjs')
+  const { replies, expected, refusal, toolReplies, durableReplies } = await import('./test/responses.mjs')
   const { record, recordImages, recordOperation } = await import('./test/record.mjs')
   const conversations = {}
   for (const api of Object.keys(toolReplies)) conversations[api] = await record(api)
@@ -110,6 +112,12 @@ if (testing) {
   await writeFile(join(fixtures, 'expected.json'), JSON.stringify(await offline()))
   await writeFile(join(fixtures, 'responses.json'), JSON.stringify({ replies, expected, refusal }))
   await writeFile(join(fixtures, 'conversations.json'), JSON.stringify(conversations))
+  const durableChat = {}
+  const { durableFailures } = await import('./test/durable-exchange.mjs')
+  for (const api of Object.keys(durableReplies)) {
+    durableChat[api] = { ...await record(api, true), failures: await durableFailures(api) }
+  }
+  await writeFile(join(fixtures, 'durable-chat.json'), JSON.stringify(durableChat))
   const operations = {}
   for (const name of ['openai', 'anthropic', 'classify']) operations[name] = await recordOperation(name)
   await writeFile(join(fixtures, 'operations.json'), JSON.stringify(operations))

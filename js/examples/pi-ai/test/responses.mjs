@@ -55,15 +55,13 @@ export function textReplies(first, last) {
 
 export const replies = textReplies(delta, tail)
 
-// 两个协议分别在数字中间切开工具参数，调用编号必须沿用到下一次请求。
-const args = ['{"a":3', '7,"b":46}']
-const call = { type: 'function_call', name: 'multiply', id: 'fc_1', call_id: 'call_1', arguments: '' }
-const complete = { ...call, arguments: args.join(''), status: 'completed' }
-const tool = { type: 'tool_use', name: 'multiply', id: 'tool_1', input: {} }
-export const toolReplies = {
-  'openai-responses': [
-    replies.responses,
-    {
+// 在数字中间切开工具参数，调用编号必须沿用到下一次请求。
+function toolExchange(name, args) {
+  const call = { type: 'function_call', name, id: 'fc_1', call_id: 'call_1', arguments: '' }
+  const complete = { ...call, arguments: args.join(''), status: 'completed' }
+  const tool = { type: 'tool_use', name, id: 'tool_1', input: {} }
+  return {
+    'openai-responses': [replies.responses, {
       first: event('response.created', { response: { id: 'resp_2' } }) +
         event('response.output_item.added', { output_index: 0, item: call }) +
         event('response.function_call_arguments.delta', { output_index: 0, delta: args[0] }),
@@ -71,12 +69,8 @@ export const toolReplies = {
         event('response.function_call_arguments.done', { output_index: 0, arguments: complete.arguments }) +
         event('response.output_item.done', { output_index: 0, item: complete }) +
         event('response.completed', { response: { id: 'resp_2', status: 'completed', output: [complete], usage } }),
-    },
-    responses('17', '02'),
-  ],
-  'anthropic-messages': [
-    replies.messages,
-    {
+    }, responses('17', '02')],
+    'anthropic-messages': [replies.messages, {
       first: event('message_start', { message: { ...item, usage: { input_tokens: 5, output_tokens: 0 } } }) +
         event('content_block_start', { index: 0, content_block: tool }) +
         event('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: args[0] } }),
@@ -84,9 +78,28 @@ export const toolReplies = {
         event('content_block_stop', { index: 0 }) +
         event('message_delta', { delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 3 } }) +
         event('message_stop', {}),
-    },
-    anthropic('17', '02'),
-  ],
+    }, anthropic('17', '02')],
+  }
+}
+
+function chatTool(fragment, start) {
+  const entry = start
+    ? { index: 0, id: 'call_1', type: 'function', function: { name: 'codemode', arguments: fragment } }
+    : { index: 0, function: { arguments: fragment } }
+  const choice = { index: 0, delta: { tool_calls: [entry] }, finish_reason: start ? null : 'tool_calls' }
+  const data = { id: 'chat_2', object: 'chat.completion.chunk', choices: [choice] }
+  if (!start) data.usage = { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 }
+  return 'data: ' + JSON.stringify(data) + '\n\n'
+}
+
+export const toolReplies = toolExchange('multiply', ['{"a":3', '7,"b":46}'])
+const script = ['{"code":"text(await tools.multiply({a:3', '7,b:46}))"}']
+export const durableReplies = {
+  ...toolExchange('codemode', script),
+  'openai-completions': [replies.completions, {
+    first: chatTool(script[0], true),
+    last: chatTool(script[1], false) + 'data: [DONE]\n\n',
+  }, textReplies('17', '02').completions],
 }
 
 const streamed = {

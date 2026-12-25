@@ -5,14 +5,8 @@ import {
 } from '@earendil-works/pi-durable'
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode'
 
-// 模型只负责发出预定的调用和转述真实结果，执行、记录和去重均由 Harness 负责。
-export async function openDurable({ storage = new MemoryStorage(), sandbox, extensions = [], onWake } = {}) {
-  const models = createModels()
-  const local = fauxProvider()
-  models.setProvider(local.provider)
-  const model = local.getModel()
-  const registry = createRegistry()
-  const calls = []
+// 让模型仅通过 Code Mode 调用工具；普通工具示例也允许模型直接调用。
+export function installArithmetic(registry, sandbox, record) {
   const multiply = defineTool({
     name: 'multiply',
     description: 'Multiply two numbers.',
@@ -25,13 +19,25 @@ export async function openDurable({ storage = new MemoryStorage(), sandbox, exte
     structuredOutputSchema: { type: 'number' },
     execute: async ({ a, b }) => {
       const value = a * b
-      calls.push({ a, b, value })
+      if (!Number.isFinite(value)) throw Error('Invalid product')
+      await record({ a, b, value })
       return { output: [{ type: 'text', text: String(value) }], structuredOutput: value }
     },
   })
   registry.install(defineExtension({ name: 'arithmetic', tools: [multiply] }))
-  for (const extension of extensions) registry.install(extension)
   if (sandbox) registry.install(createCodemodeExtension({ sandbox, models: false }))
+}
+
+// 模型只负责发出预定的调用和转述真实结果，执行、记录和去重均由 Harness 负责。
+export async function openDurable({ storage = new MemoryStorage(), sandbox, extensions = [], onWake } = {}) {
+  const models = createModels()
+  const local = fauxProvider()
+  models.setProvider(local.provider)
+  const model = local.getModel()
+  const registry = createRegistry()
+  const calls = []
+  for (const extension of extensions) registry.install(extension)
+  installArithmetic(registry, sandbox, call => calls.push(call))
   const harness = await Harness.open(storage, { models, registry, onWake }, context)
   try {
     const agent = { model: { provider: model.provider, modelId: model.id } }

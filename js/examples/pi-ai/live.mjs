@@ -41,9 +41,11 @@ async function main() {
       describe: { type: 'boolean' },
       list: { type: 'boolean' },
       live: { type: 'boolean' },
+      durable: { type: 'boolean' },
     },
   })
-  if ([values.device, values.list, values.live, values.describe].filter(Boolean).length !== 1) {
+  if ([values.device, values.list, values.live, values.describe].filter(Boolean).length !== 1 ||
+      (values.durable && !values.live)) {
     throw Error('INVALID_ACTION')
   }
   const config = configuration(await readFile(values.properties, 'utf8'), values)
@@ -62,6 +64,10 @@ async function main() {
     return
   }
   if (!config.model) throw Error('MISSING_MODEL')
+  if (values.durable) {
+    const { verifyDurable } = await import('./test/live-durable.mjs')
+    return verifyDurable(config)
+  }
   let reply = ''
   const first = await chat({ ...config, prompt: '请仅回复以下文字，不加其他内容：Pi AI 流式对话验证成功。' }, event => {
     if (event.type === 'text') reply += event.text

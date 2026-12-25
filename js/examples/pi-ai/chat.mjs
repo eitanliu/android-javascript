@@ -58,7 +58,7 @@ export async function listModels({ baseUrl, api, apiKey }, signal) {
   return [...new Set(ids)].sort()
 }
 
-function provider(settings) {
+export function provider(settings) {
   const { api, model: id } = settings
   const baseUrl = endpoint(settings.baseUrl, api)
   const models = createModels()
@@ -71,7 +71,16 @@ function provider(settings) {
   }
   models.setProvider(createProvider({
     id: model.provider, baseUrl, models: [model], api: implementations[api](),
-    auth: { apiKey: { name: 'API Key', resolve: async () => ({ auth: {} }) } },
+    auth: {
+      apiKey: {
+        name: 'API Key',
+        resolve: async () => ({
+          auth: settings.apiKey
+            ? { apiKey: settings.apiKey }
+            : { apiKey: 'keyless', headers: { Authorization: null, 'X-Api-Key': null } },
+        }),
+      },
+    },
   }))
   return { models, model }
 }
@@ -142,8 +151,13 @@ export async function chat(settings, notify, signal) {
 export async function run(settings, notify, signal) {
   try {
     if (settings.action === 'models') return { models: await listModels(settings, signal) }
+    if (settings.action === 'durable') {
+      const { durableChat } = await import('./durable-chat.mjs')
+      return await durableChat(settings, notify, signal)
+    }
     return await chat(settings, notify, signal)
   } catch (error) {
+    if (signal?.aborted) return { error: 'ABORTED' }
     const code = error?.message
     if (/^HTTP_\d{3}$/.test(code) || [
       'INVALID_ENDPOINT', 'INVALID_MODELS', 'UNKNOWN_TOOL', 'INVALID_TOOL_ARGUMENTS', 'INCOMPLETE_TOOL_CALL',

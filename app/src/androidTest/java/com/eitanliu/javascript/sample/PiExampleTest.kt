@@ -1,13 +1,69 @@
 package com.eitanliu.javascript.sample
 
+import android.app.Instrumentation
+import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PiExampleTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    // 连接配置共用，历史彼此独立。显式启用实时测试后通过调试管道接收凭据，日志只输出对照指标。
+    @Test
+    fun checkDurableChat() = runBlocking {
+        val chat = PiChatViewModel()
+        chat.configure(PiConnection(model = "first"))
+        chat.durable.history = JsonArray(listOf(JsonPrimitive("example")))
+        assertTrue(chat.state.history.isEmpty())
+        chat.configure(PiConnection(model = "second"))
+        assertTrue(chat.durable.history.isEmpty())
+        assertTrue(chat.durable.connection.sameAs(chat.state.connection))
+        if (InstrumentationRegistry.getArguments().getString("live") == "true") {
+            val read = checkNotNull(piImporter)
+            val connection = withTimeout(60000) { read(context) }
+            withTimeout(180000) { verifyLive(connection) }
+        }
+    }
+
+    private suspend fun verifyLive(connection: PiConnection) {
+        val client = PiClient(context)
+        var history = JsonArray(emptyList())
+        for (tools in listOf(false, true)) {
+            val prompt = if (tools) context.getString(R.string.pi_code_prompt) else {
+                "What is the capital of France? Reply with the city name only."
+            }
+            val text = StringBuilder()
+            var products = 0
+            val reply = client.send(connection, history, prompt, tools, durable = true) { event ->
+                fun field(key: String) = event.getValue(key).jsonPrimitive.content
+                when (field("type")) {
+                    "text" -> text.append(field("text"))
+                    "tool" -> if (field("name") == "multiply" && field("result") == "1702") products++
+                }
+            }
+            assertTrue(reply.history.isNotEmpty())
+            assertTrue(connection.apiKey.isEmpty() || !reply.history.toString().contains(connection.apiKey))
+            history = reply.history
+            val match = if (tools) text.trim().toString() == "1702" else text.trim().startsWith("Paris", ignoreCase = true)
+            val summary = "Durable ${connection.protocol.api} tools=$tools stop=${reply.stop} match=$match " +
+                "events=${reply.deltas} code=${reply.codeCalls} nested=${reply.nested} products=$products tokens=${reply.tokens}"
+            InstrumentationRegistry.getInstrumentation().sendStatus(0, Bundle().apply {
+                putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\n$summary\n")
+            })
+            assertTrue(match && reply.deltas > 0 && reply.stop == "stop")
+            assertEquals(if (tools) 1 else 0, products)
+            assertEquals(products, reply.calls)
+            assertEquals(products, reply.codeCalls)
+            assertEquals(products, reply.nested)
+        }
+    }
 
     // 执行应用内实际展示的脚本。切换示例后依然能运行原来的查询，且恢复任务不留下日志。
     @Test

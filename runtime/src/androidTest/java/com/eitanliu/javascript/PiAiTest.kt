@@ -193,11 +193,24 @@ class PiAiTest {
         }
     }
 
-    private fun serveConversation(server: ServerSocket, api: String, sample: JsonObject) {
+    private suspend fun serveConversation(
+        server: ServerSocket,
+        api: String,
+        sample: JsonObject,
+        received: CompletableDeferred<String>? = null,
+    ) {
         val requests = sample.getValue("requests").jsonArray
         val replies = sample.getValue("replies").jsonArray
         assertEquals(3, requests.size)
         assertEquals(requests.size, replies.size)
+        val elapsed = Regex("""Wall time \d+\.\d+ seconds""")
+        fun comparable(body: JsonObject): JsonObject {
+            if (received == null) return body
+            // 内置沙箱把本次执行用时写进工具输出。仅消去这个实测值，保留调用编号和完整结果。
+            val stable = elapsed.replace(body.toString(), "Wall time <elapsed> seconds")
+            return Json.parseToJsonElement(stable).jsonObject
+        }
+        var sessionKey: String? = null
         for ((index, expected) in requests.withIndex()) {
             server.accept().use { socket ->
                 socket.soTimeout = 10000
@@ -205,7 +218,17 @@ class PiAiTest {
                 val method = expected.jsonObject.getValue("method").jsonPrimitive.content
                 val path = expected.jsonObject.getValue("path").jsonPrimitive.content
                 val body = readRequest(input, "$method $path", api.substringAfter('-'))
-                assertEquals("$api request $index", expected.jsonObject.getValue("body"), body)
+                val original = comparable(expected.jsonObject.getValue("body").jsonObject)
+                if (received != null && api == "openai-responses") {
+                    // 每个新会话独有的缓存标识不能按值和原生进程对比，恢复后的三个请求应沿用同一标识。
+                    val key = body.getValue("prompt_cache_key").jsonPrimitive.content
+                    assertTrue(key.isNotBlank())
+                    if (index == 0) sessionKey = key
+                    assertEquals(sessionKey, key)
+                    assertEquals("$api request $index", original - "prompt_cache_key", comparable(body) - "prompt_cache_key")
+                } else {
+                    assertEquals("$api request $index", original, comparable(body))
+                }
                 val reply = replies[index].jsonObject
                 val output = socket.getOutputStream()
                 val head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
@@ -213,6 +236,50 @@ class PiAiTest {
                 for (key in listOf("first", "last")) {
                     output.write(reply.getValue(key).jsonPrimitive.content.toByteArray())
                     output.flush()
+                    if (received != null && index == 0 && key == "first") {
+                        assertEquals("Pi ", withTimeout(10000) { received.await() })
+                    }
+                }
+            }
+        }
+    }
+
+    // 通过会话订阅确认真实分段交付，按协议对照两轮完整请求、Code Mode 调用、回传和用量。
+    @Test
+    fun compareDurableChatsWithNode() = runBlocking {
+        val modules = NodeProject.load(context.assets, "pi-ai")
+        val samples = Json.parseToJsonElement(asset("durable-chat.json")).jsonObject
+        JavaScriptRuntime.connect(context).use { runtime ->
+            for ((api, sample) in samples) {
+                ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { server ->
+                    server.soTimeout = 15000
+                    val origin = "http://127.0.0.1:${server.localPort}"
+                    val first = CompletableDeferred<String>()
+                    val options = SessionOptions(
+                        modules = modules,
+                        memoryFileSystem = true,
+                        networkAccess = NetworkAccess(setOf(origin)),
+                        functions = mapOf("received" to { args ->
+                            first.complete(args.single().jsonPrimitive.content)
+                            JsonNull
+                        }),
+                        timeoutMillis = 30000,
+                    )
+                    runtime.openSession(options).use { session ->
+                        val peer = async(Dispatchers.IO) { serveConversation(server, api, sample.jsonObject, first) }
+                        val result = session.execute(
+                            """
+                            import { durableExchange } from './test/durable-exchange.mjs'
+                            await durableExchange('$api', '$origin', '/chat', host.received)
+                            """.trimIndent(),
+                        )
+                        peer.await()
+                        assertEquals(api, sample.jsonObject.getValue("result"), Json.parseToJsonElement(result))
+                        val failures = session.execute(
+                            "import { durableFailures } from './test/durable-exchange.mjs'; await durableFailures('$api')",
+                        )
+                        assertEquals(api, sample.jsonObject.getValue("failures"), Json.parseToJsonElement(failures))
+                    }
                 }
             }
         }

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { toolConversation } from './exchange.mjs'
-import { toolReplies } from './responses.mjs'
+import { durableExchange } from './durable-exchange.mjs'
+import { durableReplies, toolReplies } from './responses.mjs'
 import { attachment, classify, files } from './operations.mjs'
 import { startService } from './service.mjs'
 import { imageOperations } from './image-operations.mjs'
@@ -50,11 +51,13 @@ export async function recordOperation(name) {
 }
 
 // 在回环服务记录原生 Node 实际收到的协议负载，供设备逐项比较，不记录主机、凭据或客户端标识。
-export async function record(api) {
-  const replies = toolReplies[api]
+export async function record(api, durable = false) {
+  const replies = (durable ? durableReplies : toolReplies)[api]
+  const directory = durable ? await mkdtemp(join(tmpdir(), 'pi-chat-')) : undefined
+  const first = Promise.withResolvers()
   const requests = []
   const server = createServer((req, res) => {
-    json(req).then(body => {
+    json(req).then(async body => {
       const reply = replies[requests.length]
       if (!reply) {
         res.writeHead(400).end()
@@ -63,16 +66,25 @@ export async function record(api) {
       requests.push({ path: req.url, method: req.method, body })
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       res.write(reply.first)
+      if (durable && requests.length === 1) {
+        res.setTimeout(10000, () => res.destroy())
+        await Promise.race([first.promise, once(res, 'close')])
+      }
       res.end(reply.last)
     }).catch(error => res.destroy(error))
   })
   try {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
-    const result = await toolConversation(api, 'http://127.0.0.1:' + server.address().port)
+    const origin = 'http://127.0.0.1:' + server.address().port
+    const result = durable
+      ? await durableExchange(api, origin, directory, first.resolve)
+      : await toolConversation(api, origin)
     return { requests, replies, result }
   } finally {
+    first.resolve()
     server.close()
     server.closeAllConnections()
+    if (directory) await rm(directory, { recursive: true })
   }
 }
