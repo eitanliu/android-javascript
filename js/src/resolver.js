@@ -1,4 +1,5 @@
 import path from 'path-browserify'
+import { detectsModule } from './esm'
 
 export function canonical(name) {
   if (typeof name !== 'string' || /[\0\\]/.test(name)) throw new TypeError('Invalid module path')
@@ -74,6 +75,7 @@ function failure(code, message) {
 
 export function resolver(files, builtins) {
   const manifests = new Map()
+  const formats = new Map()
   const directories = new Set()
   for (const file of files.keys?.() ?? []) {
     for (let dir = path.dirname(file); !directories.has(dir); dir = path.dirname(dir)) {
@@ -166,12 +168,20 @@ export function resolver(files, builtins) {
     }
     throw failure('MODULE_NOT_FOUND', 'Cannot find module ' + name)
   }
-  resolve.clearManifests = () => manifests.clear()
+  resolve.clearManifests = () => {
+    manifests.clear()
+    formats.clear()
+  }
   resolve.isModule = file => {
     if (file.endsWith('.mjs')) return true
-    if (!file.endsWith('.js')) return false
+    if (path.extname(file) && !file.endsWith('.js')) return false
+    if (file.startsWith('node:')) return false
+    if (formats.has(file)) return formats.get(file)
     const root = scope(path.dirname(file))
-    return root !== undefined && metadata(root).type === 'module'
+    const type = root === undefined ? undefined : metadata(root).type
+    const esm = type === 'module' || (type !== 'commonjs' && detectsModule(files.get(file) ?? ''))
+    formats.set(file, esm)
+    return esm
   }
   return resolve
 }

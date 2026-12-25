@@ -1,5 +1,15 @@
 // 同一组文件由原生 Node 临时项目、本机隔离上下文和 Android 项目加载器直接执行。
 module.exports = {
+  'node_modules/untyped/package.json': JSON.stringify({ module: 'index.js' }),
+  'node_modules/untyped/index.js': "import { value } from './data.js'; export default value",
+  'node_modules/untyped/data.js': 'export const value = 42',
+  'node_modules/untyped/meta.js': "globalThis.metaName = import.meta.url.split('/').at(-1)",
+  'node_modules/untyped/wait.js': 'await Promise.resolve(); globalThis.waited = true',
+  'node_modules/untyped/shadow.js': 'const { x: require } = { x: 7 }; globalThis.shadowValue = require',
+  'node_modules/untyped/common.js': "// export const value = 0\nmodule.exports = () => import('./data.js')",
+  'node_modules/untyped/common.cjs': 'export const value = 1',
+  'node_modules/explicit/package.json': JSON.stringify({ type: 'commonjs' }),
+  'node_modules/explicit/index.js': 'export const value = 1',
   'node_modules/module-only/package.json': JSON.stringify({
     type: 'module', exports: { 'module-sync': './index.js', default: './fallback.cjs' },
   }),
@@ -70,6 +80,22 @@ module.exports = {
     const assert = require('node:assert/strict')
     module.exports = async () => {
       assert.equal(process.features.require_module, true)
+      assert.equal(require('untyped').default, 42)
+      assert.equal((await import('untyped')).default, 42)
+      assert.equal((await require('untyped/common.js')()).value, 42)
+      require('untyped/meta.js')
+      require('untyped/shadow.js')
+      assert.equal(globalThis.metaName, 'meta.js')
+      assert.equal(globalThis.shadowValue, 7)
+      assert.throws(() => require('untyped/wait.js'), { code: 'ERR_REQUIRE_ASYNC_MODULE' })
+      assert.equal(globalThis.waited, undefined)
+      await import('untyped/wait.js')
+      assert.equal(globalThis.waited, true)
+      assert.throws(() => require('untyped/common.cjs'), SyntaxError)
+      assert.throws(() => require('explicit'), SyntaxError)
+      delete globalThis.metaName
+      delete globalThis.shadowValue
+      delete globalThis.waited
       const value = require('module-only')
       assert.equal(value.default, 42)
       assert.equal(value.__esModule, true)

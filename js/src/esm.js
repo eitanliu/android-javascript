@@ -2,6 +2,7 @@ import { parse } from 'acorn'
 import { analyze } from 'eslint-scope'
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+const commonParameters = ['exports', 'require', 'module', '__filename', '__dirname']
 const quote = JSON.stringify
 const nameOf = node => node.name ?? node.value
 
@@ -72,8 +73,25 @@ function identifier(source) {
   return name
 }
 
+// 未指定类型的源码先按 CommonJS 包装器检查语法，不执行代码。动态 import 本身不改变格式。
+export function detectsModule(source) {
+  try {
+    new Function(...commonParameters, source.replace(/^#![^\n]*/, ''))
+    return false
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    try {
+      parse(source, { ecmaVersion: 'latest', sourceType: 'module' })
+      return true
+    } catch (moduleError) {
+      if (!(moduleError instanceof SyntaxError)) throw moduleError
+      return false
+    }
+  }
+}
+
 export function compileCommonJs(source, context, host) {
-  const args = ['exports', 'require', 'module', '__filename', '__dirname']
+  const args = commonParameters.slice()
   if (host) args.push(host.name)
   const compile = () => {
     context.sourceMap(source, encodeURI(context.meta.filename), 2)
