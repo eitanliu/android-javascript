@@ -59,6 +59,43 @@ test('officialDiscovery', async t => {
   assert.equal(byName('test-vm-static-this.js').category, 'v8-specific')
 })
 
+// 模块脚本复用目标内置模块的默认、命名和命名空间导入。顶层异步断言失败不得提前交付结果。
+test('officialModuleImports', async t => {
+  const { root, catalog } = await tree(t, {
+    'parallel/test-whatwg-readablestream.mjs': `
+      import { mustCall } from '../common/index.mjs'
+      import assert from 'node:assert/strict'
+      import * as path from 'node:path'
+      import { setImmediate as tick } from 'node:timers/promises'
+      assert.equal(this, undefined)
+      const value = await tick(path.join('a', 'b'))
+      mustCall(result => assert.equal(result, path.normalize('a/b')))(value)
+    `,
+    'parallel/test-performance-timeline.mjs': `
+      import '../common/index.mjs'
+      await Promise.reject(Error('awaited rejection'))
+    `,
+  })
+  const rows = await executeSuite(new NodeReferenceAdapter(), await officialCases(root, catalog))
+  assert.equal(rows.find(row => row.id.endsWith('readablestream.mjs')).status, 'pass')
+  assert.equal(rows.find(row => row.id.endsWith('timeline.mjs')).error.message, 'awaited rejection')
+})
+
+// 不要在上游回调执行前创建用于收尾的定时器，否则会污染被测进程的资源列表。
+test('officialTimerResourceAccounting', async t => {
+  const { root, catalog } = await tree(t, {
+    'parallel/test-process-getactiveresources-track-interval-lifetime.js': `
+      const check = require('../common').mustCall(() => {
+        const resources = process.getActiveResourcesInfo()
+        require('assert').strictEqual(resources.filter(name => name === 'Timeout').length, 1)
+      })
+      setTimeout(check, 12)
+    `,
+  })
+  const [row] = await executeSuite(new NodeReferenceAdapter(), await officialCases(root, catalog))
+  assert.equal(row.status, 'pass')
+})
+
 // 当前上下文用例必须登记新增的全局值，未登记属性在收尾时失败。
 test('officialGlobalLeakCheck', async t => {
   const { root, catalog } = await tree(t, {

@@ -1,5 +1,5 @@
 // 每份上游脚本独占一个进程或会话。只提供已核对的测试辅助接口，业务模块继续由目标加载。
-module.exports = function officialHarness(load, file, usesThreadPool) {
+module.exports = function officialHarness(load, file, usesThreadPool, observesResources) {
   'use strict'
   const assert = load('node:assert')
   // 有些官方用例会删除全局定时器来检查内置模块的独立性。
@@ -36,6 +36,7 @@ module.exports = function officialHarness(load, file, usesThreadPool) {
     checks.push(record)
     const call = function (...args) {
       record.calls++
+      if (record.calls === count) record.complete?.()
       try {
         return Reflect.apply(fn, this, args)
       } catch (error) {
@@ -146,6 +147,11 @@ module.exports = function officialHarness(load, file, usesThreadPool) {
         }
         await item.fn({ assert })
         passed++
+      }
+      // 资源计数用例必须先完成自身登记的回调。这里的 Promise 不创建可被断言观察到的定时器。
+      if (observesResources && !failures.length) {
+        const outstanding = checks.filter(record => record.calls < record.count)
+        await Promise.all(outstanding.map(record => new Promise(resolve => { record.complete = resolve })))
       }
       // 原生压缩回调由线程池投递，活动定时器清单无法反映在途请求。独立进程自然空闲后再检查次数。
       if (usesThreadPool && process.platform !== 'android' && !failures.length) {

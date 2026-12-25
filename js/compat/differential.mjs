@@ -26,6 +26,13 @@ const contracts = {
   'parity-memory-fs-streams': ['fs.createReadStream', 'fs.createWriteStream', 'fs.ReadStream',
     'fs.WriteStream', 'fs.Utf8Stream', 'fs.WriteStream.prototype.close'],
   'parity-module-types': ['module.stripTypeScriptTypes', 'module.Module.stripTypeScriptTypes'],
+  'parity-memory-typescript': ['module.createRequire', 'module.registerHooks', 'module.stripTypeScriptTypes',
+    'process.features.typescript', 'fs.writeFileSync'],
+  'parity-memory-test-filter': ['test.run', 'test.test.run', 'test.describe'],
+  'parity-dns-resolver': ['dns.Resolver', 'dns/promises.Resolver', 'dns.resolve4', 'dns.lookup',
+    'dns/promises.lookup', 'dns/promises.resolve', 'dns.Resolver.prototype.getServers'],
+  'parity-crypto-streams': ['crypto.Sign', 'crypto.Verify', 'crypto.Hash', 'crypto.Hmac',
+    'crypto.createSign', 'crypto.createVerify', 'crypto.createHash', 'crypto.createHmac'],
   'parity-memory-test-run': ['test.run', 'test.test.run', 'test/reporters.tap', 'stream.Readable'],
   'parity-url-inspect': ['util.inspect', 'url.URL', 'url.URLSearchParams'],
   'parity-socket-properties': ['net.Socket', 'net.Socket.prototype.address', 'net.Socket.prototype.setNoDelay',
@@ -99,6 +106,8 @@ export async function differentialCases() {
   const cases = []
   for (const [name, paths] of [
     ['worker-locks', ['worker_threads.locks', 'global.navigator']],
+    ['worker-share-env', ['worker_threads.SHARE_ENV', 'worker_threads.Worker', 'worker_threads.postMessageToThread',
+      'process.env']],
     ['worker-routing', ['worker_threads.postMessageToThread', 'worker_threads.Worker.prototype.threadId', 'process.on']],
   ]) {
     const source = await readFile(new URL('../test/host-contracts/parity-' + name + '.js', import.meta.url), 'utf8')

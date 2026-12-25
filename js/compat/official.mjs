@@ -124,6 +124,9 @@ const portable = new Set(`
   stream-write-destroy stream-write-drain stream-write-final stream-writev
   module-builtin module-isBuiltin module-setsourcemapssupport
   module-nodemodulepaths module-relative-lookup util-exception-with-host-port
+  process-constrained-memory process-default process-getactiveresources-track-multiple-timers
+  process-getactiveresources-track-interval-lifetime process-getactiveresources-track-timer-lifetime
+  process-prototype process-ref-unref process-setsourcemapsenabled process-no-deprecation
   stream-aliases-legacy stream-pipe-needDrain stream-writable-write-cb-error
   webstream-encoding-inspect webstream-readable-from
   webstreams-adapters-writable-buffer-sources webstreams-compression-bad-chunks
@@ -169,7 +172,15 @@ const localOnly = new Map([
   ['test/parallel/test-cluster-disconnect-with-no-workers.js', '22e2c326751d30b733531566545bd89f3d74a2eb8f8b72c47619bf48e336a9dd'],
 ])
 
+for (const name of [
+  'abortsignal-any', 'events-add-abort-listener', 'perf-hooks-timerify-histogram-async', 'performance-timeline',
+  'stream-iterator-helpers-test262-tests', 'stream-some-find-every', 'whatwg-readablestream',
+]) {
+  portable.add('test/parallel/test-' + name + '.mjs')
+}
+
 const compatibleImports = new Set([
+  'process',
   '_stream_duplex', '_stream_passthrough', '_stream_readable', '_stream_transform', '_stream_writable',
   'assert', 'assert/strict', 'async_hooks', 'buffer', 'diagnostics_channel', 'domain', 'events',
   'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/web', 'string_decoder',
@@ -335,7 +346,7 @@ function classify(filename, source, entry) {
   if (entry.dynamic && !fixtureFiles.has(filename)) return ['unsupported', '存在动态模块路径']
   if (!portable.has(filename) && !verifiedLocal) return ['untested', '尚未审阅执行条件']
   if (entry.imports.some(name => !compatibleImports.has(name.replace(/^node:/, '')) &&
-      !['../common', '../common/fixtures', '../common/wpt', '../common/arraystream', '../common/hijackstdio'].includes(name))) {
+      !['../common', '../common/index.mjs', '../common/fixtures', '../common/wpt', '../common/arraystream', '../common/hijackstdio'].includes(name))) {
     return ['unsupported', '需要额外模块或测试辅助文件']
   }
   return ['portable']
@@ -379,6 +390,25 @@ export async function discoverOfficial(sourceDir) {
   return { tests, byModule }
 }
 
+// 只适配已审阅、仅静态导入只读绑定的模块脚本。内置模块仍由执行端 import，测试辅助模块由当前控制器提供。
+function importStatement(node) {
+  if (node.attributes?.length) throw Error('Unsupported import attributes')
+  const name = node.source.value
+  const loader = name === '../common/index.mjs' ? 'require("../common")' :
+    name === 'node:test' ? 'require("node:test")' : 'await import(' + JSON.stringify(name) + ')'
+  if (!node.specifiers.length) return loader + ';'
+  const fields = node.specifiers.map(binding => {
+    if (binding.type === 'ImportNamespaceSpecifier') {
+      if (node.specifiers.length !== 1) throw Error('Unsupported combined namespace import')
+      return binding.local.name
+    }
+    const key = binding.type === 'ImportDefaultSpecifier' ? 'default' : binding.imported.name
+    return key + ': ' + binding.local.name
+  })
+  const pattern = node.specifiers[0].type === 'ImportNamespaceSpecifier' ? fields[0] : '{ ' + fields.join(', ') + ' }'
+  return 'const ' + pattern + ' = ' + loader + ';'
+}
+
 // 只提取实际依赖的纯函数。上游断言留在原文件中，不修改预期、不把整个 test/common 的进程副作用带入应用。
 export async function officialCases(sourceDir, catalog) {
   const source = await readFile(join(sourceDir, 'test/common/index.js'), 'utf8')
@@ -417,6 +447,15 @@ export async function officialCases(sourceDir, catalog) {
     const insertions = []
     const program = syntax(original, filename)
     const bindings = lexicalBindings(program)
+    const prelude = []
+    if (filename.endsWith('.mjs')) {
+      prelude.push('"use strict";')
+      for (const node of program.body) {
+        if (node.type !== 'ImportDeclaration') continue
+        prelude.push(importStatement(node))
+        insertions.push([node.start, '', node.end])
+      }
+    }
     visit(program, statement => {
       if (statement.type !== 'ExpressionStatement' || statement.expression.type !== 'CallExpression') return
       const { callee, start, end } = statement.expression
@@ -427,15 +466,17 @@ export async function officialCases(sourceDir, catalog) {
     })
     // 回调里也可能有独立的异步断言。按原始位置逆序插入两端，保证嵌套表达式互不覆盖。
     let body = original
-    for (const [offset, text] of insertions.sort((a, b) => b[0] - a[0])) {
-      body = body.slice(0, offset) + text + body.slice(offset)
+    for (const [offset, text, end = offset] of insertions.sort((a, b) => b[0] - a[0])) {
+      body = body.slice(0, offset) + text + body.slice(end)
     }
+    if (prelude.length) body = prelude.join('\n') + '\n' + body
     selected.push({
       id, filename, flags, category: 'official', conditional: item.conditional, sha256: item.sha256,
       // node:test 在控制器里只负责分发。源码映射保留该依赖，执行证据只归属实际被测模块。
       modules: modules.filter(name => name !== 'node:test'),
       apis: apis.filter(name => !name.startsWith('node:test.')),
       source: 'return await (' + support + ')(require,' + JSON.stringify(filename) + ',' + modules.includes('node:zlib') +
+        ',' + apis.includes('node:process.getActiveResourcesInfo') +
         ')(async function(require,__filename,__dirname,' + observe + '){\n' + body + '\n})',
     })
   }
