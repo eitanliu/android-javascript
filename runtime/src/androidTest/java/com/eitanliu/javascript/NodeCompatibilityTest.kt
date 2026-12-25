@@ -89,21 +89,48 @@ class NodeCompatibilityTest {
                 file.writeBytes(Base64.decode(entry.jsonObject.getValue("base64").jsonPrimitive.content, Base64.DEFAULT))
             }
             val mode = test.getValue("mode").jsonPrimitive.content
+            if (mode == "tls-loopback") {
+                return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runTlsLoopback(runtime, test) }
+            }
+            if (mode == "websocket-loopback") {
+                check(test.getValue("id").jsonPrimitive.content == "behavior/websocket-loopback")
+                val value = withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {
+                    withWebSocketFixture { origin ->
+                        val options = SessionOptions(webSocketAccess = WebSocketAccess(setOf(origin)))
+                        runtime.openSession(options).use { session ->
+                            val source = test.getValue("source").jsonPrimitive.content
+                            session.execute("const webSocketFixtureOrigin = '$origin'\n$source")
+                        }
+                    }
+                }
+                return Json.parseToJsonElement(value).jsonObject
+            }
             val modules = if (test.getValue("npm").jsonPrimitive.boolean) {
                 NodeProject.load(context.assets, "npm-fixture/project")
             } else emptyMap()
             // 仅允许脚本命令用例启动各自的 CommonJS 样本，不授权系统命令和运行期磁盘访问。
             val scripts = if (mode == "script-command") {
                 val project = NodeProject.load(directory)
-                val permitted = when (test.getValue("id").jsonPrimitive.content) {
+                val id = test.getValue("id").jsonPrimitive.content
+                val permitted = when (id) {
                     "behavior/process-script-no-warnings" -> listOf("--no-warnings", "process-warnings.cjs")
                     "behavior/process-commonjs-entry" -> listOf("process-main.cjs")
+                    "behavior/process-child-spawn" -> listOf("process-probe.cjs", "spawn")
+                    "behavior/process-promisified-exec" -> listOf("process-probe.cjs", "exec")
+                    "behavior/process-promisified-exec-file" -> listOf("process-probe.cjs", "execFile")
                     else -> error("Unknown script command case")
                 }
                 runtime.scriptProcesses { request ->
-                    if (request.file == "/android-javascript" && request.arguments == permitted &&
-                        request.cwd == "/" && request.environment.isEmpty() &&
-                        request.stdio == listOf("pipe", "pipe", "pipe") && !request.detached
+                    // 匹配 exec 产生的唯一固定命令。只交给 ScriptCommand，不启动 shell 或透传环境。
+                    val approved = if (id == "behavior/process-promisified-exec") {
+                        request.file == "/system/bin/sh" &&
+                            request.arguments == listOf("-c", "node process-probe.cjs exec") &&
+                            request.environment == mapOf("PATH" to "/")
+                    } else {
+                        request.file == "/android-javascript" && request.arguments == permitted && request.environment.isEmpty()
+                    }
+                    if (approved && request.cwd == "/" && !request.detached &&
+                        request.stdio == listOf("pipe", "pipe", "pipe")
                     ) ScriptCommand(permitted, project) else null
                 }
             } else null
@@ -111,6 +138,7 @@ class NodeCompatibilityTest {
                 modules = modules,
                 memoryFileSystem = mode == "memory",
                 useNodeReleaseMetadata = mode == "node-release-metadata",
+                processAccess = ProcessAccess(resources = mode == "app-process-cpu" || mode == "app-main-thread-cpu"),
                 childProcessAccess = scripts,
                 fileAccess = when {
                     mode == "script-command" -> null

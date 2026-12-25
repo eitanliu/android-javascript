@@ -3,7 +3,7 @@ const util = require('node:util')
 const sys = require('node:sys')
 
 // 首次写入时才解析日志函数，随后复用回调交付的同一个函数。
-for (const logger of [util.debuglog, sys.debuglog, sys.debug]) {
+for (const logger of [util.debuglog, util.debug, sys.debuglog, sys.debug]) {
   const calls = []
   const log = logger('JS_RUNTIME_ALIAS_TEST', write => calls.push(write))
   assert.equal(calls.length, 0)

@@ -35,6 +35,8 @@ export function contextValues(root, remote, ports) {
   }) : undefined
   const ids = new WeakMap([[root, 0]])
   let managed = new Set()
+  // 子脚本的全局 var 绑定不会随调用方删除沙箱属性而消失。保留绑定，直到脚本再次写入新值才恢复外部属性。
+  const variables = new Map()
   let input
   let sequence = 0
 
@@ -137,8 +139,14 @@ export function contextValues(root, remote, ports) {
         if (!property || !hasOwn(property, 'value')) unsupported('an accessor')
         // 子上下文中定义的全局函数继续留在该上下文，不把函数源码或闭包交给宿主。
         if (remote && value === root && typeof property.value === 'function') continue
+        const binding = value === root && variables.get(key)
+        if (binding?.hidden && is(binding.value, property.value)) continue
+        if (binding) {
+          binding.hidden = false
+          binding.value = undefined
+        }
         if (value === root) names.add(key)
-        entries.push([key, ref(property.value), attributes(property)])
+        entries.push([key, ref(property.value), binding ? attributes(property) | 4 : attributes(property)])
       }
       nodes.push([ids.get(value), tag, entries, data])
     }
@@ -146,7 +154,7 @@ export function contextValues(root, remote, ports) {
     return [output, nodes]
   }
 
-  function unpack(packet) {
+  function unpack(packet, bindings) {
     const [output, nodes] = packet
     const active = new types.Map()
     // 先分配缓冲区，再按字节偏移构建视图，同一 backing store 在两端只能对应一个对象。
@@ -195,7 +203,12 @@ export function contextValues(root, remote, ports) {
       const previous = value === root ? managed : getOwnPropertyNames(value)
       for (const key of previous) {
         if (tag === 'view' && data[0] && +key >= 0 && +key < data[3] && '' + (+key) === key) continue
-        if (!names.has(key) && !deleteProperty(value, key)) unsupported('a non-configurable property')
+        if (names.has(key)) continue
+        const binding = value === root && variables.get(key)
+        if (binding) {
+          binding.hidden = true
+          binding.value = getOwnPropertyDescriptor(value, key)?.value
+        } else if (!deleteProperty(value, key)) unsupported('a non-configurable property')
       }
       if (value === root) managed = names
       if (tag === 'buffer') new Bytes(value).set(data)
@@ -208,9 +221,12 @@ export function contextValues(root, remote, ports) {
         value.clear()
         for (const item of data) value.add(deref(item))
       }
-      for (const [key, item, flags] of entries) {
+      for (const [key, item, attributesMask] of entries) {
         const next = deref(item)
         const property = getOwnPropertyDescriptor(value, key)
+        const binding = value === root && variables.get(key)
+        if (binding) binding.hidden = false
+        const flags = binding && !property?.configurable ? attributesMask & ~4 : attributesMask
         if (property && hasOwn(property, 'value') && is(property.value, next) && attributes(property) === flags) continue
         defineProperty(value, key, {
           __proto__: null,
@@ -221,7 +237,12 @@ export function contextValues(root, remote, ports) {
         })
       }
     }
-    if (remote) input = active
+    if (remote) {
+      input = active
+      for (const key of bindings ?? []) {
+        if (!hasOwn(root, key)) variables.set(key, { hidden: true, value: undefined })
+      }
+    }
     return deref(output)
   }
 

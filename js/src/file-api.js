@@ -125,6 +125,14 @@ function callbackApi(name, slots, original) {
     if (args.length > slots) args.length = slots
     validateFileCall(name, args)
     if (name === 'read' && args[1] == null) args[1] = {}
+    // access 与没有新建目录路径的 mkdir 只传错误参数，不额外传递 undefined。
+    if (name === 'access' || name === 'mkdir') {
+      original(...args, (error, first) => {
+        if (name === 'mkdir' && first !== undefined) callback(error, first)
+        else callback(error)
+      })
+      return
+    }
     original(...args, callback)
   }, name, defaults.has(name) ? 1 : slots + 1)
 }

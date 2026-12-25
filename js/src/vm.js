@@ -82,7 +82,12 @@ class Script {
       if (match) this[match[1] === 'sourceURL' ? 'sourceURL' : 'sourceMapURL'] = match[2]
     }
     this.#source = source + (this.sourceURL ? '' : sourceLabel(options.filename ?? 'evalmachine.<anonymous>'))
-    programs.set(this, { code: this.#source, statements: tree.body })
+    // 入口可能先插入严格模式或全局声明。把首行的解释器指令改成等长注释，保持后续源码位置不变。
+    programs.set(this, {
+      code: this.#source.replace(/^#!/, '//'),
+      statements: tree.body,
+      bindings: globalVariables(tree.body),
+    })
     if (options.cachedData !== undefined) this.cachedDataRejected = true
   }
 
@@ -183,7 +188,7 @@ function globalVariables(statements) {
     }
   }
   for (const node of statements) if (node.type === 'FunctionDeclaration') bind(node.id)
-  return names.size ? 'var ' + [...names].join(',') + ';' : ''
+  return [...names]
 }
 
 function lexicalDeclaration(code, node, helper) {
@@ -226,7 +231,7 @@ function lexicalDeclaration(code, node, helper) {
 function contextSource(script, helper) {
   const program = programs.get(script)
   if (!program) invalidArgumentType('this', 'an instance of vm.Script', script)
-  const { code, statements } = program
+  const { code, statements, bindings } = program
   const strict = statements.some(node => node.directive === 'use strict')
   const lexical = statements.some(node => node.type === 'ClassDeclaration' ||
     node.type === 'VariableDeclaration' && node.kind !== 'var')
@@ -288,7 +293,7 @@ function contextSource(script, helper) {
     return '{' + helper + '.capture();' + label + body + '}'
   }
   const parts = []
-  const globals = strict ? '' : globalVariables(statements)
+  const globals = strict || !bindings.length ? '' : 'var ' + bindings.join(',') + ';'
   if (!strict) {
     // 重复 eval 函数声明可能把已有的全局绑定改为可删除。使用已提升的 var 进行具名初始化，
     // 避免命名函数表达式的局部只读同名绑定。重声明时，只有最后一个函数体生效。
@@ -411,10 +416,11 @@ export function createVM(request) {
       // 只有初次实际执行时才创建子会话。输入是纯数据，编解码器只持有子会话内建能力。
       const init = state.ready ? '' : '(' + prepareRealm.toString() + ')(this);\n' +
         'const ' + helper + ' = (' + contextValues.toString() + ')(this, true);\n'
-      const directive = programs.get(script).statements.filter(node => node.directive !== undefined).at(-1)
+      const { statements, bindings } = programs.get(script)
+      const directive = statements.filter(node => node.directive !== undefined).at(-1)
       const initial = directive ? JSON.stringify(directive.expression.value) : ''
       const setup = init + ports.install(helper, binding) + helper + '.begin(' + initial + ');' +
-        helper + '.unpack(' + input + '); ""'
+        helper + '.unpack(' + input + ',' + JSON.stringify(bindings) + '); ""'
       await invoke(setup, state.ready ? timeout : 0)
       if (!state.ready) registry?.register(sandbox, id, state)
       state.ready = true

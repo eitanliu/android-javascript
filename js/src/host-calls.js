@@ -33,6 +33,7 @@ function moduleName(name) {
   if (name === 'fs/promises' || name === 'node:fs/promises') return 'promises'
   if (name === 'dgram' || name === 'node:dgram') return 'dgram'
   if (name === 'tls' || name === 'node:tls') return 'tls'
+  if (name === 'https' || name === 'node:https') return 'https'
   if (name === 'process' || name === 'node:process') return 'process'
   if (name === 'os' || name === 'node:os') return 'os'
   if (name === 'crypto' || name === 'node:crypto') return 'crypto'
@@ -81,6 +82,9 @@ function builtinMember(kind, key) {
   if (kind === 'udp' && datagramCalls.has(key)) return 'hostMethod'
   if (kind === 'tls' && (key === 'connect' || key === 'TLSSocket')) return 'tlsFactory'
   if (kind === 'tls' && (key === 'createServer' || key === 'Server')) return 'tlsServerFactory'
+  if (kind === 'https' && key === 'Agent') return 'httpsAgentClass'
+  if (kind === 'https' && key === 'globalAgent') return 'httpsAgent'
+  if (kind === 'httpsAgent' && key === 'createConnection') return 'tlsFactory'
   if (kind === 'tlsSocket' && key === 'connect') return 'tlsFactory'
   if (kind === 'tlsSocket' && key === 'exportKeyingMaterial') return 'hostMethod'
   if (kind === 'process' && key === 'getBuiltinModule') return 'require'
@@ -103,7 +107,7 @@ function builtinMember(kind, key) {
   if (kind === 'fs' && fileNames.has(key)) return 'operation'
   if (kind === 'directory' && (key === 'remove' || key === 'dispose')) return 'operation'
   if (kind === 'operation' && key === 'native') return 'operation'
-  if (['fs', 'process', 'os', 'dgram', 'tls', 'crypto', 'assert', 'promises'].includes(kind) && key === 'default') return kind
+  if (['fs', 'process', 'os', 'dgram', 'tls', 'https', 'crypto', 'assert', 'promises'].includes(kind) && key === 'default') return kind
 }
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
@@ -384,6 +388,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (node.type === 'NewExpression' && kind(node.callee) === 'udpFactory') return 'udp'
     if (node.type === 'NewExpression' && kind(node.callee) === 'scriptFactory') return 'vmScript'
     if (node.type === 'NewExpression' && kind(node.callee) === 'tlsFactory') return 'tlsSocket'
+    if (node.type === 'NewExpression' && kind(node.callee) === 'httpsAgentClass') return 'httpsAgent'
     if (node.type === 'NewExpression' && kind(node.callee) === 'logClass') {
       const options = node.arguments[0]
       if (!options) return 'asyncLog'

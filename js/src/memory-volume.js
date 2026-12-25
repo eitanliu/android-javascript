@@ -133,6 +133,17 @@ export function memoryVolume(heapBytes = 0) {
   const store = new MemoryStore({ process: {
     cwd: () => cwd, env: process.env, platform: process.platform, emitWarning: process.emitWarning.bind(process),
   } })
+  // 在真正执行 mkdir 的同一轮查找首个缺失父目录，避免并发创建时提前计算回调结果。
+  const mkdirp = store.mkdirp
+  store.mkdirp = (filename, mode) => {
+    let first = filename
+    let parent = path.dirname(first)
+    while (parent !== first && !store.getResolvedLink(parent)) {
+      first = parent
+      parent = path.dirname(first)
+    }
+    if (mkdirp(filename, mode) !== undefined) return first
+  }
   const volume = new Volume(store)
   const fs = createFsFromVolume(volume)
   volumeChanges.set(fs, store.changes)

@@ -62,4 +62,21 @@ assert.equal(Object.hasOwn(context, 'visible'), false)
 assert.equal(vm.runInContext('strictThis() === undefined', context), true)
 assert.equal(vm.runInContext('base', context), 23)
 assert.equal(vm.runInNewContext('typeof base'), 'undefined')
+
+// 解释器首行、模板和尾注释都保留普通脚本语义。删除沙箱属性不应删除子上下文的全局 var。
+const other = vm.createContext({})
+const source = '#!/usr/bin/env node\r\nlet factor = 2; var total = twice(20); function twice(n) { return n * factor }\n' +
+  '`count // ${total}` // end'
+assert.equal(vm.runInContext(source, other), 'count // 40')
+assert.equal(delete other.total, true)
+assert.equal(vm.runInContext('total', other), 40)
+assert.equal(Object.hasOwn(other, 'total'), false)
+let message
+try {
+  vm.runInContext('total += factor; throw new Error(`count ${total}`) // last', other)
+} catch (error) {
+  message = error.message
+}
+assert.equal(message, 'count 42')
+assert.equal(other.total, 42)
 'ok'

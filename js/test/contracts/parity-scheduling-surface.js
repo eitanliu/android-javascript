@@ -21,10 +21,14 @@ try {
   process.env.NODE_DISABLE_COMPILE_CACHE = '1'
   assert.equal(mod.getCompileCacheDir(), undefined)
   assert.throws(() => mod.enableCompileCache({ directory: 1 }), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.deepEqual(mod.enableCompileCache(), {
+    status: mod.constants.compileCacheStatus.DISABLED, message: 'Disabled by NODE_DISABLE_COMPILE_CACHE',
+  })
   assert.deepEqual(mod.Module.enableCompileCache({ portable: true }), {
     status: mod.constants.compileCacheStatus.DISABLED, message: 'Disabled by NODE_DISABLE_COMPILE_CACHE',
   })
   assert.equal(mod.flushCompileCache(), undefined)
+  assert.equal(mod.Module.flushCompileCache(), undefined)
   assert.equal(mod.Module.getCompileCacheDir(), undefined)
 } finally {
   if (disabled === undefined) delete process.env.NODE_DISABLE_COMPILE_CACHE
@@ -39,6 +43,7 @@ for (const [name, arity] of [['setImmediate', 1], ['setTimeout', 2]]) {
   assert.equal(promised[name].length, arity)
   const args = name === 'setImmediate' ? ['value'] : [1, 'value']
   assert.equal(await promised[name](...args, { ref: true }), 'value')
+  assert.equal(await timers.promises[name](...args, { ref: true }), 'value')
   await assert.rejects(timers.promises[name](...args, { ref: 1 }), { code: 'ERR_INVALID_ARG_TYPE' })
 }
 
