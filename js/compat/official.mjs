@@ -11,7 +11,12 @@ const portable = new Set(`
   assert-async assert-calltracker-getCalls assert-calltracker-report assert-calltracker-verify
   assert-class assert-class-destructuring assert-deep-with-error assert-fail assert-if-error assert-typedarray-deepequal
   assert-fail-deprecation
-  async-hooks-enable-disable async-hooks-run-in-async-scope-this-arg asyncresource-bind
+  async-hooks-asyncresource-constructor async-hooks-constructor async-hooks-enable-disable
+  async-hooks-run-in-async-scope-this-arg asyncresource-bind
+  async-local-storage-enter-with async-local-storage-run-scope async-wrap-constructor async-wrap-trigger-id
+  btoa-atob console-async-write-error console-clear console-count console-instance console-log-stdio-broken-dest
+  console-log-throw-primitive console-methods console-not-call-toString console-stdio-setters console-sync-write-error
+  next-tick-domain next-tick-fixed-queue-regression next-tick-ordering2
   buffer-constructor-deprecation-error buffer-isutf8 buffer-of-no-deprecation buffer-slow
   buffer-arraybuffer buffer-ascii buffer-badhex buffer-bigint64 buffer-compare-offset buffer-compare
   buffer-copy buffer-equals buffer-failed-alloc-typed-arrays buffer-fakes buffer-generic-methods
@@ -65,10 +70,15 @@ const portable = new Set(`
   whatwg-url-searchparams-fast-path whatwg-webstreams-transform-stream-members
   whatwg-encoding-custom-fatal-streaming whatwg-encoding-custom-textdecoder-fatal
   whatwg-encoding-custom-textdecoder-utf16-surrogates whatwg-writablestream-close
-  whatwg-transformstream-parked-write-error
+  whatwg-readablestream-tee-cancel-settle whatwg-transformstream-parked-write-error
   domexception-cause event-target eventtarget-custom-inspect-does-not-throw eventtarget-once-twice
   global-domexception global-encoder global-webstreams webstream-string-tag os-constants-signals os-eol tojson-perf_hooks
-  readable-from-web-enqueue-then-close readable-single-end
+  pipe-return-val readable-from readable-from-web-enqueue-then-close readable-single-end
+  webstreams-abort-controller webstreams-compression-buffer-source webstreams-finished
+  webstreams-pipeto-writer-released-race webstreams-writer-closed-abort-pending
+  zlib-brotli-from-string zlib-brotli-reset zlib-close-after-write zlib-const zlib-create-raw
+  zlib-empty-buffer zlib-from-string zlib-negative-zero zlib-unzip-one-byte-chunks zlib-write-after-flush
+  zlib-zero-byte zlib-zstd-from-string
   stream-await-drain-writers-in-synchronously-recursion-write stream-big-push stream-catch-rejections stream-decoder-objectmode
   stream-destroy-event-order stream-duplexpair stream-end-of-streams stream-error-once
   stream-pipe-await-drain-manual-resume stream-pipe-flow stream-pipe-multiple-pipes
@@ -125,7 +135,7 @@ const portable = new Set(`
 const compatibleImports = new Set([
   'assert', 'assert/strict', 'async_hooks', 'buffer', 'diagnostics_channel', 'domain', 'events',
   'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/web', 'string_decoder',
-  'test', 'url', 'util', 'util/types', 'os',
+  'test', 'url', 'util', 'util/types', 'os', 'zlib', 'console',
   'timers', 'timers/promises', 'stream/promises', 'readline', 'module', 'perf_hooks', 'sea', 'punycode',
 ])
 const fixtureFiles = new Map([
@@ -140,7 +150,7 @@ const globals = new Set([
   'DOMException', 'ReadableStream', 'ReadableStreamDefaultReader', 'ReadableStreamBYOBReader', 'ReadableStreamBYOBRequest',
   'ReadableByteStreamController', 'ReadableStreamDefaultController', 'TransformStream', 'TransformStreamDefaultController',
   'WritableStream', 'WritableStreamDefaultWriter', 'WritableStreamDefaultController', 'ByteLengthQueuingStrategy',
-  'CountQueuingStrategy',
+  'CountQueuingStrategy', 'CompressionStream', 'DecompressionStream', 'atob', 'btoa',
 ])
 const digest = source => createHash('sha256').update(source).digest('hex')
 const canonical = name => name.startsWith('node:') ? name : 'node:' + name
@@ -292,7 +302,7 @@ function classify(filename, source, entry) {
 function scan(filename, source) {
   const id = 'official/' + filename
   const flags = source.match(/^\/\/\s*Flags:\s*([^\r\n]*)/m)?.[1].trim().split(/\s+/) ?? []
-  const conditional = /\bskip\s*:|\bcommon\.(?:isWindows|enoughTestMem|hasIntl|skip)\b/.test(source) ||
+  const conditional = /\bskip\s*:|\bprocess\.env\.TERM\b|\bcommon\.(?:isWindows|enoughTestMem|hasIntl|skip)\b/.test(source) ||
     /\{[^{}]*\b(?:isWindows|enoughTestMem|hasIntl|skip)\b[^{}]*\}\s*=\s*require\(['"]\.\.\/common['"]\)/.test(source)
   const entry = { id, filename, flags, sha256: digest(source), conditional }
   try {
@@ -377,7 +387,7 @@ export async function officialCases(sourceDir, catalog) {
       // node:test 在控制器里只负责分发。源码映射保留该依赖，执行证据只归属实际被测模块。
       modules: modules.filter(name => name !== 'node:test'),
       apis: apis.filter(name => !name.startsWith('node:test.')),
-      source: 'return await (' + support + ')(require,' + JSON.stringify(filename) +
+      source: 'return await (' + support + ')(require,' + JSON.stringify(filename) + ',' + modules.includes('node:zlib') +
         ')(async function(require,__filename,__dirname,' + observe + '){\n' + body + '\n})',
     })
   }

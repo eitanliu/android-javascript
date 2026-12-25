@@ -35,7 +35,6 @@ export function deviceSource(test) {
     }
     process.stdout.write = capture('stdout')
     process.stderr.write = capture('stderr')
-    Object.assign(console, new (require('node:console').Console)(process.stdout, process.stderr))
   `
   return `
     const logs = { stdout: [], stderr: [] }

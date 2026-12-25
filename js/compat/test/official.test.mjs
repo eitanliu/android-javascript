@@ -99,3 +99,25 @@ test('officialAssertionLifecycle', async t => {
   await writeFile(join(root, 'test/parallel/test-path.js'), 'throw Error()')
   await assert.rejects(officialCases(root, catalog), /changed after discovery/)
 })
+
+// 原生压缩请求使用线程池。必须等到事件循环自然空闲，既能接收压缩结果，也能发现少调用的回调。
+test('officialThreadPoolLifecycle', async t => {
+  const { root, catalog } = await tree(t, {
+    'parallel/test-zlib-from-string.js': `
+      const common = require('../common')
+      const zlib = require('node:zlib')
+      process.once('beforeExit', common.mustCall())
+      zlib.gzip('abc', common.mustSucceed(data => {
+        require('node:assert').strictEqual(zlib.gunzipSync(data).toString(), 'abc')
+      }))
+    `,
+    'parallel/test-zlib-close-after-write.js': `
+      const common = require('../common')
+      require('zlib').deflate('abc', common.mustSucceed(undefined, 2))
+    `,
+  })
+  const rows = await executeSuite(new NodeReferenceAdapter(), await officialCases(root, catalog))
+  assert.equal(rows.length, 2)
+  assert.equal(rows.find(row => row.id.endsWith('from-string.js')).status, 'pass')
+  assert.match(rows.find(row => row.id.endsWith('close-after-write.js')).error.message, /Expected 2 calls .* got 1/)
+})

@@ -1,5 +1,5 @@
 // 每份上游脚本独占一个进程或会话。只提供已核对的测试辅助接口，业务模块继续由目标加载。
-module.exports = function officialHarness(load, file) {
+module.exports = function officialHarness(load, file, usesThreadPool) {
   'use strict'
   const assert = load('node:assert')
   // 有些官方用例会删除全局定时器来检查内置模块的独立性。
@@ -134,12 +134,20 @@ module.exports = function officialHarness(load, file) {
         await item.fn({ assert })
         passed++
       }
+      // 原生压缩回调由线程池投递，活动定时器清单无法反映在途请求。独立进程自然空闲后再检查次数。
+      if (usesThreadPool && process.platform !== 'android' && !failures.length) {
+        await new Promise(resolve => process.once('beforeExit', resolve))
+      }
       // 等待已引用的定时器和后继微任务退出。不使用固定睡眠时间替代上游回调计数。
       let idle = 0
       while (idle < 2 && !failures.length) {
         if (pending.size) await Promise.all([...pending])
         await new Promise(resolve => nextTurn(resolve))
-        const busy = pending.size || process.getActiveResourcesInfo().some(name => name === 'Timeout' || name === 'Immediate')
+        // 系统引擎按需异步装入压缩模块，不会触发进程退出。等待原用例要求的回调，缺失时由用例超时报错。
+        const loadingCodec = usesThreadPool && process.platform === 'android' &&
+          checks.some(({ calls, count }) => calls < count)
+        const busy = pending.size || loadingCodec ||
+          process.getActiveResourcesInfo().some(name => name === 'Timeout' || name === 'Immediate')
         if (busy) {
           idle = 0
           await new Promise(resolve => delay(resolve, 5))
