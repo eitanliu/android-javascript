@@ -1,6 +1,7 @@
 package com.eitanliu.javascript
 
 import android.jsruntime.platform.RuntimePlatform
+import android.jsruntime.platform.NativeSqlite
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
@@ -15,6 +16,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.boolean
@@ -67,6 +69,25 @@ class FileAccess(
     }
 
     fun watches() = FileWatches(lock) { name -> resolve(name).toPath() }
+
+    /** 在授权目录取得描述符。只读连接不创建文件，SQLite 取得自己的连接后即释放借用的描述符。 */
+    suspend fun sqliteDatabase(name: String, options: JsonObject): NativeSqlite = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val readOnly = options["readOnly"]?.jsonPrimitive?.boolean == true
+            val path = resolve(name).toPath()
+            check(path != root && (readOnly || writable)) { "EACCES" }
+            val flags = if (readOnly) OsConstants.O_RDONLY else OsConstants.O_RDWR or OsConstants.O_CREAT
+            val descriptor = Os.open(
+                path.toString(), flags or OsConstants.O_CLOEXEC or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK, 384,
+            )
+            try {
+                check(OsConstants.S_ISREG(Os.fstat(descriptor).st_mode)) { "SQLITE_CANTOPEN" }
+                ParcelFileDescriptor.dup(descriptor).use { NativeSqlite(it, options) }
+            } finally {
+                Os.close(descriptor)
+            }
+        }
+    }
 
     private fun resolve(name: String, allowLastLink: Boolean = false): File {
         require(name.isNotEmpty() && '\u0000' !in name)

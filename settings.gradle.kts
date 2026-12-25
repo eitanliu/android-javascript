@@ -19,6 +19,17 @@ dependencyResolutionManagement {
         mavenCentral()
         exclusiveContent {
             forRepository {
+                ivy("https://www.sqlite.org/2026") {
+                    patternLayout {
+                        artifact("[artifact]-[revision].[ext]")
+                    }
+                    metadataSources { artifact() }
+                }
+            }
+            filter { includeModule("org.sqlite", "sqlite-amalgamation") }
+        }
+        exclusiveContent {
+            forRepository {
                 ivy("https://nodejs.org/dist") {
                     patternLayout {
                         artifact("v[revision]/[artifact]-v[revision]-[classifier].[ext]")

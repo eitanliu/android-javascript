@@ -1,5 +1,54 @@
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+
 plugins {
     alias(libs.plugins.android.library)
+}
+
+// 官方 SQLite 3.55.0 合并源码。校验通过后只解出编译所需的两个文件。
+@CacheableTask
+abstract class PrepareSqlite : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val archive: RegularFileProperty
+
+    @get:Input
+    abstract val checksum: Property<String>
+
+    @get:OutputDirectory
+    abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun extract() {
+        val zip = archive.get().asFile
+        val digest = MessageDigest.getInstance("SHA3-256").digest(zip.readBytes())
+        check(digest.joinToString("") { "%02x".format(it) } == checksum.get()) { "SQLite checksum mismatch" }
+        val directory = output.get().asFile
+        directory.mkdirs()
+        ZipFile(zip).use { input ->
+            for (name in listOf("sqlite3.c", "sqlite3.h")) {
+                val entry = input.entries().asSequence().single { it.name.substringAfterLast('/') == name }
+                input.getInputStream(entry).use { source ->
+                    directory.resolve(name).outputStream().use { source.copyTo(it) }
+                }
+            }
+        }
+    }
+}
+
+val sqliteSource = configurations.create("sqliteSource") {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+val sqliteDir = layout.buildDirectory.dir("generated/sqlite")
+val prepareSqlite = tasks.register<PrepareSqlite>("prepareSqlite") {
+    archive.set(layout.file(sqliteSource.elements.map { it.single().asFile }))
+    checksum.set("d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214")
+    output.set(sqliteDir)
+}
+tasks.matching { it.name.startsWith("configureCMake") || it.name.startsWith("buildCMake") }.configureEach {
+    dependsOn(prepareSqlite)
+    inputs.dir(sqliteDir)
 }
 
 android {
@@ -19,6 +68,11 @@ android {
     defaultConfig {
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        externalNativeBuild {
+            cmake {
+                arguments += "-DSQLITE_DIR=${sqliteDir.get().asFile.absolutePath}"
+            }
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -27,6 +81,7 @@ android {
 }
 
 dependencies {
+    add(sqliteSource.name, "org.sqlite:sqlite-amalgamation:${libs.versions.sqliteAmalgamation.get()}@zip")
     implementation(libs.androidx.annotation)
     implementation(libs.androidx.webkit)
     implementation(libs.androidx.javascriptengine)
