@@ -33,10 +33,13 @@ test('officialDiscovery', async t => {
     'parallel/test-addon.js': "require('./lib.node')",
     'parallel/test-dynamic.js': "require(process.argv[2])",
     'internet/test-site.js': "require('node:http')",
+    'parallel/test-http2-getpackedsettings.js': "require('node:http2').getPackedSettings()",
+    'parallel/test-cluster-setup-primary-emit.js': "require('node:cluster').setupPrimary()",
+    'parallel/test-cluster-setup-primary.js': "require('cluster')",
     'fixtures/test-other.js': "throw Error()",
   })
   const byName = name => catalog.tests.find(item => item.filename.endsWith(name))
-  assert.equal(catalog.tests.length, 6)
+  assert.equal(catalog.tests.length, 9)
   const path = byName('test-path-join.js')
   assert.deepEqual(path.apis, ['global.ReadableStream.prototype.getReader', 'node:path.posix.join'])
   assert.deepEqual(catalog.byModule['node:path'], [path.id])
@@ -47,6 +50,32 @@ test('officialDiscovery', async t => {
   assert.equal(byName('test-addon.js').category, 'native-addon')
   assert.equal(byName('test-dynamic.js').category, 'unsupported')
   assert.equal(byName('test-site.js').category, 'network')
+  assert.equal(byName('test-http2-getpackedsettings.js').category, 'network')
+  assert.equal(byName('test-cluster-setup-primary-emit.js').category, 'permission')
+  assert.equal(byName('test-cluster-setup-primary.js').category, 'permission')
+})
+
+// 同版标准流辅助文件需要真正执行，捕获内容与原输出均应保留。
+test('officialStdioFixture', async t => {
+  const { root, catalog } = await tree(t, {
+    'common/hijackstdio.js': `
+      module.exports = fn => {
+        const write = process.stdout.write
+        process.stdout.write = function (chunk) {
+          fn(chunk)
+          return write.call(this, chunk)
+        }
+      }
+    `,
+    'parallel/test-console-group.js': `
+      const common = require('../common')
+      require('../common/hijackstdio')(common.mustCall(data => require('assert').strictEqual(data, 'hello')))
+      process.stdout.write('hello')
+    `,
+  })
+  const [row] = await executeSuite(new NodeReferenceAdapter(), await officialCases(root, catalog))
+  assert.equal(row.status, 'pass')
+  assert.equal(row.stdout, 'hello')
 })
 
 // 截止到异步断言和定时器都结束再比较。额外调用、未调用、拒绝、显式跳过与成功相互独立。

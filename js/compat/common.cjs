@@ -51,6 +51,16 @@ module.exports = function officialHarness(load, file, usesThreadPool) {
   const common = {
     isWindows: process.platform === 'win32',
     hasIntl: typeof Intl === 'object' && typeof Intl.DateTimeFormat === 'function',
+    get hasCrypto() {
+      if (process.env.NODE_SKIP_CRYPTO) return false
+      if (process.platform === 'android') return typeof globalThis.crypto?.getRandomValues === 'function'
+      return Boolean(process.versions.openssl)
+    },
+    platformTimeout(ms) {
+      // 两端按 Node 的调试构建与处理器倍率换算，不在隔离会话内读取宿主 /proc。
+      const factor = (process.features.debug ? 2 : 1) * (process.arch === 'riscv64' ? 4 : 1)
+      return ms * (typeof ms === 'bigint' ? BigInt(factor) : factor)
+    },
     get enoughTestMem() {
       return load('node:os').totalmem() > 0x70000000
     },

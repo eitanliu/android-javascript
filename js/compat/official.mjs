@@ -16,6 +16,8 @@ const portable = new Set(`
   async-local-storage-enter-with async-local-storage-run-scope async-wrap-constructor async-wrap-trigger-id
   btoa-atob console-async-write-error console-clear console-count console-instance console-log-stdio-broken-dest
   console-log-throw-primitive console-methods console-not-call-toString console-stdio-setters console-sync-write-error
+  console-tty-colors console-tty-colors-per-stream
+  console-assign-undefined console-diagnostics-channels console-group
   next-tick-domain next-tick-fixed-queue-regression next-tick-ordering2
   buffer-constructor-deprecation-error buffer-isutf8 buffer-of-no-deprecation buffer-slow
   buffer-arraybuffer buffer-ascii buffer-badhex buffer-bigint64 buffer-compare-offset buffer-compare
@@ -78,14 +80,20 @@ const portable = new Set(`
   webstreams-pipeto-writer-released-race webstreams-writer-closed-abort-pending
   zlib-brotli-from-string zlib-brotli-reset zlib-close-after-write zlib-const zlib-create-raw
   zlib-empty-buffer zlib-from-string zlib-negative-zero zlib-unzip-one-byte-chunks zlib-write-after-flush
-  zlib-zero-byte zlib-zstd-from-string
+  zlib-zero-byte zlib-zstd-from-string zlib-close-after-error zlib-write-after-close
   stream-await-drain-writers-in-synchronously-recursion-write stream-big-push stream-catch-rejections stream-decoder-objectmode
+  stream-backpressure stream-big-packet stream-construct stream-end-paused
+  stream-pipe-await-drain-push-while-write stream-pipe-await-drain stream-pipe-deadlock
+  stream-readable-destroy stream-readable-event stream-readable-to-web-byob stream-readable-to-web-termination
+  stream-transform-split-objectmode stream-writable-final-async
   stream-destroy-event-order stream-duplexpair stream-end-of-streams stream-error-once
   stream-pipe-await-drain-manual-resume stream-pipe-flow stream-pipe-multiple-pipes
   stream-readable-data stream-readable-dispose stream-readable-emittedReadable stream-readable-needReadable
   stream-readable-next-no-null stream-readable-to-web-termination-byob stream-reduce stream-toArray
   stream-transform-destroy stream-writable-destroy stream-writable-end-multiple stream-writable-write-cb-twice
   stream2-base64-single-char-read-end stream2-basic stream2-decode-partial stream2-objects
+  stream2-compatibility stream2-push stream2-readable-empty-buffer-no-eof stream2-readable-non-empty-end
+  stream2-unpipe-drain stream3-pause-then-read
   stream2-pipe-error-handling stream2-read-correct-num-bytes-in-utf8 stream2-readable-legacy-drain
   stream2-readable-wrap stream2-readable-wrap-destroy stream2-readable-wrap-empty stream2-readable-wrap-error
   stream2-set-encoding stream2-transform stream3-cork-end stream3-cork-uncork stream3-pipeline-async-iterator
@@ -124,6 +132,12 @@ const portable = new Set(`
   timers-clear-timeout-interval-equivalent timers-clearImmediate-als timers-clearImmediate timers-immediate
   timers-invalid-clear timers-promises-scheduler timers-promises timers-refresh-in-callback timers-this
   timers-throw-when-cb-not-function timers-to-primitive timers-user-call timers-zero-timeout
+  timers-not-emit-duration-zero timers-timeout-with-non-integer
+  timers-non-integer-delay timers-same-timeout-wrong-list-deleted timers-unrefd-interval-still-fires
+  timers-destroyed timers-dispose timers-timeout-to-interval timers-max-duration-warning
+  timers-nan-duration-warning-promises timers-negative-duration-warning-emit-once-per-process
+  timers-nan-duration-emit-once-per-process
+  timers-unenroll-unref-interval
   punycode sea-assets-not-in-sea sea-get-asset-keys
   readline readline-async-iterators-backpressure readline-carriage-return-between-chunks
   readline-emit-keypress-events readline-interface-escapecodetimeout readline-keys readline-line-separators
@@ -132,10 +146,20 @@ const portable = new Set(`
   whatwg-url-custom-parsing whatwg-url-custom-searchparams whatwg-url-custom-searchparams-sort whatwg-url-custom-setters
 `.trim().split(/\s+/).map(name => 'test/parallel/test-' + name + '.js'))
 
+// 这些文件只测试内存设置、事件和无工作进程时的断开。上游内容变化后重新审阅网络与进程依赖。
+const localOnly = new Map([
+  ['test/parallel/test-http2-getpackedsettings.js', '25e8aa1bb62ef17d708170d6056cbab6669f91652b720a22b0dba892a78a1587'],
+  ['test/parallel/test-cluster-setup-primary-argv.js', '8937d9f285364353d1d2b2e6094e042db57e47c8fd7f0b843983f713d3107c2f'],
+  ['test/parallel/test-cluster-setup-primary-emit.js', '96e3240897543b36a32ecdbf7dd9bc5a353c252a6b617c589bf4422c5273eaa5'],
+  ['test/parallel/test-cluster-setup-primary-cumulative.js', '5b06d9a66e3f7bc97cb14fa986cc5718bb10479b943f62c307e6a1fa0d55fd9e'],
+  ['test/parallel/test-cluster-setup-primary-multiple.js', '5a234201296b1a7d8690ea19b7f389c82047a934a5de3ae9f9b35f4b06a13318'],
+  ['test/parallel/test-cluster-disconnect-with-no-workers.js', '22e2c326751d30b733531566545bd89f3d74a2eb8f8b72c47619bf48e336a9dd'],
+])
+
 const compatibleImports = new Set([
   'assert', 'assert/strict', 'async_hooks', 'buffer', 'diagnostics_channel', 'domain', 'events',
   'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/web', 'string_decoder',
-  'test', 'url', 'util', 'util/types', 'os', 'zlib', 'console',
+  'test', 'url', 'util', 'util/types', 'os', 'zlib', 'console', 'http2', 'cluster',
   'timers', 'timers/promises', 'stream/promises', 'readline', 'module', 'perf_hooks', 'sea', 'punycode',
 ])
 const fixtureFiles = new Map([
@@ -272,7 +296,9 @@ function classify(filename, source, entry) {
   if (/^test\/(?:addons|js-native-api|node-api|ffi|embedding)\//.test(filename) || /\.node\b/.test(filename) || has(/\.node$/)) {
     return ['native-addon', '需要原生扩展或嵌入接口']
   }
-  if (/^test\/internet\//.test(filename) || has(/^(?:net|http2?|https|tls|dgram|dns)(?:\/|$)/)) {
+  const verifiedLocal = localOnly.get(filename) === entry.sha256
+  if (/^test\/internet\//.test(filename) || has(/^(?:net|http|https|tls|dgram|dns)(?:\/|$)/) ||
+      (!verifiedLocal && has(/^http2(?:\/|$)/))) {
     return ['network', '需要单独控制网络、端口或证书']
   }
   if (/^test\/(?:pseudo-tty|system-ca|overlapped-checker)\//.test(filename) || has(/^tty$/) || /-(?:win32|darwin|linux|windows)-only/.test(filename)) {
@@ -284,16 +310,17 @@ function classify(filename, source, entry) {
   if (has(/^internal(?:\/|$)/) || /\binternalBinding\s*\(|\bprocess\.(?:binding|_linkedBinding)\s*\(/.test(source)) {
     return ['internal', '依赖 Node 内部接口']
   }
-  if (has(/^(?:fs|child_process|cluster|worker_threads)(?:\/|$)/) || /test-permission-/.test(filename)) {
+  if (has(/^(?:fs|child_process|worker_threads)(?:\/|$)/) || /test-permission-/.test(filename) ||
+      (!verifiedLocal && has(/^cluster(?:\/|$)/))) {
     return ['permission', '需要授权目录、进程或专用隔离配置']
   }
   if (entry.flags.some(flag => !['--no-warnings', '--pending-deprecation'].includes(flag))) {
     return ['unsupported', '需要 Node 启动参数']
   }
   if (entry.dynamic && !fixtureFiles.has(filename)) return ['unsupported', '存在动态模块路径']
-  if (!portable.has(filename)) return ['untested', '尚未审阅执行条件']
+  if (!portable.has(filename) && !verifiedLocal) return ['untested', '尚未审阅执行条件']
   if (entry.imports.some(name => !compatibleImports.has(name.replace(/^node:/, '')) &&
-      !['../common', '../common/fixtures', '../common/wpt', '../common/arraystream'].includes(name))) {
+      !['../common', '../common/fixtures', '../common/wpt', '../common/arraystream', '../common/hijackstdio'].includes(name))) {
     return ['unsupported', '需要额外模块或测试辅助文件']
   }
   return ['portable']
@@ -302,7 +329,7 @@ function classify(filename, source, entry) {
 function scan(filename, source) {
   const id = 'official/' + filename
   const flags = source.match(/^\/\/\s*Flags:\s*([^\r\n]*)/m)?.[1].trim().split(/\s+/) ?? []
-  const conditional = /\bskip\s*:|\bprocess\.env\.TERM\b|\bcommon\.(?:isWindows|enoughTestMem|hasIntl|skip)\b/.test(source) ||
+  const conditional = /\bskip\s*:|\bprocess\.(?:env\.TERM|platform)\b|\bcommon\.(?:isWindows|enoughTestMem|hasIntl|skip)\b/.test(source) ||
     /\{[^{}]*\b(?:isWindows|enoughTestMem|hasIntl|skip)\b[^{}]*\}\s*=\s*require\(['"]\.\.\/common['"]\)/.test(source)
   const entry = { id, filename, flags, sha256: digest(source), conditional }
   try {
@@ -345,18 +372,24 @@ export async function officialCases(sourceDir, catalog) {
   const selected = []
   for (const item of catalog.tests) {
     const { id, filename, modules, apis, flags } = item
-    if (!item.runnable || !portable.has(filename)) continue
+    if (!item.runnable || (!portable.has(filename) && localOnly.get(filename) !== item.sha256)) continue
     const original = await readFile(join(sourceDir, filename), 'utf8')
     if (digest(original) !== item.sha256) throw Error('Test changed after discovery: ' + filename)
     const required = helpers.filter(node => original.includes(node.id.name.replace(/^_/, '')) ||
       (node.id.name === 'getArrayBufferViews' && original.includes('getBufferSources')))
     const setup = required.map(node =>
       source.slice(node.start, node.end) + '\ncommon.' + node.id.name + ' = ' + node.id.name + ';')
-    const fixtures = fixtureFiles.get(filename) ?? (item.imports.includes('../common/arraystream') ? [null] : [])
-    for (const fixture of fixtures) {
-      const target = fixture ? join('test', 'fixtures', fixture) : 'test/common/arraystream.js'
+    const resources = new Map()
+    for (const name of ['arraystream', 'hijackstdio']) {
+      if (item.imports.includes('../common/' + name)) {
+        resources.set('test/common/' + name + '.js', JSON.stringify('../common/' + name))
+      }
+    }
+    for (const fixture of fixtureFiles.get(filename) ?? []) {
+      resources.set(join('test', 'fixtures', fixture), 'requireModule("../common/fixtures").path(' + JSON.stringify(fixture) + ')')
+    }
+    for (const [target, key] of resources) {
       const data = await readFile(join(sourceDir, target), 'utf8')
-      const key = fixture ? 'requireModule("../common/fixtures").path(' + JSON.stringify(fixture) + ')' : '"../common/arraystream"'
       const code = target.endsWith('.json') ? 'module.exports = JSON.parse(' + JSON.stringify(data) + ')' : data
       setup.push('{ const module = {exports:{}}; (function(module,require){\n' + code +
         '\n})(module,load); fixtures.set(' + key + ',module.exports) }')
