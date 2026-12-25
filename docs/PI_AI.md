@@ -112,7 +112,7 @@ Debug 和 Release 的 `assets/pi-ai/` 各有 731 个文件，运行库测试 APK
 
 ## 已验证范围
 
-2026-12-24 使用 Node.js 24.24.0、arm64 Android API 35 完整模拟器和系统 WebView 159.0.8154.107。进入示例后验证明暗主题、编辑模型、恢复示例和重复运行。API 37 的 `android apksim` 能显示示例，但 WebView 145 未能绑定沙箱服务。API 35 初始 WebView 124 会报告缺少消息端口。
+2026-12-24 使用 Node.js 24.24.0、arm64 Android API 35 完整模拟器和系统 WebView 159.0.8154.107。进入示例后验证明暗主题、编辑模型、恢复示例和重复运行。API 35 初始 WebView 124 会报告缺少消息端口。
 
 | 场景 | 结果 |
 | --- | --- |

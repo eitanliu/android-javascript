@@ -1,6 +1,7 @@
 # 测试规范
 
 - 工程基线运行 `./gradlew :runtime:assembleDebug :webview:assembleDebug :app:assembleDebug`，版本变更核对实际解析结果。
+- 设备选择与系统引擎验证条件见 [Android CLI 规范](ANDROID_CLI.md)。
 - 兼容层运行 `./gradlew testJavaScript`，或在 js 中执行 `npm ci --ignore-scripts` 和 `npm test`。用不暴露 Node 宿主 API 的上下文验证打包后的脚本。
 - Android 设备执行 `./gradlew :runtime:connectedDebugAndroidTest :webview:connectedDebugAndroidTest`，记录 Android API、WebView 版本、失败与跳过用例。仅运行某阶段时选择对应模块。
 - 发布前执行 `./gradlew check assembleRelease`。单独记录代码检查、设备执行和示例交互结果。
@@ -32,7 +33,7 @@
 | Gradle 9.9.4 | clean 后构建 Debug、Release、两个测试 APK，check 包含模块依赖与脚本检查。app、runtime 无 Lint 问题，webview 保留启用 JavaScript 的安全提示 |
 | Node.js 23.11.0 | 8 个用例通过。覆盖隔离上下文、Promise 与计时器、隐式和显式返回、Web 基础对象、实际 ms 包、条件导出、循环依赖及 TypeScript/ESM 预打包 |
 | API 35 完整 AVD，系统 WebView 159 | runtime 6 个、webview 3 个仪器测试通过。覆盖实际系统沙箱、关闭取消、宿主并发、超时、临时目录与本机 HTTP 服务、DOM 事件、页面隔离及错误恢复 |
-| API 37 android apksim，WebView 145 | 应用模式验证明暗主题、本地 DOM 求值及按钮点击，结果从 42 变为 43。无法绑定系统沙箱，adbd 仪器进程没有 WebView 提供程序，这部分未在 apksim 通过 |
+| API 37 android apksim，WebView 145 | 应用模式验证明暗主题、本地 DOM 求值及按钮点击，结果从 42 变为 43 |
 | 示例 APK | API 35 AVD 上沙箱示例返回 42，Node.js 示例返回文件路径和 42。未使用物理设备，未覆盖所有系统 WebView 版本 |
 
 多设备连接时，本次使用以下命令限定目标，避免在其他设备执行测试。先构建 `:runtime:assembleDebugAndroidTest` 和 `:webview:assembleDebugAndroidTest`。
@@ -109,7 +110,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.webview.
 
 ## 2026-12-24 两种文件模式的初始缺项复核
 
-使用 Node.js 24.24.0、API 35 完整 AVD 和系统 WebView 159.0.8154.107。当前 Android CLI 1.1.17205650 的 apksim 不具备可绑定的系统沙箱服务，[已验证的限制](PITFALLS.md)仍适用。未在物理设备上执行本轮测试。
+使用 Node.js 24.24.0、API 35 完整 AVD 和系统 WebView 159.0.8154.107。未在物理设备上执行本轮测试。
 
 | 检查 | 实际结果 |
 | --- | --- |
@@ -126,7 +127,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.webview.
 
 ## 2026-12-24 默认模式与受限接口复核
 
-原生对照使用 macOS 上的 Node.js 24.24.0。Android 端使用 API 35 的 arm64 完整 AVD 和系统 WebView 159.0.8154.107。apksim 的系统沙箱绑定限制仍适用。本轮没有在物理设备、其他 ABI 或较低 API 级别上执行脚本。
+原生对照使用 macOS 上的 Node.js 24.24.0。Android 端使用 API 35 的 arm64 完整 AVD 和系统 WebView 159.0.8154.107。本轮没有在物理设备、其他 ABI 或较低 API 级别上执行脚本。
 
 | 检查 | 实际结果 |
 | --- | --- |
@@ -155,7 +156,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.webview.
 
 ## 2026-12-24 剩余名称与受限行为复核
 
-以本轮开始前的 Android 快照为起点。原生端为 macOS 上的 Node.js 24.24.0，脚本端为 arm64 API 35 完整 AVD 的系统 WebView 159.0.8154.107。未使用物理设备。API 37 的 apksim 另行验证系统 TLS，它的仪器进程无法连接 JavaScript 沙箱，不计入脚本通过数。
+以本轮开始前的 Android 快照为起点。原生端为 macOS 上的 Node.js 24.24.0，脚本端为 arm64 API 35 完整 AVD 的系统 WebView 159.0.8154.107。未使用物理设备。API 37 的 apksim 另行验证系统 TLS。
 
 | 检查 | 实测结果 |
 | --- | --- |
@@ -199,7 +200,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.webview.
 | TLS 客户端 | TLS 1.2 和 1.3 都验证首次、过早、连接选项、setSession、损坏、无凭据和读后取值。服务端轮换后继续用新收到的凭据，四次握手两端均为完整、恢复、完整、恢复。另测目标端口、服务名、协议选项、宿主共享缓存、构造选项和跨脚本会话隔离 |
 | TLS 和 HTTPS 服务端 | 各自以 TLS 1.2、1.3 验证轮换、切回与已有连接，分别使用脚本证书和宿主工厂。相同身份、端口及标识在同一脚本会话重启服务可恢复，另一个会话完整握手。固定上下文不能轮换，工厂失败可重试，重复返回相同对象时握手失败 |
 | 双向互测 | 模拟器客户端先等 session 事件再发送请求，本机 Node.js 服务端核对 2 次 TLS 1.3 握手。另由原生 Node.js 客户端分别访问脚本 TLS 和 HTTPS 服务，每种服务和协议各 6 次，恢复标记均为 false、true、false、true、true、false。最终方案连续 5 轮共 130 次握手通过，另计于仪器测试之外，未遗留转发。排查期间的连接超时和 ADB 中断未计入成功轮次，见[排查记录](PITFALLS.md) |
-| 系统接口边界 | 原生客户端和服务端分别比对 getFinished 与对端 getPeerFinished，另验未握手及关闭状态。API 35、37.1 和 37.2 的公开 SSLSession、套接字和引擎接口均未提供该数据。API 37 apksim 通过 3 项系统测试，两种 TLS 版本均协商 P-256，恢复结果与 API 35 一致。单独的脚本探测返回 sandboxSupported=false，未在 apksim 计入脚本通过数 |
+| 系统接口边界 | 原生客户端和服务端分别比对 getFinished 与对端 getPeerFinished，另验未握手及关闭状态。API 35、37.1 和 37.2 的公开 SSLSession、套接字和引擎接口均未提供该数据。API 37 apksim 通过 3 项系统测试，两种 TLS 版本均协商 P-256，恢复结果与 API 35 一致 |
 | 参考行为 | 本机和 Android 分别重放 252 组共 256 段表达式，各通过 247 条原断言。另 16 组各有 16 组与原生输出一致。余下 5 条与上一节相同，已重新核对 Node.js 实际返回值，保留原断言 |
 
 ### 重跑接口清点
@@ -229,7 +230,7 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 | 加载 | 保留原始模块和 JSON 导入。普通模式和内存卷分别开关 Node.js 发行信息，四组模型目录、凭据查找、工具参数和流式结果与原生一致 |
 | SDK | 3 种协议各验证正常结束、中途取消和 401。Node 端 9 组请求，设备端两种身份共 18 组请求。真实 SDK 只连接回环服务，未使用用户密钥 |
 | 资源 | Debug 和 Release 示例包含相同的 247 个模块表条目，均无联网权限。运行库测试包使用 631 个条目，三个发布 AAR 不含 Pi AI 资源 |
-| 界面 | 360 dp 宽度下检查明暗主题、切换模型、恢复示例和重复运行。Release 示例实测无效模型报错、慢速回复中途停止、恢复和四个页签运行。WebView 124 缺消息端口，apksim 的 WebView 145 无法绑定沙箱，这两处只记录环境限制 |
+| 界面 | 360 dp 宽度下检查明暗主题、切换模型、恢复示例和重复运行。Release 示例实测无效模型报错、慢速回复中途停止、恢复和四个页签运行。WebView 124 缺消息端口 |
 | 检查提示 | 运行库无 Lint 问题，其他模块沿用上阶段的 9 条提示。安装 Pi AI 的间接依赖时 npm 提示 node-domexception 已弃用，发布的示例模块表不含该包 |
 
 ## 2026-12-24 Node.js 流、网络和在线示例
@@ -252,7 +253,7 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 
 ## 2026-12-25 npm 目录、流式网络和双协议对照
 
-原生基线为 Node.js 24.24.0。优先试用 API 37 的 apksim，WebView 145 未能绑定沙箱服务，系统 JavaScriptEngine 验证在 API 35 arm64 完整模拟器和 WebView 159.0.8154.107 上完成。
+原生基线为 Node.js 24.24.0。系统 JavaScriptEngine 验证在 API 35 arm64 完整模拟器和 WebView 159.0.8154.107 上完成。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -268,7 +269,7 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 
 ## 2026-12-25 文件、对象 URL 与分类验证
 
-原生端使用 Node.js 24.24.0。API 37 的 apksim 能打开示例，但 WebView 145 无法连接系统沙箱。设备验证使用 API 35 arm64 完整模拟器和系统 WebView 159。
+原生端使用 Node.js 24.24.0。设备验证使用 API 35 arm64 完整模拟器和系统 WebView 159。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -282,7 +283,7 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 
 ## 2026-12-25 图片输入、图像生成与文件写入
 
-原生端使用 Node.js 24.24.0。API 37 的 apksim 未能连接系统沙箱，设备测试使用 API 35 arm64 完整模拟器和 WebView 159.0.8154.107。图像请求使用原始 SDK 和本地回环服务，未调用云端模型。
+原生端使用 Node.js 24.24.0。设备测试使用 API 35 arm64 完整模拟器和 WebView 159.0.8154.107。图像请求使用原始 SDK 和本地回环服务，未调用云端模型。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -295,7 +296,7 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 
 ## 2026-12-25 Pi Durable、Code Mode 与 Worker
 
-使用 Node.js 24.24.0 和 Android 系统 JavaScriptEngine。优先检查的 API 37 apksim 未能连接系统沙箱。以下设备结果来自 API 35 arm64 完整模拟器，系统 WebView 159.0.8154.107。脚本、复测命令和两种真实协议的用量见 [Pi AI 与 Pi Durable](PI_AI.md)。
+使用 Node.js 24.24.0 和 Android 系统 JavaScriptEngine。以下设备结果来自 API 35 arm64 完整模拟器，系统 WebView 159.0.8154.107。脚本、复测命令和两种真实协议的用量见 [Pi AI 与 Pi Durable](PI_AI.md)。
 
 | 检查 | 结果 |
 | --- | --- |

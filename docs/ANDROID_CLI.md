@@ -2,6 +2,8 @@
 
 模拟器优先使用 `android apksim`。用 `android apksim -- --help` 核对本机支持项。复用实例，不使用清空数据的参数。
 
+系统 JavaScriptEngine 测试以实际创建会话并执行脚本为准。当前 Android CLI 1.1.17205650 的 apksim 应用模式能用 WebView 145 渲染页面，但无法绑定系统沙箱服务，adbd 仪器进程也可能没有 WebView 提供程序。遇到这些情况使用完整 AVD 验证系统沙箱。各阶段只记录实际使用的设备、引擎和测试结果，环境限制在这里统一维护。
+
 ```sh
 android apksim app/build/outputs/apk/debug/app-debug.apk -- --headless --instance android-javascript
 android apksim ctl android-javascript dump-views
