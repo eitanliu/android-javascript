@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { stripTypeScriptTypes } from 'node:module'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -78,16 +79,12 @@ async function compile(key, android, worker = false) {
         builder.onResolve({ filter: /^fake-indexeddb$/ }, () => ({
           path: fileURLToPath(import.meta.resolve('fake-indexeddb')),
         }))
-        // Vitest 等待清理钩子。显式保留可等待边界，便于系统端转换其中的同步删除。
-        builder.onLoad({ filter: /env-node-(?:list-race|spill)\.test\.ts$/ }, async ({ path }) => ({
-          loader: 'ts',
-          contents: (await readFile(path, 'utf8')).replace('afterEach(() =>', 'afterEach(async () =>'),
-        }))
         // Worker 和独立进程的文件 URL 也须指向转译后的入口。
         builder.onLoad({ filter: /(?:images-thread|images-pi-images|tools-images|env-truncate)\.test\.ts$/ }, async ({ path }) => ({
           loader: 'ts',
           contents: (await readFile(path, 'utf8'))
             .replaceAll('"--conditions=source"', '"--conditions=node"')
+            .replaceAll(/"\.\/fixtures\/(delete-buffer|utf8-byte-length-without-buffer)\.ts"/g, '"./fixtures/$1.mjs"')
             .replaceAll(/new URL\("\.\/image-(?:thread-id|counting)-worker\.ts"/g, 'new URL("./image-worker.mjs"')
             .replaceAll('new URL("../src/tools/image-processor.ts"', 'new URL("./node_modules/@earendil-works/pi-durable/dist/tools/image-processor.js"'),
         }))
@@ -99,11 +96,12 @@ async function compile(key, android, worker = false) {
   })
   const job = { key, args: [], body: test.outputFiles[0].text }
   if (!worker && workers.has(key)) job.worker = (await compile(key, android, true)).body
-  if (!android && key === 'env-truncate') {
+  if (key === 'env-truncate') {
     job.fixtures = {}
     for (const file of fixtures) {
       const source = await readFile(join(directory, 'fixtures', file), 'utf8')
-      job.fixtures[file] = source.replace('../../src/truncate.ts', '../node_modules/@earendil-works/pi-durable/dist/truncate.js')
+      job.fixtures[file.replace(/\.ts$/, '.mjs')] = stripTypeScriptTypes(source)
+        .replace('../../src/truncate.ts', '../node_modules/@earendil-works/pi-durable/dist/truncate.js')
     }
   }
   if (key === 'codemode-imports') job.exclude = 'quickjs-wasi'

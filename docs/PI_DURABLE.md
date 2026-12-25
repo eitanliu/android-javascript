@@ -2,7 +2,7 @@
 
 2026-12-25 使用原生 Node.js 24.24.0 和 Android API 35 arm64 系统 JavaScriptEngine，WebView 159.0.8154.107。使用项目锁定的 1.11.0 npm 模块，Android 使用主分支 SQLite WASM 方案。接入入口见 [Pi AI 与 Pi Durable](PI_AI.md)。
 
-官方示例 54 组和存储、执行环境一致性检查 176 项均在双端通过。另对照 2348 项上游用例，2311 项双端均通过。下文按用例列出原生端的 2 项失败、Android 的 13 项失败和 20 项无法观测的断言。两端另有相同的 2 项 Windows 条件跳过。
+官方示例 54 组和存储、执行环境一致性检查 176 项均在双端通过。首轮上游测试中 Android 失败的 13 项，经显式授权和回调改进后全部通过。按用例名称合并首轮和专项复测结果，2348 项中 2324 项双端通过。保留原生 SQLite 的 2 项断言差异、Android 无法观测的 20 项和两端相同的 2 项 Windows 条件跳过。
 
 ## 官方示例
 
@@ -116,15 +116,17 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 
 ## 上游测试对照
 
-[双端入口](../js/examples/pi-ai/verification/run.mjs)校验测试及辅助脚本的摘要，在两端加载同版发布包。每个文件单独运行，核对用例名称和顺序。测试代码由 esbuild 转译，使用 Vitest 的匹配器和桩函数。[测试运行器](../js/examples/pi-ai/verification/runner.mjs)负责注册、计时、等待和清理。源码条件、子进程及 Worker 的入口改指发布文件。目录竞态和慢写入两组的清理钩子显式声明为异步，保证运行器等待同步风格的删除操作。没有修改 SDK 包内代码或断言。
+[双端入口](../js/examples/pi-ai/verification/run.mjs)校验测试及辅助脚本的摘要，在两端加载同版发布包。每个文件单独运行，核对用例名称和顺序。测试代码由 esbuild 转译，使用 Vitest 的匹配器和桩函数。[测试运行器](../js/examples/pi-ai/verification/runner.mjs)负责注册、计时、等待和清理。源码条件、子进程及 Worker 的入口改指发布文件。预加载和截断脚本在两端都先移除 TypeScript 类型。目录竞态和慢写入使用上游原始的同步清理回调。没有修改 SDK 包内代码或测试断言。
+
+下表按每项最近一次执行统计。首轮 111 个文件中原生通过 2344 项、Android 通过 2313 项，双端均通过 2311 项。后续只重跑 8 个与命令和回调有关的文件，其他 103 个文件沿用首轮记录，包含原有的数据库结果。
 
 | 主题 | 文件 | 用例 | Node.js 通过 | Android 通过 | 双端通过 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Code Mode | 8 | 181 | 181 | 181 | 181 |
 | 对话记录 | 1 | 46 | 46 | 46 | 46 |
-| 执行环境 | 6 | 121 | 120 | 109 | 109 |
+| 执行环境 | 6 | 121 | 120 | 120 | 120 |
 | Harness | 61 | 1082 | 1082 | 1073 | 1073 |
-| 图像处理 | 5 | 65 | 65 | 61 | 61 |
+| 图像处理 | 5 | 65 | 65 | 62 | 62 |
 | IndexedDB 测试驱动 | 1 | 73 | 73 | 73 | 73 |
 | JSONL | 1 | 113 | 113 | 113 | 113 |
 | MemoryStorage | 1 | 34 | 34 | 34 | 34 |
@@ -132,8 +134,8 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 | SQLite | 6 | 144 | 143 | 144 | 143 |
 | StoreStorage | 2 | 105 | 104 | 103 | 102 |
 | 工具搜索 | 1 | 7 | 7 | 7 | 7 |
-| 内置工具 | 5 | 137 | 136 | 135 | 135 |
-| 合计 | 111 | 2348 | 2344 | 2313 | 2311 |
+| 内置工具 | 5 | 137 | 136 | 136 | 136 |
+| 合计 | 111 | 2348 | 2344 | 2326 | 2324 |
 
 另在原生 Node.js 用 Vitest 直接执行 116 个上游测试文件的 2358 项，2354 项通过、2 项失败、2 项仅 Windows 执行。比双端对照多出的 10 项包括一次真实 fork 和 SIGKILL 恢复、4 项源码依赖图检查、5 项类型相关用例。三份类型用例另外通过 TypeScript 静态检查。Android 的独立进程恢复见上文。
 
@@ -160,25 +162,27 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 
 文档的 `git status --porcelain=v2 -z` 以参数数组调用。原生端在独立仓库准确返回新增文件和零字节分隔符。验证设备没有 Git，启动返回 `spawn_error`。两端调用 `cleanup()` 后本地长命令的退出码为 137。两端的 `NodeExecutionEnv` 均未实现可选的 `listFiles()`，目录读取器可以分页遍历，不能据此推断会应用 Git 忽略规则。
 
-Android 测试只授权指定的本地命令。文件读取器和目录刷新使用真实的命名管道验证了非阻塞行为。宿主授权、同步调用的转换条件、可见路径和进程权限见[模块说明](NODE_MODULES.md)。以下原用例在 Node.js 通过，在 Android 失败。独立补测保留原失败计数。
+### 回调和命令授权复测
 
-前 10 项尝试启动白名单外的外壳脚本或桌面程序，设备上缺少相应解释器或可执行文件。最后 3 项在不可暂停的同步测试回调中调用同步进程 API，实际先报 `ERR_SYNC_CALL_UNSUPPORTED`。即使移到可等待的调用点，设备也没有可运行这些启动参数的 Node CLI。
+8 个文件共 223 项，原生通过 221 项，Android 通过 218 项，两端均无失败。Android 另有 3 项图像实例回收断言无法观测，两端各跳过 2 项 Windows 用例。逐项核对首轮记录，以下 13 项 Android 用例转为通过，其余 210 项状态未变。文件读取器和目录刷新使用真实的命名管道验证了非阻塞行为。
 
-| 上游用例 | 无法直接对齐的原因与补测 |
+[测试宿主](../runtime/src/androidTest/java/com/eitanliu/javascript/DocumentCommands.kt)只放行这些测试的本地命令。设备没有桌面 Node CLI 或 Bash。上游在非 Windows 平台生成的转发脚本经核对后交由系统 sh 运行，测试参数选择、输入传输和中止。脚本命令使用独立的系统 JavaScriptEngine 会话，最后三项保留原始同步回调，由等待结果的调度器选择可等待实现。此处未验证 Windows 内核、真实 WSL 或桌面 Node 进程。示例应用不启用这些授权。权限和调度条件见[模块说明](NODE_MODULES.md)。
+
+| 上游用例 | 两端实测 |
 | --- | --- |
-| env-node 选择 C 盘 System32 的命令传输方式，未设置 SystemRoot | 用例把平台改成 Windows，要求从临时目录执行转发给 `/bin/bash` 的脚本。设备无该解释器，也未授权执行目录中的任意程序 |
-| env-node 选择 D 盘 WinNT 的 System32，SystemRoot 同目录 | 同一转发脚本依赖，无法验证从标准输入传命令 |
-| env-node 选择 D 盘 WinNT 的 Sysnative，SystemRoot 同目录 | 同一转发脚本依赖，无法验证 Sysnative 路径识别 |
-| env-node 选择 D 盘 WinNT 的 System32，SystemRoot 为空 | 同一转发脚本依赖，无法验证回退到 `-c` |
-| env-node 选择 E 盘 System32，SystemRoot 在 D 盘 | 同一转发脚本依赖，无法验证跨盘时的参数选择 |
-| env-node Windows Bash 超长命令 | 需要 Git Bash 或调用 `/bin/bash` 的替身脚本，设备只有系统 sh。普通环境变量的继承、覆盖、空值和替换已通过 |
-| env-node 中止时忽略 taskkill 启动失败 | 上游用 `/bin/bash` 写入系统 PID 并模拟 Windows 进程树。系统无该程序，脚本只能用当前会话的逻辑 PID。真实本地进程的中止和超时另验 |
-| env-node 跨进程输出块解码 UTF-8 | 原脚本执行 `process.execPath -e`。设备没有 Node CLI。改用系统命令分两次输出同一字符的字节，解码得到 😀 |
-| env-node 保留含非法 UTF-8 的原始输出 | 原脚本执行 Node CLI。系统命令写入后读回 `[102, 128, 0, 111]` |
-| env-node 保存大输出 | 原脚本执行 Node CLI。系统命令的 500000 个字节完整保存并逐字节核对 |
-| env-truncate 无 Buffer 的字节数和截断 | 同步测试回调要求 Node CLI 预加载模块。独立 isolate 在导入前移除全局 Buffer，9 组编码及 7 字节截断均通过 |
-| images-pi-images 空闲计时器不推迟进程退出 | 同步测试回调要求另起 Node 进程。独立检查一小时空闲计时未增加有引用的 Timeout，短时空闲释放两次后均可复用处理器 |
-| tools-images 在 128 MiB 堆内编码 3 MiB 图片 | 同步测试回调要求另起带堆参数的 Node 进程。另以 AndroidX 设置 128 MiB 堆，核对 3147295 字节的编码与 Buffer 完全相同 |
+| env-node 选择 C 盘 System32，未设置 SystemRoot | 按默认 Windows 路径选用 `-s`，从标准输入读取并执行 |
+| env-node 选择 D 盘 WinNT 的 System32，SystemRoot 同目录 | 按显式目录选用 `-s`，问候语完整交付 |
+| env-node 选择 D 盘 WinNT 的 Sysnative，SystemRoot 同目录 | 识别 Sysnative，选用 `-s` |
+| env-node 选择 D 盘 WinNT 的 System32，SystemRoot 为空 | 非默认路径选用 `-c`，从环境变量取出命令 |
+| env-node 选择 E 盘 System32，SystemRoot 在 D 盘 | 跨盘路径选用 `-c`，问候语完整交付 |
+| env-node Windows Bash 超长命令 | 环境变量完整传递多行命令，执行时移除临时变量，输出依次为 START、unset、DONE |
+| env-node 中止时忽略 taskkill 启动失败 | 两端均收到异步启动错误。Android 拒绝未授权的 taskkill，测试使用已批准的直接子进程自报的 PID 结束该进程，结果为 aborted |
+| env-node 跨输出块解码 UTF-8 | 运行 `-e` 脚本，定时分两段输出同一字符的字节，解码得到 😀 |
+| env-node 保留含非法 UTF-8 的原始输出 | 落盘后读回 `[102, 128, 0, 111]` |
+| env-node 保存大输出 | 脚本写出 500000 字节，读取长度一致 |
+| env-truncate 无 Buffer 的字节数和截断 | `execFileSync` 预加载模块移除全局 Buffer，9 组编码及 7 字节截断均通过 |
+| images-pi-images 空闲计时器不推迟退出 | `spawnSync` 返回 image/gif 和退出码 0，一小时空闲计时器未阻止命令在 10 秒内结束 |
+| tools-images 在 128 MiB 堆内编码 3 MiB 图片 | `spawnSync` 启动受堆参数约束的脚本，3147295 字节的编码与 Buffer 一致，退出码 0 |
 
 双端按上游平台条件跳过两项。其一为 `env-node` 在 Windows 上等待持有标准流的独立后代进程，其二为 `tools` 通过真实 PowerShell 输出 UTF-8。以上补测见[执行环境脚本](../js/examples/pi-ai/test/environment.mjs)和[设备断言](../runtime/src/androidTest/java/com/eitanliu/javascript/PiDocumentTest.kt)。
 
@@ -223,3 +227,5 @@ node js/examples/pi-ai/verification/run.mjs --source "$PI_DURABLE" --device "$AN
 ```
 
 省略设备参数只跑原生端。全量结果在 `build/pi-durable/verification.json` 和同名目录。加 `--only env-node,tools` 可按不带后缀的文件名复测，单独输出到 `verification-selected.json` 和同名目录。有失败或未跑完的文件时返回非零退出码。报告分别统计失败、能力不可用、按条件跳过和未跑完的文件。
+
+本次命令与回调专项使用 `--only env-node-conformance,env-node-list-race,env-node-spill,env-node,env-truncate,images-pi-images,tools-images,tools`。

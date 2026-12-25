@@ -292,11 +292,13 @@ class PiDocumentTest {
                 worker: String? = null,
                 exposeRealPaths: Boolean = false,
                 changeMode: Boolean = false,
+                suite: String? = null,
+                fixtures: JsonObject? = null,
             ): JsonObject {
                 val directory = Files.createTempDirectory(context.cacheDir.toPath(), "document").toFile()
                 try {
                     directory.resolve("tmp").mkdir()
-                    val project = if (exclude == null && worker == null) modules else {
+                    val project = if (exclude == null && worker == null && fixtures == null) modules else {
                         val prefix = exclude?.let { "node_modules/$it/" }
                         NodeProject.Sources(emptyMap()).apply {
                             putAll(modules.filterKeys { prefix == null || !it.startsWith(prefix) })
@@ -305,6 +307,10 @@ class PiDocumentTest {
                     }
                     project["example.mjs"] = body
                     if (worker != null) project["image-worker.mjs"] = worker
+                    fixtures?.forEach { (file, data) ->
+                        check(file == "delete-buffer.mjs" || file == "utf8-byte-length-without-buffer.mjs")
+                        project["fixtures/$file"] = data.jsonPrimitive.content
+                    }
                     val options = if (live == null) SessionOptions(
                         modules = project,
                         fileAccess = FileAccess(
@@ -314,7 +320,7 @@ class PiDocumentTest {
                             changeMode = changeMode,
                             exposeRealPaths = exposeRealPaths,
                         ),
-                        childProcessAccess = commands(directory),
+                        childProcessAccess = documentCommands(runtime, project, suite, directory, commands(directory)),
                         timeoutMillis = 180000,
                     ) else {
                         val base = live.getValue("baseUrl").jsonPrimitive.content.toHttpUrl()
@@ -369,6 +375,8 @@ class PiDocumentTest {
                             job["worker"]?.jsonPrimitive?.content,
                             exposeRealPaths = key == "tools" || key == "env-node",
                             changeMode = key == "env-node",
+                            suite = key,
+                            fixtures = job["fixtures"]?.jsonObject,
                         )
                     } catch (error: Exception) {
                         results[key] = buildJsonObject {
