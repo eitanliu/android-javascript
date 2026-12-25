@@ -60,7 +60,7 @@ openai-responses · 128000 tokens
 
 [依赖锁](../js/examples/pi-ai/package-lock.json)固定 `@earendil-works/pi-ai` 1.11.0。[准备脚本](../js/examples/pi-ai/prepare.mjs)跟踪构建时 Node.js 加载的文件，逐个复制到 APK 的 `assets/pi-ai/` 下。入口为 `chat.mjs` 和 `lookup.mjs`，依赖按原有 `node_modules/` 路径存放，包括包清单、`.manifest.json` 和 `_vendor/`。Android 使用 `NodeProject.load(context.assets, "pi-ai")` 读取目录，在运行时解析 `exports` 的 `import` 条件、子路径、重导出及带类型属性的 JSON。
 
-Debug 和 Release 各有 630 个原始模块文件。运行库的测试 APK 另有四个测试脚本和三个分类依赖，共 637 个模块文件。回环数据和二进制样本单独位于 `assets/pi-fixtures/`，不会作为项目模块加载。
+Debug 和 Release 各有 630 个原始模块文件。运行库的测试 APK 另有八个测试脚本和七个分类、图像协议依赖，共 645 个模块文件。回环数据和二进制样本单独位于 `assets/pi-fixtures/`，不会作为项目模块加载。
 
 应用声明联网权限，在线会话只授权用户选择的来源。示例包含 OpenAI 7.59.0、Anthropic SDK 0.129.0 及对应依赖。Android 直接运行原始 npm 文件，SDK 通过标准 `fetch` 读写请求。应用包与测试包分别生成 `assets/pi-ai/NOTICE.txt`，包含[对应版本的上游许可](https://github.com/earendil-works/pi/blob/v1.11.0/LICENSE)和实际所用的第三方声明。三个发布 AAR 不包含示例模块。
 
@@ -92,6 +92,22 @@ Debug 和 Release 各有 630 个原始模块文件。运行库的测试 APK 另�
 | 失败与取消 | 缺少一个分类答案时返回 `error` 和空答案，保留响应中的用量。预先取消返回 `aborted`，服务端没有收到额外请求 |
 
 两套文件客户端各发出 6 次请求，分类客户端发出 3 次。设备对比方法、路径、查询参数、鉴权方式、解析后的表单字段与文件字节、分类请求正文以及客户端结果。表单随机分隔符和运行环境标识不参与比较。分类结果只用于验证协议处理，不代表模型预测效果。
+
+### 图片输入、图像生成与工具回传
+
+[图像测试](../js/examples/pi-ai/test/images.test.mjs)调用原始 SDK 的 `stream()`、`complete()`、`classify()` 和 [`generateImages()`](https://docs.earendil.com/pi/latest/ai)。原生 Node.js 24.24.0 记录请求和结果，[Android 设备用例](../runtime/src/androidTest/java/com/eitanliu/javascript/PiImageTest.kt)在授权临时目录和内存卷中各运行一次。两端使用同一份[客户端](../js/examples/pi-ai/test/image-operations.mjs)和[回环服务](../js/examples/pi-ai/test/image-service.mjs)，每次发出 25 个 POST 和 1 个 GET。
+
+回环服务提供固定图文响应，也能按请求比例现场编码渐变 PNG。测试使用 [PNG 圆形](../js/examples/pi-ai/test/images/circle.png)和 [JPEG 方形](../js/examples/pi-ai/test/images/square.jpg)，核对完整 Base64 内容后才在记录中缩写。识图回复、分类概率和用量来自测试样本。这里验证 SDK、文件和网络行为，未调用云端识图或生图模型。
+
+| 入口 | 验证内容 |
+| --- | --- |
+| 图片输入 | Responses、Chat Completions 和 Anthropic Messages 各发送两张图片。验证原始顺序、MIME 类型、URL 或 Base64 表示、两段文字和结束原因。图片分类另验证不支持图片的模型在发送前拒绝 |
+| `openrouter-images` | 纯文本和两张参考图分别请求 `/images`。核对 `input_references`、比例和分辨率，解析带媒体类型的裸 Base64 和数据 URL，缺少媒体类型时报错 |
+| `openrouter-chat-images` | 请求 `/chat/completions`，核对 `modalities`、`image_config`、文本与图片块顺序、响应编号和内容过滤 |
+| `pi-image` | 请求 `/image`，核对 `context.input`、会话标识、元数据、图文输出和无效图片块。按 16:9 请求动态生成的 384×216 PNG，Android 解码后与原生端逐像素相同 |
+| 图片保存与复用 | 通过 `fetch(data:…)` 取得字节流，直接交给 `fs.promises.writeFile`。用 `fs.openAsBlob` 重新读取后再发送参考图。另验证 1,180,403 字节 PNG 往返、HTTP 下载、克隆响应、图片头解析和字节一致性 |
+| 工具历史 | 逐项核对成功与失败的工具消息。Responses 在 `function_call_output` 中携带图片，Chat Completions 在工具结果后追加含图用户消息，Messages 将错误结果中的图片移到工具结果之后 |
+| 失败与取消 | 生图用例禁用自动重试，核对 429、不支持的输入、缺少提示和错误模型类型。预先取消不会发送请求，中途取消返回 `aborted` 且无图片，服务端观察到连接关闭 |
 
 ### 同一模型的两种真实协议
 
@@ -137,7 +153,7 @@ Debug 和 Release 各有 630 个原始模块文件。运行库的测试 APK 另�
 ./gradlew testPiAi :runtime:assembleDebugAndroidTest
 adb -s "$ANDROID_SERIAL" install -r runtime/build/outputs/apk/androidTest/debug/runtime-debug-androidTest.apk
 adb -s "$ANDROID_SERIAL" shell am instrument -w \
-  -e class com.eitanliu.javascript.PiAiTest,com.eitanliu.javascript.NetworkTest,com.eitanliu.javascript.HttpStreamTest,com.eitanliu.javascript.HttpUploadTest,com.eitanliu.javascript.FetchEncodingTest,com.eitanliu.javascript.HttpsHandshakeTest \
+  -e class com.eitanliu.javascript.PiAiTest,com.eitanliu.javascript.PiImageTest,com.eitanliu.javascript.NetworkTest,com.eitanliu.javascript.HttpStreamTest,com.eitanliu.javascript.HttpUploadTest,com.eitanliu.javascript.FetchEncodingTest,com.eitanliu.javascript.HttpsHandshakeTest \
   com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner
 ```
 

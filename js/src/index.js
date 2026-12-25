@@ -35,18 +35,29 @@ function queueMicrotask(callback) {
   queueCallback('Microtask', callback)
 }
 
-function invalidCharacter() {
-  throw new DOMException('Invalid character', 'InvalidCharacterError')
+function invalidCharacter(message = 'Invalid character') {
+  throw new DOMException(message, 'InvalidCharacterError')
+}
+
+function binaryString(args) {
+  if (!args.length) {
+    throw Object.assign(new TypeError('The "input" argument must be specified'), { code: 'ERR_MISSING_ARGS' })
+  }
+  return `${args[0]}`
 }
 
 function btoa(value) {
-  const text = String(value)
+  const text = binaryString(arguments)
   if (/[^\x00-\xff]/.test(text)) invalidCharacter()
   return buffer.Buffer.from(text, 'latin1').toString('base64')
 }
 
 function atob(value) {
-  let text = String(value).replace(/[\t\n\f\r ]/g, '')
+  let text = binaryString(arguments).replace(/[\t\n\f\r ]/g, '')
+  if (text.length % 4 !== 0 && /^[a-zA-Z0-9+/]+={0,2}$/.test(text) &&
+      text.replace(/={1,2}$/, '').length % 4 === 1) {
+    invalidCharacter('The string to be decoded is not correctly encoded.')
+  }
   if (text.length % 4 === 0) text = text.replace(/={1,2}$/, '')
   if (text.length % 4 === 1 || /[^a-zA-Z0-9+/]/.test(text)) invalidCharacter()
   return buffer.Buffer.from(text, 'base64').toString('latin1')

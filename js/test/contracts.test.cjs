@@ -7,6 +7,53 @@ const sandbox = require('./sandbox.cjs')
 const folder = path.join(__dirname, 'contracts')
 const exits = path.join(__dirname, 'process-exit')
 
+// 内存卷与宿主目录使用同一组流式文件写入断言。
+test('streamWritesInMemory', async t => {
+  const run = await sandbox({}, {}, { memoryFileSystem: true })
+  t.after(run.close)
+  const script = fs.readFileSync(path.join(__dirname, 'host-contracts/parity-stream-write.js'), 'utf8')
+  assert.equal(await run(script, true), 'ok')
+})
+
+// 路径写入遇到上游异常或取消时释放自有句柄，调用方传入的句柄仍可使用。
+test('streamWriterHandleOwnership', async t => {
+  const run = await sandbox({}, {}, { memoryFileSystem: true })
+  t.after(run.close)
+  const result = await run(`
+    const io = require('node:fs/promises')
+    const open = io.open.bind(io)
+    const handles = []
+    io.open = async (...args) => {
+      const handle = await open(...args)
+      handles.push(handle)
+      return handle
+    }
+    const controller = new AbortController()
+    async function* pieces(cancel) {
+      yield 'first'
+      if (!cancel) throw Error('source')
+      controller.abort()
+      yield 'last'
+    }
+    const errors = []
+    for (const cancel of [false, true]) {
+      try {
+        await io.writeFile('target', pieces(cancel), { signal: controller.signal })
+      } catch (error) {
+        errors.push(error.code ?? error.message)
+      }
+    }
+    const caller = await io.open('target', 'a')
+    try {
+      await caller.writeFile(['last'])
+      return [errors, handles.map(handle => handle.fd === -1)]
+    } finally {
+      await caller.close()
+    }
+  `, true)
+  assert.deepEqual(JSON.parse(result), [['source', 'ABORT_ERR'], [true, true, false]])
+})
+
 // 文件 Blob 在内存卷上采用同一份惰性读取、切片和失效断言。
 test('fileBlobsInMemory', async t => {
   const run = await sandbox({}, {}, { memoryFileSystem: true })

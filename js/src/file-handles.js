@@ -78,9 +78,6 @@ export function fileHandles(fs, request, filename, ready) {
     createWriteStream(options) {
       return fs.createWriteStream(null, { ...options, fd: this })
     }
-    appendFile(data, options) {
-      return this.writeFile(data, options)
-    }
     async read(buffer = Buffer.alloc(16384), offset, length, position) {
       if (!ArrayBuffer.isView(buffer)) {
         const options = buffer
@@ -135,16 +132,6 @@ export function fileHandles(fs, request, filename, ready) {
       const encoding = typeof options === 'string' ? options : options?.encoding
       return encoding ? data.toString(encoding) : data
     }
-    async writeFile(data, options) {
-      const encoding = typeof options === 'string' ? options : options?.encoding
-      const raw = Buffer.from(data, encoding)
-      let offset = 0
-      while (offset < raw.length) {
-        const { bytesWritten } = await this.write(raw, offset)
-        if (!bytesWritten) throw new Error('No write progress')
-        offset += bytesWritten
-      }
-    }
     async stat(options) {
       return new fs.Stats(await call('stat', this.fd), options)
     }
@@ -188,9 +175,9 @@ export function fileHandles(fs, request, filename, ready) {
       throw error
     }
   }
+  const readByPath = fs.promises.readFile
+  fs.promises.readFile = (file, ...args) => file instanceof FileHandle ? file.readFile(...args) : readByPath(file, ...args)
   for (const name of ['readFile', 'writeFile', 'appendFile']) {
-    const byPath = fs.promises[name]
-    fs.promises[name] = (file, ...args) => file instanceof FileHandle ? file[name](...args) : byPath(file, ...args)
     const byCallback = fs[name]
     fs[name] = (file, ...args) => {
       if (typeof file !== 'number') return byCallback(file, ...args)

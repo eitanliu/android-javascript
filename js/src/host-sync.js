@@ -1,3 +1,5 @@
+import { fileData } from './file-writers'
+
 // 默认模式的同步调用只能由编译后的调用点进入。未转换的代码在发起 I/O 前失败。
 const entry = Object.freeze({})
 const operations = new WeakSet()
@@ -203,6 +205,7 @@ export function hostSyncFiles(fs, descriptor) {
   for (const name of paths) {
     const method = name + 'Sync'
     fs[method] = hostOperation(method, async (input, ...args) => {
+      if (name === 'writeFile' || name === 'appendFile') args[0] = fileData(args[0])
       if (name === 'readdir') return io.readdir(input, args[0], false)
       if (name === 'cp') return io.cp(input, args[0], args[1], true)
       if (typeof input === 'number') {

@@ -35,6 +35,9 @@ try {
   await import('@earendil-works/pi-ai/api/anthropic-messages')
   if (testing) {
     await import('@earendil-works/pi-ai/api/openai-decisions')
+    await import('@earendil-works/pi-ai/api/openrouter-images')
+    await import('@earendil-works/pi-ai/api/openrouter-chat-images')
+    await import('@earendil-works/pi-ai/api/pi-image')
     await import('openai')
     await import('@anthropic-ai/sdk')
   }
@@ -59,6 +62,10 @@ if (testing) {
   files.add('test/exchange.mjs')
   files.add('test/operations.mjs')
   files.add('test/service.mjs')
+  files.add('test/image-operations.mjs')
+  files.add('test/image-service.mjs')
+  files.add('test/image-fixtures.mjs')
+  files.add('test/responses.mjs')
 }
 // 只重建本任务生成的目录，切换测试和示例配置时不能留下已移除的依赖或测试脚本。
 if (resolve(output) === resolve(root)) throw Error('Asset output cannot be the npm source directory')
@@ -71,8 +78,9 @@ await writeFile(join(output, 'NOTICE.txt'), notices.join('\n\n'))
 if (testing) {
   const { offline } = await import('./test/offline.mjs')
   const { attachment } = await import('./test/operations.mjs')
+  const { writeSamples } = await import('./test/image-fixtures.mjs')
   const { replies, expected, refusal, toolReplies } = await import('./test/responses.mjs')
-  const { record, recordOperation } = await import('./test/record.mjs')
+  const { record, recordImages, recordOperation } = await import('./test/record.mjs')
   const conversations = {}
   for (const api of Object.keys(toolReplies)) conversations[api] = await record(api)
   await mkdir(fixtures, { recursive: true })
@@ -83,4 +91,7 @@ if (testing) {
   for (const name of ['openai', 'anthropic', 'classify']) operations[name] = await recordOperation(name)
   await writeFile(join(fixtures, 'operations.json'), JSON.stringify(operations))
   await writeFile(join(fixtures, 'attachment.bin'), attachment)
+  await mkdir(join(fixtures, 'images'), { recursive: true })
+  await writeSamples(join(fixtures, 'images'))
+  await writeFile(join(fixtures, 'images.json'), JSON.stringify(await recordImages()))
 }

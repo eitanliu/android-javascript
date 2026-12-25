@@ -66,6 +66,27 @@ for (const [description, name] of [
 await assert.rejects(parseParts("name=part; filename*=UTF-8''%ZZ"), URIError)
 await assert.rejects(parseParts("name=part; filename*=invalid"), TypeError)
 
+// 请求和响应使用最后一个有效类型。带引号的参数可含逗号，重复参数取第一个值。
+for (const [contentType, expected] of [
+  ['image/png; Name="Photo, One.png"; charset=UTF-8', 'image/png;name="photo, one.png";charset=utf-8'],
+  ['image/jpeg, image/png', 'image/png'],
+  ['image/png; label=a; LABEL=b', 'image/png;label=a'],
+  ['image/png;charset=utf-8, image/png; label=x', 'image/png;label=x;charset=utf-8'],
+  ['image/png, invalid, */*', 'image/png'],
+  ['bad; invalid', ''],
+  ['*/*', ''],
+]) {
+  const headers = { 'content-type': contentType }
+  const body = Uint8Array.of(0, 255, 17)
+  for (const value of [new Response(body, { headers }), new Request('https://example.org/', { method: 'POST', body, headers })]) {
+    const file = await value.blob()
+    assert.equal(file.type, expected)
+    assert.deepEqual([...await file.bytes()], [0, 255, 17])
+  }
+}
+const combined = new Response('a=1', { headers: { 'content-type': 'text/plain, application/x-www-form-urlencoded' } })
+assert.equal((await combined.formData()).get('a'), '1')
+
 for (const value of [null, '', new Uint8Array(0), new Blob([])]) {
   const response = new Response(value)
   assert.equal(await response.text(), '')

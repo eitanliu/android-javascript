@@ -41,15 +41,19 @@ function anthropic(delta, tail) {
   }
 }
 
-export const replies = {
-  responses: responses(delta, tail),
-  completions: {
-    path: '/v1/chat/completions',
-    first: chat(delta),
-    last: chat(tail, true) + 'data: [DONE]\n\n',
-  },
-  messages: anthropic(delta, tail),
+export function textReplies(first, last) {
+  return {
+    responses: responses(first, last),
+    completions: {
+      path: '/v1/chat/completions',
+      first: chat(first),
+      last: chat(last, true) + 'data: [DONE]\n\n',
+    },
+    messages: anthropic(first, last),
+  }
 }
+
+export const replies = textReplies(delta, tail)
 
 // 两个协议分别在数字中间切开工具参数，调用编号必须沿用到下一次请求。
 const args = ['{"a":3', '7,"b":46}']

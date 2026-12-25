@@ -1,6 +1,6 @@
 import { Duplex, Readable } from '@jspm/core/nodelibs/stream'
 import { performance } from './diagnostics'
-import { FormData, multipart, parseForm } from './form-data'
+import { bodyMimeType, FormData, multipart, parseForm } from './form-data'
 import { isValidHeaderName } from './http-server'
 import { localResponse } from './local-urls'
 import { proxyFor } from './proxy'
@@ -224,7 +224,9 @@ class Body {
   }
 
   async blob() {
-    return new Blob([await this[consume]()], { type: this.headers.get('content-type') ?? '' })
+    const bytes = await this[consume]()
+    const type = bodyMimeType(this.headers.get('content-type'))?.toString() ?? ''
+    return new Blob([bytes], { type })
   }
 
   async formData() {

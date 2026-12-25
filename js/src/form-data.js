@@ -1,5 +1,29 @@
 import { MIMEType } from 'whatwg-mimetype'
 
+// Content-Type 可由多个字段合并而来，引号内的逗号仍属于参数。相同类型连续出现时保留首项声明的字符集。
+export function bodyMimeType(value) {
+  if (!value) return null
+  let mime = null
+  let charset
+  let quoted = false
+  let start = 0
+  for (let index = 0; index <= value.length; index++) {
+    if (quoted && value[index] === '\\') {
+      if (index + 1 < value.length) index++
+      continue
+    }
+    if (value[index] === '"') quoted = !quoted
+    if (index !== value.length && (quoted || value[index] !== ',')) continue
+    const next = MIMEType.parse(value.slice(start, index))
+    start = index + 1
+    if (!next || next.essence === '*/*') continue
+    if (mime?.essence !== next.essence) charset = next.parameters.get('charset')
+    else if (charset != null && !next.parameters.has('charset')) next.parameters.set('charset', charset)
+    mime = next
+  }
+  return mime
+}
+
 function string(value) {
   if (typeof value === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string')
   const text = String(value)
@@ -149,7 +173,7 @@ function dispositionFields(header) {
 }
 
 export function parseForm(type, bytes) {
-  const mime = MIMEType.parse(type)
+  const mime = bodyMimeType(type)
   const form = new FormData()
   if (mime?.essence === 'application/x-www-form-urlencoded') {
     for (const [name, value] of new URLSearchParams(bytes.toString('utf8'))) form.append(name, value)

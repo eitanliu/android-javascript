@@ -20,7 +20,7 @@
 | 模块 | 功能及验证 | 差异与边界 |
 | --- | --- | --- |
 | assert | Assert 严格与宽松模式、部分深比较、CallTracker、异常和异步拒绝断言 | 对象原型选项、嵌套集合、跨引擎异常及错误文本仍有差异 |
-| buffer | Base64URL、字节复制、编码转换、BigInt 别名、Blob、File、对象 URL、结构化克隆与消息端口传递 | 不共享原生内存池。transcode 限 UTF-8、UTF-16LE、Latin-1 和 ASCII。对象 URL 只在当前会话内解析，普通文件对象可复制但不可转移 |
+| buffer | Base64 和 Base64URL 长度估算、字节复制、编码转换、BigInt 别名、Blob、File、对象 URL、结构化克隆与消息端口传递 | `byteLength` 只扣除末尾填充，含空白或无效字符时可能大于实际解码长度。不共享原生内存池。transcode 限 UTF-8、UTF-16LE、Latin-1 和 ASCII。对象 URL 只在当前会话内解析，普通文件对象可复制但不可转移 |
 | console | 自定义 Console 输出流、格式化、分组、计数、计时、trace、dirxml 和断言 | 表格以文本呈现，clear 只作用于声明为 TTY 的输出流，无调试器录制 |
 | constants | 兼容标志、优先级、协议常量、默认套件、Android 文件标志、动态加载标志和错误号 | 版本号为已识别的系统 Conscrypt 对应的 AOSP 兼容宏，不表示补丁级别。没有 SIGINFO，不提供动态库加载能力 |
 | crypto | UUID、81 个摘要名称及别名、HMAC、PBKDF2、HKDF、scrypt、Argon2、AES-GCM、AES-KW、KeyObject、JWK、Ed25519、X25519、X448、ECDH、ECDSA、X.509、RSA、PKCS#12、SPKAC、MODP 和已校验的自定义参数、安全素数、DHKEM、RSA-SVE 和 ML-KEM | 大块同步随机数需可转换的调用点。GCM 可分块加密，解密在验证 16 字节标签后交付。算法、格式和用途组合有限。未提供 OpenSSL 引擎切换或 FIPS 提供程序，JS 比较不保证硬件级恒定时间 |
@@ -91,7 +91,8 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 - HTTPS 代理与 HTTPS 目标分别通过系统 TLS 握手和主机名检查。宿主可用 `proxyTlsContext` 和 `tlsTrustManager` 分别指定代理和目标的信任链。代理认证在建立 HTTPS 隧道时交付，直连和隧道内请求不会自动携带代理凭据。显式套接字不代替代理连接。
 - HTTP(S) 客户端接受有效方法名和与目标匹配的 Host，HTTP/1.1 保留原始响应头、重复字段及响应尾部。重复的 Set-Cookie 通过数组或 `Headers.getSetCookie()` 读取，不自动保存到下次请求。默认客户端与显式套接字均可在结束之前读写正文。默认客户端的连接仍由宿主管理，不向脚本暴露原始套接字。
 - [`fs.openAsBlob()`](https://nodejs.org/download/release/v24.20.0/docs/api/fs.html#fsopenasblobpath-options) 在创建时记录文件属性，读取时按需打开对应会话内的文件。支持组合、切片和分块读取，读完、报错或取消时关闭句柄。检测到文件变化后读取会报告 `NotReadableError`，用 `structuredClone()` 直接复制该方法返回的对象会报告 `ERR_INVALID_STATE`。宿主目录的初始 stat 经过异步端口，文件不存在时通过 Promise 拒绝，内存卷可与原生端一样同步抛错。变更识别受文件系统的时间精度影响。
-- `fetch` 可在无网络权限时读取 `data:` 与本会话的 `blob:`。支持百分号编码、Base64、单一字节范围和 URL 撤销。撤销后已取得的响应仍然可读。文件来源仍需目录授权，不能用对象 URL 访问另一会话的数据。
+- `fs.promises.writeFile`、`appendFile` 及 FileHandle 对应方法支持字符串、二进制视图、同步与异步迭代器、Node 流和 Web 流。逐块等待写入完成，取消与输入错误会保留已写字节。路径写入关闭自有句柄，传入的句柄由调用方关闭。同步和回调入口只接受字符串或二进制视图。详见[共享写入断言](../js/test/host-contracts/parity-stream-write.js)。
+- `fetch` 可在无网络权限时读取 `data:` 与本会话的 `blob:`。支持百分号编码、Base64、单一字节范围和 URL 撤销。撤销后已取得的响应仍然可读。文件来源仍需目录授权，不能用对象 URL 访问另一会话的数据。`Request.blob()`、`Response.blob()` 与表单解析从合并的 Content-Type 中提取有效类型，保留引号内的逗号。
 - `fetch` 支持带 `duplex: 'half'` 的 Web 流和异步迭代器上传。请求结束前可分块写入，返回的正文也可通过 `Readable.fromWeb(response.body)` 交给 Node 流。表单解析支持 UTF-8 扩展文件名和 Base64 分段。请求和响应的 `text()`、`json()`、`arrayBuffer()`、`blob()` 与 `formData()` 仍需容纳完整内容。重定向受来源授权限制，不自动跟随。
 - `fetch` 自动协商 gzip、deflate，HTTPS 在可用时加入 br。按响应头逆序解码 gzip、x-gzip、deflate、br 和 zstd，保留原始 `Content-Encoding` 与 `Content-Length`。遇到未知编码时保留整条编码链的原始字节。`http.get` 和 `https.get` 不自动解压。不同实现对损坏数据的详细错误码及分块大小可能有差异。
 - `node:stream/web` 的 18 个导出中有 17 个与全局共享。`ReadableStreamTee(stream, true)` 仅在模块中提供，可按需克隆第二支的对象，字节流保留 BYOB 读取。文本流支持跨块多字节解码与严格模式，已验证 UTF-8、UTF-16BE、GBK、GB18030、Big5、Shift_JIS 和 EUC-KR。

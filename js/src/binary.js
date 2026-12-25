@@ -63,7 +63,14 @@ export function installBuffer(api) {
   const url64 = encoding => typeof encoding === 'string' && encoding.toLowerCase() === 'base64url'
   Buffer.from = (input, encoding, length) => from(input, url64(encoding) ? 'base64' : encoding, length)
   Buffer.isEncoding = encoding => url64(encoding) || isEncoding(encoding)
-  Buffer.byteLength = (input, encoding) => byteLength(input, url64(encoding) ? 'base64' : encoding)
+  Buffer.byteLength = (input, encoding) => {
+    // Node 按输入字符数估算 Base64 字节数，只扣除末尾的填充，不执行实际解码。
+    if (typeof input === 'string' && typeof encoding === 'string' && /^base64(?:url)?$/i.test(encoding)) {
+      const padding = input.endsWith('==') ? 2 : input.endsWith('=') ? 1 : 0
+      return Math.floor((input.length - padding) * 3 / 4)
+    }
+    return byteLength(input, encoding)
+  }
   prototype.write = function (...args) {
     for (let i = 1; i < args.length; i++) if (url64(args[i])) args[i] = 'base64'
     return write.apply(this, args)

@@ -8,6 +8,24 @@ import { toolConversation } from './exchange.mjs'
 import { toolReplies } from './responses.mjs'
 import { attachment, classify, files } from './operations.mjs'
 import { startService } from './service.mjs'
+import { imageOperations } from './image-operations.mjs'
+import { startImageService } from './image-service.mjs'
+import { writeSamples } from './image-fixtures.mjs'
+
+// 只使用专属临时目录。保存请求字段和结果，图片本身按文件独立放入测试资源。
+export async function recordImages() {
+  const directory = await mkdtemp(join(tmpdir(), 'images-'))
+  let service
+  try {
+    await writeSamples(directory)
+    service = await startImageService(directory)
+    const result = await imageOperations(service.origin, directory)
+    return { requests: service.requests, result }
+  } finally {
+    await service?.close()
+    await rm(directory, { recursive: true })
+  }
+}
 
 // 同一份服务和客户端脚本还会在设备上分属两个独立会话。
 export async function recordOperation(name) {
