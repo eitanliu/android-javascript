@@ -5,11 +5,26 @@ import { durableDemo } from '../durable.mjs'
 import { conversation, documentedQuickStart, isolatedFixture, replay, sandboxLifecycle, workerFixture } from './durable.mjs'
 import { quickStart } from '../quick-start.mjs'
 import { recordRecovery } from './record-recovery.mjs'
+import { recordSqlite } from './record-sqlite.mjs'
 
 const expected = {
   status: 'done', answer: '42', sameSubmission: true, modelCalls: 2,
   calls: [{ a: 6, b: 7, value: 42 }], nested: [],
 }
+
+// 官方 SQLite 存储在四个独立 Node 进程中重开，表名前缀应隔离，同一任务不得重复执行乘法。
+test('recoverDefaultWorkerFromSqlite', { timeout: 30000 }, async () => {
+  const viewer = { integrity: 'ok', journal: 'wal', readOnlyError: 8, refused: 'ReadOnlySession' }
+  assert.deepEqual(await recordSqlite(), {
+    start: { modelCalls: 1, products: 1, separate: true },
+    pending: { ...viewer, status: 'placed', pending: 1 },
+    resumed: {
+      status: 'done', delivery: 'delivered', reason: 'signal', product: 42,
+      answer: '43', sameSubmission: true, duplicateCalls: 0, products: 0, next: '84',
+    },
+    completed: { ...viewer, status: 'done', pending: 0 },
+  })
+})
 
 // 官方快速开始的提供程序、流式请求与 AssistantEntry 提交结果。
 test('durableQuickStart', { timeout: 15000 }, async () => {

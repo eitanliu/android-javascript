@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "test:recovery-device": "node test/recovery-peer.mjs"
+    "test:recovery-device": "node test/recovery-peer.mjs",
+    "test:sqlite-device": "node test/sqlite-peer.mjs"
   },
   "dependencies": {
     "@earendil-works/chord": "1.11.0",

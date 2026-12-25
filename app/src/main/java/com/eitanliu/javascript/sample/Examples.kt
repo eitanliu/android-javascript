@@ -111,10 +111,27 @@ enum class Example(val title: Int, val hint: Int, val code: String) {
         store('product', product)
         text(load('product'))
         """.trimIndent(),
+    ),
+    PiSqlite(
+        R.string.pi_sqlite,
+        R.string.pi_sqlite_hint,
+        """
+        import { resume } from
+          './recovery.mjs'
+        const amount = 5
+        const result = await resume(
+          '/session.sqlite',
+          await host.ticket(), amount,
+          { storage: 'sqlite' })
+
+        const { answer, next } = result
+        'SQLite · ' + result.status +
+          '\n' + answer + ' → ' + next
+        """.trimIndent(),
     );
 
     val tab: Example get() = when (this) {
-        PiDurable, PiRecovery, CodeMode -> PiAi
+        PiDurable, PiRecovery, CodeMode, PiSqlite -> PiAi
         else -> this
     }
 
@@ -127,7 +144,7 @@ enum class Example(val title: Int, val hint: Int, val code: String) {
 suspend fun piModules(context: Context) = NodeProject.load(context.assets, "pi-ai")
 
 /** 只给演示任务提供临时目录。两次执行之间关闭旧会话，完成、失败或取消后删除本次日志。 */
-private suspend fun runDurable(context: Context, code: String) = withContext(Dispatchers.IO) {
+private suspend fun runDurable(context: Context, code: String, sqlite: Boolean) = withContext(Dispatchers.IO) {
     val directory = Files.createTempDirectory(context.cacheDir.toPath(), "pi-durable-").toFile()
     try {
         val options = SessionOptions(
@@ -136,7 +153,8 @@ private suspend fun runDurable(context: Context, code: String) = withContext(Dis
         )
         JavaScriptRuntime.connect(context).use { runtime ->
             val ticket = runtime.openSession(options).use { session ->
-                val output = session.execute("import { park } from './recovery.mjs'; await park('/state')")
+                val input = if (sqlite) "park('/session.sqlite', { storage: 'sqlite' })" else "park('/state')"
+                val output = session.execute("import { park } from './recovery.mjs'; await $input")
                 Json.parseToJsonElement(output).jsonObject.getValue("ticket")
             }
             val resumed = options.copy(functions = mapOf("ticket" to { ticket }))
@@ -160,7 +178,7 @@ suspend fun runExample(context: Context, example: Example, code: String): String
         Example.Sandbox -> SessionOptions(functions = mapOf("echo" to { args -> args.first() }))
         Example.Node -> SessionOptions(modules = NodeProject.load(context.assets, "node-demo"))
         Example.PiAi, Example.PiDurable -> SessionOptions(modules = piModules(context))
-        Example.PiRecovery -> return runDurable(context, code)
+        Example.PiRecovery, Example.PiSqlite -> return runDurable(context, code, example == Example.PiSqlite)
         Example.CodeMode -> SessionOptions(
             modules = piModules(context),
             functions = mapOf("script" to { JsonPrimitive(code) }),
