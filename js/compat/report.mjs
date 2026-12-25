@@ -57,6 +57,7 @@ function compareTest(test, reference, target, metadata) {
     ...(platformReason ? { platformReason } : {}),
     ...(test.packageName ? { packageName: test.packageName, packageVersion: test.packageVersion, level: test.level } : {}),
     ...(test.mode ? { mode: test.mode } : {}),
+    ...(test.measurement ? { measurement: test.measurement } : {}),
     ...(test.verifiedApis ? { verifiedApis: [...new Set(test.verifiedApis)] } : {}),
     ...(test.verificationTypes ? { verificationTypes: test.verificationTypes } : {}),
     modules: [...new Set(test.modules)], apis: [...new Set(test.apis)],

@@ -48,7 +48,6 @@ export const inheritedEvidence = {
     `),
     ...checks('fs', 'lchmod lchmodSync Dir', 'error'),
     ...checks('fs.Stats.prototype', 'isBlockDevice isCharacterDevice isFIFO isSocket'),
-    ...checks('fs.promises fs/promises', 'copyFile glob rmdir mkdtempDisposable'),
-    ...checks('fs/promises', 'cp rm lstat statfs'),
+    ...checks('fs.promises fs/promises', 'copyFile glob rmdir mkdtempDisposable cp rm lstat statfs'),
   },
 }

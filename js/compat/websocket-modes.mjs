@@ -1,0 +1,136 @@
+// 原生参考端由 HTTP upgrade 事件接收连接。只处理本样本的三个短帧，逐帧检查掩码与发送顺序。
+async function serve(require, assert) {
+  const { createServer } = require('node:http')
+  const { createHash } = require('node:crypto')
+  const { once } = require('node:events')
+  const server = createServer()
+  const peer = Promise.withResolvers()
+  let accepted
+  server.on('upgrade', (request, socket, head) => {
+    if (accepted) return socket.destroy()
+    accepted = socket
+    let pending = Buffer.alloc(0)
+    let index = 0
+    const expected = [[1, Buffer.from('你好')], [2, Buffer.from([0, 255, 42])], [8, Buffer.from([3, 232, 100, 111, 110, 101])]]
+    function consume(data) {
+      try {
+        pending = Buffer.concat([pending, data])
+        while (pending.length >= 2) {
+          const [opcode, expectedData] = expected[index]
+          assert.equal(pending[0], 0x80 | opcode)
+          assert.equal(pending[1], 0x80 | expectedData.length)
+          if (pending.length < 6 + expectedData.length) return
+          const payload = pending.subarray(6, 6 + expectedData.length)
+          for (let i = 0; i < payload.length; i++) payload[i] ^= pending[2 + (i % 4)]
+          assert.deepEqual(payload, expectedData)
+          const echo = Buffer.concat([Buffer.from([0x80 | opcode, payload.length]), payload])
+          pending = pending.subarray(6 + payload.length)
+          index++
+          if (opcode === 8) {
+            socket.end(echo, peer.resolve)
+            return
+          }
+          socket.write(echo)
+        }
+      } catch (error) {
+        peer.reject(error)
+      }
+    }
+    socket.on('error', peer.reject)
+    socket.once('close', () => {
+      if (index !== expected.length) peer.reject(Error('Incomplete WebSocket exchange'))
+    })
+    try {
+      assert.equal(request.method, 'GET')
+      assert.equal(request.url, '/echo')
+      assert.equal(request.headers.upgrade.toLowerCase(), 'websocket')
+      assert.equal(request.headers['sec-websocket-protocol'], 'echo')
+      const key = request.headers['sec-websocket-key']
+      const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n' +
+        'Sec-WebSocket-Accept: ' + accept + '\r\nSec-WebSocket-Protocol: echo\r\n\r\n')
+      socket.on('data', consume)
+      consume(head)
+    } catch (error) {
+      peer.reject(error)
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return {
+    origin: 'ws://127.0.0.1:' + server.address().port,
+    verified: peer.promise,
+    async stop() {
+      accepted?.destroy()
+      await new Promise(resolve => server.close(resolve))
+    },
+  }
+}
+
+// 两端运行相同的客户端。动态端口只用于构造和核对目标地址，不进入跨端比较结果。
+async function exchange(require, origin, startPeer) {
+  const assert = require('node:assert/strict')
+  const { WebSocket } = require('node:http')
+  const peer = origin === undefined ? await startPeer(require, assert) : undefined
+  const url = (origin ?? peer.origin) + '/echo'
+  try {
+    const completed = new Promise((resolve, reject) => {
+      const socket = new WebSocket(url, 'echo')
+      assert.equal(socket.url, url)
+      assert.equal(socket.binaryType, 'blob')
+      socket.binaryType = 'arraybuffer'
+      assert.equal(socket.binaryType, 'arraybuffer')
+      const states = [socket.readyState]
+      const messages = []
+      const buffered = [socket.bufferedAmount]
+      socket.onerror = () => reject(Error('WebSocket loopback failed'))
+      socket.onopen = () => {
+        states.push(socket.readyState)
+        socket.send('你好')
+        socket.send(new Uint8Array([0, 255, 42]))
+        buffered.push(socket.bufferedAmount)
+      }
+      socket.onmessage = event => {
+        const value = event.data
+        messages.push(typeof value === 'string' ? value : Array.from(new Uint8Array(value)))
+        if (messages.length === 2) {
+          socket.close(1000, 'done')
+          states.push(socket.readyState)
+        }
+      }
+      socket.onclose = event => {
+        states.push(socket.readyState)
+        buffered.push(socket.bufferedAmount)
+        resolve({
+          states, buffered, messages, protocol: socket.protocol, extensions: socket.extensions,
+          close: [event.code, event.reason, event.wasClean],
+        })
+      }
+    })
+    const [result] = await Promise.all([completed, peer?.verified])
+    assert.deepEqual(result.states, [0, 1, 2, 3])
+    assert.deepEqual(result.buffered, [0, 9, 0])
+    assert.deepEqual(result.messages, ['你好', [0, 255, 42]])
+    assert.equal(result.protocol, 'echo')
+    assert.equal(result.extensions, '')
+    assert.deepEqual(result.close, [1000, 'done', true])
+    return result
+  } finally {
+    await peer?.stop()
+  }
+}
+
+export function webSocketModeCases() {
+  const verificationTypes = {}
+  for (const name of ['readyState', 'bufferedAmount', 'url', 'extensions', 'protocol', 'binaryType']) {
+    verificationTypes['node:http.WebSocket.prototype.' + name] = 'getter'
+  }
+  for (const name of ['send', 'close']) verificationTypes['node:http.WebSocket.prototype.' + name] = 'call'
+  const apis = Object.keys(verificationTypes)
+  return [{
+    id: 'behavior/websocket-loopback', filename: 'behavior/websocket-loopback.cjs',
+    category: 'behavior', mode: 'websocket-loopback', modules: ['node:http'], apis, verifiedApis: apis, verificationTypes,
+    source: 'return await (' + exchange.toString() + ')(require, ' +
+      'typeof webSocketFixtureOrigin === "string" ? webSocketFixtureOrigin : undefined, ' + serve.toString() + ')',
+  }]
+}

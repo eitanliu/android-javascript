@@ -18,6 +18,7 @@ export const utilEvidence = {
   'parity-util-aliases': {
     'node:sys.debug': 'call',
     'node:sys.debuglog': 'call',
+    'node:util.debug': 'call',
     'node:util.debuglog': 'call',
     'node:sys.styleText': 'call',
     'node:sys.MIMEType': 'constructor',

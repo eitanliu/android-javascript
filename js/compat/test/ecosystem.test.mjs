@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ecosystemCases } from '../ecosystem.mjs'
 import { NodeReferenceAdapter } from '../node.mjs'
+import { processModeCases } from '../process-modes.mjs'
 import { executeSuite, validateCases } from '../protocol.mjs'
+import { webSocketModeCases } from '../websocket-modes.mjs'
 
 // 不把导入成功计成场景通过，也不把包的自有测试套件标成已经运行。
 test('lockedPackagesHaveSeparateImportBasicAndScenarioChecks', async () => {
@@ -39,6 +41,7 @@ test('ecosystemReferenceExercisesBehavior', async () => {
   assert.deepEqual(read('platform/process-inputs'), [['a b', '中文'], '示例', false])
   assert.deepEqual(read('platform/denied-child'), Array(4).fill(['ERR_ACCESS_DENIED', 'ChildProcess', 'node-compat-missing-command']))
   assert.deepEqual(read('platform/worker-directory'), ['0080ff0a'])
+  assert.deepEqual(read('platform/vm-port-realm'), [false, false])
   assert.deepEqual(read('integration/worker-transfer'), [0, 'Uint8Array', 42, 255])
   assert.deepEqual(read('integration/loopback-dispose'), [
     ['net', '127.0.0.1', true, 1, null],
@@ -48,4 +51,41 @@ test('ecosystemReferenceExercisesBehavior', async () => {
   assert.deepEqual(read('integration/stream-pipeline'), ['ABÉ', true])
   const rejected = ['rejected', 'AbortError', 'ABORT_ERR']
   assert.deepEqual(read('integration/abort-event-and-timer'), [0, rejected, rejected])
+})
+
+// 命令、CPU 和 WebSocket 均只在各自的授权选项下验证，成功样本不得改变默认权限。
+test('authorizedCasesUseSeparateModes', async () => {
+  const cases = [...processModeCases(), ...webSocketModeCases()]
+  const rows = await executeSuite(new NodeReferenceAdapter(), cases)
+  for (const row of rows) {
+    assert.equal(row.status, 'pass', row.id + ' ' + (row.error?.message ?? row.stderr))
+    assert.equal(row.stdout, '')
+    assert.equal(row.stderr, '')
+  }
+  const read = name => JSON.parse(rows.find(row => row.id === 'behavior/' + name).value)
+  const sample = name => cases.find(item => item.id === 'behavior/' + name)
+  assert.equal(sample('process-node-release-metadata').mode, 'node-release-metadata')
+  assert.equal(read('process-node-release-metadata').version, process.version)
+  for (const [name, label] of [
+    ['process-child-spawn', 'spawn'], ['process-promisified-exec', 'exec'], ['process-promisified-exec-file', 'execFile'],
+  ]) {
+    assert.equal(sample(name).mode, 'script-command')
+    assert.deepEqual(read(name), {
+      events: ['spawn', ['exit', 0, null], ['close', 0, null]],
+      stdout: 'stdout:' + label + ':完成', stderr: 'stderr:' + label,
+    })
+  }
+  for (const [name, mode, owner] of [
+    ['process-cpu-usage', 'app-process-cpu', 'Android 宿主应用进程'],
+    ['process-thread-cpu-usage', 'app-main-thread-cpu', 'Android 宿主应用主线程'],
+  ]) {
+    assert.equal(sample(name).mode, mode)
+    assert.equal(sample(name).measurement.android, owner)
+    assert.deepEqual(read(name), { user: true, system: true })
+  }
+  assert.equal(sample('websocket-loopback').mode, 'websocket-loopback')
+  assert.deepEqual(read('websocket-loopback'), {
+    states: [0, 1, 2, 3], buffered: [0, 9, 0], messages: ['你好', [0, 255, 42]],
+    protocol: 'echo', extensions: '', close: [1000, 'done', true],
+  })
 })

@@ -37,6 +37,7 @@ function indexEvidence(tests) {
       if (!linked.has(id)) linked.set(id, [])
       linked.get(id).push({
         id: test.id, status: test.status, category: test.category, mode: test.mode,
+        ...(test.measurement ? { measurement: test.measurement } : {}),
         linked: paths.has(id), type, reference, target, verified,
       })
     }
@@ -248,7 +249,8 @@ function versionLine(version) {
 export function evidenceText(evidence) {
   return evidence.cases.map(entry => {
     const type = entry.type ? (get(checks, entry.type) ?? entry.type) + (entry.verified ? '已核验' : '未核验') : '仅关联'
-    return type + ' · ' + entry.id + ' · ' + entry.status + (entry.mode ? ' · ' + entry.mode : '')
+    const source = entry.measurement ? ' · ' + entry.measurement.node + ' / ' + entry.measurement.android : ''
+    return type + ' · ' + entry.id + ' · ' + entry.status + (entry.mode ? ' · ' + entry.mode : '') + source
   })
 }
 

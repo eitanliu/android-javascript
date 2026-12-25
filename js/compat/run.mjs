@@ -4,6 +4,8 @@ import { parseArgs } from 'node:util'
 import { AndroidAdapter } from './android.mjs'
 import { ecosystemCases } from './ecosystem.mjs'
 import { processModeCases } from './process-modes.mjs'
+import { tlsModeCases } from './tls-modes.mjs'
+import { webSocketModeCases } from './websocket-modes.mjs'
 import { NodeReferenceAdapter } from './node.mjs'
 import { discoverOfficial, officialCases } from './official.mjs'
 import { executeSuite, runtimeVersion } from './protocol.mjs'
@@ -43,7 +45,9 @@ const [sources, catalog, ecosystem, differential] = await Promise.all([
   extractSources(resources), discoverOfficial(sourceDir), ecosystemCases(), differentialCases(),
 ])
 const official = await officialCases(sourceDir, catalog)
-const tests = selectTests([...official, ...ecosystem, ...differential, ...processModeCases()], filters)
+const tests = selectTests([
+  ...official, ...ecosystem, ...differential, ...processModeCases(), ...webSocketModeCases(), ...tlsModeCases(),
+], filters)
 if (!tests.length) throw Error('No tests selected')
 const probes = reflectionCases()
 const structure = await surfaceCases()

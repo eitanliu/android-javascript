@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { evidence } from './behavior-evidence.mjs'
 import { cryptoEvidence } from './crypto-evidence.mjs'
 import { inheritedEvidence } from './inherited-evidence.mjs'
+import { positiveEvidence } from './positive-evidence.mjs'
 import { runtimeCases } from './runtime-evidence.mjs'
 import { transportEvidence } from './transport-evidence.mjs'
 import { utilEvidence } from './util-behavior-evidence.mjs'
@@ -11,6 +12,7 @@ const checks = {
   ...evidence,
   ...cryptoEvidence,
   ...inheritedEvidence,
+  ...positiveEvidence,
   ...transportEvidence,
   ...utilEvidence,
   'parity-domain-context': {

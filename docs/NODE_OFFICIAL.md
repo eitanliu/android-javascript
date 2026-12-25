@@ -45,20 +45,27 @@ node js/compat/run.mjs --device "$ANDROID_SERIAL" --check-latest --strict
 
 控制器通过 `js/compat/protocol.mjs` 校验唯一 ID、相对路径、脚本、附件、参数、环境和超时。适配器负责初始化、执行、重置和释放，批量传输仍须隔离每例并按顺序返回结果。比较返回类型和值、标准输出、错误输出、退出码和错误字段。其他平台可以复用协议，本次只验证原生 Node.js 和 Android。
 
-原生端按可用处理器和内存分配进程，每例另建临时工作目录。临时目录不限制进程权限，只有子进程拒绝用例启用 Node 权限模式。Android 每例新开会话，文件用例只授权当次临时目录，内存卷附件直接写入卷。仅回环测试允许在 127.0.0.1 上由系统分配临时 TCP、UDP 端口，用于验证异步关闭。用例结束释放会话与临时文件。
+原生端按可用处理器和内存分配进程，每例另建临时工作目录。临时目录不限制进程权限，只有子进程拒绝用例启用 Node 权限模式。Android 每例新开会话，文件用例只授权当次临时目录，内存卷附件直接写入卷。网络专项只授权本次 127.0.0.1 回环端点。用例结束释放会话与临时文件。
 
 `npm --prefix js run test:native` 的普通共享契约也按独立进程执行，防止计时器替身、异步钩子和资源时间线污染后续用例。报告将直接调用、取值或事件，只有错误分支，以及借用其他接收者的调用分开统计。TTY 的十条继承方法在未连接的 Socket 上检查了流行为，没有验证真实终端。
 
+| 专项模式 | 实际验证范围 |
+| --- | --- |
+| `script-command` | 核对 `ChildProcess.spawn` 和 `exec`、`execFile` 的 Promise 版本，检查输出、退出和关闭顺序。Android 按完整参数匹配固定测试脚本，`exec` 请求交给独立脚本会话，不向脚本授予通用 shell 执行权 |
+| `app-process-cpu`、`app-main-thread-cpu` | `process.cpuUsage` 对应 Node.js 参考进程与 Android 宿主应用进程。`threadCpuUsage` 对应 Node.js 脚本线程与 Android 宿主应用主线程。检查各自以微秒计的快照和差值关系，不能用作系统沙箱线程计量 |
+| `websocket-loopback` | 对照连接状态、协议、文本与二进制消息、待发送字节数和正常关闭。大帧和连续消息另在设备专项验证 |
+| `tls-loopback` | 通过 `https.Agent.createConnection` 连接仅信任本例证书的回环服务。TLS 1.2、1.3 各对照三组 `exportKeyingMaterial` 调用，仅在连接内验证一致性。Android API 31 以下明确跳过，不记录导出内容 |
+
 ## Android 验证结果
 
-参考端为 macOS arm64，目标为 Android API 35、arm64-v8a、系统引擎 159.0.8154.107。共执行 726 项，721 项一致，5 项平台受限。相较前一轮 708 项新增 18 项，未删除用例，未发现回归。以下结果仅适用于所列样本。
+参考端为 macOS arm64，目标为 Android API 35、arm64-v8a、系统引擎 159.0.8154.107。共执行 736 项，731 项一致，5 项平台受限。相较前一轮 726 项新增 10 项，未删除用例，未发现回归。以下结果仅适用于所列样本。
 
 | 维度 | 实测 |
 | --- | --- |
 | 公开模块和全局对象 | 58 个模块与 1 组全局对象，58 组入口匹配，`node:sqlite` 仅查注册状态，不加载数据库 |
 | API 结构 | 原生 8,730 条，目标存在 8,692 条。其中 8,553 条结构一致、3 条部分一致、136 条平台常量受限。缺失 38 条，目标另有 624 条 |
 | 官方测试 | 584 个文件通过双端对照。32 个文件另有子项计数，双方各通过 238 项、跳过 1 个 Windows 路径子项 |
-| 其他行为 | 97 项契约、3 项差分、20 项集成全部一致。10 项平台用例中 5 项一致。回环测试对照 TCP、HTTP、UDP 的实际监听地址、重复释放结果与关闭次数 |
+| 其他行为 | 105 项契约、3 项差分、22 项集成全部一致。10 项平台用例中 5 项一致。回环测试对照 TCP、HTTP、UDP 的实际监听地址、重复释放结果与关闭次数 |
 | npm | ms、semver、dayjs、lodash-es 各检查导入、基本调用和组合场景，12 项一致，未计入各包自身测试套件 |
 
 扫描 `test/` 中符合测试命名的 JS、CJS、MJS 文件，排除辅助和夹具目录。发现 6,009 份，逐份核对纳入文件摘要，沿用原断言，适配公共辅助函数、异步收尾和子项登记。辅助登记不计作 `node:test` 实现证据，该模块另有契约验证。32 个文件含条件分支，涵盖 Windows、Intl、终端、加密模块、Inspector 与可用内存。Android 默认会话不报告宿主总内存，未进入超长字符串断言。Inspector 先用本地会话执行表达式确认可用。
@@ -73,6 +80,8 @@ node js/compat/run.mjs --device "$ANDROID_SERIAL" --check-latest --strict
 
 起始报告中的 145 条缺失已有 107 条结构匹配，454 条部分匹配经 28 组独立操作验证，451 条一致。其余 3 条涉及两处 TLS 提供程序版本常量和直接求值时的 `process.mainModule`。599 条中有 563 条附带行为样本，同一路径可以同时具有结构和行为证据。
 
+558 条新匹配的路径中，544 条通过了直接调用、取值或事件样本，10 条 TTY 方法只验证了借用调用。两种 Inspector 入口的 `waitForDebugger` 和 `Session.connectToMainThread` 共 4 条只对照了无调试服务或调用方不是 Worker 时的错误。另有 5 条进程字段只在对应启动条件下对齐，计入 563 条行为样本，但未计入默认结构匹配。剩余 36 条没有通过的行为样本。
+
 | 双端实测差异 | 原因 |
 | --- | --- |
 | `os.platform()` 与 `os.type()` | 原生返回 darwin、Darwin，目标返回 android、Linux |
@@ -81,19 +90,31 @@ node js/compat/run.mjs --device "$ANDROID_SERIAL" --check-latest --strict
 | Worker 读取父目录 | 原生可读同一工作目录，独立会话没有继承父会话的文件授权，返回 EACCES |
 | VM 端口的对象归属 | 原生父端直接持有目标上下文的对象和方法。Android 父端持有本会话的句柄，实际消息处理对象和方法在目标系统实例内构造，两端的 `instanceof` 结果不同 |
 
+默认结构仍缺失的 38 条路径如下。报告中的 `api-gaps.md` 按完整路径列出各项原因和已验证的执行模式。
+
+| 模块 | 条数 | 原因 |
+| --- | ---: | --- |
+| `v8` | 19 | 未公开堆统计、对象查询、堆快照、CPU 和 GC 采样、覆盖率、Promise 生命周期、启动标志、缓存版本及字符串内部表示。宿主堆上限与终止通知不能提供这些数据 |
+| `worker_threads` | 5 | 单个 Worker 没有可用的 CPU 用量、堆统计、堆快照或 CPU、堆采样器 |
+| `inspector`、`inspector/promises` | 4 | 两种入口的 `open` 与 `close` 都要求原生调试服务，脚本内会话没有对应的服务或监听端口 |
+| `process` | 4 | `release.lts`、`release.sourceUrl`、`release.headersUrl` 仅在发行信息兼容模式提供。`noProcessWarnings` 随独立脚本的 `--no-warnings` 启动参数提供 |
+| `vm` | 2 | 无法导出 `Script.createCachedData` 所需的字节码，`measureMemory` 缺少按上下文归属的内存数据 |
+| `tls` | 2 | 系统 TLS 没有公开 `getFinished`、`getPeerFinished` 所需的握手验证数据 |
+| `constants`、`os` | 2 | Android 无 `SIGINFO`，信号 29 归属 `SIGIO` 和 `SIGPOLL` |
+
 | 已实现的子集 | 适用边界 |
 | --- | --- |
 | `inspector`、`inspector/promises` | 回调和 Promise 会话可执行当前脚本、检查对象和订阅本地事件。Console 与 Runtime 独立启停，历史消息只在当前连接内回放。Network、DOMStorage 支持显式上报。没有远程调试服务、跨线程调试、断点、堆或性能采样，不提供对应的 `open`、`close`，不改变引擎特性标志 |
 | `node:cluster` | 支持主进程设置、调度选项、事件与无工作进程时的断开。没有 Node 派生进程、IPC 与共享监听句柄，授权执行本地命令也不会开启这些能力 |
 | `node:http2` | 支持明文与系统 TLS 的 h2 协商、双工流握手、帧、HPACK、并发流、窗口、取消和尾部字段。实际网络只使用已授权套接字。未覆盖 HTTP/1 自动回退、完整优先级调度、ORIGIN、ALTSVC 和文件响应 |
-| `node:vm` | `createContext`、`isContext` 在当前会话登记与查询。可识别的 `runInContext`、`runInNewContext` 和 Script 同名方法在独立系统实例执行，脚本入口转换后按顺序返回值或抛错。保留词法绑定，数据属性、循环引用与二进制视图按执行边界同步。超时会销毁该上下文，父会话和其他实例仍可继续。动态生成的调用、同步回调、跨上下文函数与访问器、精确原型身份、代码生成开关、缓存字节码和动态导入钩子仍受限 |
+| `node:vm` | `createContext`、`isContext` 在当前会话登记与查询。可识别的 `runInContext`、`runInNewContext` 和 Script 同名方法在独立系统实例执行，脚本入口转换后按顺序返回值或抛错。保留词法绑定，数据属性、循环引用与二进制视图按执行边界同步。父端删除 `var` 属性后，子端写回完全相同的值可能无法识别。超时会销毁该上下文，父会话和其他实例仍可继续。动态生成的调用、同步回调、跨上下文函数与访问器、精确原型身份、代码生成开关、缓存字节码和动态导入钩子仍受限 |
 | `node:repl` | 使用非终端流，支持自定义求值器或显式 `useGlobal: true`。没有独立上下文时拒绝默认求值，不提供终端信号、文件历史、顶层等待和完整跨行词法环境 |
 | `node:v8` | 序列化子集按 Node.js 24 的格式版本 15 对照，覆盖循环引用、集合、基础类型和二进制视图。`startupSnapshot` 按普通启动状态查询和拒绝注册。未覆盖共享或可调整缓冲区、WebAssembly 模块、原生宿主对象和完整历史格式，不提供快照构建、堆快照与引擎计数 |
 | `node:wasi` | 使用实际 WebAssembly 命令和反应器验证 preview1 与 unstable。支持参数、环境、标准流、退出、实时时钟和单调时钟，输入未到达或系统随机池不足可返回 AGAIN。没有目录预打开、宿主文件描述符、套接字、CPU 时钟、进程信号或阻塞轮询 |
 | `node:zlib` | 按压缩格式共享 Transform 生命周期，校验构造选项并按需加载编解码器。部分字典、Brotli 和 Zstandard 参数及底层异步调用与原生绑定仍有差异 |
 | `node:module` | 支持实例加载、父子关系、预加载、同步钩子和虚拟模块。`register()` 在独立 Worker 中初始化异步钩子，后续 `import()` 等待就绪并接收初始化错误。同步 `require()` 和 `import.meta.resolve()` 不等待异步钩子。内存卷的钩子依赖取登记时的快照，不跨 Worker 转移端口。全局安装目录、完整导入属性和部分缓存时序尚未覆盖 |
 | 编译缓存 | 系统引擎没有公开字节码缓存接口。`enableCompileCache()` 返回禁用状态，`getCompileCacheDir()` 没有目录，`flushCompileCache()` 不落盘。按 Node.js 禁用缓存时的结果对照 |
-| 二进制与类型 | `buffer.constants.MAX_LENGTH` 表示当前架构的长度校验上限，实际分配仍受引擎和设备内存影响。`util.types.isProxy` 只识别当前会话安装代理跟踪后创建的对象 |
+| 二进制与类型 | `buffer.constants.MAX_LENGTH` 表示当前架构的长度校验上限，实际分配仍受引擎和设备内存影响。`util.types.isProxy` 只识别当前会话安装代理跟踪后创建的对象。Promise 和迭代器检测不触发 then 或 next，修改或借用内建原型仍可能影响识别 |
 | TypeScript | 从 APK 资源或目录导入 `.ts`、`.cts`、`.mts`，加载时按语法树擦除类型，保留行列和字节位置。不推断后缀或重写 `.js`，按真实路径拒绝在 node_modules 内擦除。尚未提供 JSX、tsconfig、transform 模式、运行时代码生成和源映射生成 |
 | 测试运行器 | `node:test.run` 支持显式 `files` 和 `isolation: 'none'`，可按名称、跳过规则及 only 筛选套件并统计。动态子测试不能预发现，同一会话重复加载受缓存影响。默认进程隔离、自动发现、并发、监视和覆盖率尚未实现 |
 | `node:test` | 支持函数、方法、访问器、属性和计时器替身，按测试清理。部分替换全局定时器时，已解构的 Promise 计时器和间接调用仍可能使用模拟时钟。Symbol 方法恢复原始描述符，未复现参考版本遗留失效代理的行为 |
