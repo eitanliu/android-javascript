@@ -25,7 +25,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.io.DataInputStream
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -198,18 +197,15 @@ private class Session(
         val wasmCodecs = sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER) &&
             sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_WASM_COMPILATION)
         bridge.attach(sandbox, isolate) { codec, name ->
-            check(wasmCodecs)
             require(codec == "brotli" || codec == "zstd")
-            val bytes = withContext(Dispatchers.IO) {
-                DataInputStream(context.assets.open("$RUNTIME_ASSETS/$codec.wasm")).use { input ->
-                    // Android 资源流的 available() 返回剩余字节数，直接填充交给沙箱的数组。
-                    val data = ByteArray(input.available())
-                    input.readFully(data)
-                    check(input.read() == -1) { "Unexpected $codec.wasm length" }
-                    data
-                }
+            if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER) &&
+                sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_WASM_COMPILATION)
+            ) {
+                val bytes = withContext(Dispatchers.IO) { context.assets.readWasm("$RUNTIME_ASSETS/$codec.wasm") }
+                isolate.provideNamedData(name, bytes)
+            } else {
+                throw UnsupportedOperationException("WASM codec unsupported")
             }
-            isolate.provideNamedData(name, bytes)
         }
         if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_CONSOLE_MESSAGING)) {
             isolate.setConsoleCallback(Dispatchers.Default.limitedParallelism(1).asExecutor()) { message ->
@@ -255,6 +251,7 @@ private class Session(
                 val project = options.modules as? NodeProject.Sources
                 put("moduleLinks", JsonObject(project?.links.orEmpty().mapValues { JsonPrimitive(it.value) }))
                 put("nativeAddons", JsonArray(project?.nativeAddons.orEmpty().map { JsonPrimitive(it) }))
+                put("wasmFiles", JsonArray(bridge.wasmPaths.map { JsonPrimitive(it) }))
                 put("udp4", options.socketAccess?.datagramAddress(ipv4 = true))
                 put("udp6", options.socketAccess?.datagramAddress(ipv4 = false))
                 val ssl = options.socketAccess?.tlsContext ?: SSLContext.getDefault()

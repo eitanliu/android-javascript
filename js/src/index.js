@@ -18,6 +18,7 @@ import { hasExited, sessionProcess } from './session-process'
 import { processInfo } from './process-info'
 import { connect, installTimers, queueCallback } from './bridge'
 import { createLoader } from './modules'
+import { installModuleData } from './module-data'
 import { fileSystem, memoryFiles } from './files'
 import { createFetch, Headers, Request, Response } from './fetch'
 import { FormData } from './form-data'
@@ -110,7 +111,10 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     queueMicrotask, structuredClone, process,
     host: Object.freeze(host),
   })
-  const fs = system.memoryFileSystem ? memoryFiles(sources, system.heapBytes, system.moduleLinks) : fileSystem(request)
+  const fs = system.memoryFileSystem
+    ? memoryFiles(sources, system.heapBytes, system.moduleLinks, system.wasmFiles)
+    : fileSystem(request)
+  const moduleData = installModuleData(fs, request, system)
   for (const [name, value] of Object.entries(constants)) {
     if (/^(?:O_|S_I|UV_FS_|UV_DIRENT_)/.test(name)) fs.constants[name] ??= value
   }
@@ -156,7 +160,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     fs, 'fs/promises': fs.promises,
     http, https,
     'timers/promises': timerPromises,
-  }, system.memoryFileSystem, system.resources, system.moduleLinks, system.nativeAddons)
+  }, system.memoryFileSystem, system.resources, system.moduleLinks, system.nativeAddons, moduleData)
   lazy(crypto.constants, 'defaultCipherList', () => constants.defaultCoreCipherList, true)
   globalThis.require = loader.require
   globalThis.evaluateScript = async (source, body = false) => {

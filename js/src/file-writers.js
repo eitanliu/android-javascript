@@ -21,7 +21,7 @@ function settings(options) {
   return options ?? {}
 }
 
-function checkAbort(signal) {
+export function checkAbort(signal) {
   if (signal?.aborted) {
     throw Object.assign(new Error('The operation was aborted', { cause: signal.reason }), {
       name: 'AbortError', code: 'ABORT_ERR',

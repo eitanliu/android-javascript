@@ -10,6 +10,7 @@
 - `require` 执行 CommonJS，支持 require.main、resolve、resolve.paths、cache、extensions、module.parent、children 和循环引用。初始化失败移除缓存。另提供 module.createRequire、isBuiltin 和 builtinModules。
 - `NodeProject.load(context.assets, "node-demo")` 以 APK 的 `assets/node-demo/` 为根导入项目，保留包清单、依赖目录和源码映射。读取在 IO 调度器完成，不复制到磁盘。与磁盘导入一样默认不限制总字节数，传入正数 `maxBytes` 才检查总量。缺少目录、解码失败和取消均不会返回部分项目。
 - `NodeProject.load` 只登记项目内 `.node` 路径，不加载原生二进制。存在的扩展可通过 require.resolve 查找，加载时与 Node.js 的 `--no-addons` 一致，抛出 `ERR_DLOPEN_DISABLED`。缺失模块仍为 `MODULE_NOT_FOUND`。包可以自行选择纯 JavaScript 实现。
+- 项目内的 `.wasm` 仅登记路径，`require.resolve` 和 `import.meta.resolve` 不读取内容。使用 `fs.promises.readFile`、`fs.readFile` 或可转换的 `fs.readFileSync` 获取字节，ES 模块也可以直接导入实例导出。读取依赖命名 ArrayBuffer 传输，编译需要系统 WebAssembly。首次读取前不提供文件句柄、流或完整文件元数据。默认模式按登记路径只读，内存卷首次读取后可直接修改副本。动态代码和无法转换的同步回调仍受执行入口限制。
 - `execute` 可直接使用静态 import、动态 import() 和顶层 await。加载 .mjs 或 type 为 module 的 .js 文件时，支持默认导出、具名导出、转导出、import.meta 与异步初始化。入口返回命名空间的 JSON 表示。普通 evaluate 使用引擎自己的脚本语义，发生同步调用转换时按 execute 的尾表达式规则返回。
 - 默认模式可识别的同步文件方法、资源查询和部分套接字调用由执行入口自动等待。支持静态模块引用、别名、局部函数、部分模块导出和数组回调。动态代码、未知高阶函数和依赖同一调用栈的用法仍有差异。详见[转换条件](NODE_API_144.md)。
 - `require` 可加载同步 ES 模块，按原生行为处理默认导出的 `__esModule` 标记与显式 `module.exports`。整个静态依赖图中存在顶层 await 时抛出 `ERR_REQUIRE_ASYNC_MODULE`。模块内部可转换的同步宿主方法仍会等待真实结果。ESM 的 JSON 导入需声明 `with { type: 'json' }`，动态导入使用 `import('./data.json', { with: { type: 'json' } })`。

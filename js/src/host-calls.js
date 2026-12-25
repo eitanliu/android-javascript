@@ -35,7 +35,7 @@ function moduleName(name) {
   if (typeof name === 'string' && /^(?:node:)?assert(?:\/strict)?$/.test(name)) return 'assert'
 }
 
-function member(kind, key) {
+function builtinMember(kind, key) {
   if (kind?.codecKeys) {
     if (key === undefined || kind.codecKeys.has(String(key)) || kind.codecKeys.has(undefined)) return 'codec'
     return
@@ -90,7 +90,11 @@ function member(kind, key) {
 }
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
-export function prepareCalls(source, depends, module = false, memory = false, globalKind) {
+export function prepareCalls(source, depends, module = false, memory = false, globalKind, lazyReads = false) {
+  function member(owner, key) {
+    if (lazyReads && owner === 'fs' && key === 'readFileSync') return 'moduleRead'
+    return builtinMember(owner, key)
+  }
   if (!socketPattern.test(source) && !randomPattern.test(source) && !processPattern.test(source) && !(globalKind && source.includes('(')) &&
       !/Sync\b|\b(?:chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|memoryUsage|import)\b|\brequire\s*\(/.test(source)) return
   let program
@@ -100,7 +104,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true,
     })
   } catch (error) {
-    if (!module && /\b(?:import|export)\b/.test(source)) return prepareCalls(source, depends, true, memory, globalKind)
+    if (!module && /\b(?:import|export)\b/.test(source)) return prepareCalls(source, depends, true, memory, globalKind, lazyReads)
     throw error
   }
   const scopes = new WeakMap()
@@ -270,7 +274,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     return property(node) ?? (node.computed ? staticText(node.property) : undefined)
   }
   function indirect(kind) {
-    return ['usage', 'memoryUsage', 'control', 'reportCall', 'published', 'random', 'codec'].includes(kind) ||
+    return ['usage', 'memoryUsage', 'control', 'reportCall', 'published', 'random', 'codec', 'moduleRead'].includes(kind) ||
       (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(kind))
   }
   // 跟踪实际递归链，循环别名在重入时停止，合法别名不设层数上限。
@@ -462,7 +466,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       continue
     }
     if (callee === 'usage' || callee === 'memoryUsage' || callee === 'control' || callee === 'reportCall' || callee === 'published' ||
-        callee === 'codec' || callee === 'random' || (callee === 'randomBytes' && node.arguments.length <= 1) ||
+        callee === 'codec' || callee === 'moduleRead' || callee === 'random' || (callee === 'randomBytes' && node.arguments.length <= 1) ||
         callee?.exposed?.has('default') ||
         (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(callee)) ||
         (callee === 'require' && typeof name === 'string' && depends?.(name)?.suspends)) {

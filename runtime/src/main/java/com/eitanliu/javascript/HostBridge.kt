@@ -51,6 +51,8 @@ class HostBridge(
     private val dispatcher = Dispatchers.Default.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val jobs = mutableMapOf<Long, Job>()
+    private val wasmFiles = (options.modules as? NodeProject.Sources)?.wasmFiles.orEmpty().toMap()
+    val wasmPaths: Set<String> get() = wasmFiles.keys
     private val random = SecureRandom()
     private val handles = options.fileAccess?.Handles(options.processAccess.identity)
     private val watches = options.fileAccess?.watches()
@@ -87,7 +89,15 @@ class HostBridge(
         if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_MESSAGE_PORTS)) {
             port = isolate.createMessageChannel("runtime", dispatcher.asExecutor()) { message ->
                 try {
-                    receive(message.string, provideCodec)
+                    receive(message.string, provideCodec) { path, key ->
+                        if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER)) {
+                            val load = checkNotNull(wasmFiles[path]) { "ENOENT" }
+                            val bytes = withContext(Dispatchers.IO) { load() }
+                            isolate.provideNamedData(key, bytes)
+                        } else {
+                            throw UnsupportedOperationException("Binary module transfer unsupported")
+                        }
+                    }
                 } catch (_: Exception) {
                     isolate.close()
                     close()
@@ -98,7 +108,11 @@ class HostBridge(
         }
     }
 
-    private fun receive(data: String, provideCodec: suspend (String, String) -> Unit) {
+    private fun receive(
+        data: String,
+        provideCodec: suspend (String, String) -> Unit,
+        provideModule: suspend (String, String) -> Unit,
+    ) {
         val request = Json.parseToJsonElement(data).jsonObject
         val id = request.getValue("id").jsonPrimitive.long
         val method = request.getValue("method").jsonPrimitive.content
@@ -135,6 +149,11 @@ class HostBridge(
                         val name = "codec-$id"
                         provideCodec(args.single().jsonPrimitive.content, name)
                         JsonPrimitive(name)
+                    }
+                    "wasm" -> {
+                        val key = "wasm-$id"
+                        provideModule(args.single().jsonPrimitive.content, key)
+                        JsonPrimitive(key)
                     }
                     "random" -> {
                         val size = args.first().jsonPrimitive.int

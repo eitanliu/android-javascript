@@ -1,5 +1,5 @@
 import path from 'path-browserify'
-import { canonical, resolver, builtinKey, modulePaths } from './resolver'
+import { canonical, resolver, builtinKey, modulePaths, projectPaths } from './resolver'
 import { compileCommonJs, executeModule, moduleRequirements } from './esm'
 import { registerMap } from './source-maps'
 import { onVolumeChange } from './memory-volume'
@@ -8,32 +8,22 @@ import { prepareCalls, processPattern, randomPattern, socketPattern } from './ho
 import { alternateCall, exposedOperation, hostOperation, isHostOperation, operationTarget } from './host-sync'
 import { identityChanges, usageQueries } from './process-info'
 
-function moduleFiles(sources, fs, links = {}, nativeAddons = []) {
-  const aliases = new Map(Object.entries(links).map(([from, to]) => [canonical(from), canonical(to)]))
+function moduleFiles(sources, fs, links = {}, nativeAddons = [], moduleData) {
+  const resolveLink = projectPaths(links)
+  const real = resolveLink ?? (file => file)
   const addons = new Set(nativeAddons.map(canonical))
-  // 导入阶段已把每个链接解析到项目内的真实目标。按路径片段替换，包的相对依赖仍从真实目录开始查找。
-  function real(file) {
-    if (!aliases.size) return file
-    let result = ''
-    for (const part of file.split('/')) {
-      if (!part) continue
-      const candidate = result + '/' + part
-      result = aliases.get(candidate) ?? candidate
-      if (result === '/') result = ''
-    }
-    return result || '/'
-  }
   if (fs) {
-    // 只把原生扩展的存在性用于模块解析，不在内存卷中创建空二进制文件。
+    // 未加载的二进制可参与模块解析，不在内存卷中创建空文件。
     const folders = new Set()
-    for (const file of addons) {
+    for (const file of [...addons, ...moduleData.keys()]) {
       for (let dir = path.dirname(file); !folders.has(dir); dir = path.dirname(dir)) folders.add(dir)
     }
+    const pending = file => addons.has(file) || moduleData.has(file)
     return {
-      has: file => addons.has(real(file)) || (fs.existsSync(file) && fs.statSync(file).isFile()),
+      has: file => pending(real(file)) || (fs.existsSync(file) && fs.statSync(file).isFile()),
       get: file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '') : undefined,
       directory: dir => folders.has(real(dir)) || (fs.existsSync(dir) && fs.statSync(dir).isDirectory()),
-      real: file => addons.has(real(file)) ? real(file) : fs.realpathSync(file),
+      real: file => pending(real(file)) ? real(file) : fs.realpathSync(file),
     }
   }
   const files = new Map()
@@ -43,7 +33,11 @@ function moduleFiles(sources, fs, links = {}, nativeAddons = []) {
     files.set(file, source.replace(/^\uFEFF/, ''))
   }
   for (const file of addons) files.set(file, undefined)
-  if (!aliases.size) return files
+  for (const file of moduleData.keys()) {
+    if (files.has(file)) throw new Error('Duplicate module ' + file)
+    files.set(file, undefined)
+  }
+  if (!resolveLink) return files
   return {
     keys: () => files.keys(),
     has: file => files.has(real(file)),
@@ -69,8 +63,10 @@ function validateAttributes(file, attributes = {}) {
   }
 }
 
-export function createLoader(sources, builtins, memory, resources = false, links, nativeAddons) {
-  const files = moduleFiles(sources, memory ? builtins.fs : null, links, nativeAddons)
+export function createLoader(sources, builtins, memory, resources = false, links, nativeAddons, moduleData = new Map()) {
+  const files = moduleFiles(sources, memory ? builtins.fs : null, links, nativeAddons, moduleData)
+  const wasmPaths = new Set(moduleData.keys())
+  const lazyReads = memory && wasmPaths.size > 0
   const cache = Object.create(null)
   const namespaces = new Map()
   const completed = new Map()
@@ -103,6 +99,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     [builtins.crypto.getRandomValues, 'random'],
     [builtins.dgram, 'dgram'], [builtins.tls, 'tls'], [builtins.assert, 'assert'], [builtins.assert.strict, 'assert'],
   ])
+  if (lazyReads) aliases.set(builtins.fs.readFileSync, 'moduleRead')
   for (const key of ['brotliCompressSync', 'brotliDecompressSync', 'zstdCompressSync']) {
     if (builtins.zlib[key]) aliases.set(builtins.zlib[key], 'codec')
   }
@@ -117,7 +114,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
   }
   const platformCall = text => socketPattern.test(text) || randomPattern.test(text) || processPattern.test(text) || /\bzlib\b/.test(text)
-  const hasHostCalls = resources || Object.values(sources).some(text =>
+  const hasHostCalls = resources || lazyReads || Object.values(sources).some(text =>
     platformCall(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
 
   function prepare(source, directory = '/', module = false, lookup) {
@@ -136,11 +133,11 @@ export function createLoader(sources, builtins, memory, resources = false, links
         return undefined
       }
     }
-    const compiled = prepareCalls(source, depends, module, memory, lookup)
+    const compiled = prepareCalls(source, depends, module, memory, lookup, lazyReads)
     if (compiled) return { ...compiled, target: operationTarget }
   }
   function plan(file) {
-    if (!hasHostCalls || file.endsWith('.json') || file.endsWith('.node') || file.startsWith('node:')) return
+    if (!hasHostCalls || wasmPaths.has(file) || file.endsWith('.json') || file.endsWith('.node') || file.startsWith('node:')) return
     if (plans.has(file)) return plans.get(file) ?? undefined
     plans.set(file, null)
     try {
@@ -164,6 +161,10 @@ export function createLoader(sources, builtins, memory, resources = false, links
     const result = { asynchronous: false, suspends: false }
     for (const next of pending) {
       if (next.startsWith('node:')) continue
+      if (wasmPaths.has(next)) {
+        result.asynchronous = true
+        break
+      }
       if (resolve.isModule(next)) {
         const info = moduleRequirements(files.get(next))
         if (info.asynchronous) {
@@ -340,7 +341,15 @@ export function createLoader(sources, builtins, memory, resources = false, links
       }
       const namespace = beginModule(file)
       try {
-        if (resolve.isModule(file)) {
+        if (wasmPaths.has(file)) {
+          const module = await WebAssembly.compile(await builtins.fs.promises.readFile(file))
+          const imports = Object.create(null)
+          for (const { module: name } of WebAssembly.Module.imports(module)) {
+            imports[name] ??= await importFile(importPath(name, path.dirname(file)), [...chain, file])
+          }
+          const instance = await WebAssembly.instantiate(module, imports)
+          Object.assign(namespace, instance.exports)
+        } else if (resolve.isModule(file)) {
           const host = plan(file)
           await executeModule(host?.source ?? files.get(file), context(file, namespace, [...chain, file]), false, host)
         } else {
@@ -423,6 +432,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   extensions['.node'] = loadAddon
 
   function load(file, parent, entry = false, allowHost = false) {
+    if (wasmPaths.has(file)) throw new SyntaxError('Invalid or unexpected token')
     if (file.startsWith('node:')) {
       const description = 'NativeModule ' + file.slice(5)
       if (!loadedModules.has(description)) {

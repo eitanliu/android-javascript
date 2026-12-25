@@ -10,7 +10,7 @@ import { fileWatches } from './file-watch'
 import { utf8Stream } from './utf8-stream'
 import { hostOperation } from './host-sync'
 
-function rawPath(value) {
+export function rawPath(value) {
   if (value instanceof URL) value = pathModules.url.fileURLToPath(value)
   if (value instanceof Uint8Array) value = Buffer.from(value).toString()
   if (typeof value !== 'string') {
@@ -20,7 +20,7 @@ function rawPath(value) {
   return value
 }
 
-export function memoryFiles(sources, heapBytes, links = {}) {
+export function memoryFiles(sources, heapBytes, links = {}, wasmFiles = []) {
   // 仅选择内存模式时创建虚拟卷，不调用宿主文件端口。
   const fs = memoryVolume(heapBytes)
   installFileBlobs(fs, value => {
@@ -36,10 +36,16 @@ export function memoryFiles(sources, heapBytes, links = {}) {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, source)
   }
+  for (const name of wasmFiles) {
+    const file = canonical(name)
+    if (paths.has(file)) throw new Error('Duplicate module ' + file)
+    paths.add(file)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+  }
   for (const [alias, destination] of Object.entries(links)) {
     const file = canonical(alias)
     const target = canonical(destination)
-    if (!fs.existsSync(target)) continue
+    if (!paths.has(target) && !fs.existsSync(target)) continue
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.symlinkSync(target, file)
   }

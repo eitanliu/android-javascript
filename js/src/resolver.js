@@ -7,6 +7,22 @@ export function canonical(name) {
   return relative === '.' ? '/' : '/' + relative
 }
 
+// 导入阶段已把每个链接解析到项目内的真实目标。相对依赖从真实目录开始查找。
+export function projectPaths(links = {}) {
+  const aliases = new Map(Object.entries(links).map(([from, to]) => [canonical(from), canonical(to)]))
+  if (!aliases.size) return
+  return file => {
+    let result = ''
+    for (const part of file.split('/')) {
+      if (!part) continue
+      const candidate = result + '/' + part
+      result = aliases.get(candidate) ?? candidate
+      if (result === '/') result = ''
+    }
+    return result || '/'
+  }
+}
+
 export function builtinKey(name) {
   return name.replace(/^(node:|koss:node\/)/, '')
 }

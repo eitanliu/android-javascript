@@ -9,6 +9,8 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   const timers = new Map()
   const codecs = new Map()
   const codecRequests = []
+  const modules = new Map()
+  const { wasmFiles = {}, ...features } = system
   let exit
   const termination = new Promise(resolve => { exit = resolve })
   const port = {
@@ -38,6 +40,12 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
         queueMicrotask(() => reply({ result: 'codec-' + id }))
         return
       }
+      if (method === 'wasm') {
+        const key = 'wasm-' + id
+        modules.set(key, wasmFiles[args[0]])
+        queueMicrotask(() => reply({ result: key }))
+        return
+      }
       if (method === 'random') {
         queueMicrotask(() => reply({ result: randomBytes(args[0]).toString('base64') }))
         return
@@ -59,6 +67,11 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
     android: {
       getNamedPort: async () => port,
       async consumeNamedDataAsArrayBuffer(key) {
+        if (modules.has(key)) {
+          const load = modules.get(key)
+          modules.delete(key)
+          return Uint8Array.from(await load()).buffer
+        }
         const name = codecs.get(key)
         codecs.delete(key)
         if (!['brotli', 'zstd'].includes(name)) throw new Error('Unknown test codec')
@@ -68,7 +81,9 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
     },
   })
   vm.runInContext(bootstrap, context)
-  await context.installRuntime(sources, Object.keys(functions), { wasmCodecs: true, ...system })
+  await context.installRuntime(sources, Object.keys(functions), {
+    wasmCodecs: true, ...features, wasmFiles: Object.keys(wasmFiles),
+  })
   const run = (...args) => Promise.race([
     context.evaluateScript(...args),
     termination.then(exitCode => { throw Object.assign(new Error('Session exited'), { exitCode }) }),

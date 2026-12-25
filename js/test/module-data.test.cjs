@@ -1,0 +1,103 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const sandbox = require('./sandbox.cjs')
+
+// 一个只导出 answer() 并返回 42 的独立 WASM 模块。
+const bytes = Buffer.from('0061736d010000000105016000017f03020100070a0106616e7377657200000a06010400412a0b', 'hex')
+const name = 'node_modules/sample/answer.wasm'
+const modules = { 'node_modules/sample/package.json': JSON.stringify({ exports: { './answer': './answer.wasm' } }) }
+
+for (const memoryFileSystem of [false, true]) {
+  // 查找路径不读取二进制。首次并发读取合并为一次传输，读取结果之间不共享可写数据。
+  test('lazyWasmAssets memory=' + memoryFileSystem, async t => {
+    let reads = 0
+    const run = await sandbox(modules, {}, { memoryFileSystem, wasmFiles: { [name]: () => { reads++; return bytes } } })
+    t.after(run.close)
+    assert.equal(await run("require.resolve('sample/answer')", true), '/' + name)
+    assert.equal(reads, 0)
+    const result = await run(`
+      import { readFile } from 'node:fs/promises'
+      import { createRequire } from 'node:module'
+      const file = createRequire(import.meta.url).resolve('sample/answer')
+      const [first, second] = await Promise.all([readFile(file), readFile(new URL(import.meta.resolve('sample/answer')))])
+      first[0] = 1
+      ;[second[0], WebAssembly.validate(second), Buffer.isBuffer(second)]
+    `, true)
+    assert.equal(result, '[0,true,true]')
+    assert.equal(reads, 1)
+    assert.equal(await run(`
+      const [a, b] = await Promise.all([import('sample/answer'), import('sample/answer')])
+      ;[a === b, a.answer()]
+    `, true), '[true,42]')
+    assert.equal(reads, memoryFileSystem ? 1 : 2)
+    assert.equal(await run("require('node:fs').readFileSync(require.resolve('sample/answer'),'hex')", true), bytes.toString('hex'))
+  })
+
+  // 首次读取失败不会缓存无效内容。重试同步读取必须得到普通 Buffer。
+  test('retryWasmAsset memory=' + memoryFileSystem, async t => {
+    let reads = 0
+    const run = await sandbox(modules, {}, { memoryFileSystem, wasmFiles: {
+      [name]() {
+        if (++reads === 1) throw Error('temporary failure')
+        return bytes
+      },
+    } })
+    t.after(run.close)
+    await assert.rejects(run("await import('sample/answer')", true), /temporary failure/)
+    assert.equal(await run(`
+      const { readFileSync } = require('node:fs')
+      const result = readFileSync(require.resolve('sample/answer'))
+      new WebAssembly.Instance(new WebAssembly.Module(result)).exports.answer()
+    `, true), '42')
+    assert.equal(reads, 2)
+  })
+
+  // 链接、回调和同步读取遵守同一项目边界。已取消的异步读取不能触发二进制传输。
+  test('readWasmLinks memory=' + memoryFileSystem, async t => {
+    let reads = 0
+    const run = await sandbox(modules, {}, {
+      memoryFileSystem, moduleLinks: { 'link.wasm': name },
+      wasmFiles: { [name]: () => { reads++; return bytes } },
+    })
+    t.after(run.close)
+    assert.equal(await run("require.resolve('./link.wasm')", true), '/' + name)
+    assert.equal(await run(`
+      const fs = require('node:fs')
+      await fs.promises.readFile('link.wasm', { signal: AbortSignal.abort('skip') })
+        .catch(error => [error.name, error.code, error.cause])
+    `, true), '["AbortError","ABORT_ERR","skip"]')
+    await assert.rejects(run("require('fs').readFile('link.wasm','bad-encoding',()=>{})", true), { code: 'ERR_INVALID_ARG_VALUE' })
+    assert.equal(reads, 0)
+    assert.equal(await run(`
+      const fs = require('node:fs')
+      const result = await new Promise((resolve, reject) => {
+        fs.readFile(Buffer.from('link.wasm'), 'hex', (error, data) => error ? reject(error) : resolve(data))
+      })
+      result
+    `, true), bytes.toString('hex'))
+    assert.equal(reads, 1)
+    assert.equal(await run(`
+      const { readFileSync } = require('node:fs')
+      readFileSync('link.wasm', { signal: AbortSignal.abort() }).length
+    `, true), String(bytes.length))
+    assert.equal(reads, memoryFileSystem ? 1 : 2)
+  })
+}
+
+// 内存卷允许在首次读取前覆盖文件，删除后不能从项目模块表重新恢复原始内容。
+test('replaceWasmInMemory', async t => {
+  let reads = 0
+  const run = await sandbox(modules, {}, {
+    memoryFileSystem: true, wasmFiles: { [name]: () => { reads++; return bytes } },
+  })
+  t.after(run.close)
+  assert.equal(await run(`
+    const fs = require('node:fs')
+    const file = require.resolve('sample/answer')
+    fs.writeFileSync(file, 'replacement')
+    const content = fs.readFileSync(file, 'utf8')
+    fs.unlinkSync(file)
+    ;[content, await fs.promises.readFile(file).catch(error => error.code)]
+  `, true), '["replacement","ENOENT"]')
+  assert.equal(reads, 0)
+})
