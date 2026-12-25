@@ -80,6 +80,8 @@ class PiExampleTest {
         assertEquals("42 + 5 = 47\n42 × 2 = 84", runExample(context, recovery, changed))
         val error = runCatching { runExample(context, recovery, "throw Error('recovery error')") }.exceptionOrNull()
         assertTrue(error?.message.orEmpty().contains("recovery error"))
+        val sqlite = Example.PiSqlite
+        assertEquals("SQLite · done\n47 → 84", runExample(context, sqlite, sqlite.code))
         assertEquals(before, logs())
         assertTrue(runExample(context, Example.PiAi, Example.PiAi.code).contains("lookup_model → gpt-4o-mini"))
     }

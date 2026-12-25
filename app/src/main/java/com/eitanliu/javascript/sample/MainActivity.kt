@@ -457,6 +457,14 @@ private fun PiRecoveryPreview() {
 
 @Preview
 @Composable
+private fun PiSqlitePreview() {
+    SampleTheme {
+        Editor("159", Example.PiSqlite, Example.PiSqlite.code, output = "SQLite · done\n47 → 84")
+    }
+}
+
+@Preview
+@Composable
 private fun CodeModePreview() {
     SampleTheme {
         Editor("159", Example.CodeMode, Example.CodeMode.code, output = "multiply · ok\n42")

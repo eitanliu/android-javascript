@@ -32,6 +32,8 @@
     <string name="pi_durable_hint">离线提交消息，从会话记录读取本地模型的回显。</string>
     <string name="pi_recovery">挂起与恢复</string>
     <string name="pi_recovery_hint">修改 amount，唤醒已保存的任务。</string>
+    <string name="pi_sqlite">SQLite 恢复</string>
+    <string name="pi_sqlite_hint">重开 SQLite 文件，用默认 Worker 沙箱继续计算。</string>
     <string name="pi_code_mode">Code Mode</string>
     <string name="pi_code_mode_hint">在独立的 QuickJS 沙箱中调用乘法工具，用 text() 输出结果。</string>
     <string name="dom_hint">在本地页面中操作文档，运行后可与页面交互。</string>

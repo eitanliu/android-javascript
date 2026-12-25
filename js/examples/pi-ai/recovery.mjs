@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai'
+import { CodemodeSandbox } from '@earendil-works/pi-codemode'
 import { AssistantEntry, defineExtension, defineSignal, defineTool } from '@earendil-works/pi-durable'
 import { openNodeJsonlStorage } from '@earendil-works/pi-durable/storage/jsonl/node'
 import { createSandbox } from './codemode.mjs'
@@ -34,14 +35,17 @@ function waitingTool(state) {
   })
 }
 
-// 两次打开使用独立的模型、注册表、沙箱和日志句柄。关闭 Harness 也会关闭其存储。
-async function withLog(directory, action) {
-  const sandbox = await createSandbox()
+// 两次打开各自建立模型、注册表、沙箱和存储。SQLite 使用默认线程沙箱，JSONL 保持原来的重放环境。
+async function withStorage(location, options, action) {
+  const sqlite = options?.storage === 'sqlite'
+  const sandbox = sqlite ? new CodemodeSandbox() : await createSandbox()
   try {
     const state = {}
     const parked = Promise.withResolvers()
     const extensions = [defineExtension({ name: 'waitForNumber', tools: [waitingTool(state)] })]
-    const storage = await openNodeJsonlStorage(directory, context, { fsync: true })
+    const storage = sqlite
+      ? await openDatabase(location, options.prefix)
+      : await openNodeJsonlStorage(location, context, { fsync: true })
     const session = await openDurable({
       storage, sandbox, extensions,
       onWake(wake) {
@@ -58,9 +62,14 @@ async function withLog(directory, action) {
   }
 }
 
+async function openDatabase(file, prefix) {
+  const { openNodeSqliteStorage } = await import('@earendil-works/pi-durable/storage/sqlite/node')
+  return openNodeSqliteStorage(file, { prefix })
+}
+
 // 挂起时不传出计算结果，下一次打开只需要定位提交和工具任务的标识。
-export function park(directory) {
-  return withLog(directory, async ({ root, local, calls }, state, parked) => {
+export function park(location, options) {
+  return withStorage(location, options, async ({ root, local, calls }, state, parked) => {
     const call = fauxToolCall('codemode', { code }, { id: 'call_calculation' })
     local.setResponses([fauxAssistantMessage(call, { stopReason: 'toolUse' })])
     const submission = await root.submit(input, context)
@@ -74,8 +83,8 @@ export function park(directory) {
   })
 }
 
-export function resume(directory, ticket, amount = 1) {
-  return withLog(directory, async (session, state) => {
+export function resume(location, ticket, amount = 1, options) {
+  return withStorage(location, options, async (session, state) => {
     const { root, harness, local, calls } = session
     const submission = await harness.submission(ticket.submissionId, context)
     if (!submission) throw Error('Missing submission')

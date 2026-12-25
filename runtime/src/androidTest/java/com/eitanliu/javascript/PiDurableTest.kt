@@ -21,6 +21,105 @@ class PiDurableTest {
         Json.parseToJsonElement(it.readText()).jsonObject
     }
 
+    // 实际打开 SQLite 文件，四个独立系统会话对照原生的挂起、只读查看、接续和完整性检查。
+    @Test
+    fun recoverDefaultWorkerFromSqlite() = runBlocking {
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "sqlite-durable").toFile()
+        val expected = fixture("sqlite")
+        try {
+            val options = SessionOptions(
+                modules = NodeProject.load(context.assets, "pi-ai"),
+                fileAccess = FileAccess(directory, writable = true),
+                timeoutMillis = 60000,
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                suspend fun run(call: String) = runtime.openSession(options).use { session ->
+                    val output = session.execute(
+                        """
+                        import { startSqlite, inspectSqlite, resumeSqlite } from './test/sqlite-recovery.mjs'
+                        const file = '/session.sqlite'
+                        await $call
+                        """.trimIndent(),
+                    )
+                    Json.parseToJsonElement(output).jsonObject
+                }
+                val start = run("startSqlite(file)")
+                val ticket = start.getValue("ticket")
+                assertEquals(expected.getValue("start"), JsonObject(start - "ticket"))
+                val file = directory.resolve("session.sqlite")
+                assertEquals("SQLite format 3", file.readBytes().decodeToString(0, 15))
+                if (InstrumentationRegistry.getArguments().getString("sqlitePeer") == "node") {
+                    // 只交换离线样本，分段发送原始数据库，完整长度由接收方核对。
+                    fun send(value: String) {
+                        InstrumentationRegistry.getInstrumentation().sendStatus(0, Bundle().apply {
+                            putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\nSQLITE $value\n")
+                        })
+                    }
+                    send("ticket ${file.length()} $ticket")
+                    file.inputStream().use { input ->
+                        val bytes = ByteArray(24 * 1024)
+                        var size = input.read(bytes)
+                        while (size > 0) {
+                            send("data " + Base64.encodeToString(bytes, 0, size, Base64.NO_WRAP))
+                            size = input.read(bytes)
+                        }
+                    }
+                }
+                assertEquals(expected.getValue("pending"), run("inspectSqlite(file, $ticket)"))
+                assertEquals(expected.getValue("resumed"), run("resumeSqlite(file, $ticket)"))
+                assertEquals(expected.getValue("completed"), run("inspectSqlite(file, $ticket)"))
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    // 把原生进程的 SQLite 主文件复制到授权目录，直接交给系统会话恢复默认沙箱的任务。
+    @Test
+    fun continueNativeSqliteOnAndroid() = runBlocking {
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "node-sqlite").toFile()
+        try {
+            context.assets.open("pi-fixtures/sqlite/session.sqlite").use { input ->
+                Files.copy(input, directory.resolve("session.sqlite").toPath())
+            }
+            val ticket = fixture("sqlite/ticket")
+            val options = SessionOptions(
+                modules = NodeProject.load(context.assets, "pi-ai"),
+                fileAccess = FileAccess(directory, writable = true),
+                timeoutMillis = 60000,
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val output = session.execute(
+                        """
+                        import { resumeSqlite } from './test/sqlite-recovery.mjs'
+                        await resumeSqlite('/session.sqlite', $ticket)
+                        """.trimIndent(),
+                    )
+                    assertEquals(fixture("sqlite").getValue("resumed"), Json.parseToJsonElement(output))
+                }
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    // 内存卷不授予宿主目录，从同一个数据库文件重新建立 Harness 和默认 Worker。
+    @Test
+    fun reopenSqliteInMemoryVolume() = runBlocking {
+        val options = SessionOptions(
+            modules = NodeProject.load(context.assets, "pi-ai"),
+            memoryFileSystem = true,
+            timeoutMillis = 60000,
+        )
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(options).use { session ->
+                val output = session.execute("import { sqliteInMemory } from './test/sqlite-recovery.mjs'; await sqliteInMemory()")
+                assertEquals(fixture("sqlite"), Json.parseToJsonElement(output))
+            }
+        }
+    }
+
     // 对照默认 Worker 沙箱的完整工具、状态、重放和取消流程，核对每个 Worker 的退出回执。
     @Test
     fun compareDefaultWorkerWithNode() = runBlocking {
