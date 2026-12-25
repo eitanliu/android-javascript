@@ -126,7 +126,9 @@ await text(Readable.fromWeb(response.body))
 
 选择「Pi AI → 在线对话 → 配置连接」，填写 Base URL、API Key 和模型。可从服务获取模型列表，也可手动输入。应用配置后发送消息，或点击「工具示例」再发送，查看工具调用、结果回传和模型回复。连接信息只保存在内存中。原有「运行」仍执行无需密钥的离线示例。
 
-在「Pi AI」的示例菜单选择「Pi Durable」提交消息并读取助手记录，选择「挂起与恢复」在新会话中接续工具任务，选择「Code Mode」在本地 Worker 的内置 QuickJS 沙箱中执行可编辑代码。进入「Durable 对话」可用同一份连接配置测试真实模型、流式回复和嵌套工具。原生 Node.js 与 Android 的双向日志恢复、沙箱区别和复测命令见 [Pi Durable 接入说明](docs/PI_AI.md)。
+在「Pi AI」的示例菜单选择「Pi Durable」提交消息并读取助手记录，选择「挂起与恢复」或「SQLite 恢复」在新会话中接续工具任务，选择「Code Mode」在默认 Worker 的内置 QuickJS 沙箱中执行可编辑代码。进入「Durable 对话」可用同一份连接配置测试真实模型、流式回复和嵌套工具。原生 Node.js 与 Android 双向恢复及复测命令见 [Pi Durable 接入说明](docs/PI_AI.md)。
+
+主分支与 `sqlite-wasm` 使用官方 SQLite WASM，支持 `node:sqlite` 的同步语句和回调。文件写入在脚本交付结果前完成。独立的 `sqlite-native` 分支用于验证宿主 SQLite 的实时文件访问。具体使用条件见[兼容清单](docs/NODE_MODULES.md)。
 
 调试版可以使用[设置脚本](scripts/save_ai_config.py)读取本项目的 `local.properties`。执行 `python3 scripts/save_ai_config.py --list-models` 查询模型，设备选择、导入和验证见[配置说明](docs/AI本地代理配置.md)。
 

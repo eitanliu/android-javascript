@@ -72,7 +72,15 @@ openai-responses · 128000 tokens
 
 默认显示 `42 + 1 = 43`、`42 × 2 = 84`。把 `amount` 改为 5 后，第一行变成 `42 + 5 = 47`，下一轮从 `load('product')` 读取的仍是 42。每次点击「运行」使用新的应用私有临时目录，结束、失败或取消后清理。此示例验证同一任务在两个独立会话间接续，不在应用重启后保留用户对话。
 
-原生测试依次启动四个进程，Android 磁盘测试依次创建四个 isolate，分别挂起、只读查看、恢复和复查。只读打开跳过残缺尾行且不改动文件，可写打开修复残行。相同 `requestId` 命中原提交，不增加模型调用。内存卷在同一会话内重开日志。另用两端各自生成的挂起日志在另一端继续执行，验证双向兼容。存储采用官方 `openNodeJsonlStorage`，磁盘用例开启 `fsync`，本轮未覆盖 SQLite。
+原生测试依次启动四个进程，Android 磁盘测试依次创建四个 isolate，分别挂起、只读查看、恢复和复查。只读打开跳过残缺尾行且不改动文件，可写打开修复残行。相同 `requestId` 命中原提交，不增加模型调用。内存卷在同一会话内重开日志。另用两端各自生成的挂起日志在另一端继续执行，验证双向兼容。日志存储采用官方 `openNodeJsonlStorage`，磁盘用例开启 `fsync`。
+
+### SQLite 恢复
+
+选择「SQLite 恢复」并运行。第一份系统会话调用 [`openNodeSqliteStorage`](https://docs.earendil.com/pi/latest/durable#persist-and-resume) 保存默认 Worker 沙箱中挂起的任务，第二份会话从原文件恢复。默认增量为 5，显示 `SQLite · done` 和 `47 → 84`。修改增量可以改变第一个结果，第二个结果取自仍为 42 的持久化值。示例每次运行后删除本次私有临时目录。
+
+[SQLite 复测](../js/examples/pi-ai/test/sqlite-recovery.mjs)还验证同一文件中的两个表名前缀、WAL、完整性检查和只读查看。只读数据库能执行查询。当前 SDK 在存储初始化时还会执行迁移表的写操作，直接以 `mode: 'read-only'` 打开存储时两端都报告 `SQLITE_READONLY`。按文档正常打开 SQLite 存储并向 Harness 提供 `readOnly: true` 可以查看待处理提交，运行任务则报告 `ReadOnlySession`。
+
+节点间接续时仅传递 SQLite 文件和任务标识。Android 读取原生文件，发送增量 1 后得到 43、84。原生 Node.js 读取 Android 文件，发送增量 5 后得到 47、84。两个方向都未重做乘法。SQLite 连接、文件同步和锁的边界见[模块清单](NODE_MODULES.md)。
 
 ### Code Mode
 
@@ -106,7 +114,7 @@ text(products.join(','))
 
 [依赖锁](../js/examples/pi-ai/package-lock.json)固定 `@earendil-works/pi-ai`、`pi-durable`、`pi-codemode` 和 `chord` 1.11.0。Code Mode 使用上游锁定的 `quickjs-wasi` 3.6.2。[准备脚本](../js/examples/pi-ai/prepare.mjs)跟踪构建时 Node.js 加载的文件，逐个复制到 APK 的 `assets/pi-ai/` 下。入口、依赖、包清单、`.manifest.json`、`_vendor/` 和 `quickjs.wasm` 均保留相对路径。Android 使用 `NodeProject.load(context.assets, "pi-ai")` 登记项目，在运行时解析 `exports` 的 `import` 条件、子路径、重导出及带类型属性的 JSON。WASM 通过官方 `loadQuickJSWasm()` 按需读取和编译。
 
-Debug 和 Release 的 `assets/pi-ai/` 各有 731 个文件，运行库测试 APK 有 749 个，均不计许可文件。回环数据、挂起日志和图片样本单独位于测试 APK 的 `assets/pi-fixtures/`，不会作为项目模块加载。
+Debug 和 Release 的 `assets/pi-ai/` 各有 743 个文件，运行库测试 APK 有 762 个，均不计许可文件。回环数据、挂起日志、SQLite 样本和图片单独位于测试 APK 的 `assets/pi-fixtures/`，不会作为项目模块加载。
 
 应用声明联网权限，在线会话只授权用户选择的来源。示例包含 OpenAI 7.59.0、Anthropic SDK 0.129.0 及对应依赖。Android 直接运行原始 npm 文件，SDK 通过标准 `fetch` 读写请求。应用包与测试包分别生成 `assets/pi-ai/NOTICE.txt`，包含[对应版本的上游许可](https://github.com/earendil-works/pi/blob/v1.11.0/LICENSE)和实际所用的第三方声明。三个发布 AAR 不包含示例模块。
 
@@ -164,8 +172,8 @@ Debug 和 Release 的 `assets/pi-ai/` 各有 731 个文件，运行库测试 APK
 
 | 协议 | Node.js 首轮 / 工具回合 Token | Android 首轮 / 工具回合 Token |
 | --- | --- | --- |
-| Responses | 55 / 1550 | 54 / 1476 |
-| Anthropic Messages | 60 / 1564 | 59 / 1558 |
+| Responses | 54 / 1514 | 55 / 1528 |
+| Anthropic Messages | 54 / 1542 | 54 / 1538 |
 
 表中数字是最后一次独立请求返回的用量。模型每次生成可能不同，不能据此比较两端速度或费用。未对 Durable 的 Chat Completions 发起真实推理。
 
@@ -213,14 +221,15 @@ Debug 和 Release 的 `assets/pi-ai/` 各有 731 个文件，运行库测试 APK
 ./gradlew testPiAi :runtime:assembleDebugAndroidTest
 adb -s "$ANDROID_SERIAL" install -r runtime/build/outputs/apk/androidTest/debug/runtime-debug-androidTest.apk
 adb -s "$ANDROID_SERIAL" shell am instrument -w \
-  -e class com.eitanliu.javascript.PiAiTest,com.eitanliu.javascript.PiDurableTest,com.eitanliu.javascript.PiImageTest,com.eitanliu.javascript.WorkerTest,com.eitanliu.javascript.NetworkTest,com.eitanliu.javascript.HttpStreamTest,com.eitanliu.javascript.HttpUploadTest,com.eitanliu.javascript.FetchEncodingTest,com.eitanliu.javascript.HttpsHandshakeTest \
+  -e class com.eitanliu.javascript.PiAiTest,com.eitanliu.javascript.PiDurableTest,com.eitanliu.javascript.PiImageTest,com.eitanliu.javascript.WorkerTest,com.eitanliu.javascript.SqliteTest,com.eitanliu.javascript.NetworkTest,com.eitanliu.javascript.HttpStreamTest,com.eitanliu.javascript.HttpUploadTest,com.eitanliu.javascript.FetchEncodingTest,com.eitanliu.javascript.HttpsHandshakeTest \
   com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-运行库测试包含 Node.js 写出、Android 接续的样本。反向验证需保持上述测试 APK 已安装。下面的命令只交换离线测试日志，Android 挂起乘法任务，原生 Node.js 传入增量 5，检查返回 47、后续返回 84 且乘法未重跑。
+运行库测试包含 Node.js 写出、Android 接续的样本。反向验证需保持上述测试 APK 已安装。下面的命令分别交换离线 JSONL 日志和 SQLite 文件，Android 挂起乘法任务，原生 Node.js 传入增量 5，检查返回 47、后续返回 84 且乘法未重跑。
 
 ```sh
 npm --prefix js/examples/pi-ai run test:recovery-device -- "$ANDROID_SERIAL"
+npm --prefix js/examples/pi-ai run test:sqlite-device -- "$ANDROID_SERIAL"
 ```
 
 ### 独立 Node.js 网络脚本
