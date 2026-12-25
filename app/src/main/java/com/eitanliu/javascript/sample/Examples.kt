@@ -44,6 +44,16 @@ enum class Example(val title: Int, val hint: Int, val code: String) {
         result
         """.trimIndent(),
     ),
+    Dom(
+        R.string.dom,
+        R.string.dom_hint,
+        """
+        const button =
+          document.querySelector('button')
+        button.click()
+        button.textContent
+        """.trimIndent(),
+    ),
     PiAi(
         R.string.pi_ai,
         R.string.pi_ai_hint,
@@ -56,16 +66,6 @@ enum class Example(val title: Int, val hint: Int, val code: String) {
         const local = fauxProvider()
         await lookup(local,
           'openai', 'gpt-4o-mini')
-        """.trimIndent(),
-    ),
-    Dom(
-        R.string.dom,
-        R.string.dom_hint,
-        """
-        const button =
-          document.querySelector('button')
-        button.click()
-        button.textContent
         """.trimIndent(),
     ),
     PiDurable(
