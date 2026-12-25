@@ -28,6 +28,20 @@ android {
     }
 }
 
+val nodeExecutable = rootProject.extra["nodeExecutable"] as File
+val installPiAi = rootProject.tasks.named("installPiAi")
+
+androidComponents.onVariants { variant ->
+    variant.androidResources.ignoreAssetsPatterns.set(npmAssetExcludes)
+    val variantName = variant.name.replaceFirstChar { it.uppercase() }
+    val bundle = piAiAssets(variantName, "sample", nodeExecutable, installPiAi)
+    variant.sources.assets?.addGeneratedSourceDirectory(bundle, PiAiAssets::outputDirectory)
+}
+
+tasks.named("check").configure {
+    dependsOn(":testPiAi")
+}
+
 dependencies {
     implementation(project(":gecko"))
     implementation(project(":runtime"))
