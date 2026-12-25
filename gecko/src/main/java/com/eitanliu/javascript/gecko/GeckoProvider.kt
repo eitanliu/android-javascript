@@ -18,9 +18,9 @@ data class GeckoProvider(
     val certificateSha256: String? = null,
 ) {
     companion object {
-        const val RELEASE = "com.eitanliu.javascript.gecko"
+        const val RELEASE = "com.eitanliu.javascript.gecko.provider"
         const val DEBUG = "$RELEASE.debug"
-        const val SERVICE = "com.eitanliu.javascript.provider.GeckoRendererService"
+        const val SERVICE = "$RELEASE.GeckoRendererService"
         const val ACTION = "com.eitanliu.javascript.gecko.RENDER"
 
         /** 当前进程是否正在使用本项目提供程序。不会改变工厂或系统设置。 */

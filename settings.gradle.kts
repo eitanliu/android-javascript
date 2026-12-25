@@ -44,4 +44,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "AndroidJavaScript"
-include(":runtime", ":webview", ":gecko", ":provider", ":app")
+include(":runtime", ":webview", ":gecko", ":gecko-provider", ":app")

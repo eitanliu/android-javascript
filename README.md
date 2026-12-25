@@ -42,7 +42,7 @@ JitPack 只发布三个库的 Release AAR。`gecko` 是客户端，使用时还�
 
 ### Gecko WebView
 
-Android 11 起可选用独立的 `:provider` APK。构建该模块还需要 Android SDK 37.2。执行 `./gradlew :provider:assembleDebug :app:assembleDebug`，在同一设备上安装两个 Debug APK，在示例顶部选择「内核」。
+Android 11 起可选用独立的 `:gecko-provider` APK。构建该模块还需要 Android SDK 37.2。执行 `./gradlew :gecko-provider:assembleDebug :app:assembleDebug`，在同一设备上安装两个 Debug APK，在示例顶部选择「内核」。
 
 - 仅 DOM 使用 Gecko。新页面通过 `GeckoProvider(GeckoProvider.DEBUG).create(context)` 创建，不更换进程工厂，沙箱和 Node.js 继续使用系统服务。
 - 整个应用使用 Gecko。保存选择并冷启动主进程，原生 `WebView(context)` 走 Gecko。该方式依赖非 SDK 接口，适合在受控设备验证。

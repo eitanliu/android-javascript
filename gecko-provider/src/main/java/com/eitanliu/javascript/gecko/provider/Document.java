@@ -1,4 +1,4 @@
-package com.eitanliu.javascript.provider;
+package com.eitanliu.javascript.gecko.provider;
 
 import android.net.Uri;
 import android.text.TextUtils;

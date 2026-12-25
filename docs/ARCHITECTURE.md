@@ -8,11 +8,11 @@
 | js/examples/pi-ai | 独立锁定示例 npm 依赖，按实际加载的文件生成应用与仪器测试各自的 assets 目录。运行库 AAR 不包含示例依赖 |
 | webview | AndroidX WebKit 页面模式，独立管理 WebView 和页面生命周期 |
 | gecko | 应用内选择、显式页面容器、原生回调与 Binder 客户端，不包含 Gecko 原生库 |
-| provider | 独立提供程序 APK，系统工厂入口、Gecko 渲染服务、浏览器扩展与 AndroidX WebKit 适配 |
+| gecko-provider | 独立提供程序 APK，系统工厂入口、Gecko 渲染服务、浏览器扩展与 AndroidX WebKit 适配 |
 | gradle | Wrapper 与版本目录 |
 | reference | 本地参考源码，不参与打包或发布 |
 
-`:runtime`、`:webview` 和 `:gecko` 可以单独集成，互不依赖。示例依赖三个库，`:provider` 只依赖 `:gecko` 和官方 GeckoView。使用 AGP 内置 Kotlin、Java 17、minSdk 26、compileSdk 37.1、targetSdk 37。提供程序单独使用 minSdk 30 和 compileSdk 37.2。
+`:runtime`、`:webview` 和 `:gecko` 可以单独集成，互不依赖。示例依赖三个库，`:gecko-provider` 只依赖 `:gecko` 和官方 GeckoView。使用 AGP 内置 Kotlin、Java 17、minSdk 26、compileSdk 37.1、targetSdk 37。提供程序单独使用 minSdk 30 和 compileSdk 37.2。
 
 ## Gecko 提供程序
 

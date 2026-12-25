@@ -1,4 +1,4 @@
-package com.eitanliu.javascript.provider;
+package com.eitanliu.javascript.gecko.provider;
 
 import android.content.Intent;
 import android.content.res.Configuration;

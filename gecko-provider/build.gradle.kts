@@ -10,14 +10,14 @@ val geckoVersion = libs.versions.mozillaGeckoview.get()
 val geckoBuild = LocalDateTime.parse(geckoVersion.substringAfterLast('.'), DateTimeFormatter.ofPattern("uuuuMMddHHmmss"))
 
 android {
-    namespace = "com.eitanliu.javascript.provider"
+    namespace = "com.eitanliu.javascript.gecko.provider"
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
         }
     }
     defaultConfig {
-        applicationId = "com.eitanliu.javascript.gecko"
+        applicationId = "com.eitanliu.javascript.gecko.provider"
         minSdk = 30
         targetSdk = 37
         versionCode = Math.toIntExact(geckoBuild.toEpochSecond(ZoneOffset.UTC))

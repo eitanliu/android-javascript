@@ -19,19 +19,19 @@
 
 ```sh
 android sdk install platforms/android-37.2
-./gradlew :gecko:assembleRelease :provider:assembleDebug :app:assembleDebug
-adb -s "$ANDROID_SERIAL" install -r provider/build/outputs/apk/debug/provider-debug.apk
+./gradlew :gecko:assembleRelease :gecko-provider:assembleDebug :app:assembleDebug
+adb -s "$ANDROID_SERIAL" install -r gecko-provider/build/outputs/apk/debug/gecko-provider-debug.apk
 adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 android run --device="$ANDROID_SERIAL" --apks=app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`ANDROID_SERIAL` 需指向目标设备。默认包含官方 AAR 提供的 arm64-v8a、armeabi-v7a、x86_64。仅为单一 ABI 构建时可以加 `-PgeckoAbi=arm64-v8a` 等参数。系统若同时运行 32 位和 64 位应用，应保留对应架构。更新依赖后用 `./gradlew :gecko:dependencies :provider:dependencies --write-locks` 刷新两个模块的编译、运行依赖锁。提供程序版本码来自官方构建时间的 UTC 秒数。
+`ANDROID_SERIAL` 需指向目标设备。默认包含官方 AAR 提供的 arm64-v8a、armeabi-v7a、x86_64。仅为单一 ABI 构建时可以加 `-PgeckoAbi=arm64-v8a` 等参数。系统若同时运行 32 位和 64 位应用，应保留对应架构。更新依赖后用 `./gradlew :gecko:dependencies :gecko-provider:dependencies --write-locks` 刷新两个模块的编译、运行依赖锁。提供程序版本码来自官方构建时间的 UTC 秒数。
 
 | Gradle 任务 | 包名 | 用途 |
 | --- | --- | --- |
-| `:provider:assembleDebug` | `com.eitanliu.javascript.gecko.debug` | 与 Debug 示例或测试宿主配合使用 |
-| `:provider:assembleRelease` | `com.eitanliu.javascript.gecko` | 正式接入，分发前使用自己的稳定证书签名 |
-| `:provider:assembleAosp` | `com.android.webview` | 仅供预留该候选且没有同名安装的可调试系统镜像验证 |
+| `:gecko-provider:assembleDebug` | `com.eitanliu.javascript.gecko.provider.debug` | 与 Debug 示例或测试宿主配合使用 |
+| `:gecko-provider:assembleRelease` | `com.eitanliu.javascript.gecko.provider` | 正式接入，分发前使用自己的稳定证书签名 |
+| `:gecko-provider:assembleAosp` | `com.android.webview` | 仅供预留该候选且没有同名安装的可调试系统镜像验证 |
 
 独立提供程序没有桌面入口。打开示例顶部「内核」，选择「仅 DOM 使用 Gecko」后运行 DOM 示例。选择「整个应用使用 Gecko」会提示立即重启或稍后生效。立即重启通过非导出的独立进程接力，旧进程自行退出，恢复选中的示例和脚本草稿，结束旧页面与运行中的任务。选择「稍后」可继续使用当前内核，点「待重启」后重新选择可以再次确认。
 
@@ -125,7 +125,7 @@ val active = WebViewSelection.active
 ```xml
 <webviewprovider
     description="Gecko WebView"
-    packageName="com.eitanliu.javascript.gecko"
+    packageName="com.eitanliu.javascript.gecko.provider"
     availableByDefault="false">
     <signature>BASE64_DER_CERTIFICATE</signature>
 </webviewprovider>
@@ -139,8 +139,8 @@ val active = WebViewSelection.active
 adb -s "$ANDROID_SERIAL" shell getprop ro.build.type
 adb -s "$ANDROID_SERIAL" shell dumpsys webviewupdate
 adb -s "$ANDROID_SERIAL" shell pm path com.android.webview
-./gradlew :provider:assembleAosp
-adb -s "$ANDROID_SERIAL" install provider/build/outputs/apk/aosp/provider-aosp.apk
+./gradlew :gecko-provider:assembleAosp
+adb -s "$ANDROID_SERIAL" install gecko-provider/build/outputs/apk/aosp/gecko-provider-aosp.apk
 adb -s "$ANDROID_SERIAL" shell dumpsys webviewupdate
 adb -s "$ANDROID_SERIAL" shell cmd webviewupdate set-webview-implementation com.android.webview
 adb -s "$ANDROID_SERIAL" shell dumpsys webviewupdate
@@ -155,7 +155,7 @@ adb -s "$ANDROID_SERIAL" shell dumpsys webviewupdate
 
 ## 接口映射与差异
 
-Android 保留原生 WebView 对象。系统工厂从 R、S、T 或 B 入口创建 [GeckoWebViewProvider](../provider/src/main/java/com/eitanliu/javascript/provider/GeckoWebViewProvider.java)。平台接口声明只用于编译。显式模式与系统模式共用 [GeckoPage](../gecko/src/main/java/com/eitanliu/javascript/gecko/GeckoPage.java)，由提供程序进程中的官方 GeckoView 绘制和处理输入。
+Android 保留原生 WebView 对象。系统工厂从 R、S、T 或 B 入口创建 [GeckoWebViewProvider](../gecko-provider/src/main/java/com/eitanliu/javascript/gecko/provider/GeckoWebViewProvider.java)。平台接口声明只用于编译。显式模式与系统模式共用 [GeckoPage](../gecko/src/main/java/com/eitanliu/javascript/gecko/GeckoPage.java)，由提供程序进程中的官方 GeckoView 绘制和处理输入。
 
 | 能力 | 当前行为与限制 |
 | --- | --- |
@@ -199,7 +199,7 @@ SELECTION_TEST=com.eitanliu.javascript.gecko.SelectionTest
 RUNNER=com.eitanliu.javascript.gecko.test/androidx.test.runner.AndroidJUnitRunner
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e providerSha256 "$PROVIDER_SHA256" -e mode explicit -e expected "$ORIGINAL_PROVIDER" -e sitePort 37893 -e class "$GECKO_TEST" "$RUNNER"
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e providerSha256 "$PROVIDER_SHA256" -e select gecko -e class "$SELECTION_TEST#selectNextProcess" "$RUNNER"
-adb -s "$ANDROID_SERIAL" shell am instrument -w -e providerSha256 "$PROVIDER_SHA256" -e mode process -e expected com.eitanliu.javascript.gecko.debug -e sitePort 37895 -e class "$GECKO_TEST" "$RUNNER"
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e providerSha256 "$PROVIDER_SHA256" -e mode process -e expected com.eitanliu.javascript.gecko.provider.debug -e sitePort 37895 -e class "$GECKO_TEST" "$RUNNER"
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e providerSha256 "$PROVIDER_SHA256" -e select system -e class "$SELECTION_TEST#selectNextProcess" "$RUNNER"
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e mode stock -e expected "$ORIGINAL_PROVIDER" -e class "$GECKO_TEST#renderAndEvaluate" "$RUNNER"
 ```

@@ -4,8 +4,8 @@ import android.net.Uri;
 import android.webkit.WebView;
 
 import com.eitanliu.javascript.gecko.PageScripts;
-import com.eitanliu.javascript.provider.GeckoWebViewFactoryProvider;
-import com.eitanliu.javascript.provider.GeckoWebViewProvider;
+import com.eitanliu.javascript.gecko.provider.GeckoWebViewFactoryProvider;
+import com.eitanliu.javascript.gecko.provider.GeckoWebViewProvider;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
