@@ -3,6 +3,17 @@ let sequence = 1
 let current = { id: sequence, trigger: 0, owner: {}, stores: new Map() }
 const hooks = new Set()
 const ownerKey = Symbol('resourceOwner')
+let updateDomain
+
+// 只有首次加载 domain 后才跟踪它的公开活动值。调用和恢复两侧都要看到各自的存储。
+export function observeDomain(fn) {
+  updateDomain = fn
+}
+
+function setFrame(frame) {
+  current = frame
+  updateDomain?.()
+}
 
 export function nextResourceId() {
   return ++sequence
@@ -71,7 +82,7 @@ export class AsyncResource {
   }
   runInAsyncScope(fn, receiver, ...args) {
     const previous = current
-    current = this.#frame
+    setFrame(this.#frame)
     try {
       notify('before', current.id)
       try {
@@ -80,7 +91,7 @@ export class AsyncResource {
         notify('after', current.id)
       }
     } finally {
-      current = previous
+      setFrame(previous)
     }
   }
   bind(fn, receiver) {
@@ -117,7 +128,7 @@ export function resumeContext(iterator) {
     let frame = current
     function step(method, value) {
       const parent = current
-      current = frame
+      setFrame(frame)
       try {
         const result = iterator[method](value)
         if (result.done) {
@@ -132,7 +143,7 @@ export function resumeContext(iterator) {
       } catch (error) {
         reject(error)
       } finally {
-        current = parent
+        setFrame(parent)
       }
     }
     step('next')

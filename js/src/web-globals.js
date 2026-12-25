@@ -30,9 +30,6 @@ class TextEncoder {
   get encoding() {
     return this.#encoder.encoding
   }
-  get [Symbol.toStringTag]() {
-    return 'TextEncoder'
-  }
   [inspect.custom](depth, options) {
     if (this == null || typeof this !== 'object' || !(#encoder in this)) invalidReceiver('TextEncoder')
     if (depth < 0) return options?.stylize?.('[' + this.constructor.name + ']', 'special') ?? this
@@ -69,9 +66,6 @@ class TextDecoder {
   }
   get ignoreBOM() {
     return this.#decoder.ignoreBOM
-  }
-  get [Symbol.toStringTag]() {
-    return 'TextDecoder'
   }
   [inspect.custom](depth, options) {
     if (this == null || typeof this !== 'object' || !(#decoder in this)) invalidReceiver('TextDecoder')

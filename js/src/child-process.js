@@ -267,7 +267,6 @@ function execSync(command, options) {
 // 原生自定义 promisify 包装在构造返回的 Promise 之前创建子进程，权限错误仍同步抛出。
 for (const method of [exec, execFile]) {
   Object.defineProperty(method, Symbol.for('nodejs.util.promisify.custom'), {
-    configurable: true,
     value: (...args) => {
       const { promise, resolve, reject } = Promise.withResolvers()
       promise.child = method(...args, (error, stdout, stderr) => {
@@ -462,7 +461,19 @@ class ChildProcess extends EventEmitter {
     }
     complete().catch(uncaught)
   }
-  kill(signal = 'SIGTERM') {
+  kill(signal) {
+    // 即使没有活动进程，Node 仍会先检查信号名称。校验不会发出系统信号。
+    if (signal !== undefined && signal !== 0) {
+      const available = signals ?? globalThis.require('node:os').constants.signals
+      const known = typeof signal === 'string'
+        ? signal.toUpperCase().startsWith('SIG') && Object.hasOwn(available, signal.toUpperCase())
+        : Object.keys(available).some(key => key.startsWith('SIG') && available[key] === signal)
+      if (!known) {
+        throw Object.assign(new TypeError('Unknown signal: ' + (typeof signal === 'string' ? signal : inspect(signal))), {
+          code: 'ERR_UNKNOWN_SIGNAL',
+        })
+      }
+    }
     return this[stopProcess](signal, false)
   }
   [stopProcess](signal = 'SIGTERM', group) {
@@ -477,7 +488,13 @@ class ChildProcess extends EventEmitter {
   }
   ref() { this.#reference.ref() }
   unref() { this.#reference.unref() }
-  [Symbol.dispose]() { this.kill() }
+  [Symbol.dispose]() {
+    if (!this.killed) this.kill()
+  }
+}
+
+for (const name of ['spawn', 'kill', 'ref', 'unref', Symbol.dispose]) {
+  Object.defineProperty(ChildProcess.prototype, name, { enumerable: true })
 }
 
 export const childProcess = { ChildProcess, exec, execFile, execFileSync, execSync, fork, spawn, spawnSync }

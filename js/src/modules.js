@@ -10,6 +10,7 @@ import { identityChanges, usageQueries } from './process-info'
 import { prepareContexts } from './context-calls'
 import { moduleAPI } from './module-api'
 import { typeScriptFile } from './module-types'
+import { markNamespace } from './util-types'
 
 function moduleFiles(sources, fs, links = {}, nativeAddons = [], moduleData) {
   const resolveLink = projectPaths(links)
@@ -320,8 +321,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     if (!builtin) namespace['module.exports'] = value
     if (value && ['object', 'function'].includes(typeof value)) {
       const bindings = builtin ? Object.create(null) : null
-      const keys = file === 'node:module' ? Object.getOwnPropertyNames(value) : Object.keys(value)
-      for (const key of keys) {
+      for (const key of Object.keys(value)) {
         if (key === 'default' || key === 'module.exports') continue
         if (['prototype', 'length', 'name'].includes(key) && typeof value === 'function') continue
         if (builtin) {
@@ -334,7 +334,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   }
 
   function freezeNamespace(source, marker = false) {
-    const value = Object.create(null)
+    const value = markNamespace(Object.create(null))
     Object.defineProperty(value, Symbol.toStringTag, { value: 'Module' })
     const keys = Object.keys(source)
     if (marker) keys.push('__esModule')
@@ -346,7 +346,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   }
 
   function beginModule(file) {
-    const namespace = Object.create(null)
+    const namespace = markNamespace(Object.create(null))
     Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' })
     evaluating.set(file, { namespace, waiting: undefined })
     return namespace

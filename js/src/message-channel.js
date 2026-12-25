@@ -1,7 +1,7 @@
 import { inspect } from 'node-inspect-extracted'
 import {
   clearTargetListeners, CustomEvent, Event, EventTarget, nodeEventValues, nodeListener, nodeOnceListener,
-  targetEventNames, targetListeners,
+  targetEventNames, targetListenerChanges, targetListeners,
 } from './event-target'
 import EventEmitter, { nodeTargetLimits } from './events'
 import { constructorNames } from './properties'
@@ -60,7 +60,14 @@ class NodeEventTarget extends EventTarget {
     return this.off(type, listener, options)
   }
   removeAllListeners(type) {
-    for (const name of arguments.length ? [type] : this.eventNames()) clearTargetListeners(this, name)
+    // Node 批量清除监听器不触发端口的逐项 unref，显式 off 和取消信号仍会更新引用。
+    const notify = targetListenerChanges.get(this)
+    targetListenerChanges.delete(this)
+    try {
+      for (const name of arguments.length ? [type] : this.eventNames()) clearTargetListeners(this, name)
+    } finally {
+      if (notify) targetListenerChanges.set(this, notify)
+    }
     return this
   }
   emit(type, value) {
@@ -140,6 +147,14 @@ export class MessagePort extends NodeEventTarget {
     portTransfers.set(this, () => this.#prepareTransfer())
     super.addEventListener('newListener', this.#activate)
     super.addEventListener('removeListener', this.#deactivate)
+    targetListenerChanges.set(this, (type, count, added) => {
+      if (type !== 'message') return
+      if (added && count === 1 && targetListeners(this, 'newListener').includes(this.#activate)) {
+        this.#activate(type)
+      } else if (!added && !count && targetListeners(this, 'removeListener').includes(this.#deactivate)) {
+        this.#deactivate(type)
+      }
+    })
   }
   // 移动队列和对端关联，不复制原端口的监听器或引用状态。
   #prepareTransfer() {
@@ -188,18 +203,6 @@ export class MessagePort extends NodeEventTarget {
   }
   hasRef() {
     return this.#ref
-  }
-  addEventListener(type, listener, options = undefined) {
-    const first = type === 'message' && !this.listenerCount(type)
-    super.addEventListener(...arguments)
-    if (first && this.listenerCount(type) && targetListeners(this, 'newListener').includes(this.#activate)) this.#activate(type)
-  }
-  removeEventListener(type, listener, options = undefined) {
-    const active = type === 'message' && this.listenerCount(type)
-    super.removeEventListener(...arguments)
-    if (active && !this.listenerCount(type) && targetListeners(this, 'removeListener').includes(this.#deactivate)) {
-      this.#deactivate(type)
-    }
   }
   postMessage(value = undefined, transfer = undefined) {
     if (!arguments.length) {

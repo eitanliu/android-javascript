@@ -54,7 +54,7 @@ class Channel {
     this._subscribers.push(fn)
   }
 
-  unsubscribe(fn) {
+  unsubscribe(fn = undefined) {
     const index = this._subscribers?.indexOf(fn) ?? -1
     if (index < 0) return false
     this._subscribers.splice(index, 1)
@@ -66,7 +66,7 @@ class Channel {
     return active.has(this)
   }
 
-  publish(context) {
+  publish(context = undefined) {
     if (!this._subscribers) return
     // 发布期间的增减订阅只能影响下一次发布，异常也不能阻止后续监听器。
     for (const fn of this._subscribers.slice()) {
@@ -83,7 +83,7 @@ class Channel {
     this._stores.set(store, transform)
   }
 
-  unbindStore(store) {
+  unbindStore(store = undefined) {
     if (!this._stores?.delete(store)) return false
     this.#release()
     return true
@@ -112,7 +112,17 @@ class Channel {
   }
 }
 
-class ActiveChannel extends Channel {}
+class ActiveChannel extends Channel {
+  unsubscribe(fn) {
+    return super.unsubscribe(fn)
+  }
+  publish(context) {
+    super.publish(context)
+  }
+  unbindStore(store) {
+    return super.unbindStore(store)
+  }
+}
 
 function channel(name) {
   const existing = channels.get(name)?.deref()

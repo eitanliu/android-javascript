@@ -12,12 +12,21 @@ assert.equal(sea.isSea(), false)
 assert.throws(() => sea.getAsset(null, 5), { code: 'ERR_INVALID_ARG_TYPE' })
 assert.throws(() => sea.getRawAsset('item'), { code: 'ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION' })
 assert.equal((await import('node:sea')).getAsset, sea.getAsset)
-const warning = require('node:events').once(process, 'warning')
-const punycode = require('node:punycode')
-assert.equal(punycode.toASCII('日本語.example'), 'xn--wgv71a119e.example')
-assert.equal(punycode, require('punycode'))
-const [notice] = await warning
-assert.equal(notice.code, 'DEP0040')
+// 同一进程的其他测试也可能在 nextTick 派发警告。只观察本次加载，并在下一轮检查结果。
+let notice
+function onWarning(warning) {
+  if (warning.code === 'DEP0040') notice = warning
+}
+process.on('warning', onWarning)
+try {
+  const punycode = require('node:punycode')
+  assert.equal(punycode.toASCII('日本語.example'), 'xn--wgv71a119e.example')
+  assert.equal(punycode, require('punycode'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(notice?.code, 'DEP0040')
+} finally {
+  process.off('warning', onWarning)
+}
 assert.equal(tty.isatty(-1), false)
 assert.throws(() => new tty.ReadStream(-1), { code: 'ERR_INVALID_FD' })
 assert.throws(() => new tty.WriteStream(2147483647), { code: 'ERR_TTY_INIT_FAILED' })

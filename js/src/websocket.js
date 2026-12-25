@@ -11,9 +11,13 @@ class CloseEvent extends Event {
   #reason
   #clean
   constructor(type, options = {}) {
+    if (!arguments.length) throw new TypeError('CloseEvent constructor: 1 argument required, but 0 found.')
+    options ??= {}
     super(type, options)
-    this.#code = options.code ?? 0
-    this.#reason = options.reason ?? ''
+    const { code = 0, reason = '' } = options
+    const number = +code
+    this.#code = Number.isFinite(number) ? Math.trunc(number) % 65536 : 0
+    this.#reason = '' + reason
     this.#clean = !!options.wasClean
   }
   get code() {
@@ -30,23 +34,34 @@ class CloseEvent extends Event {
 class MessageEvent extends Event {
   #options
   constructor(type, options = {}) {
+    if (!arguments.length) throw new TypeError('MessageEvent constructor: 1 argument required, but 0 found.')
+    options ??= {}
     super(type, options)
-    this.#options = options
+    const { data = null, origin = '', lastEventId = '', source = null, ports = [] } = options
+    if (source !== null && !(source instanceof MessagePort)) throw new TypeError('Expected a MessagePort source')
+    if (typeof ports?.[Symbol.iterator] !== 'function') throw new TypeError('Expected iterable ports')
+    const list = []
+    for (const port of ports) {
+      if (!(port instanceof MessagePort)) throw new TypeError('Expected a MessagePort')
+      list.push(port)
+    }
+    // 构造时复制并冻结端口列表。消息内容本身保留原始引用。
+    this.#options = { data, origin: '' + origin, lastEventId: '' + lastEventId, source, ports: Object.freeze(list) }
   }
   get data() {
-    return this.#options.data ?? null
+    return this.#options.data
   }
   get origin() {
-    return this.#options.origin ?? ''
+    return this.#options.origin
   }
   get lastEventId() {
-    return this.#options.lastEventId ?? ''
+    return this.#options.lastEventId
   }
   get source() {
-    return this.#options.source ?? null
+    return this.#options.source
   }
   get ports() {
-    return this.#options.ports ?? []
+    return this.#options.ports
   }
   initMessageEvent(type, bubbles = false, cancelable = false, data = null, origin = '', lastEventId = '', source = null, ports = []) {
     if (!arguments.length) throw new TypeError('Expected an event type')
@@ -179,6 +194,11 @@ export function webSockets(request) {
   }
 
   constructorNames({ WebSocket, MessageEvent, CloseEvent }, true)
+  for (const Type of [WebSocket, MessageEvent, CloseEvent]) {
+    for (const name of Object.getOwnPropertyNames(Type.prototype)) {
+      if (name !== 'constructor') Object.defineProperty(Type.prototype, name, { enumerable: true })
+    }
+  }
   for (const type of ['open', 'message', 'error', 'close']) defineEventAttribute(WebSocket.prototype, type)
   for (const [key, value] of Object.entries({ CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 })) {
     Object.defineProperty(WebSocket, key, { value, enumerable: true })

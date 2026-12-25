@@ -65,17 +65,20 @@ export function installModuleData(fs, request, { wasmFiles: names = [], memoryFi
     if (memory) return synchronous ? sync(key, options) : read(key, options)
     return encoding ? data.toString(encoding) : Buffer.from(data)
   }
-  fs.promises.readFile = async (file, options) => {
+  fs.promises.readFile = async function readFile(file, options) {
     const key = location(file)
     return key ? asset(key, readOptions(options)) : read(file, options)
   }
   const callback = fs.readFile
-  fs.readFile = (file, ...args) => {
+  fs.readFile = function readFile(file, options, fn) {
     const key = location(file)
-    if (!key) return callback(file, ...args)
-    const fn = args.pop()
+    if (!key) return callback(...arguments)
+    if (typeof options === 'function') {
+      fn = options
+      options = undefined
+    }
     if (typeof fn !== 'function') throw Object.assign(new TypeError('Missing callback'), { code: 'ERR_INVALID_ARG_TYPE' })
-    asset(key, readOptions(args[0])).then(data => fn(null, data), fn)
+    asset(key, readOptions(options)).then(data => fn(null, data), fn)
   }
   const sync = operationTarget(fs.readFileSync)
   function readSync(file, options) {
@@ -83,6 +86,6 @@ export function installModuleData(fs, request, { wasmFiles: names = [], memoryFi
     return key ? asset(key, readOptions(options), true) : sync(file, options)
   }
   if (memory) alternateCall(fs.readFileSync, readSync)
-  else fs.readFileSync = hostOperation('readFileSync', readSync)
+  else fs.readFileSync = Object.defineProperty(hostOperation('readFileSync', readSync), 'length', { value: 2 })
   return paths
 }

@@ -94,7 +94,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   timers.promises = timerPromises
   const custom = Symbol.for('nodejs.util.promisify.custom')
   for (const name of ['setTimeout', 'setImmediate']) {
-    Object.defineProperty(timers[name], custom, { configurable: true, get: () => timerPromises[name] })
+    Object.defineProperty(timers[name], custom, { enumerable: true, get: () => timerPromises[name] })
   }
   accessors(timers, ['promises'])
   Object.assign(constants, NODE_PORTABLE_CONSTANTS, system.constants)
@@ -102,9 +102,11 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   if (system.worker) system.sessionId = system.worker.pid
   const { process, os } = environment(system, constants)
   process.getActiveResourcesInfo = request.resources
+  // Buffer 的参数范围取决于目标架构。实际分配仍由系统引擎和当前会话可用内存决定。
+  const kMaxLength = ['arm', 'ia32'].includes(system.arch) ? 0x7fffffff : Number.MAX_SAFE_INTEGER
   Object.assign(buffer, {
-    atob, btoa,
-    constants: { MAX_LENGTH: buffer.kMaxLength },
+    atob, btoa, kMaxLength,
+    constants: { MAX_LENGTH: kMaxLength },
   })
   globalThis.Buffer = buffer.Buffer
   installWasmModules()
@@ -141,12 +143,30 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const fs = system.memoryFileSystem
     ? memoryFiles(sources, system.heapBytes, system.moduleLinks, system.wasmFiles)
     : fileSystem(request, system.fileRoot)
+  if (process.chdir.length !== 1) Object.defineProperty(process.chdir, 'length', { value: 1 })
   const moduleData = installModuleData(fs, request, system)
   for (const [name, value] of Object.entries(constants)) {
-    if (/^(?:O_|S_I|UV_FS_|UV_DIRENT_)/.test(name)) fs.constants[name] ??= value
+    // fs.constants 只包含 Node 公开的打开方式、文件类型和读写执行权限。
+    // Android 的描述符控制位和 setuid 等特殊位仍保留在系统常量表中。
+    if (/^(?:O_(?!ACCMODE$|CLOEXEC$)|S_I[FRWX]|UV_FS_|UV_DIRENT_)/.test(name)) fs.constants[name] ??= value
   }
   for (const resolve of [fs.realpath, fs.realpathSync]) resolve.native ??= resolve.bind(fs)
-  accessors(fs, ['F_OK', 'R_OK', 'W_OK', 'X_OK'], { enumerable: false, configurable: false })
+  let warnedAccess = false
+  for (const name of ['F_OK', 'R_OK', 'W_OK', 'X_OK']) {
+    const value = fs.constants[name]
+    Object.defineProperty(fs, name, {
+      configurable: false,
+      enumerable: false,
+      get() {
+        if (!warnedAccess && !process.noDeprecation) {
+          warnedAccess = true
+          process.emitWarning('fs.' + name + ' is deprecated, use fs.constants.' + name + ' instead',
+            'DeprecationWarning', 'DEP0176')
+        }
+        return value
+      },
+    })
+  }
   accessors(fs, ['promises', 'Utf8Stream'])
   accessors(fs, ['ReadStream', 'WriteStream', 'FileReadStream', 'FileWriteStream'], { writable: true })
   const checkpoint = sessionProcess(process, os, fs, request, system.resources)
@@ -195,7 +215,11 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     async_hooks: asyncHooks,
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,
-    http, https, http2, wasi, vm, v8, repl,
+    http, https, http2, wasi, vm, v8,
+    get repl() {
+      loadDomain()
+      return repl
+    },
     get cluster() {
       return configureCluster(process, system.childProcesses)
     },

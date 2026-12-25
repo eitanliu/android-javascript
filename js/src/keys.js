@@ -9,6 +9,7 @@ import { exportKem, importKem, kemMethods, kemPublic, kems } from './kem'
 import { exportRsa, importRsa, rsaMethods } from './rsa'
 import { decodeKey, encodeKey } from './key-encoding'
 import { asCryptoKey, nodeKey } from './web-keys'
+import { constructorNames } from './properties'
 
 const curves = new Map([['prime256v1', p256], ['secp384r1', p384], ['secp521r1', p521], ['secp256k1', secp256k1]])
 const jwkNames = new Map([['prime256v1', 'P-256'], ['secp384r1', 'P-384'], ['secp521r1', 'P-521'], ['secp256k1', 'secp256k1']])
@@ -236,7 +237,7 @@ export function keyMethods(randomBytes) {
       Object.defineProperty(method, 'name', { value: key })
     }
   }
-  class ECDH {
+  class EllipticExchange {
     #curve
     #private
     #public
@@ -265,8 +266,9 @@ export function keyMethods(randomBytes) {
       if (!this.#private) throw new Error('Missing private key')
       return output(this.#private, encoding)
     }
-    getPublicKey(encoding, format = 'uncompressed') {
+    getPublicKey(encoding, format) {
       if (!this.#public) throw new Error('Missing public key')
+      if (format === undefined) format = 'uncompressed'
       if (!['compressed', 'uncompressed'].includes(format)) throw new TypeError('Invalid point format')
       return output(this.#curve.Point.fromBytes(this.#public).toBytes(format === 'compressed'), encoding)
     }
@@ -280,6 +282,15 @@ export function keyMethods(randomBytes) {
     }
   }
 
+  function ECDH(name) {
+    return Reflect.construct(EllipticExchange, [name], new.target ?? ECDH)
+  }
+  constructorNames({ ECDH })
+  for (const key of ['computeSecret', 'setPrivateKey', 'setPublicKey', 'getPrivateKey', 'generateKeys', 'getPublicKey']) {
+    ECDH.prototype[key] = EllipticExchange.prototype[key]
+  }
+  ECDH.convertKey = EllipticExchange.convertKey
+
   function generateKeySync(type, options) {
     const bits = options?.length
     const valid = type === 'aes' ? [128, 192, 256].includes(bits) : type === 'hmac' && Number.isInteger(bits) && bits >= 8
@@ -287,7 +298,8 @@ export function keyMethods(randomBytes) {
     return new KeyObject(token, 'secret', randomBytes(Math.floor(bits / 8)))
   }
 
-  function generateKeyPairSync(type, options = {}) {
+  function generateKeyPairSync(type, options) {
+    if (options === undefined) options = {}
     const namedCurve = type === 'ec' ? options.namedCurve : undefined
     const scheme = type === 'ec' ? curveFor(namedCurve) : pairs.get(type) ?? kems.get(type)
     if (!scheme) throw new TypeError('Unsupported key type: ' + type)

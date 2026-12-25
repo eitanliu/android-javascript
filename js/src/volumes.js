@@ -47,11 +47,14 @@ export class Dir {
   #closed = false
   #pending = 0
 
-  constructor(folder, rows, Entry, readdir) {
+  constructor(handle, folder, options) {
+    if (!handle) {
+      throw Object.assign(new TypeError('The "handle" argument must be specified'), { code: 'ERR_MISSING_ARGS' })
+    }
     this.#path = folder
-    this.#rows = rows
-    this.#Dirent = Entry
-    this.#readdir = readdir
+    this.#rows = handle.rows ?? []
+    this.#Dirent = handle.Dirent
+    this.#readdir = handle.readdir
   }
 
   get path() {
@@ -133,8 +136,11 @@ export class Dir {
   }
 }
 
-Dir.prototype.readSyncRecursive = hostMethod('readSyncRecursive', function (entry) {
-  return this[readChildren](entry)
+Object.defineProperty(Dir.prototype, 'readSyncRecursive', {
+  writable: true, configurable: true,
+  value: hostMethod('readSyncRecursive', function (entry) {
+    return this[readChildren](entry)
+  }),
 })
 
 export function commonFiles(fs) {
@@ -142,7 +148,7 @@ export function commonFiles(fs) {
   fs.promises.constants = fs.constants
   async function openDirectory(folder, options) {
     const rows = await fs.promises.readdir(folder, { ...options, withFileTypes: true })
-    return new Dir(folder, rows, fs.Dirent, fs.promises.readdir)
+    return new Dir({ rows, Dirent: fs.Dirent, readdir: fs.promises.readdir }, folder, options)
   }
   fs.opendir = function opendir(folder, options, callback) {
     if (typeof options === 'function') {

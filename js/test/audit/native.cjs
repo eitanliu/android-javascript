@@ -513,7 +513,8 @@ for (const name of fs.readdirSync(folder).filter(file => file.startsWith('parity
       assert.equal(result.stdout, 'done')
       return
     }
-    if (name === 'parity-domain.js' || name === 'parity-signals.js' || name.startsWith('parity-memory-test-')) {
+    if (name === 'parity-domain.js' || name === 'parity-domain-context.js' || name === 'parity-signals.js' ||
+        name === 'parity-scheduling-surface.js' || name.startsWith('parity-memory-test-')) {
       // 独立进程隔离异常捕获器和信号监听，也避免外层 --test-name-pattern 过滤 run() 的内部测试。
       const script = '(async () => { ' + source + '\n })().then(() => process.stdout.write("done"))'
       const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 5000 })

@@ -2,6 +2,7 @@ import EventEmitter from './events'
 import { applyIdentity, serverPolicy, TicketKeys } from './tls-context'
 import { isIP } from './addresses'
 import { ResourceReference } from './resources'
+import { invalidArgumentType } from './platform-operations'
 
 const reserved = new WeakMap()
 const rejection = EventEmitter.captureRejectionSymbol
@@ -46,7 +47,7 @@ function error(code, message, Type = Error) {
 export function serverOptions(options, handler) {
   if (typeof options === 'function') return [{}, options]
   if (options != null && typeof options !== 'object') {
-    throw error('ERR_INVALID_ARG_TYPE', 'Expected server options or a listener', TypeError)
+    invalidArgumentType('options', 'of type object', options)
   }
   return [options ?? {}, handler]
 }
@@ -60,7 +61,10 @@ export function serverApi(Type) {
     },
   })
   Object.defineProperty(Type.prototype, 'constructor', { value: Server, configurable: true, writable: true })
-  return { Server, createServer: (...args) => new Server(...args) }
+  function createServer(options, listener) {
+    return new Server(options, listener)
+  }
+  return { Server, createServer }
 }
 
 function listenOptions(args) {
@@ -365,6 +369,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
 
     constructor(options, listener) {
       const [settings, handler] = serverOptions(options, listener)
+      if (Array.isArray(settings)) invalidArgumentType('options', 'of type object', settings)
       super(settings)
       if (settings.ALPNCallback && settings.ALPNProtocols) {
         throw error('ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS', 'Choose either ALPNCallback or ALPNProtocols', TypeError)

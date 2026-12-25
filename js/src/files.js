@@ -6,14 +6,15 @@ import { memoryVolume } from './memory-volume'
 import { pathModules } from './paths'
 import { fileHandles } from './file-handles'
 import { fileViews } from './file-views'
-import { creationMode, fileMode, ownership, statDates, StatFs, timestamp } from './file-metadata'
+import { creationMode, fileMode, fileStats, ownership, Stats, StatFs, timestamp } from './file-metadata'
 import { fileWatches } from './file-watch'
 import { utf8Stream } from './utf8-stream'
 import { hostOperation } from './host-sync'
 import { invalidArgumentType } from './platform-operations'
+import { installFileApi } from './file-api'
 
 // exists 的回调只接收布尔值，不使用普通的 error-first 回调约定。
-function installFilePromises(fs) {
+function installFilePromises(fs, memory = false) {
   const custom = Symbol.for('nodejs.util.promisify.custom')
   fs.exists = function exists(file, callback) {
     if (typeof callback !== 'function') invalidArgumentType('cb', 'of type function', callback)
@@ -35,7 +36,7 @@ function installFilePromises(fs) {
     })
   }
   Object.defineProperty(fs.promises.opendir, custom, { value: fs.promises.opendir, configurable: true })
-  return fs
+  return installFileApi(fs, memory)
 }
 
 export function rawPath(value) {
@@ -77,7 +78,7 @@ export function memoryFiles(sources, heapBytes, links = {}, wasmFiles = []) {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.symlinkSync(target, file)
   }
-  return installFilePromises(fs)
+  return installFilePromises(fs, true)
 }
 
 const modeTypes = new Map([
@@ -94,10 +95,8 @@ class Dirent {
   #type
   constructor(name, type, parentPath) {
     this.#type = type
-    if (name !== undefined) {
-      this.name = name
-      this.parentPath = parentPath
-    }
+    this.name = name
+    this.parentPath = parentPath
   }
   isDirectory() {
     return this.#type === 2
@@ -121,30 +120,6 @@ class Dirent {
     return this.#type === 7
   }
 }
-
-class Stats extends Dirent {
-  constructor(data = {}, options) {
-    super(undefined, direntType(data))
-    const bigint = options?.bigint
-    for (const key of ['dev', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'blksize', 'ino', 'size', 'blocks']) {
-      if (data[key] !== undefined) this[key] = bigint ? BigInt(data[key]) : Number(data[key])
-    }
-    for (const key of ['atime', 'mtime', 'ctime', 'birthtime']) {
-      const seconds = data[key + 'Sec']
-      const fraction = data[key + 'Nsec']
-      const millis = data[key + 'Ms']
-      if (bigint) {
-        const ns = seconds == null ? BigInt(millis ?? 0) * 1000000n : BigInt(seconds) * 1000000000n + BigInt(fraction)
-        this[key + 'Ms'] = ns / 1000000n
-        this[key + 'Ns'] = ns
-      } else {
-        this[key + 'Ms'] = seconds == null ? millis : seconds * 1000 + fraction / 1e6
-      }
-    }
-  }
-}
-
-statDates(Stats)
 
 export function fileSystem(request, root) {
   const views = request.fileViews = fileViews()
@@ -244,13 +219,17 @@ export function fileSystem(request, root) {
     async access(path, mode = 0) {
       await perform('access', path, mode)
     },
-    async stat(path, options) {
-      return new Stats(await perform('stat', path), options)
+    async stat(path, options = undefined) {
+      try {
+        return fileStats(await perform('stat', path), options)
+      } catch (error) {
+        if (error.code !== 'ENOENT' || options?.throwIfNoEntry !== false) throw error
+      }
     },
-    async lstat(path, options) {
-      return new Stats(await perform('lstat', path), options)
+    async lstat(path, options = undefined) {
+      return fileStats(await perform('lstat', path), options)
     },
-    async statfs(path, options) {
+    async statfs(path, options = undefined) {
       return new StatFs(await perform('statfs', path), options?.bigint)
     },
     async link(src, dest) {
@@ -278,8 +257,8 @@ export function fileSystem(request, root) {
     async lchown(path, uid, gid) {
       await perform('lchown', path, ...ownership(uid, gid))
     },
-    async copyFile(src, dest, mode = 0) {
-      await perform('copyFile', src, filename(dest), mode)
+    async copyFile(src, dest, mode) {
+      await perform('copyFile', src, filename(dest), mode ?? 0)
     },
     async rename(src, dest) {
       await perform('rename', src, filename(dest))
@@ -293,11 +272,15 @@ export function fileSystem(request, root) {
     async lutimes(file, atime, mtime) {
       await perform('lutimes', file, timestamp(atime), timestamp(mtime))
     },
-    async rmdir(file) {
+    async rmdir(file, options) {
+      if (options?.recursive) {
+        const stat = await promises.lstat(file)
+        if (stat.isDirectory()) return promises.rm(file, options)
+      }
       await perform('rmdir', file)
     },
-    async rm(file, options = {}) {
-      await perform('rm', file, !!options.recursive, !!options.force)
+    async rm(file, options) {
+      await perform('rm', file, !!options?.recursive, !!options?.force)
     },
     async realpath(file, options) {
       const relative = await perform('realpath', file)
@@ -309,7 +292,8 @@ export function fileSystem(request, root) {
       const result = rawPath(prefix).startsWith('/') ? value : path.relative(cwd, value)
       return encoding(options) === 'buffer' ? Buffer.from(result) : result
     },
-    async cp(src, dest, options = {}, sync = false, ancestors = new Set()) {
+    async cp(src, dest, options, sync = false, ancestors = new Set()) {
+      options ??= {}
       const from = filename(src)
       const to = filename(dest)
       const fail = code => {
@@ -382,8 +366,8 @@ export function fileSystem(request, root) {
       task.then(value => callback(null, value), error => callback(error))
     }
   }
-  promises.mkdtempDisposable = async prefix => {
-    const folder = await promises.mkdtemp(prefix)
+  promises.mkdtempDisposable = async (prefix, options) => {
+    const folder = await promises.mkdtemp(prefix, options)
     const remove = () => promises.rm(folder, { recursive: true, force: true })
     return { path: folder, remove, [Symbol.asyncDispose]: remove }
   }

@@ -1,11 +1,13 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
 import { Stream } from '@jspm/core/nodelibs/stream'
+import { inspect } from 'node-inspect-extracted'
 import { consumeSocket, createServerTypes, disposeListener, enumerableMethods } from './server'
 import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
 import { checkServerIdentity, X509Certificate } from './certificates'
 import { applyIdentity, convertALPNProtocols, setIdentity, tlsContext, tlsPolicy } from './tls-context'
 import { ResourceReference } from './resources'
 import { hostMethod } from './host-sync'
+import { invalidArgumentType } from './platform-operations'
 
 const destinations = new WeakMap()
 // TLS 注册组编号来自公开的 ServerHello 或 ServerKeyExchange。位数按 Node 的接口取值。
@@ -44,6 +46,44 @@ export function socketModules(request, system) {
   const retained = new WeakSet()
   const notifications = new WeakMap()
   const announced = new WeakMap()
+  const readers = new WeakMap()
+
+  // onread 使用调用者的字节视图，宿主一次读出的块可能比视图更大。
+  // 暂停时保留尚未交付的后缀，恢复后先消费该后缀，避免重复发起宿主读取。
+  function readInto(socket, state) {
+    if (state.reading || state.paused || state.ended || socket.destroyed || !socket.peer) return
+    state.reading = true
+    async function pump() {
+      while (!socket.destroyed && !state.paused) {
+        if (!state.chunk?.length) {
+          const data = await socket.operation('read')
+          if (socket.destroyed) return
+          socket.touch()
+          if (data === null) {
+            state.ended = true
+            socket.push(null)
+            socket.read(0)
+            return
+          }
+          state.chunk = Buffer.from(data, 'base64')
+          if (state.paused || !state.chunk.length) continue
+        }
+        const buffer = typeof state.buffer === 'function' ? state.buffer() : state.buffer
+        if (!(buffer instanceof Uint8Array) || !buffer.length) {
+          invalidArgumentType('options.onread.buffer', 'a non-empty Uint8Array', buffer)
+        }
+        const length = Math.min(state.chunk.length, buffer.length)
+        buffer.set(state.chunk.subarray(0, length))
+        state.chunk = state.chunk.subarray(length)
+        state.consumed += length
+        if (state.callback.call(socket, length, buffer) === false) state.paused = true
+      }
+    }
+    pump().catch(error => socket.destroy(error)).finally(() => {
+      state.reading = false
+      if (!state.paused) readInto(socket, state)
+    })
+  }
 
   function deliverTickets(socket, tickets) {
     for (let index = announced.get(socket) ?? 0; index < tickets.length; index++) {
@@ -78,7 +118,21 @@ export function socketModules(request, system) {
     #reset = false
     constructor(options) {
       options ??= {}
-      super({ allowHalfOpen: options.allowHalfOpen ?? false, autoDestroy: true })
+      for (const name of ['objectMode', 'readableObjectMode', 'writableObjectMode']) {
+        if (options[name]) {
+          throw Object.assign(new TypeError("The property 'options." + name + "' is not supported. Received " +
+            inspect(options[name])), { code: 'ERR_INVALID_ARG_VALUE' })
+        }
+      }
+      const { highWaterMark, readableHighWaterMark, writableHighWaterMark, readable, writable, onread } = options
+      super({
+        allowHalfOpen: !!options.allowHalfOpen, autoDestroy: true, readable, writable,
+        highWaterMark, readableHighWaterMark, writableHighWaterMark,
+      })
+      if (!options.encrypted && typeof onread?.callback === 'function' &&
+          (onread.buffer instanceof Uint8Array || typeof onread.buffer === 'function')) {
+        readers.set(this, { buffer: onread.buffer, callback: onread.callback, consumed: 0 })
+      }
       this.connecting = false
       this.encrypted = false
       this.options = new Map()
@@ -144,6 +198,8 @@ export function socketModules(request, system) {
           sessionEvents(this)
         }
         this.emit('ready')
+        const reader = readers.get(this)
+        if (reader) readInto(this, reader)
       }, error => {
         this.connecting = false
         this.destroy(error)
@@ -160,7 +216,7 @@ export function socketModules(request, system) {
     }
 
     get bytesRead() {
-      return this.#read
+      return readers.get(this)?.consumed ?? this.#read
     }
     get bytesWritten() {
       return this.#written + (this.destroyed ? 0 : this.writableLength)
@@ -254,8 +310,34 @@ export function socketModules(request, system) {
       return this
     }
     destroySoon() {
+      if (this.writable) this.end()
       if (this.writableFinished) this.destroy()
-      else this.end(() => this.destroy())
+      else this.once('finish', this.destroy)
+    }
+    end(data, encoding, callback) {
+      super.end(data, encoding, callback)
+      return this
+    }
+    pause() {
+      const reader = readers.get(this)
+      if (reader) reader.paused = true
+      return super.pause()
+    }
+    resume() {
+      const reader = readers.get(this)
+      if (reader) {
+        reader.paused = false
+        readInto(this, reader)
+      }
+      return super.resume()
+    }
+    read(size) {
+      const reader = readers.get(this)
+      if (reader) {
+        reader.paused = false
+        readInto(this, reader)
+      }
+      return super.read(size)
     }
 
     address() {
@@ -270,7 +352,17 @@ export function socketModules(request, system) {
       return call(method, peer.id, ...args)
     }
 
-    _read() {
+    _read(size) {
+      if (this.destroyed) return
+      if (!this.peer) {
+        this.once('connect', () => this._read(size))
+        return
+      }
+      const reader = readers.get(this)
+      if (reader) {
+        readInto(this, reader)
+        return
+      }
       this.operation('read').then(async data => {
         const waiting = notifications.get(this)
         if (waiting) await waiting
@@ -289,6 +381,10 @@ export function socketModules(request, system) {
     }
 
     _write(chunk, encoding, done) {
+      if (!this.pendingConnection) {
+        done(Object.assign(new Error('Socket is closed'), { code: 'ERR_SOCKET_CLOSED' }))
+        return
+      }
       this.operation('write', Buffer.from(chunk).toString('base64')).then(size => {
         this.#written += size
         this.touch()
@@ -297,10 +393,16 @@ export function socketModules(request, system) {
     }
 
     _final(done) {
+      if (!this.pendingConnection) {
+        done()
+        return
+      }
       this.operation('end').then(() => done(), done)
     }
 
     _destroy(error, done) {
+      this.#read = readers.get(this)?.consumed ?? this.#read
+      readers.delete(this)
       clearTimeout(this.idleTimer)
       this.#resource.stop()
       const reference = this.peer ?? this.#bound
@@ -317,6 +419,7 @@ export function socketModules(request, system) {
       options ??= socket ?? {}
       if (options.handle) throw Object.assign(new Error('A TCP reservation cannot provide TLS'), { code: 'ENOTSUP' })
       super(options)
+      readers.delete(this)
       this.encrypted = true
       this.authorized = false
       this.servername = null
@@ -459,17 +562,18 @@ export function socketModules(request, system) {
   }
 
   TLSSocket.prototype.exportKeyingMaterial = hostMethod('exportKeyingMaterial', async function (length, label, context) {
-    if (typeof length !== 'number') {
-      throw Object.assign(new TypeError('Expected a numeric length'), { code: 'ERR_INVALID_ARG_TYPE' })
+    if (typeof length !== 'number') invalidArgumentType('length', 'of type number', length)
+    if (!Number.isInteger(length) || length < 1 || length > 0xffffffff) {
+      const expected = Number.isInteger(length) ? '>= 1 && <= 4294967295' : 'an integer'
+      throw Object.assign(new RangeError('The value of "length" is out of range. It must be ' +
+        expected + '. Received ' + length), { code: 'ERR_OUT_OF_RANGE' })
     }
-    if (!Number.isInteger(length) || length < 1 || length > 0x7fffffff) {
-      throw Object.assign(new RangeError('TLS exporter length out of range'), { code: 'ERR_OUT_OF_RANGE' })
-    }
-    if (typeof label !== 'string' || (context !== undefined && !ArrayBuffer.isView(context))) {
-      throw Object.assign(new TypeError('Expected a string label and an optional byte view'), { code: 'ERR_INVALID_ARG_TYPE' })
+    if (typeof label !== 'string') invalidArgumentType('label', 'of type string', label)
+    if (context !== undefined && !ArrayBuffer.isView(context)) {
+      invalidArgumentType('context', 'an instance of Buffer, TypedArray, or DataView', context)
     }
     if (!this.peer?.tls || this.destroyed) {
-      throw Object.assign(new Error('TLS connection not established'), { code: 'ERR_TLS_INVALID_STATE' })
+      throw Object.assign(new Error('TLS socket connection must be securely established'), { code: 'ERR_TLS_INVALID_STATE' })
     }
     if (/[^\x01-\x7f]/.test(label)) {
       throw Object.assign(new TypeError('Expected an ASCII label'), { code: 'ERR_INVALID_ARG_VALUE' })
@@ -483,6 +587,8 @@ export function socketModules(request, system) {
       throw error
     }
   })
+  // hostMethod 的首个参数供同步调用转换使用，对脚本暴露原始三个参数。
+  Object.defineProperty(TLSSocket.prototype.exportKeyingMaterial, 'length', { value: 3 })
 
   class DatagramSocket extends EventEmitter {
     #resource = new ResourceReference('UDPWrap')
@@ -820,7 +926,7 @@ export function socketModules(request, system) {
   Object.defineProperty(Socket, 'name', { value: 'Socket' })
   Object.defineProperty(TLSSocket, 'name', { value: 'TLSSocket' })
   enumerableMethods(Socket, ['setTimeout', 'setNoDelay', 'setKeepAlive', 'setTypeOfService', 'getTypeOfService',
-    'address', 'resetAndDestroy', 'destroySoon', 'connect', 'ref', 'unref'])
+    'address', 'resetAndDestroy', 'destroySoon', 'connect', 'ref', 'unref', 'end', 'pause', 'resume', 'read'])
   for (const name of ['bytesRead', 'bytesWritten', 'remoteAddress', 'remoteFamily', 'remotePort',
     'localAddress', 'localFamily', 'localPort', 'bufferSize', 'readyState']) {
     Object.defineProperty(Socket.prototype, name, {

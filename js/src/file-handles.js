@@ -1,5 +1,5 @@
 import { EventEmitter } from '@jspm/core/nodelibs/events'
-import { creationMode, fileMode, ownership, timestamp } from './file-metadata'
+import { creationMode, fileMode, fileStats, ownership, timestamp } from './file-metadata'
 import { hostSyncFiles } from './host-sync'
 import { attachFileStreams } from './file-streams'
 
@@ -136,7 +136,7 @@ export function fileHandles(fs, request, filename, ready) {
       return encoding ? data.toString(encoding) : data
     }
     async stat(options) {
-      return new fs.Stats(await call('stat', this.fd), options)
+      return fileStats(await call('stat', this.fd), options)
     }
     async chmod(mode) {
       await call('chmod', this.fd, fileMode(mode))

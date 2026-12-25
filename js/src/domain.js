@@ -1,5 +1,6 @@
 import events from './events'
-import { asyncHooks } from './async-hooks'
+import { asyncHooks, observeDomain } from './async-hooks'
+import { constructorNames } from './properties'
 
 // 首次请求 domain 时才切换异常捕获规则。栈按异步资源保存，跨会话不共享。
 export function domains(process) {
@@ -17,33 +18,33 @@ export function domains(process) {
       return current && current.at(-1)
     }
     class Domain extends events {
-      #members = []
       constructor() {
         super()
         this.domain = null
-      }
-      get members() {
-        return this.#members
+        this.members = []
       }
       enter() {
         stack.enterWith([...(stack.getStore() ?? []), this])
+        api.active = this
       }
       exit() {
         const current = stack.getStore()
         const index = current?.lastIndexOf(this) ?? -1
-        if (index >= 0) stack.enterWith(current.slice(0, index))
+        if (index < 0) return
+        stack.enterWith(current.slice(0, index))
+        api.active = active()
       }
       add(member) {
         if (member.domain === this || member === this) return
         for (let node = this.domain; node; node = node.domain) if (node === member) return
         member.domain?.remove(member)
-        member.domain = this
-        this.#members.push(member)
+        Object.defineProperty(member, 'domain', { value: this, writable: true, configurable: true })
+        this.members.push(member)
       }
       remove(member) {
         if (member.domain === this) member.domain = null
-        const index = this.#members.indexOf(member)
-        if (index >= 0) this.#members.splice(index, 1)
+        const index = this.members.indexOf(member)
+        if (index >= 0) this.members.splice(index, 1)
       }
       run(fn, ...args) {
         this.enter()
@@ -72,13 +73,26 @@ export function domains(process) {
       }
       _errorHandler(error) {
         if (!this.listenerCount('error')) return false
-        if (error && typeof error === 'object') Object.assign(error, { domain: this, domainThrown: true })
+        if (error && (typeof error === 'object' || typeof error === 'function')) {
+          Object.defineProperty(error, 'domain', { value: this, configurable: true, writable: true })
+          error.domainThrown = true
+        }
         this.exit()
         return this.emit('error', error)
       }
     }
 
+    constructorNames({ Domain })
+    Domain.prototype.members = undefined
+    for (const key of ['enter', 'exit', 'add', 'remove', 'run', 'bind', 'intercept', '_errorHandler']) {
+      Object.defineProperty(Domain.prototype, key, { enumerable: true })
+    }
     events.usingDomains = true
+    // 与原生一样，仅加载 domain 后切换 emit，保留之前已被使用方保存的函数。
+    const dispatch = events.prototype.emit
+    events.prototype.emit = function emit(...args) {
+      return Reflect.apply(dispatch, this, args)
+    }
     Object.defineProperty(process, 'domain', {
       configurable: true, enumerable: true, get: active,
       set(value) {
@@ -95,13 +109,12 @@ export function domains(process) {
     const create = () => new Domain()
     api = {
       Domain, create, createDomain: create,
-      get active() {
-        return active()
-      },
+      active: null,
       get _stack() {
         return stack.getStore() ?? []
       },
     }
+    observeDomain(() => { api.active = active() })
     return api
   }
 }

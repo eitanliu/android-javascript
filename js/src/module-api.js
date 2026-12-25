@@ -57,6 +57,22 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate) {
       DISABLED: 3,
     }),
   })
+  // 系统引擎没有生成或导入 V8 编译缓存的接口。复用 Node 的禁用状态，并保留参数校验。
+  Module.enableCompileCache = function enableCompileCache(options) {
+    const directory = options !== null && typeof options === 'object' ? options.directory : options
+    if (directory !== undefined && typeof directory !== 'string') invalid('ERR_INVALID_ARG_TYPE', 'cacheDir should be a string')
+    return {
+      status: Module.constants.compileCacheStatus.DISABLED,
+      message: process.env.NODE_DISABLE_COMPILE_CACHE === '1'
+        ? 'Disabled by NODE_DISABLE_COMPILE_CACHE' : 'Code caching is unavailable in the system engine',
+    }
+  }
+  Module.getCompileCacheDir = function getCompileCacheDir() {
+    return undefined
+  }
+  Module.flushCompileCache = function flushCompileCache() {
+    // 没有已启用的缓存时，Node 直接完成，不会创建目录。
+  }
   Module.findPackageJSON = function findPackageJSON(specifier, base = 'data:') {
     if (!arguments.length) invalid('ERR_MISSING_ARGS', 'The specifier argument must be specified')
     if (typeof base !== 'string' && !(base instanceof URL)) invalid('ERR_INVALID_ARG_TYPE', 'Expected a path or URL')

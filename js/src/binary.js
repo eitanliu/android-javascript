@@ -113,18 +113,26 @@ export function installBuffer(api) {
   FastBuffer.prototype = prototype
   Object.setPrototypeOf(FastBuffer, Uint8Array)
   Object.defineProperty(Buffer, Symbol.species, { configurable: true, get: () => FastBuffer })
+  const maximum = api.constants.MAX_LENGTH
   function sizeOf(size) {
     if (typeof size !== 'number') invalidArgumentType('size', 'of type number', size)
-    if (!(size >= 0 && size <= api.kMaxLength)) outOfRange('size', '>= 0 && <= ' + api.kMaxLength, size)
+    if (!(size >= 0 && size <= maximum)) outOfRange('size', '>= 0 && <= ' + maximum, size)
     return Math.trunc(size)
   }
   function SlowBuffer(length) {
-    deprecated('DEP0030', 'SlowBuffer() is deprecated. Please use Buffer.allocUnsafeSlow()')
     return Buffer.allocUnsafeSlow(length)
   }
   Object.setPrototypeOf(SlowBuffer, Uint8Array)
   Object.setPrototypeOf(SlowBuffer.prototype, Uint8Array.prototype)
-  api.SlowBuffer = SlowBuffer
+  // 兼容入口保留原始构造器的静态继承链与实例原型，只有经过公开入口时发出弃用提示。
+  api.SlowBuffer = function deprecatedSlowBuffer(length) {
+    deprecated('DEP0030', 'SlowBuffer() is deprecated. Please use Buffer.allocUnsafeSlow()')
+    return SlowBuffer(length)
+  }
+  Object.defineProperty(SlowBuffer, 'name', { value: 'SlowBuffer' })
+  Object.defineProperty(api.SlowBuffer, 'name', { value: 'deprecated' })
+  api.SlowBuffer.prototype = SlowBuffer.prototype
+  Object.setPrototypeOf(api.SlowBuffer, SlowBuffer)
   let inspectLength = api.INSPECT_MAX_BYTES
   Object.defineProperty(api, 'INSPECT_MAX_BYTES', {
     enumerable: true, configurable: true,
@@ -150,7 +158,8 @@ export function installBuffer(api) {
   }
   prototype[Symbol.for('nodejs.util.inspect.custom')] = prototype.inspect
   const from = Buffer.from
-  const allocate = Buffer.alloc
+  // 使用原生视图保留完整长度，避免浏览器兼容包的 32 位长度截断。
+  const allocate = length => new FastBuffer(length)
   Buffer.poolSize = NODE_BUFFER_POOL_SIZE
   protectTransfers()
   let pool
@@ -383,7 +392,7 @@ export function installBuffer(api) {
     }
   }
   installNumbers(prototype)
-  installByteRanges(Buffer, api.kMaxLength, unknownEncoding)
+  installByteRanges(Buffer, maximum, unknownEncoding)
   for (const order of ['BE', 'LE']) {
     for (const type of ['Int', 'UInt']) {
       const key = 'readBig' + type + '64' + order

@@ -1,5 +1,6 @@
 import events from './events'
 import path from 'path-browserify'
+import { fileStats } from './file-metadata'
 
 function validateListener(listener) {
   if (typeof listener !== 'function') {
@@ -147,7 +148,7 @@ export function fileWatches(request, filename) {
             this.emit('error', error)
             return
           }
-          current = new fs.Stats({
+          current = fileStats({
             mode: 0, ino: 0, size: 0, nlink: 0, mtimeMs: 0, ctimeMs: 0, atimeMs: 0, birthtimeMs: 0,
           }, { bigint: this.bigint })
         }

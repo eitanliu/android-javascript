@@ -125,10 +125,6 @@ export class MemoryBlob {
     this.#type = /[^\x20-\x7e]/.test(mime) ? '' : mime.toLowerCase()
   }
 
-  get [Symbol.toStringTag]() {
-    return 'Blob'
-  }
-
   get type() {
     return this.#type
   }
@@ -223,10 +219,6 @@ export class MemoryFile extends MemoryBlob {
     this.#name = label.toWellFormed?.() ?? new TextDecoder('utf8', { ignoreBOM: true }).decode(new TextEncoder().encode(label))
     const modified = options?.lastModified
     this.#lastModified = modified === undefined ? Date.now() : +modified || 0
-  }
-
-  get [Symbol.toStringTag]() {
-    return 'File'
   }
 
   get name() {

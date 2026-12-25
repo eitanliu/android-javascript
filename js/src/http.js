@@ -6,6 +6,8 @@ import { proxyOption } from './proxy'
 import { createFetch, httpFields, socketOptions, transportOptions } from './fetch'
 import { tlsPolicy } from './tls-context'
 import { exchangeHttp } from './http-socket'
+import { securePoolName } from './https-pool'
+import { checkServerIdentity } from './certificates'
 
 const sessionIds = new WeakMap()
 let nextSessionId = 1
@@ -142,6 +144,10 @@ class Agent extends EventEmitter {
   }
 }
 
+const individualPolicy = Symbol('individualPolicy')
+const privateSockets = new WeakSet()
+let nextPolicy = 1
+
 class SecureAgent extends Agent {
   constructor(options) {
     super(options)
@@ -150,11 +156,42 @@ class SecureAgent extends Agent {
     this.maxCachedSessions = options?.maxCachedSessions === undefined ? 100 : options.maxCachedSessions
     sessionIds.set(this, nextSessionId++)
   }
+
+  createConnection(...args) {
+    const supplied = args.slice(0, 3).find(value => value !== null && typeof value === 'object')
+    const options = { ...supplied }
+    if (typeof args[0] === 'number') options.port = args[0]
+    if (typeof args[1] === 'string') options.host = args[1]
+    const socket = super.createConnection(options)
+    if (options[individualPolicy] && socket) privateSockets.add(socket)
+    return socket
+  }
+
+  addRequest(request, options, port, localAddress) {
+    // 请求级校验器不能复用其他请求已验证的连接。系统证书策略仍由原传输层执行。
+    const check = options?.checkServerIdentity
+    if (check !== undefined && check !== checkServerIdentity && this.options.checkServerIdentity === undefined) {
+      options = { ...options, [individualPolicy]: nextPolicy++ }
+      if (request.socket) privateSockets.add(request.socket)
+      else request.once('socket', socket => privateSockets.add(socket))
+    }
+    super.addRequest(request, options, port, localAddress)
+  }
+
+  keepSocketAlive(socket) {
+    return !privateSockets.has(socket) && super.keepSocketAlive(socket)
+  }
+
+  getName(options = {}) {
+    const name = securePoolName(super.getName(options), options)
+    return options[individualPolicy] ? name + ':' + options[individualPolicy] : name
+  }
 }
 constructorNames({ Agent })
 constructorNames({ Agent: SecureAgent })
 enumerableMethods(Agent, ['createConnection', 'getName', 'addRequest', 'createSocket', 'removeSocket',
   'keepSocketAlive', 'reuseSocket', 'destroy'])
+enumerableMethods(SecureAgent, ['createConnection', 'addRequest', 'keepSocketAlive', 'getName'])
 
 function parseOptions(protocol, input, options) {
   let url
@@ -202,6 +239,7 @@ export function httpClient(protocol, hostRequest) {
     #connecting = false
     #resume
     #options = {}
+    #pool
 
     constructor(input, options, callback) {
       super({ autoDestroy: false })
@@ -230,9 +268,12 @@ export function httpClient(protocol, hostRequest) {
       const direct = options.agent == null && typeof options.createConnection === 'function'
       this.agent = options.agent === false ? new Type() : direct ? options.agent : options.agent ?? api.globalAgent
       if (this.agent && this.agent.protocol !== protocol) throw new TypeError('Incorrect agent protocol')
-      if (protocol === 'https:') this.#tls = tlsPolicy({ ...this.agent?.options, ...options })
+      if (protocol === 'https:') {
+        this.#pool = { ...this.agent?.options, ...options }
+        this.#tls = tlsPolicy(this.#pool)
+      }
       for (const [name, value] of Object.entries(options.headers ?? {})) this.setHeader(name, value)
-      if (direct || this.agent.createConnection !== Agent.prototype.createConnection ||
+      if (direct || this.agent.createConnection !== Type.prototype.createConnection ||
           this.agent.createSocket !== Agent.prototype.createSocket) {
         this.#connecting = true
         const connection = {
@@ -392,7 +433,7 @@ export function httpClient(protocol, hostRequest) {
       if (!this.#started) {
         this.#started = true
         this._markHeadersSent()
-        if (this.agent) this.agent.addRequest(this, { host: this.host, port: this.#url.port || this.agent.defaultPort })
+        if (this.agent) this.agent.addRequest(this, { ...this.#pool, host: this.host, port: this.#url.port || this.agent.defaultPort })
         else this._dispatch()
       }
       done?.()

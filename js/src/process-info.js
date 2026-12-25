@@ -133,16 +133,20 @@ export function processInfo(process, os, request, { identity, resources, changeI
   if (resources) process.memoryUsage = hostOperation('memoryUsage', () => request('usage', ['memoryUsage']).promise)
   process.memoryUsage.rss = resources ? hostOperation('rss', () => request('usage', ['rss']).promise) : denied
   for (const name of usageQueries) {
+    const cpu = name === 'cpuUsage' || name === 'threadCpuUsage'
     if (!resources) {
-      process[name] = denied
+      process[name] = cpu ? previous => {
+        previousUsage(previous)
+        denied()
+      } : denied
       continue
     }
     process[name] = hostOperation(name, async previous => {
-      const cpu = name === 'cpuUsage' || name === 'threadCpuUsage'
       if (cpu) previousUsage(previous)
       const current = await request('usage', [name]).promise
       if (!cpu || !previous) return current
       return { user: current.user - previous.user, system: current.system - previous.system }
     })
+    if (cpu) Object.defineProperty(process[name], 'length', { value: 1 })
   }
 }

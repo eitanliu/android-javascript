@@ -62,8 +62,8 @@ const scheduler = Object.create(Scheduler.prototype)
 scheduler[schedulerKey] = true
 
 export const timerPromises = {
-  setTimeout: (delay, value, options) => wait(delay, value, options),
-  setImmediate: (value, options) => wait(0, value, options, true),
+  setTimeout: (delay, value, options = {}) => wait(delay, value, options),
+  setImmediate: (value, options = {}) => wait(0, value, options, true),
   async *setInterval(delay, value, options = {}) {
     validate(options)
     const { signal, ref = true } = options

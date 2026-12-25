@@ -3,6 +3,7 @@ import { inspect } from 'node-inspect-extracted'
 import { validateHeaderName } from './http-server'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
+import { registerReadable } from './streams'
 
 const requests = new WeakMap()
 const sockets = new WeakMap()
@@ -36,6 +37,7 @@ export class Http2ServerRequest extends Readable {
   #rawTrailers = []
   #aborted = false
   #complete = false
+  #backpressure = false
 
   constructor(stream, headers, options, rawHeaders) {
     super({ highWaterMark: stream.readableHighWaterMark, autoDestroy: false, emitClose: false })
@@ -45,7 +47,10 @@ export class Http2ServerRequest extends Readable {
     requests.set(stream, this)
     stream.pause()
     stream.on('data', chunk => {
-      if (!this.push(chunk)) stream.pause()
+      if (!this.push(chunk)) {
+        this.#backpressure = true
+        stream.pause()
+      }
     })
     stream.on('trailers', (fields, flags, raw) => {
       Object.assign(this.#trailers, fields)
@@ -93,7 +98,22 @@ export class Http2ServerRequest extends Readable {
   set url(value) { this.#headers[':path'] = value }
 
   _read(size) {
-    if (!this.#complete) this.#stream.resume()
+    if (this.#complete || this.#aborted) return
+    // 大于当前队列的 read(n) 会先提高水位，此时即使尚未满足 n 也必须继续取数。
+    if (!this.#backpressure || this.readableLength < this.readableHighWaterMark) {
+      this.#backpressure = false
+      this.#stream.resume()
+    }
+  }
+  read(size) {
+    const chunk = super.read(size)
+    // 消费者实际取走数据之后才能恢复因缓冲区已满而暂停的底层流。
+    const capacity = this.readableLength === 0 || this.readableLength < this.readableHighWaterMark
+    if (chunk !== null && this.#backpressure && capacity && !this.complete) {
+      this.#backpressure = false
+      this.#stream.resume()
+    }
+    return chunk
   }
   setTimeout(ms, callback) {
     this.#stream.setTimeout(ms, callback)
@@ -295,3 +315,4 @@ export class Http2ServerResponse extends Stream {
 }
 
 constructorNames({ Http2ServerRequest, Http2ServerResponse })
+registerReadable(Http2ServerRequest)

@@ -5,6 +5,9 @@ import { assertionFailure } from './assert-details'
 import { constructorNames } from './properties'
 
 const legacy = { ...assert }
+// 依赖为旧引擎包装了原生 Error。系统引擎可以直接继承 Error，保留所有既有断言实例的身份。
+Object.setPrototypeOf(assert.AssertionError, Error)
+Object.setPrototypeOf(assert.AssertionError.prototype, Error.prototype)
 // 保留旧断言创建的错误原型，直接构造的错误也应带有当前使用的差异显示模式。
 const AssertionError = new Proxy(assert.AssertionError, {
   __proto__: null,

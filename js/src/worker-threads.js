@@ -112,8 +112,12 @@ function workerClass(request, enabled, environment, owner, variables) {
       }
     }
 
-    postMessage(value, transfer) {
+    postMessage(...args) {
       if (this.#id < 0) return
+      if (!args.length) {
+        throw Object.assign(new TypeError('Not enough arguments to MessagePort.postMessage'), { code: 'ERR_MISSING_ARGS' })
+      }
+      const [value, transfer] = args
       const data = packWorkerData(value, transfer, this.#shared)
       request('worker', ['post', this.#id, data], data.buffers).promise.then(
         updates => this.#shared.accept(updates),
@@ -122,10 +126,17 @@ function workerClass(request, enabled, environment, owner, variables) {
     }
     ref() { this.#reference.ref() }
     unref() { this.#reference.unref() }
-    async terminate() {
-      if (this.#id < 0) return
-      await request('worker', ['terminate', this.#id]).promise
-      return this.#done.promise
+    terminate(callback) {
+      this.ref()
+      if (typeof callback === 'function') {
+        process.emitWarning(
+          'Passing a callback to worker.terminate() is deprecated. It returns a Promise instead.',
+          'DeprecationWarning', 'DEP0132',
+        )
+        if (this.#id >= 0) this.once('exit', code => callback(null, code))
+      }
+      if (this.#id < 0) return Promise.resolve()
+      return request('worker', ['terminate', this.#id]).promise.then(() => this.#done.promise)
     }
     async [Symbol.asyncDispose]() {
       await this.terminate()
@@ -141,7 +152,11 @@ function parentChannel(request, shared, variables) {
     throw new DOMException('Cannot transfer object of unsupported type.', 'DataCloneError')
   })
   let pending
-  port1.postMessage = (value, transfer) => {
+  port1.postMessage = (...args) => {
+    if (!args.length) {
+      throw Object.assign(new TypeError('Not enough arguments to MessagePort.postMessage'), { code: 'ERR_MISSING_ARGS' })
+    }
+    const [value, transfer] = args
     const data = packWorkerData(value, transfer, shared)
     request('worker', ['send', data], data.buffers).promise.then(updates => shared.accept(updates)).catch(uncaught)
     return true

@@ -8,6 +8,7 @@ import { invalidStreamReceiver } from './web-globals'
 
 const closedPromise = Symbol.for('nodejs.webstream.isClosedPromise')
 const controllerError = Symbol.for('nodejs.webstream.controllerErrorFunction')
+const completions = new WeakMap()
 
 function invalidState(reason) {
   throw Object.assign(new TypeError('Invalid state: ' + reason), { code: 'ERR_INVALID_STATE' })
@@ -98,10 +99,15 @@ Object.assign(ReadableStreamBYOBRequest.prototype, {
 
 // 只桥接当前依赖的流状态。finished 不能为观察关闭而取得读写锁，已释放的 reader.closed 也不能代表流的结束。
 function observeCompletion() {
-  const promise = new Promise((resolve, reject) => {
-    let state = this._state
-    if (state === 'closed') return resolve()
-    if (state === 'errored') return reject(this._storedError)
+  if (completions.has(this)) return completions.get(this)
+  const completion = Promise.withResolvers()
+  const { resolve, reject } = completion
+  let state = this._state
+  if (state === 'closed' || state === 'errored') {
+    if (state === 'closed') resolve()
+    else reject(this._storedError)
+    completion.resolve = completion.reject = undefined
+  } else {
     Object.defineProperty(this, '_state', {
       configurable: true, enumerable: true,
       get: () => state,
@@ -114,9 +120,8 @@ function observeCompletion() {
         else queueMicrotask(() => reject(this._storedError))
       },
     })
-  })
-  const completion = { promise }
-  Object.defineProperty(this, closedPromise, { value: completion })
+  }
+  completions.set(this, completion)
   return completion
 }
 
@@ -125,10 +130,11 @@ for (const Type of [WebReadable, WebWritable]) {
   const readable = Type === WebReadable
   const state = readable ? 'readable' : 'writable'
   Object.defineProperties(Type.prototype, {
-    [Symbol.for('nodejs.stream.' + state)]: { get() { return this._state === state } },
-    [Symbol.for('nodejs.stream.errored')]: { get() { return this._state === 'errored' } },
-    [closedPromise]: { get: observeCompletion },
+    [Symbol.for('nodejs.stream.' + state)]: { configurable: true, get() { return this._state === state } },
+    [Symbol.for('nodejs.stream.errored')]: { configurable: true, get() { return this._state === 'errored' } },
+    [closedPromise]: { configurable: true, get: observeCompletion },
     [controllerError]: {
+      configurable: true, writable: true,
       value(error) {
         const controller = readable ? this._readableStreamController : this._writableStreamController
         controller.error(error)
@@ -137,6 +143,7 @@ for (const Type of [WebReadable, WebWritable]) {
   })
 }
 Object.defineProperty(WebReadable.prototype, Symbol.for('nodejs.stream.disturbed'), {
+  configurable: true,
   get() { return this._disturbed },
 })
 

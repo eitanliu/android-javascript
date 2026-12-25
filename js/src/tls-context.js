@@ -233,13 +233,17 @@ export function serverPolicy(options) {
   }
 }
 
+function createSecureContext(options) {
+  return initialize(Object.create(SecureContext.prototype), options || {})
+}
+
 export function tlsContext(system) {
   const roots = Object.freeze(system.tlsSystemRoots ?? [])
   const trusted = Object.freeze(system.tlsTrustedRoots ?? (system.tlsCustomContext ? empty : roots))
   defaults = system.tlsDefaultCiphers ?? system.tlsCiphers ?? []
   api = {
     SecureContext,
-    createSecureContext: (options = {}) => initialize(Object.create(SecureContext.prototype), options),
+    createSecureContext,
     CLIENT_RENEG_LIMIT: 3,
     CLIENT_RENEG_WINDOW: 600,
     DEFAULT_ECDH_CURVE: 'auto',

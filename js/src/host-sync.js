@@ -1,4 +1,5 @@
 import { fileData } from './file-writers'
+import { validateFileCall } from './file-api'
 import { resumeContext } from './async-hooks'
 
 // 默认模式的同步调用只能由编译后的调用点进入。未转换的代码在发起 I/O 前失败。
@@ -8,9 +9,10 @@ const boundOperations = new WeakSet()
 const methods = new WeakSet()
 const alternates = new WeakMap()
 
-export function hostOperation(name, task) {
+export function hostOperation(name, task, validate) {
   const method = {
     [name](...args) {
+      validate?.(args)
       if (this !== entry) {
         throw Object.assign(new Error(name + ' requires a supported script call site'), {
           code: 'ERR_SYNC_CALL_UNSUPPORTED', syscall: name,
@@ -248,9 +250,11 @@ export const fileNames = new Set([...paths, ...Object.keys(handles), 'open', 'ex
 
 export function hostSyncFiles(fs, descriptor) {
   const io = fs.promises
+  // 未经调用点转译时也应先给出同步参数错误。保留操作标记，只有文件入口使用这些校验。
+  const fileOperation = (name, task) => hostOperation(name + 'Sync', task, args => validateFileCall(name, args))
   for (const name of paths) {
     const method = name + 'Sync'
-    fs[method] = hostOperation(method, async (input, ...args) => {
+    fs[method] = fileOperation(name, async (input, ...args) => {
       if (name === 'writeFile' || name === 'appendFile') args[0] = fileData(args[0])
       if (name === 'readdir') return io.readdir(input, args[0], false)
       if (name === 'cp') return io.cp(input, args[0], args[1], true)
@@ -276,10 +280,10 @@ export function hostSyncFiles(fs, descriptor) {
       return false
     }
   })
-  fs.openSync = hostOperation('openSync', async (...args) => (await io.open(...args)).fd)
+  fs.openSync = fileOperation('open', async (...args) => (await io.open(...args)).fd)
   for (const [name, action] of Object.entries(handles)) {
     const method = name + 'Sync'
-    fs[method] = hostOperation(method, async (fd, ...args) => {
+    fs[method] = fileOperation(name, async (fd, ...args) => {
       if (!Number.isInteger(fd) || fd < 0) {
         const Failure = typeof fd === 'number' ? RangeError : TypeError
         throw Object.assign(new Failure('Invalid file descriptor'), {

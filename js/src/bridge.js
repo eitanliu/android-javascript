@@ -71,6 +71,15 @@ export function connect(port) {
   return request
 }
 
+// 在异步资源恢复调用方上下文之前报告同步异常，保留 bind 或 enter 刚刚进入的域。
+function dispatchCallback(fn, receiver, args) {
+  try {
+    Reflect.apply(fn, receiver, args)
+  } catch (error) {
+    uncaught(error, globalThis.process?.domain)
+  }
+}
+
 export function queueCallback(type, fn, args = []) {
   if (typeof fn !== 'function') {
     throw Object.assign(new TypeError('Expected a function'), { code: 'ERR_INVALID_ARG_TYPE' })
@@ -79,7 +88,7 @@ export function queueCallback(type, fn, args = []) {
   const domain = globalThis.process?.domain
   Promise.resolve().then(() => {
     try {
-      resource.runInAsyncScope(fn, undefined, ...args)
+      resource.runInAsyncScope(dispatchCallback, undefined, fn, undefined, args)
     } finally {
       resource.emitDestroy()
     }
@@ -146,7 +155,7 @@ export function installTimers(request) {
       }
       try {
         const fn = state.type === 'Immediate' ? handle._onImmediate : handle._onTimeout
-        if (fn) state.resource.runInAsyncScope(fn, handle, ...state.args)
+        if (fn) state.resource.runInAsyncScope(dispatchCallback, undefined, fn, handle, state.args)
       } finally {
         if (!state.task && !state.cleared) {
           if (state.type === 'Timeout' && handle._repeat && handle._idleTimeout !== -1 && handle._onTimeout) {

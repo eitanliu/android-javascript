@@ -5,7 +5,7 @@ import { querystring } from './querystring'
 import stripAnsi from 'strip-ansi'
 import { installConsole } from './console'
 import { utilityMethods } from './util'
-import { KeyObject } from './keys'
+import { utilityTypes } from './util-types'
 import { accessors } from './properties'
 import punycode from 'punycode/'
 import { createTty, sea } from './non-terminal'
@@ -15,11 +15,12 @@ import { testReporters } from './test-reporters'
 
 export function coreModules(constants, Socket) {
   installConsole(process)
-  util.types.isKeyObject = value => value instanceof KeyObject
-  util.types.isCryptoKey = value => typeof CryptoKey === 'function' && value instanceof CryptoKey
-  util.types.isFloat16Array = value => typeof Float16Array === 'function' && value instanceof Float16Array
-  for (const [key, value] of Object.entries(util)) {
-    if (key.startsWith('is') && typeof value === 'function') util.types[key] ??= value
+  util.types = utilityTypes()
+  // 已有脚本仍会从 types 调用旧的 util.isString 等别名，不把它们混入标准 ESM 命名导出。
+  for (const [name, value] of Object.entries(util)) {
+    if (name.startsWith('is') && typeof value === 'function' && !Object.hasOwn(util.types, name)) {
+      Object.defineProperty(util.types, name, { value, configurable: true, writable: true })
+    }
   }
   Object.assign(util, {
     TextEncoder, TextDecoder,

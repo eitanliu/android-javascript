@@ -3,6 +3,7 @@ import { isProbablePrime, isProbablySafePrime } from 'micro-rsa-dsa-dh/primality
 import { bytesToNumber, numberToVarBytesBE } from 'micro-rsa-dsa-dh/utils.js'
 import { gcd, primeSync, randBetween } from 'bigint-crypto-utils'
 import { alternateCall } from './host-sync'
+import { constructorNames } from './properties'
 
 function invalid(name, code = 'ERR_INVALID_ARG_TYPE') {
   const ErrorType = code === 'ERR_OUT_OF_RANGE' ? RangeError : TypeError
@@ -44,8 +45,8 @@ function groupOf(prime, encoding, generator, generatorEncoding) {
 
 const states = new WeakMap()
 class Exchange {
-  constructor(name) {
-    if (new.target !== DiffieHellman && typeof name !== 'string') invalid('group')
+  constructor(name, namedGroup) {
+    if (namedGroup && typeof name !== 'string') invalid('group')
     const group = typeof name === 'string' ? name.toLowerCase() : name
     const params = typeof group === 'string' ? DHGroups[group] : group
     if (!params || typeof params.p !== 'bigint') invalid('group', 'ERR_CRYPTO_UNKNOWN_DH_GROUP')
@@ -84,25 +85,34 @@ class Exchange {
   }
 }
 
-class DiffieHellmanGroup extends Exchange {}
-class DiffieHellman extends Exchange {
-  constructor(...args) {
-    super(groupOf(...args))
-  }
-  setPrivateKey(key, encoding) {
-    const state = states.get(this)
-    const data = integerKey(binary(key, encoding))
-    if (!data.length || data.length > state.prime.length) invalid('private key', 'ERR_CRYPTO_INVALID_KEYLEN')
-    const fixed = Buffer.alloc(state.prime.length)
-    fixed.set(data, fixed.length - data.length)
-    state.dh.getPublicKey(fixed)
-    state.privateKey = fixed
-    return this
-  }
-  setPublicKey(key, encoding) {
-    states.get(this).publicKey = Buffer.from(binary(key, encoding))
-    return this
-  }
+function DiffieHellmanGroup(name) {
+  return Reflect.construct(Exchange, [name, true], new.target ?? DiffieHellmanGroup)
+}
+
+function DiffieHellman(prime, encoding, generator, generatorEncoding) {
+  const group = groupOf(prime, encoding, generator, generatorEncoding)
+  return Reflect.construct(Exchange, [group, false], new.target ?? DiffieHellman)
+}
+
+// 两个原型各自拥有同一组方法，命名组没有设置密钥的入口。
+for (const key of ['generateKeys', 'computeSecret', 'getPrime', 'getGenerator', 'getPublicKey', 'getPrivateKey']) {
+  const method = Exchange.prototype[key]
+  Object.defineProperty(method, 'name', { value: 'dh' + key[0].toUpperCase() + key.slice(1) })
+  DiffieHellman.prototype[key] = DiffieHellmanGroup.prototype[key] = method
+}
+DiffieHellman.prototype.setPublicKey = function setPublicKey(key, encoding) {
+  states.get(this).publicKey = Buffer.from(binary(key, encoding))
+  return this
+}
+DiffieHellman.prototype.setPrivateKey = function setPrivateKey(key, encoding) {
+  const state = states.get(this)
+  const data = integerKey(binary(key, encoding))
+  if (!data.length || data.length > state.prime.length) invalid('private key', 'ERR_CRYPTO_INVALID_KEYLEN')
+  const fixed = Buffer.alloc(state.prime.length)
+  fixed.set(data, fixed.length - data.length)
+  state.dh.getPublicKey(fixed)
+  state.privateKey = fixed
+  return this
 }
 
 function group(name) {
@@ -185,6 +195,7 @@ function asynchronous(prepare, run) {
 }
 
 export function dhMethods(randomBytes, withEntropy) {
+  constructorNames({ DiffieHellman, DiffieHellmanGroup })
   function check(candidate, options = {}) {
     const value = unsigned(candidate, 'candidate')
     validateOptions(options)
@@ -201,9 +212,19 @@ export function dhMethods(randomBytes, withEntropy) {
       return parameters.bigint ? value : Uint8Array.from(numberToVarBytesBE(value)).buffer
     }
   }
-  const checkPrimeSync = (input, options) => check(input, options)()
-  const generatePrimeSync = (size, options) => generate(size, options)()
-  const createDiffieHellman = (...args) => new DiffieHellman(...args)
+  const checkAsync = asynchronous(check, withEntropy)
+  function checkPrime(input, options = undefined, callback) {
+    checkAsync(input, options, callback)
+  }
+  function checkPrimeSync(input, options = undefined) {
+    return check(input, options)()
+  }
+  function generatePrimeSync(size, options = undefined) {
+    return generate(size, options)()
+  }
+  function createDiffieHellman(prime, encoding, generator, generatorEncoding) {
+    return new DiffieHellman(prime, encoding, generator, generatorEncoding)
+  }
   function prepareExchange(...args) {
     return withEntropy(() => createDiffieHellman(...args))
   }
@@ -214,7 +235,7 @@ export function dhMethods(randomBytes, withEntropy) {
   return {
     DiffieHellman, DiffieHellmanGroup, getDiffieHellman: group, createDiffieHellmanGroup: group,
     createDiffieHellman,
-    checkPrimeSync, checkPrime: asynchronous(check, withEntropy),
+    checkPrimeSync, checkPrime,
     generatePrimeSync, generatePrime: asynchronous(generate, withEntropy),
   }
 }

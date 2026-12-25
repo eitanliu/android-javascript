@@ -23,6 +23,12 @@ function validateDefaultEncoding(value) {
 }
 
 const objectEncodings = new WeakMap()
+const readableSubclasses = new Set()
+
+// HTTP 类型在引导时已声明。安装会话公开的构造器后，让它们的 super() 也经过相同选项校验和事件初始化。
+export function registerReadable(Type) {
+  readableSubclasses.add(Type)
+}
 
 // 流库会将所有假值替换成 utf8。只在构造器读取选项时检查，让 getter 保持原来的次数和接收者。
 function installDefaultEncoding() {
@@ -63,6 +69,7 @@ function installDefaultEncoding() {
     stream[name] = Checked
   }
   const from = stream.Readable.from
+  for (const Type of readableSubclasses) Object.setPrototypeOf(Type, stream.Readable)
   stream.Readable.from = (iterable, options) => {
     const settings = { ...options }
     const value = from(iterable, checked(settings))
@@ -314,6 +321,7 @@ export function streamModules(bufferModule, zlib) {
     const method = Readable.prototype[name]
     if (method.name !== name) Object.defineProperty(method, 'name', { value: name })
   }
+  Object.defineProperty(Readable.prototype, 'compose', { enumerable: true })
   globalThis.Blob ??= MemoryBlob
   globalThis.File ??= MemoryFile
   installBuffer(bufferModule)

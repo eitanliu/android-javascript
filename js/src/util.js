@@ -8,6 +8,7 @@ import { setTraceSigInt } from './signals'
 import { addAbortListener } from './event-target'
 import { invalidArgumentType } from './platform-operations'
 import stripAnsi from 'strip-ansi'
+import { constructorNames } from './properties'
 
 const wrapCallback = util.promisify
 const customPromise = Symbol.for('nodejs.util.promisify.custom')
@@ -105,6 +106,15 @@ function promisify(fn) {
 }
 promisify.custom = customPromise
 
+function mimeError(field, value, offset) {
+  const suffix = offset >= 0 ? ' at ' + offset : ''
+  throw Object.assign(new TypeError('The MIME syntax for a ' + field + ' in "' + value + '" is invalid' + suffix), {
+    code: 'ERR_INVALID_MIME_SYNTAX',
+  })
+}
+
+const invalidToken = /[^!#$%&'*+\-.^_\x60|~\w]/
+
 class MIMEParams {
   #mime
   constructor(mime = new Mime('text/plain')) {
@@ -120,6 +130,11 @@ class MIMEParams {
     return this.#mime.parameters.has(key)
   }
   set(key, value) {
+    key = ''.concat(key)
+    value = ''.concat(value)
+    if (!key || invalidToken.test(key)) mimeError('parameter name', key, key.search(invalidToken))
+    const invalid = value.search(/[^\t\x20-\x7e\x80-\xff]/)
+    if (invalid !== -1) mimeError('parameter value', value, invalid)
     this.#mime.parameters.set(key, value)
   }
   entries() {
@@ -131,19 +146,25 @@ class MIMEParams {
   values() {
     return this.#mime.parameters.values()
   }
-  [Symbol.iterator]() {
-    return this.entries()
-  }
   toString() {
     return this.#mime.toString().slice(this.#mime.essence.length + 1)
   }
-  toJSON() {
-    return this.toString()
-  }
 }
 
-class MIMEType extends Mime {
-  #params = new MIMEParams(this)
+class MIMEType {
+  #mime
+  #params
+  constructor(input) {
+    const text = ''.concat(input)
+    try {
+      this.#mime = new Mime(text)
+    } catch {
+      const [type, subtype] = text.trim().split('/', 2)
+      if (!type || !subtype && !text.includes('/') || invalidToken.test(type)) mimeError('type', text, type.search(invalidToken))
+      mimeError('subtype', text, subtype?.split(';', 1)[0].trimEnd().search(invalidToken))
+    }
+    this.#params = new MIMEParams(this.#mime)
+  }
   static parse(input) {
     try {
       return new MIMEType(input)
@@ -154,10 +175,39 @@ class MIMEType extends Mime {
   get params() {
     return this.#params
   }
-  toJSON() {
-    return this.toString()
+  get type() {
+    return this.#mime.type
+  }
+  set type(value) {
+    const input = ''.concat(value)
+    if (!input || invalidToken.test(input)) mimeError('type', input, input.search(invalidToken))
+    this.#mime.type = input
+  }
+  get subtype() {
+    return this.#mime.subtype
+  }
+  set subtype(value) {
+    const input = ''.concat(value)
+    if (!input || invalidToken.test(input)) mimeError('subtype', input, input.search(invalidToken))
+    this.#mime.subtype = input
+  }
+  get essence() {
+    return this.#mime.essence
+  }
+  toString() {
+    return this.#mime.toString()
   }
 }
+
+constructorNames({ MIMEType, MIMEParams })
+for (const Type of [MIMEType, MIMEParams]) {
+  Object.defineProperty(Type.prototype, 'toJSON', {
+    value: Type.prototype.toString, writable: true, configurable: true,
+  })
+}
+Object.defineProperty(MIMEParams.prototype, Symbol.iterator, {
+  value: MIMEParams.prototype.entries, writable: true, configurable: true,
+})
 
 function parseEnv(input) {
   if (typeof input !== 'string') throw new TypeError('Expected a string')
@@ -200,16 +250,72 @@ function diff(actual, expected) {
     change.value.map(value => [change.added ? -1 : change.removed ? 1 : 0, value]))
 }
 
-function styleText(style, text, options = {}) {
-  const styles = Array.isArray(style) ? style : [style]
-  for (const name of styles) {
-    if (!Object.hasOwn(NODE_STYLES, name)) throw Object.assign(new TypeError('Unknown style'), { code: 'ERR_INVALID_ARG_VALUE' })
+function debuglog(section, callback) {
+  let output
+  let enabled
+  const active = () => {
+    const name = String(section).toUpperCase()
+    const patterns = (process.env.NODE_DEBUG || '').toUpperCase().split(',')
+    return patterns.some(pattern => pattern && new RegExp('^' +
+      pattern.replace(/[.+?^$(){}|[\]\\]/g, '\\$&').replaceAll('*', '.*') + '$').test(name))
   }
-  if (options.validateStream !== false && !options.stream?.isTTY) return text
-  return styles.reduceRight((value, key) => {
-    const [start, end] = NODE_STYLES[key]
-    return '\x1b[' + start + 'm' + value + '\x1b[' + end + 'm'
-  }, text)
+  const descriptor = { configurable: true, enumerable: true, get: () => enabled ??= active() }
+  const logger = (...args) => {
+    if (enabled === false) return
+    if (!output) {
+      enabled = active()
+      output = enabled
+        ? (...values) => process.stderr.write(String(section).toUpperCase() + ' ' + process.pid + ': ' + formatValues({}, ...values) + '\n')
+        : () => {}
+      Object.defineProperty(output, 'enabled', descriptor)
+      if (typeof callback === 'function') callback(output)
+    }
+    output(...args)
+  }
+  Object.defineProperty(logger, 'enabled', descriptor)
+  return logger
+}
+
+function styleText(style, text, options) {
+  if (typeof text !== 'string') invalidArgumentType('text', 'of type string', text)
+  if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options))) {
+    invalidArgumentType('options', 'of type object', options)
+  }
+  const validate = options?.validateStream ?? true
+  if (typeof validate !== 'boolean') invalidArgumentType('options.validateStream', 'of type boolean', validate)
+  const stream = validate && (options?.stream ?? process.stdout)
+  if (validate && !stream?._readableState && !stream?._writableState &&
+      !(stream instanceof ReadableStream) && !(stream instanceof WritableStream)) {
+    invalidArgumentType('stream', 'an instance of ReadableStream, WritableStream, or Stream', stream)
+  }
+  const styles = Array.isArray(style) ? style : [style]
+  let open = ''
+  let close = ''
+  let formatted = text
+  for (const name of styles) {
+    if (name === 'none') continue
+    let codes = Object.hasOwn(NODE_STYLES, name) ? NODE_STYLES[name] : undefined
+    if (typeof name === 'string' && name.startsWith('#')) {
+      if (!/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(name)) {
+        throw Object.assign(new TypeError("The argument 'format' must be a valid hex color (#RGB or #RRGGBB). Received " + inspect(name)), {
+          code: 'ERR_INVALID_ARG_VALUE',
+        })
+      }
+      const hex = name.length === 4 ? name.slice(1).replace(/./g, '$&$&') : name.slice(1)
+      codes = ['38;2;' + hex.match(/../g).map(part => parseInt(part, 16)).join(';'), 39]
+    }
+    if (!codes) throw Object.assign(new TypeError('Unknown style'), { code: 'ERR_INVALID_ARG_VALUE' })
+    const [start, end] = codes
+    const before = '\x1b[' + start + 'm'
+    const after = '\x1b[' + end + 'm'
+    open += before
+    close = after + close
+    formatted = formatted.replaceAll(after, (match, offset) => {
+      if (offset + match.length === formatted.length) return match
+      return start === 1 || start === 2 ? after + before : before
+    })
+  }
+  return validate && !stream.isTTY ? text : open + formatted + close
 }
 
 function scheduled(fn, interval, limit, options = {}) {
@@ -292,7 +398,7 @@ export function utilityMethods(constants) {
     MIMEType, MIMEParams, parseArgs, parseEnv, diff, styleText, aborted, inspect, formatWithOptions, promisify,
     transferableAbortController, transferableAbortSignal, setTraceSigInt,
     format: (...args) => args.length ? formatWithOptions({}, ...args) : '',
-    debug: util.debuglog,
+    debug: debuglog, debuglog,
     markPromiseAsHandled(promise) {
       if (!(promise instanceof Promise)) throw new TypeError('Expected a promise')
       promise.catch(() => {})

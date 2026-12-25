@@ -1,7 +1,7 @@
 import path from 'path-browserify'
 import { Superblock } from '@jsonjoy.com/fs-core'
 import { utf8Stream } from './utf8-stream'
-import { splitSeconds, statDates, StatFs, umask } from './file-metadata'
+import { splitSeconds, Stats, StatFs, umask, volumeStats } from './file-metadata'
 import { attachFileStreams } from './file-streams'
 import { directoryListing } from './volumes'
 import { installGlob } from './glob'
@@ -45,7 +45,7 @@ function preciseTimes(fs, store) {
       } else stat[name + 'Ms'] = seconds * 1000 + nanos / 1e6
       delete stat[name]
     }
-    return stat
+    return volumeStats(stat, bigint)
   }
 }
 
@@ -103,6 +103,21 @@ function directoryEntries(fs) {
       return read.call(this, (error, value) => error ? callback(error) : callback(null, next(this, value)))
     },
   })
+  for (const name of ['processReadResult', 'readSyncRecursive']) {
+    Object.defineProperty(fs.Dir.prototype, name, { enumerable: false })
+  }
+  // 目录枚举仍由内存卷创建条目。调用方手动构造的条目使用同一个原型和类型判断。
+  fs.Dirent = new Proxy(fs.Dirent, {
+    construct(Type, [name, type, parentPath], target) {
+      const entry = Reflect.construct(Type, [], target)
+      entry.name = name
+      entry.parentPath = parentPath
+      entry.mode = modes[type] ?? 0
+      delete entry.path
+      return entry
+    },
+  })
+  fs.Dirent.prototype.constructor = fs.Dirent
 }
 
 export function memoryVolume(heapBytes = 0) {
@@ -128,8 +143,8 @@ export function memoryVolume(heapBytes = 0) {
   for (const key of ['ReadStream', 'WriteStream']) {
     Object.defineProperty(volume, key, { configurable: true, get: () => fs[key] })
   }
-  statDates(fs.Stats)
   preciseTimes(fs, store)
+  fs.Stats = Stats
   directoryEntries(fs)
   installGlob(fs, true)
   store.fromNestedJSON({
@@ -158,7 +173,7 @@ export function memoryVolume(heapBytes = 0) {
       type: 0x858458f6, bsize, frsize: bsize, blocks, bfree, bavail: bfree, files, ffree: files - nodes.length,
     }, options.bigint)
   }
-  fs.promises.statfs = async (file, options) => fs.statfsSync(file, options)
+  fs.promises.statfs = async (file, options = undefined) => fs.statfsSync(file, options)
   fs.statfs = (file, options, callback) => {
     if (typeof options === 'function') {
       callback = options

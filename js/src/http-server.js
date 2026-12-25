@@ -3,6 +3,7 @@ import { Readable, Stream } from '@jspm/core/nodelibs/stream'
 import { disposeListener, enumerableMethods, serverApi, serverOptions } from './server'
 import { constructorNames } from './properties'
 import { invalidArgumentType } from './platform-operations'
+import { registerReadable } from './streams'
 
 const STATUS_CODES = NODE_HTTP_STATUS_CODES
 export const maxHeaders = 16 * 1024
@@ -41,31 +42,48 @@ function isValidHeaderValue(value, options) {
   return validation === 'relaxed' ? !/[\0\r\n\u0100-\uffff]/.test(value) : !/[^\t\x20-\x7e\x80-\xff]/.test(value)
 }
 
-export function validateHeaderName(name, label = 'Header name') {
-  if (!isValidHeaderName(name)) {
-    throw Object.assign(new TypeError(label + ' must be a valid HTTP token ["' + name + '"]'), { code: 'ERR_INVALID_HTTP_TOKEN' })
-  }
+function headerError(code, message) {
+  const error = Object.assign(new TypeError(message), { code })
+  Object.defineProperty(error, 'toString', {
+    configurable: true, writable: true,
+    value() {
+      return this.name + ' [' + this.code + ']: ' + this.message
+    },
+  })
+  error.stack = error.toString()
+  throw error
 }
 
-export function validateHeaderValue(name, value) {
-  if (!isValidHeaderValue(value)) {
-    const code = value === undefined ? 'ERR_HTTP_INVALID_HEADER_VALUE' : 'ERR_INVALID_CHAR'
-    const message = value === undefined ? 'Invalid value "undefined" for header "' + name + '"'
-      : 'Invalid character in header content ["' + name + '"]'
-    throw Object.assign(new TypeError(message), { code })
-  }
-}
-
-for (const validate of [validateHeaderName, validateHeaderValue]) {
-  validate.withoutStackTrace = (...args) => {
+// 公开包装器从调用处捕获堆栈；withoutStackTrace 共享同一份参数校验而不创建多余的堆栈帧。
+function headerValidator(name, check) {
+  function validate(...args) {
     try {
-      validate(...args)
+      check(...args)
     } catch (error) {
-      error.stack = error.name + ' [' + error.code + ']: ' + error.message
+      if (error instanceof TypeError && error.code) {
+        Error.captureStackTrace?.(error, validate)
+        if (typeof error.stack === 'string') error.stack = error.stack.replace(/^[^\n]*/, () => error.toString())
+      }
       throw error
     }
   }
+  Object.defineProperty(validate, 'name', { value: name })
+  validate.withoutStackTrace = check
+  return validate
 }
+
+export const validateHeaderName = headerValidator('validateHeaderName', (name, label) => {
+  if (!isValidHeaderName(name)) {
+    headerError('ERR_INVALID_HTTP_TOKEN', (label || 'Header name') + ' must be a valid HTTP token ["' + name + '"]')
+  }
+})
+
+export const validateHeaderValue = headerValidator('validateHeaderValue', (name, value, lenient) => {
+  if (value === undefined) headerError('ERR_HTTP_INVALID_HEADER_VALUE', 'Invalid value "undefined" for header "' + name + '"')
+  if (!isValidHeaderValue('' + value, lenient ? { httpValidation: 'relaxed' } : undefined)) {
+    headerError('ERR_INVALID_CHAR', 'Invalid character in header content ["' + name + '"]')
+  }
+})
 
 function checkHeader(name, value) {
   validateHeaderName(name)
@@ -548,6 +566,7 @@ ServerResponse.prototype.statusCode = 200
 ServerResponse.prototype.statusMessage = undefined
 ServerResponse.prototype.writeHeader = ServerResponse.prototype.writeHead
 constructorNames({ IncomingMessage, OutgoingMessage, ServerResponse })
+registerReadable(IncomingMessage)
 enumerableMethods(IncomingMessage, ['setTimeout'])
 for (const key of ['connection', 'headers', 'headersDistinct', 'trailers', 'trailersDistinct']) {
   Object.defineProperty(IncomingMessage.prototype, key, { configurable: false })

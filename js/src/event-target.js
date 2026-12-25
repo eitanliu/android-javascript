@@ -13,6 +13,7 @@ setWarningHandler(({ code, message, args }) => {
 })
 
 const registrations = new WeakMap()
+export const targetListenerChanges = new WeakMap()
 const hybridDispatch = Symbol.for('nodejs.internal.kHybridDispatch')
 const routes = new WeakMap()
 const dispatched = new WeakSet()
@@ -114,6 +115,12 @@ export class Event extends BaseEvent {
   }
   get timeStamp() {
     return this.#timeStamp
+  }
+  get returnValue() {
+    return !super.defaultPrevented
+  }
+  set returnValue(value) {
+    if (!value) super.preventDefault()
   }
   get type() {
     // 分发键和显式事件的 type 可以不同。底层派发器首先按 type 查找监听器，回调仍读取事件自己的类型。
@@ -242,6 +249,7 @@ export class EventTarget extends Base {
     if (signal) item.aborts = [addAbortListener(signal, remove)]
     list.push(item)
     super.addEventListener(name, invoke, { capture: useCapture, passive })
+    targetListenerChanges.get(this)?.(name, list.length, true)
     if (name === 'abort') retain(this)
   }
 
@@ -259,6 +267,7 @@ export class EventTarget extends Base {
     super.removeEventListener(name, item.invoke, useCapture)
     for (const subscription of item.aborts ?? []) subscription[Symbol.dispose]()
     if (!list.length) registrations.get(this).delete(name)
+    targetListenerChanges.get(this)?.(name, list.length, false)
     if (name === 'abort') retain(this)
   }
 
@@ -313,6 +322,11 @@ export class EventTarget extends Base {
   }
 }
 
+// 暴露事件自身的标准成员，同时复用底层派发器对被动监听器和可取消状态的处理。
+for (const key of ['preventDefault', 'cancelable', 'defaultPrevented', 'bubbles', 'composed', 'isTrusted']) {
+  const descriptor = Object.getOwnPropertyDescriptor(BaseEvent.prototype, key)
+  Object.defineProperty(Event.prototype, key, { ...descriptor, enumerable: true, configurable: key !== 'isTrusted' })
+}
 for (const Type of [Event, EventTarget]) {
   for (const name of Object.getOwnPropertyNames(Type.prototype)) {
     if (name !== 'constructor') Object.defineProperty(Type.prototype, name, { enumerable: true })
