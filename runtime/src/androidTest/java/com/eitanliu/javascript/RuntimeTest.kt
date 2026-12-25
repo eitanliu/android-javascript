@@ -18,6 +18,34 @@ import org.junit.Test
 class RuntimeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 在会话启动后计数，确认首次同步调用才实例化对应模块，重复调用复用实例。
+    @Test
+    fun lazyCompressionCodecs() = runBlocking {
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession().use { session ->
+                val result = session.execute(
+                    """
+                    const z = require('node:zlib')
+                    const instantiate = WebAssembly.instantiate
+                    let count = 0
+                    WebAssembly.instantiate = (...args) => {
+                      count++
+                      return instantiate(...args)
+                    }
+                    const values = [z.gunzipSync(z.gzipSync('gzip')).toString(), count]
+                    const table = { pack: Reflect.get(z, ['brotli', 'CompressSync'].join('')) }
+                    values.push(z.brotliDecompressSync(table.pack('br')).toString(), count)
+                    const compress = Reflect.get(z, 'zstdCompressSync')
+                    values.push(z.zstdDecompressSync(compress('zstd')).toString(), count)
+                    values.push(Buffer.isBuffer(z.brotliCompressSync('again')), count)
+                    values
+                    """.trimIndent(),
+                )
+                assertEquals("""["gzip",0,"br",1,"zstd",2,true,2]""", result)
+            }
+        }
+    }
+
     // 会话信号不会触达其他会话或宿主进程，异常终止不执行普通退出监听器。
     @Test
     fun signalsStayInTheCallingSession() = runBlocking {

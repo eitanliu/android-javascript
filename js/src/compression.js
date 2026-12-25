@@ -5,6 +5,28 @@ import initBrotli, { compress as brotli, DecompressStream } from '../node_module
 import { initialize as initZstd } from '../node_modules/@bokuweb/zstd-wasm/dist/esm/module.js'
 import { compress as zstd } from '../node_modules/@bokuweb/zstd-wasm/dist/esm/simple/compress.js'
 import { Decompress } from 'fzstd'
+import { alternateCall } from './host-sync'
+
+// 同一会话内并发的首次调用共享初始化，失败后允许新请求重试。
+function lazyCodec(request, name, initialize) {
+  let pending
+  const load = async () => {
+    const key = await request('codec', [name]).promise
+    return android.consumeNamedDataAsArrayBuffer(key)
+  }
+  return {
+    ready: false,
+    ensure() {
+      pending ??= initialize(load).then(() => {
+        this.ready = true
+      }, error => {
+        pending = undefined
+        throw error
+      })
+      return pending
+    },
+  }
+}
 
 function outputLimit(options) {
   const size = options.maxOutputLength
@@ -47,7 +69,7 @@ function bytes(value) {
 const processSync = Symbol('processSync')
 
 // 一次性调用与流式入口共用编解码器，info 返回实际使用的实例和它消耗的字节数。
-function installCodec(name, Type) {
+function installCodec(name, Type, codec) {
   const key = name[0].toLowerCase() + name.slice(1)
   Object.defineProperty(Type, 'name', { value: name })
   zlib[name] = Type
@@ -56,9 +78,19 @@ function installCodec(name, Type) {
     const data = bytes(input)
     const limit = outputLimit(options ?? {})
     const engine = new Type(options ?? {}, processSync)
+    if (codec && !codec.ready) {
+      throw Object.assign(new Error(name + ' requires a supported initial call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
+    }
     const buffer = engine[processSync](data)
     checkOutput(buffer.length, limit)
     return options?.info ? { buffer, engine } : buffer
+  }
+  if (codec) {
+    const sync = zlib[key + 'Sync']
+    alternateCall(sync, async (input, options) => {
+      if (!codec.ready) await codec.ensure()
+      return sync(input, options)
+    })
   }
   zlib[key] = (input, options, callback) => {
     if (typeof options === 'function') {
@@ -168,7 +200,7 @@ function literalBlocks(data, first, output) {
   }
 }
 
-function register(name) {
+function register(name, codec) {
   const key = name[0].toUpperCase() + name.slice(1)
   const brotliMode = name.startsWith('brotli')
   const encode = name.endsWith('Compress')
@@ -299,6 +331,13 @@ function register(name) {
       if (final) this.#complete = true
     }
     _transform(chunk, encoding, done) {
+      if (codec && !codec.ready) {
+        codec.ensure().then(() => {
+          if (this.destroyed) done()
+          else this._transform(chunk, encoding, done)
+        }, done)
+        return
+      }
       try {
         const command = commands.get(chunk)
         if (command !== undefined) {
@@ -317,6 +356,13 @@ function register(name) {
       }
     }
     _flush(done) {
+      if (codec && !codec.ready) {
+        codec.ensure().then(() => {
+          if (this.destroyed) done()
+          else this._flush(done)
+        }, done)
+        return
+      }
       try {
         this.#drain(true)
         done()
@@ -339,7 +385,7 @@ function register(name) {
       this.flush(2, callback)
     }
   }
-  installCodec(key, Codec)
+  installCodec(key, Codec, codec)
 }
 
 // 将压缩库的旧式流接入和其他内置模块相同的 Transform、背压及销毁生命周期。
@@ -413,7 +459,7 @@ function legacyStream(name) {
   installCodec(name, CompressionStream)
 }
 
-export async function compression(wasmCodecs) {
+export function compression(wasmCodecs, request) {
   zlib.constants = { ...NODE_ZLIB_CONSTANTS, ...Object.fromEntries(Object.entries(zlib).filter(([name]) => name.startsWith('Z_'))) }
   for (const [key, value] of Object.entries(zlib.constants)) {
     if (!key.startsWith('BROTLI_')) zlib[key] ??= value
@@ -427,12 +473,10 @@ export async function compression(wasmCodecs) {
   }
   register('zstdDecompress')
   if (wasmCodecs && typeof WebAssembly === 'object') {
-    const load = name => android.consumeNamedDataAsArrayBuffer(name)
-    await Promise.all([
-      load('brotli').then(data => initBrotli(data)),
-      initZstd(() => load('zstd')),
-    ])
-    for (const name of ['brotliCompress', 'brotliDecompress', 'zstdCompress']) register(name)
+    const brotliCodec = lazyCodec(request, 'brotli', load => load().then(initBrotli))
+    register('brotliCompress', brotliCodec)
+    register('brotliDecompress', brotliCodec)
+    register('zstdCompress', lazyCodec(request, 'zstd', initZstd))
   }
   const codes = {}
   for (const name of ['Z_OK', 'Z_STREAM_END', 'Z_NEED_DICT', 'Z_ERRNO', 'Z_STREAM_ERROR', 'Z_DATA_ERROR',

@@ -7,6 +7,8 @@ const bootstrap = fs.readFileSync(path.join(assets, 'bootstrap.js'), 'utf8')
 
 module.exports = async function sandbox(sources = {}, functions = {}, system = {}) {
   const timers = new Map()
+  const codecs = new Map()
+  const codecRequests = []
   let exit
   const termination = new Promise(resolve => { exit = resolve })
   const port = {
@@ -30,6 +32,12 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
         queueMicrotask(() => reply({ error: 'Socket access denied', code: 'EACCES' }))
         return
       }
+      if (method === 'codec') {
+        codecRequests.push(args[0])
+        codecs.set('codec-' + id, args[0])
+        queueMicrotask(() => reply({ result: 'codec-' + id }))
+        return
+      }
       if (method === 'random') {
         queueMicrotask(() => reply({ result: randomBytes(args[0]).toString('base64') }))
         return
@@ -50,7 +58,9 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   const context = vm.createContext({
     android: {
       getNamedPort: async () => port,
-      async consumeNamedDataAsArrayBuffer(name) {
+      async consumeNamedDataAsArrayBuffer(key) {
+        const name = codecs.get(key)
+        codecs.delete(key)
         if (!['brotli', 'zstd'].includes(name)) throw new Error('Unknown test codec')
         const file = path.join(assets, name + '.wasm')
         return Uint8Array.from(fs.readFileSync(file)).buffer
@@ -63,6 +73,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
     context.evaluateScript(...args),
     termination.then(exitCode => { throw Object.assign(new Error('Session exited'), { exitCode }) }),
   ])
+  run.codecRequests = codecRequests
   run.close = () => {
     for (const timer of timers.values()) clearTimeout(timer)
     timers.clear()

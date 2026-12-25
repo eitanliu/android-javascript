@@ -78,12 +78,16 @@ class HostBridge(
     }
 
     @Synchronized
-    fun attach(sandbox: JavaScriptSandbox, isolate: JavaScriptIsolate) {
+    fun attach(
+        sandbox: JavaScriptSandbox,
+        isolate: JavaScriptIsolate,
+        provideCodec: suspend (String, String) -> Unit,
+    ) {
         check(port == null)
         if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_MESSAGE_PORTS)) {
             port = isolate.createMessageChannel("runtime", dispatcher.asExecutor()) { message ->
                 try {
-                    receive(message.string)
+                    receive(message.string, provideCodec)
                 } catch (_: Exception) {
                     isolate.close()
                     close()
@@ -94,7 +98,7 @@ class HostBridge(
         }
     }
 
-    private fun receive(data: String) {
+    private fun receive(data: String, provideCodec: suspend (String, String) -> Unit) {
         val request = Json.parseToJsonElement(data).jsonObject
         val id = request.getValue("id").jsonPrimitive.long
         val method = request.getValue("method").jsonPrimitive.content
@@ -126,6 +130,11 @@ class HostBridge(
                     "delay" -> {
                         delay(args.first().jsonPrimitive.long.coerceIn(1, Int.MAX_VALUE.toLong()))
                         null
+                    }
+                    "codec" -> {
+                        val name = "codec-$id"
+                        provideCodec(args.single().jsonPrimitive.content, name)
+                        JsonPrimitive(name)
                     }
                     "random" -> {
                         val size = args.first().jsonPrimitive.int

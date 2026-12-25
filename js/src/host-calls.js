@@ -31,10 +31,19 @@ function moduleName(name) {
   if (name === 'process' || name === 'node:process') return 'process'
   if (name === 'os' || name === 'node:os') return 'os'
   if (name === 'crypto' || name === 'node:crypto') return 'crypto'
+  if (name === 'zlib' || name === 'node:zlib') return 'zlib'
   if (typeof name === 'string' && /^(?:node:)?assert(?:\/strict)?$/.test(name)) return 'assert'
 }
 
 function member(kind, key) {
+  if (kind?.codecKeys) {
+    if (key === undefined || kind.codecKeys.has(String(key)) || kind.codecKeys.has(undefined)) return 'codec'
+    return
+  }
+  if (kind === 'zlib') {
+    if (key === 'default') return kind
+    if (key === undefined || ['brotliCompressSync', 'brotliDecompressSync', 'zstdCompressSync'].includes(key)) return 'codec'
+  }
   if (kind?.exposed?.has(key)) return 'published'
   if (kind === 'assert' && key === 'strict') return 'assert'
   if (kind === 'fs' && (key === 'readdirSync' || key === 'globSync')) return 'filesArray'
@@ -152,7 +161,9 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       }
     } else if (pattern.type === 'AssignmentPattern') bind(pattern.left, scope, value, fields)
     else if (pattern.type === 'RestElement') bind(pattern.argument, scope)
-    else if (pattern.type === 'ArrayPattern') for (const item of pattern.elements) bind(item, scope)
+    else if (pattern.type === 'ArrayPattern') {
+      pattern.elements.forEach((item, index) => bind(item, scope, value, [...fields, index]))
+    }
   }
   function walk(node, parent, scope, owner) {
     if (!node?.type) return
@@ -182,9 +193,17 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       statements.add(node.start)
     }
     if (node.type === 'VariableDeclarator') {
-      bind(node.id, parent.kind === 'var' ? owner.scope : scope, node.init)
+      const target = parent.kind === 'var' ? owner.scope : scope
+      bind(node.id, target, node.init)
+      // 从编解码函数表中逐行解构时，只标记包含 WASM 同步方法的列。
+      if (node.id.type === 'ArrayPattern' && scope.rows) {
+        node.id.elements.forEach((item, index) => {
+          if (item?.type === 'Identifier') target.names.get(item.name).column = scope.rows.map(row => row?.elements?.[index])
+        })
+      }
       if (parent.kind === 'const' && node.id.type === 'Identifier') scope.names.get(node.id.name).constant = true
     }
+    if (node.type === 'ForOfStatement' && node.right.type === 'ArrayExpression') scope.rows = node.right.elements
     if (owner === root && node.type === 'AssignmentExpression' && node.operator === '=' &&
         parent.type === 'ExpressionStatement' && scope === root.scope && node.left.type === 'MemberExpression' &&
         ['globalThis', 'global'].includes(node.left.object.name) && typeof property(node.left) === 'string') {
@@ -251,11 +270,12 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     return property(node) ?? (node.computed ? staticText(node.property) : undefined)
   }
   function indirect(kind) {
-    return ['usage', 'memoryUsage', 'control', 'reportCall', 'published', 'random'].includes(kind) ||
+    return ['usage', 'memoryUsage', 'control', 'reportCall', 'published', 'random', 'codec'].includes(kind) ||
       (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(kind))
   }
   // 跟踪实际递归链，循环别名在重入时停止，合法别名不设层数上限。
   const resolving = new WeakSet()
+  const codecTables = new WeakMap()
   function kind(node) {
     if (!node) return
     if (typeof node === 'string' || node.exposed) return node
@@ -268,11 +288,34 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     }
   }
   function resolveKind(node) {
-    if (node.type === 'ArrayExpression') return 'array'
+    if (node.type === 'ObjectExpression' || node.type === 'ArrayExpression') {
+      if (codecTables.has(node)) return codecTables.get(node)
+      const codecKeys = new Set()
+      if (node.type === 'ArrayExpression') {
+        node.elements.forEach((item, index) => {
+          if (kind(item) === 'codec') codecKeys.add(String(index))
+        })
+      } else {
+        for (const prop of node.properties) {
+          if (prop.type !== 'Property' || prop.kind !== 'init') continue
+          const name = methodName(prop)
+          const key = name === undefined ? undefined : String(name)
+          if (kind(prop.value) === 'codec') codecKeys.add(key)
+          else codecKeys.delete(key)
+        }
+      }
+      const table = codecKeys.size ? { codecKeys } : node.type === 'ArrayExpression' ? 'array' : undefined
+      codecTables.set(node, table)
+      return table
+    }
+    if (node.type === 'ConditionalExpression' && (kind(node.consequent) === 'codec' || kind(node.alternate) === 'codec')) {
+      return 'codec'
+    }
     if (node.type === 'Identifier') {
       for (let scope = scopes.get(node); scope; scope = scope.parent) {
         if (!scope.names.has(node.name)) continue
-        const { value, fields } = scope.names.get(node.name)
+        const { value, fields, column, codec } = scope.names.get(node.name)
+        if (codec || column?.some(item => kind(item) === 'codec')) return 'codec'
         return fields.reduce(member, kind(value))
       }
       return globalBinding(node.name, node)
@@ -299,6 +342,10 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       return 'asyncLog'
     }
     if (node.type === 'CallExpression') {
+      if (node.callee.type === 'MemberExpression' && methodName(node.callee) === 'get' &&
+          kind(node.callee.object) === 'reflect' && kind(node.arguments[0]) === 'zlib') {
+        return member('zlib', staticText(node.arguments[1]))
+      }
       if (node.callee.type === 'MemberExpression' && methodName(node.callee) === 'bind') {
         const target = kind(node.callee.object)
         if (indirect(target)) return target
@@ -314,6 +361,17 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     return frames.get(node)
   }
 
+  // 只跟踪可定位的本地函数参数，不执行用户代码，也不改变未知回调的同步边界。
+  for (const { node } of calls) {
+    if (node.type !== 'CallExpression') continue
+    const frame = kind(node.callee)
+    if (!frame?.callable) continue
+    for (const [index, argument] of node.arguments.entries()) {
+      if (argument.type === 'SpreadElement') break
+      const param = frame.node.params[index]
+      if (param?.type === 'Identifier' && kind(argument) === 'codec') frame.scope.names.get(param.name).codec = true
+    }
+  }
   for (const value of exported.values()) {
     const frame = kind(value)
     if (frame?.node) frame.exported = true
@@ -375,6 +433,12 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       const fn = node.callee.object
       const target = kind(fn)
       const method = methodName(node.callee)
+      if (callee === 'codec' && target?.codecKeys) {
+        call.receiver = fn
+        call.adapter = 'codecTable'
+        owner.active = true
+        continue
+      }
       if (method === 'bind' && indirect(target)) {
         call.binding = fn
         continue
@@ -398,7 +462,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       continue
     }
     if (callee === 'usage' || callee === 'memoryUsage' || callee === 'control' || callee === 'reportCall' || callee === 'published' ||
-        callee === 'random' || (callee === 'randomBytes' && node.arguments.length <= 1) ||
+        callee === 'codec' || callee === 'random' || (callee === 'randomBytes' && node.arguments.length <= 1) ||
         callee?.exposed?.has('default') ||
         (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(callee)) ||
         (callee === 'require' && typeof name === 'string' && depends?.(name)?.suspends)) {

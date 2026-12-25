@@ -194,7 +194,16 @@ private class Session(
     }
 
     suspend fun initialize(sandbox: JavaScriptSandbox, source: String, context: Context) {
-        bridge.attach(sandbox, isolate)
+        val wasmCodecs = sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER) &&
+            sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_WASM_COMPILATION)
+        bridge.attach(sandbox, isolate) { codec, name ->
+            check(wasmCodecs)
+            require(codec == "brotli" || codec == "zstd")
+            val bytes = withContext(Dispatchers.IO) {
+                context.assets.open("$RUNTIME_ASSETS/$codec.wasm").use { it.readBytes() }
+            }
+            isolate.provideNamedData(name, bytes)
+        }
         if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_CONSOLE_MESSAGING)) {
             isolate.setConsoleCallback(Dispatchers.Default.limitedParallelism(1).asExecutor()) { message ->
                 if (!closed.get()) {
@@ -210,19 +219,6 @@ private class Session(
             bridge.terminated(info, ::close)
         }
         withContext(Dispatchers.Default) {
-            val wasmCodecs = if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER) &&
-                sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_WASM_COMPILATION)
-            ) {
-                for (codec in listOf("brotli", "zstd")) {
-                    val bytes = withContext(Dispatchers.IO) {
-                        context.assets.open("$RUNTIME_ASSETS/$codec.wasm").use { it.readBytes() }
-                    }
-                    isolate.provideNamedData(codec, bytes)
-                }
-                true
-            } else {
-                false
-            }
             val files = JsonObject(options.modules.mapValues { JsonPrimitive(it.value) })
             val names = JsonArray(options.functions.keys.map { JsonPrimitive(it) })
             val boundSockets = bridge.reserveSockets()

@@ -87,7 +87,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     Object.defineProperty(crypto.constants, 'OPENSSL_VERSION_NUMBER', version)
   }
   globalThis.crypto ??= crypto.webcrypto
-  const zlib = await compression(system.wasmCodecs)
+  const zlib = compression(system.wasmCodecs, request)
   globalThis.performance ??= performance
   constructorNames({ URL, URLSearchParams, FormData, Headers, Request, Response }, true)
   Object.assign(globalThis, {

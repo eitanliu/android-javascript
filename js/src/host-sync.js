@@ -64,6 +64,15 @@ operationTarget.receiver = value => new Proxy(Object.create(null), {
   },
 })
 
+// 动态索引可能选中表内的普通方法，保留其接收者并只读取一次属性。
+operationTarget.codecTable = value => new Proxy(Object.create(null), {
+  get(_, key) {
+    const method = value[key]
+    if (typeof method !== 'function') return method
+    return alternates.get(method) ?? method.bind(value)
+  },
+})
+
 // 保留普通绑定函数的接收者和预填参数。只有可等待的调用点可以进入宿主版本。
 operationTarget.binding = value => ({
   bind(receiver, ...args) {

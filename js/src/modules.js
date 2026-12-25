@@ -92,6 +92,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     for (const file of requirements.keys()) if (!completed.has(file)) requirements.delete(file)
   })
   const aliases = new Map([
+    [builtins.zlib, 'zlib'],
     [builtins.fs, 'fs'], [builtins.fs.promises, 'promises'], [builtins.process, 'process'],
     [builtins.process.report, 'report'], [builtins.process.memoryUsage, 'memoryUsage'],
     [builtins.os, 'os'], [builtins.os.setPriority, 'control'], [builtins.os.getPriority, 'control'],
@@ -102,6 +103,9 @@ export function createLoader(sources, builtins, memory, resources = false, links
     [builtins.crypto.getRandomValues, 'random'],
     [builtins.dgram, 'dgram'], [builtins.tls, 'tls'], [builtins.assert, 'assert'], [builtins.assert.strict, 'assert'],
   ])
+  for (const key of ['brotliCompressSync', 'brotliDecompressSync', 'zstdCompressSync']) {
+    if (builtins.zlib[key]) aliases.set(builtins.zlib[key], 'codec')
+  }
   for (const name of usageQueries) aliases.set(builtins.process[name], 'usage')
   for (const name of identityChanges) aliases.set(builtins.process[name], 'control')
   aliases.set(builtins.process.memoryUsage.rss, 'usage')
@@ -112,7 +116,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     const value = descriptor.value
     return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
   }
-  const platformCall = text => socketPattern.test(text) || randomPattern.test(text) || processPattern.test(text)
+  const platformCall = text => socketPattern.test(text) || randomPattern.test(text) || processPattern.test(text) || /\bzlib\b/.test(text)
   const hasHostCalls = resources || Object.values(sources).some(text =>
     platformCall(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
 
