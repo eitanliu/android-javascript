@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { CodemodeSandbox, InlineCodemodeSandbox, loadQuickJSWasm } from '@earendil-works/pi-codemode'
 import { durableDemo } from '../durable.mjs'
-import { conversation, documentedQuickStart, isolatedFixture, replay, sandboxLifecycle } from './durable.mjs'
+import { conversation, documentedQuickStart, isolatedFixture, replay, sandboxLifecycle, workerFixture } from './durable.mjs'
 import { quickStart } from '../quick-start.mjs'
 import { recordRecovery } from './record-recovery.mjs'
 
@@ -66,6 +66,17 @@ test('isolatedCodeMode', { timeout: 30000 }, async t => {
   const inline = new InlineCodemodeSandbox({ wasm: loadQuickJSWasm() })
   t.after(() => inline.close())
   assert.deepEqual(ordered, await replay(inline))
+})
+
+// 取消计算中的默认 Worker，等退出回执后再启动一次，核对资源释放和工具执行次数。
+test('defaultWorkerLifecycle', { timeout: 30000 }, async () => {
+  const result = await workerFixture()
+  assert.equal(result.aborted, 'aborted')
+  assert.equal(result.next, 42)
+  assert.ok(result.started >= 12)
+  assert.equal(result.started, result.released)
+  assert.deepEqual(result.code, { ...expected, nested: [['multiply', 'ok']] })
+  assert.deepEqual(result.branch.products, [42])
 })
 
 // 在持久化工具等待信号时结束进程，重新打开日志并重放代码，已成功的工具不能再执行。

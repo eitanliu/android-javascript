@@ -45,8 +45,8 @@ test('piAiExample', async t => {
     await lookup(fauxProvider(), 'openai', 'gpt-4o-mini')
   `, true), expected.output)
   const actual = await run(`
-    import { codeModeDemo } from './codemode.mjs'
-    await codeModeDemo('text(await tools.multiply({ a: 8, b: 9 }))')
+    import { codeModeDemo, createSandbox } from './codemode.mjs'
+    await codeModeDemo('text(await tools.multiply({ a: 8, b: 9 }))', await createSandbox())
   `, true)
   assert.equal(JSON.parse(actual).answer, '72')
 })

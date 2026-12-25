@@ -1,5 +1,6 @@
 import { structuredClone } from './transfer'
 import { isModule, moduleSource, restoreModule } from './wasm-modules'
+import { identify, isShared } from './worker-memory'
 
 const views = new Map([
   Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
@@ -13,9 +14,10 @@ function reject(message = 'The object could not be cloned') {
 }
 
 // AndroidX 端口传递的是值。引用表保留循环、对象身份、稀疏数组和同一缓冲区上的多个视图。
-export function packWorkerData(value, transfer = []) {
+export function packWorkerData(value, transfer = [], link) {
   const nodes = []
   const seen = new Map()
+  const shared = []
   function pack(item) {
     if (item === null || typeof item === 'string' || typeof item === 'boolean') return item
     if (typeof item === 'number') {
@@ -29,10 +31,12 @@ export function packWorkerData(value, transfer = []) {
     const id = nodes.length
     nodes.push(null)
     seen.set(item, id)
-    if (typeof SharedArrayBuffer !== 'undefined' && item instanceof SharedArrayBuffer) {
-      reject('SharedArrayBuffer cannot be shared across system isolates')
-    }
-    if (isModule(item)) {
+    if (isShared(item)) {
+      if (!link) reject()
+      const state = identify(item)
+      shared.push(state)
+      nodes[id] = ['shared', state.id, item.byteLength, item.growable ? item.maxByteLength : null]
+    } else if (isModule(item)) {
       const { bytes, options } = moduleSource(item)
       nodes[id] = ['wasm', Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'), options]
     } else if (item instanceof ArrayBuffer) {
@@ -62,10 +66,13 @@ export function packWorkerData(value, transfer = []) {
     for (const item of transfer) if (!(item instanceof ArrayBuffer)) reject()
     structuredClone(null, { transfer })
   }
-  return { root, nodes }
+  const packet = { root, nodes }
+  return link ? link.write(packet, shared) : packet
 }
 
-export function unpackWorkerData({ root, nodes }) {
+export function unpackWorkerData(packet, link) {
+  const { root, nodes } = packet
+  link?.read(packet)
   const seen = new Map()
   function unpack(value) {
     if (!Array.isArray(value)) return value
@@ -77,6 +84,9 @@ export function unpackWorkerData({ root, nodes }) {
     const [kind, a, b, c, d] = nodes[id]
     let item
     switch (kind) {
+      case 'shared':
+        item = link.buffer(a)
+        break
       case 'wasm':
         item = restoreModule({ bytes: Buffer.from(a, 'base64'), options: b })
         break

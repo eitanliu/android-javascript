@@ -6,6 +6,7 @@ import { invalidArgumentType } from './platform-operations'
 import { ResourceReference } from './resources'
 import { uncaught } from './session-process'
 import { packWorkerData, unpackWorkerData } from './worker-data'
+import { SharedLink } from './worker-memory'
 
 function fileName(file, evaluate) {
   if (evaluate) {
@@ -28,6 +29,7 @@ function workerClass(request, enabled, environment) {
     #name
     #reference = new ResourceReference('Worker')
     #done = Promise.withResolvers()
+    #shared = new SharedLink()
 
     constructor(filename, options = {}) {
       super()
@@ -43,7 +45,7 @@ function workerClass(request, enabled, environment) {
       this.#name = options.name?.trim() || 'WorkerThread'
       const argv = (options.argv ?? []).map(String)
       const env = Object.fromEntries(Object.entries(options.env ?? process.env).map(([key, value]) => [key, String(value)]))
-      const data = packWorkerData([options.workerData, environment], options.transferList)
+      const data = packWorkerData([options.workerData, environment], options.transferList, this.#shared)
       const start = request('worker', ['start', {
         entry, evaluate: !!options.eval, name: this.#name, env, argv, data, pid: process.pid,
       }])
@@ -60,14 +62,15 @@ function workerClass(request, enabled, environment) {
       try {
         await start
         while (true) {
-          const { event, data } = await request('worker', ['read', this.#id]).promise
+          const { event, data, memory } = await request('worker', ['read', this.#id]).promise
           if (event === 'exit') {
+            this.#shared.accept(memory)
             status = data
             break
           }
           try {
             if (event === 'online') this.emit('online')
-            else if (event === 'message') this.emit('message', unpackWorkerData(data))
+            else if (event === 'message') this.emit('message', unpackWorkerData(data, this.#shared))
             else if (event === 'error') this.emit('error', typeof data === 'string' ? new Error(data) : unpackWorkerData(data))
           } catch (error) {
             uncaught(error)
@@ -76,6 +79,7 @@ function workerClass(request, enabled, environment) {
       } catch (error) {
         this.emit('error', error)
       } finally {
+        this.#shared.close()
         this.#reference.stop()
         this.#id = -1
         this.#done.resolve(status)
@@ -85,8 +89,11 @@ function workerClass(request, enabled, environment) {
 
     postMessage(value, transfer) {
       if (this.#id < 0) return
-      const data = packWorkerData(value, transfer)
-      request('worker', ['post', this.#id, data]).promise.catch(error => this.emit('messageerror', error))
+      const data = packWorkerData(value, transfer, this.#shared)
+      request('worker', ['post', this.#id, data]).promise.then(
+        updates => this.#shared.accept(updates),
+        error => this.emit('messageerror', error),
+      )
     }
     ref() { this.#reference.ref() }
     unref() { this.#reference.unref() }
@@ -102,18 +109,18 @@ function workerClass(request, enabled, environment) {
 }
 
 // 父端口复用本地消息队列和引用计数，宿主端口只承载序列化的数据。
-function parentChannel(request) {
+function parentChannel(request, shared) {
   const { port1, port2 } = new MessageChannel()
   let pending
   port1.postMessage = (value, transfer) => {
-    const data = packWorkerData(value, transfer)
-    request('worker', ['send', data]).promise.catch(uncaught)
+    const data = packWorkerData(value, transfer, shared)
+    request('worker', ['send', data]).promise.then(updates => shared.accept(updates)).catch(uncaught)
     return true
   }
   function receive() {
     pending = request('worker', ['receive'])
     pending.promise.then(data => {
-      if (port2.postMessage(unpackWorkerData(data))) receive()
+      if (port2.postMessage(unpackWorkerData(data, shared))) receive()
     }).catch(uncaught)
   }
   port1.once('close', () => pending.cancel())
@@ -121,9 +128,11 @@ function parentChannel(request) {
   return port1
 }
 
+const upstream = new SharedLink()
+
 export function workerThreads(request, system) {
   const worker = system.worker
-  const [workerData, environment] = worker ? unpackWorkerData(worker.data) : [null, new Map()]
+  const [workerData, environment] = worker ? unpackWorkerData(worker.data, upstream) : [null, new Map()]
   if (worker) {
     process.argv = [process.execPath, worker.evaluate ? '[worker eval]' : worker.entry, ...worker.argv]
     process.env = Object.assign(Object.create(null), worker.env)
@@ -131,7 +140,7 @@ export function workerThreads(request, system) {
   return {
     isInternalThread: false, isMainThread: !worker,
     threadId: worker?.threadId ?? 0, threadName: worker?.name ?? '',
-    parentPort: worker ? parentChannel(request) : null, workerData,
+    parentPort: worker ? parentChannel(request, upstream) : null, workerData,
     resourceLimits: {}, MessageChannel, MessagePort, receiveMessageOnPort,
     Worker: workerClass(request, system.workerThreads, environment),
     setEnvironmentData(key, value) {
@@ -169,6 +178,8 @@ export async function startWorker(worker, request, loader) {
     if (worker.evaluate) await globalThis.evaluateScript(worker.entry, true)
     else await loader.require('node:module').runMain(worker.entry)
     await waitForIdle(request)
+    const final = packWorkerData(null, [], upstream)
+    if (final.memory) await request('worker', ['flush', final]).promise
     return process.exitCode ?? 0
   }
   try {

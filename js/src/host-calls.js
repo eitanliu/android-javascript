@@ -4,6 +4,7 @@ import { identityChanges, usageQueries } from './process-info'
 
 const functions = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
 const processCalls = new Set(['chdir', 'loadEnvFile'])
+const atomicCalls = new Set(['load', 'store', 'add', 'sub', 'and', 'or', 'xor', 'exchange', 'compareExchange', 'wait', 'notify'])
 const arrayCallbacks = new Set([
   'forEach', 'map', 'flatMap', 'filter', 'some', 'every',
   'find', 'findIndex', 'findLast', 'findLastIndex', 'reduce', 'reduceRight', 'sort', 'toSorted',
@@ -36,6 +37,7 @@ function moduleName(name) {
 }
 
 function builtinMember(kind, key) {
+  if (kind === 'atomics' && atomicCalls.has(key)) return 'atomic'
   if (kind?.codecKeys) {
     if (key === undefined || kind.codecKeys.has(String(key)) || kind.codecKeys.has(undefined)) return 'codec'
     return
@@ -95,7 +97,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (lazyReads && owner === 'fs' && key === 'readFileSync') return 'moduleRead'
     return builtinMember(owner, key)
   }
-  if (!socketPattern.test(source) && !randomPattern.test(source) && !processPattern.test(source) && !(globalKind && source.includes('(')) &&
+  if (!source.includes('Atomics') && !socketPattern.test(source) && !randomPattern.test(source) && !processPattern.test(source) && !(globalKind && source.includes('(')) &&
       !/Sync\b|\b(?:chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|memoryUsage|import)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
@@ -118,7 +120,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   const root = { node: program, callable: true, active: false, calls: [] }
   const globals = new Map([
     ['process', 'process'], ['globalThis', 'global'], ['global', 'global'], ['require', 'require'],
-    ['Array', 'arrayConstructor'], ['Object', 'objectConstructor'], ['Reflect', 'reflect'],
+    ['Array', 'arrayConstructor'], ['Object', 'objectConstructor'], ['Reflect', 'reflect'], ['Atomics', 'atomics'],
   ])
   const assigned = new Map()
   root.scope = { names: new Map() }
@@ -274,7 +276,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     return property(node) ?? (node.computed ? staticText(node.property) : undefined)
   }
   function indirect(kind) {
-    return ['usage', 'memoryUsage', 'control', 'reportCall', 'published', 'random', 'codec', 'moduleRead'].includes(kind) ||
+    return ['usage', 'memoryUsage', 'control', 'reportCall', 'published', 'random', 'codec', 'moduleRead', 'atomic'].includes(kind) ||
       (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(kind))
   }
   // 跟踪实际递归链，循环别名在重入时停止，合法别名不设层数上限。
@@ -466,7 +468,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       continue
     }
     if (callee === 'usage' || callee === 'memoryUsage' || callee === 'control' || callee === 'reportCall' || callee === 'published' ||
-        callee === 'codec' || callee === 'moduleRead' || callee === 'random' || (callee === 'randomBytes' && node.arguments.length <= 1) ||
+        callee === 'codec' || callee === 'moduleRead' || callee === 'atomic' || callee === 'random' || (callee === 'randomBytes' && node.arguments.length <= 1) ||
         callee?.exposed?.has('default') ||
         (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(callee)) ||
         (callee === 'require' && typeof name === 'string' && depends?.(name)?.suspends)) {

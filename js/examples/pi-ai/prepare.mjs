@@ -108,9 +108,20 @@ if (testing) {
   const conversations = {}
   for (const api of Object.keys(toolReplies)) conversations[api] = await record(api)
   await mkdir(fixtures, { recursive: true })
-  const { durableFixtures, isolatedFixture } = await import('./test/durable.mjs')
+  const { durableFixtures, isolatedFixture, workerFixture } = await import('./test/durable.mjs')
   await writeFile(join(fixtures, 'durable.json'), JSON.stringify(await durableFixtures()))
   await writeFile(join(fixtures, 'isolated.json'), JSON.stringify(await isolatedFixture()))
+  // 默认沙箱在 terminate 后解除线程保活，生成器仍需等最后的 exit 回执，避免顶层 await 以 13 退出。
+  let watchdog
+  try {
+    const failed = new Promise((_, reject) => {
+      watchdog = setTimeout(() => reject(Error('Worker fixture did not settle')), 30000)
+    })
+    const worker = await Promise.race([workerFixture(), failed])
+    await writeFile(join(fixtures, 'worker.json'), JSON.stringify(worker))
+  } finally {
+    clearTimeout(watchdog)
+  }
   const { recordRecovery } = await import('./test/record-recovery.mjs')
   const recovery = await recordRecovery(join(fixtures, 'recovery'))
   await writeFile(join(fixtures, 'recovery.json'), JSON.stringify(recovery))

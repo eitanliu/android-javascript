@@ -113,7 +113,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     const value = descriptor.value
     return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
   }
-  const platformCall = text => socketPattern.test(text) || randomPattern.test(text) || processPattern.test(text) || /\bzlib\b/.test(text)
+  const platformCall = text => socketPattern.test(text) || randomPattern.test(text) || processPattern.test(text) || /\b(?:zlib|Atomics)\b/.test(text)
   const hasHostCalls = resources || lazyReads || Object.values(sources).some(text =>
     platformCall(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
 

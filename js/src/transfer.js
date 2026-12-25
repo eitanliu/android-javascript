@@ -65,6 +65,9 @@ function clone(input, options) {
       seen.set(value, target)
       if (value.aborted) controller.abort(copy(value.reason))
       else subscribe.push(() => forward(value, controller))
+    } else if (typeof SharedArrayBuffer !== 'undefined' && value instanceof SharedArrayBuffer) {
+      // 没有引擎原生 clone 的环境保留同一个本地后备区，不能切片为独立数据。
+      target = value
     } else if (isModule(value)) {
       target = restoreModule(moduleSource(value))
     } else if (value instanceof File) {

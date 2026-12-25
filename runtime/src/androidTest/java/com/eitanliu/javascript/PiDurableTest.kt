@@ -21,7 +21,34 @@ class PiDurableTest {
         Json.parseToJsonElement(it.readText()).jsonObject
     }
 
-    // 默认线程沙箱还需要传递中断标记。独立沙箱在本地 Worker 内使用官方加载器，能按原生顺序重放。
+    // 对照默认 Worker 沙箱的完整工具、状态、重放和取消流程，核对每个 Worker 的退出回执。
+    @Test
+    fun compareDefaultWorkerWithNode() = runBlocking {
+        val expected = fixture("worker")
+        val modules = NodeProject.load(context.assets, "pi-ai") as NodeProject.Sources
+        val file = "node_modules/quickjs-wasi/quickjs.wasm"
+        val read = modules.wasmFiles.getValue(file)
+        JavaScriptRuntime.connect(context).use { runtime ->
+            for (memory in listOf(false, true)) {
+                val reads = AtomicInteger()
+                modules.wasmFiles[file] = {
+                    reads.incrementAndGet()
+                    read()
+                }
+                val options = SessionOptions(modules = modules, memoryFileSystem = memory, timeoutMillis = 120000)
+                runtime.openSession(options).use { session ->
+                    assertEquals(0, reads.get())
+                    val output = session.execute("import { workerFixture } from './test/durable.mjs'; await workerFixture()")
+                    val result = Json.parseToJsonElement(output).jsonObject
+                    assertEquals(expected.keys, result.keys)
+                    for ((key, value) in expected) assertEquals("$key memory=$memory", value, result[key])
+                    assertEquals(1, reads.get())
+                }
+            }
+        }
+    }
+
+    // 默认线程沙箱传递模块和中断标记，独立沙箱在本地 Worker 内使用官方加载器。
     @Test
     fun compareWorkerSandboxesWithNode() = runBlocking {
         val options = SessionOptions(modules = NodeProject.load(context.assets, "pi-ai"), timeoutMillis = 30000)
@@ -40,10 +67,7 @@ class PiDurableTest {
                     result.ok ? result.value : [result.error.kind, result.error.message]
                     """.trimIndent(),
                 )
-                assertEquals(
-                    """["sandbox","Failed to start worker: SharedArrayBuffer cannot be shared across system isolates"]""",
-                    nativeWorker,
-                )
+                assertEquals("42", nativeWorker)
                 val isolated = session.execute("import { isolatedFixture } from './test/durable.mjs'; await isolatedFixture()")
                 assertEquals(fixture("isolated"), Json.parseToJsonElement(isolated))
             }

@@ -34,6 +34,7 @@ import { accessors, constructorNames, lazy } from './properties'
 import { MessageChannel, MessagePort } from './message-channel'
 import { workerThreads, startWorker } from './worker-threads'
 import { installWasmModules } from './wasm-modules'
+import { installWorkerMemory } from './worker-memory'
 
 function queueMicrotask(callback) {
   queueCallback('Microtask', callback)
@@ -83,6 +84,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   }
   accessors(timers, ['promises'])
   Object.assign(constants, NODE_PORTABLE_CONSTANTS, system.constants)
+  installWorkerMemory(request, system)
   if (system.worker) system.sessionId = system.worker.pid
   const { process, os } = environment(system, constants)
   process.getActiveResourcesInfo = request.resources

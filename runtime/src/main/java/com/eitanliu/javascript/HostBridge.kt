@@ -173,6 +173,7 @@ class HostBridge(
                         null
                     }
                     "worker" -> checkNotNull(workers).perform(scope, id, args)
+                    "atomic" -> checkNotNull(workers).memory.atomic(args)
                     "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
                     "fetch" -> checkNotNull(network) { "Network access denied" }.fetch(args)

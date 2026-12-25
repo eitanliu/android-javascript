@@ -149,8 +149,8 @@ private suspend fun runDurable(context: Context, code: String) = withContext(Dis
 
 // 编辑器源码只作为数据交付给本地 Worker 中的内置 QuickJS 沙箱，宿主脚本固定。
 private val codeModeScript = """
-    import { isolatedDemo } from './isolated.mjs'
-    const result = await isolatedDemo(await host.script())
+    import { codeModeDemo } from './codemode.mjs'
+    const result = await codeModeDemo(await host.script())
     const calls = result.nested.map(([name, status]) => name + ' · ' + status)
     ;[...calls, result.answer].join('\n')
 """.trimIndent()

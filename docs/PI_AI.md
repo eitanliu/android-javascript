@@ -88,9 +88,11 @@ text(products.join(','))
 
 | 内置沙箱 | 原生 Node.js | Android 系统 JavaScriptEngine |
 | --- | --- | --- |
-| `CodemodeSandbox` | 默认 Worker 模式通过工具、状态、分支和重放对照 | 模块在子会话内重新编译。默认入口还需要传递中断标志所用的 `SharedArrayBuffer` |
-| `InlineCodemodeSandbox` | 通过 | [在线工具与恢复示例](../js/examples/pi-ai/codemode.mjs)在当前 isolate 中运行独立 QuickJS VM。计算期间调用线程会被占用，内置中断预算可中止持续计算 |
-| `RemoteCodemodeSandbox` | 通过 | [编辑器](../js/examples/pi-ai/isolated.mjs)用本地 Worker 连接[官方服务端入口](../js/examples/pi-ai/codemode-worker.mjs)。子会话自行按需编译 WASM，父会话执行工具。无需远程服务 |
+| `CodemodeSandbox` | 默认 Worker 模式通过工具、状态、分支和重放对照 | [编辑器](../js/examples/pi-ai/codemode.mjs)和在线工具直接使用默认类。模块在子会话重新编译，宿主协调中断标志，持续计算由 `Worker.terminate()` 终止 |
+| `InlineCodemodeSandbox` | 通过 | JSONL 恢复示例在当前 isolate 中运行独立 QuickJS VM。计算期间调用线程会被占用，内置中断预算可中止持续计算 |
+| `RemoteCodemodeSandbox` | 通过 | [独立沙箱对照](../js/examples/pi-ai/isolated.mjs)用本地 Worker 连接[官方服务端入口](../js/examples/pi-ai/codemode-worker.mjs)。子会话自行按需编译 WASM，父会话执行工具。无需远程服务 |
+
+默认沙箱的[双端场景](../js/examples/pi-ai/test/durable.mjs)包含 12 次实际 Worker 启动和退出，覆盖工具回合、状态分支、逆序回包、持续计算取消和取消后再运行。Android 默认文件模式与内存卷分别核对运行指纹和退出回执。共享区使用消息边界和宿主原子操作协调，无法保证运行中的 WASM 立即观察到另一线程的写入，详见[兼容边界](NODE_MODULES.md)。
 
 三种实现都使用原包的 QuickJS VM。脚本失败不会提交本次写入。分支从分叉点继承状态，后续写入相互独立。确定性测试传入相同时钟与随机种子，把序号 2 的结果先交付，仍按 1、2 消费。只有虚拟机指纹一致的执行环境才能接续同一份脚本重放记录。
 

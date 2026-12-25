@@ -24,7 +24,11 @@ class SessionWorkers(
     val parent: Pipe?,
     private val open: suspend (Pipe) -> JavaScriptSession,
 ) {
-    class Pipe(val startup: JsonObject) {
+    val memory = parent?.memory ?: WorkerMemory()
+
+    class Pipe(val memory: WorkerMemory, options: JsonObject) {
+        val links = mutableSetOf<String>()
+        val startup = JsonObject(options + ("data" to memory.deliver(options.getValue("data").jsonObject, links)))
         val input = Channel<JsonElement>(Channel.UNLIMITED)
         val output = Channel<JsonObject>(Channel.UNLIMITED)
         lateinit var job: Job
@@ -43,7 +47,7 @@ class SessionWorkers(
     suspend fun perform(scope: CoroutineScope, id: Long, args: JsonArray): JsonElement {
         when (args.first().jsonPrimitive.content) {
             "start" -> {
-                val pipe = Pipe(JsonObject(args[1].jsonObject + ("threadId" to JsonPrimitive(id))))
+                val pipe = Pipe(memory, JsonObject(args[1].jsonObject + ("threadId" to JsonPrimitive(id))))
                 children[id] = pipe
                 var status = 1
                 pipe.job = scope.launch {
@@ -70,13 +74,25 @@ class SessionWorkers(
                 val key = args[1].jsonPrimitive.long
                 val pipe = checkNotNull(children[key])
                 val message = pipe.output.receive()
-                if (message["event"] == JsonPrimitive("exit")) children.remove(key)
+                if (message["event"] == JsonPrimitive("exit")) {
+                    children.remove(key)
+                    return JsonObject(message + ("memory" to memory.finish(pipe.links)))
+                }
                 return message
             }
-            "post" -> children[args[1].jsonPrimitive.long]?.input?.trySend(args[2])
+            "post" -> children[args[1].jsonPrimitive.long]?.let { pipe ->
+                val data = memory.deliver(args[2].jsonObject, pipe.links)
+                pipe.input.trySend(data)
+                return data["memory"] ?: JsonNull
+            }
             "terminate" -> children[args[1].jsonPrimitive.long]?.job?.cancel()
             "receive" -> return checkNotNull(parent).input.receive()
-            "send" -> checkNotNull(parent).emit("message", args[1])
+            "send", "flush" -> {
+                val pipe = checkNotNull(parent)
+                val data = memory.deliver(args[1].jsonObject, pipe.links)
+                if (args.first().jsonPrimitive.content == "send") pipe.emit("message", data)
+                return data["memory"] ?: JsonNull
+            }
             "failure" -> checkNotNull(parent).emit("error", args[1])
             else -> error("Unknown worker operation")
         }

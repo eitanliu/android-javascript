@@ -2,9 +2,9 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { AssistantEntry, createRegistry, Harness, MemoryStorage } from '@earendil-works/pi-durable'
+import { CodemodeSandbox } from '@earendil-works/pi-codemode'
 import { openNodeJsonlStorage } from '@earendil-works/pi-durable/storage/jsonl/node'
 import { provider } from './chat.mjs'
-import { createSandbox } from './codemode.mjs'
 import { installArithmetic } from './durable.mjs'
 
 // 应用每轮在新的内存卷内打开官方 JSONL 存储。仅成功的回合会交还快照，宿主不持有运行中的 VM。
@@ -112,7 +112,7 @@ export async function durableChat(settings, notify, signal) {
   signal?.throwIfAborted()
   const { models, model } = provider(settings)
   const { directory, history = [], prompt, useTool } = settings
-  const sandbox = useTool ? await createSandbox() : undefined
+  const sandbox = useTool ? new CodemodeSandbox() : undefined
   try {
     const registry = createRegistry()
     let calls = 0

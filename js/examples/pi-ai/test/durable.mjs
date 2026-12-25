@@ -1,10 +1,43 @@
 import { calculation, durableDemo, openDurable, submitRound } from '../durable.mjs'
 import { createSandbox } from '../codemode.mjs'
 import { createModels } from '@earendil-works/pi-ai/models'
+import { CodemodeSandbox } from '@earendil-works/pi-codemode'
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { quickStart } from '../quick-start.mjs'
 import { textReplies } from './responses.mjs'
 import { withWorkerSandbox } from '../isolated.mjs'
+
+// 原包自己加载 WASM、创建共享中断标志并启动 Worker。等实际退出再确认没有遗留执行。
+export async function workerFixture() {
+  const exits = []
+  let released = 0
+  const sandbox = new CodemodeSandbox({
+    onWorkerStarted: exited => exits.push(exited),
+    acquireWorker: () => () => { released++ },
+  })
+  let result
+  try {
+    const code = await durableDemo(sandbox)
+    const branch = await conversation(sandbox)
+    const ordered = await replay(sandbox)
+    const controller = new AbortController()
+    sandbox.registerTool({
+      name: 'started',
+      execute() {
+        setTimeout(() => controller.abort(), 35)
+        return true
+      },
+    })
+    const busy = await sandbox.execute('await tools.started(); for (;;) {}', { signal: controller.signal })
+    await Promise.all(exits)
+    const next = await sandbox.execute('return 6 * 7')
+    result = { code, branch, ordered, aborted: busy.error?.kind, next: next.value }
+  } finally {
+    await sandbox.close()
+    await Promise.all(exits)
+  }
+  return { ...result, started: exits.length, released }
+}
 
 export function isolatedFixture() {
   return withWorkerSandbox(async sandbox => {

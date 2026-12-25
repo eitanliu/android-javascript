@@ -22,7 +22,11 @@
 
 `WebAssembly.Module` 可通过 `workerData`、`postMessage` 和结构化克隆传递，但不能列入转移列表。引擎没有导出编译对象的接口，运行库随模块保留原始字节和编译选项，在接收端重新编译。同一条消息的重复引用指向同一模块。流式编译入口会先读取完整的响应体。未经过运行库记录的外部引擎对象无法重建。见[双端往返断言](../js/test/host-contracts/parity-wasm-worker.js)。
 
-AndroidX 无法跨 isolate 直接共享 `SharedArrayBuffer` 或本地 `MessagePort`。未实现共享环境、标准流重定向、跨线程锁、调试及性能采样。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt)。
+同一根会话的 `SharedArrayBuffer` 由宿主协调。每个 isolate 使用原生缓冲区维护本地镜像，创建 Worker、发送消息和正常退出时合并本地改动。禁止放入 `transferList`。可识别的 `Atomics` 读改写在宿主串行执行，支持整型和 BigInt 视图，`wait`、`waitAsync`、`notify` 可跨会话协调。见[双向更新与并发递增](../js/test/host-contracts/parity-shared-workers.js)、[等待与通知](../js/test/host-contracts/parity-shared-atomics.js)。
+
+[AndroidX 消息端口](https://developer.android.com/reference/androidx/javascriptengine/Message)不能在 V8 实例之间映射同一块内存。[Node.js Worker](https://nodejs.org/docs/latest-v24.x/api/worker_threads.html)的任意时刻可见性无法完全复现。普通数组访问可能读到同步点前的值，同时改写相同字节按宿主收到的顺序合并。无法转换的同步回调读取本地镜像，原子写入先返回本地结果，不能保证竞争时的旧值。此类回调中的阻塞等待报告 `ERR_SYNC_CALL_UNSUPPORTED`。强制终止可能丢弃还未发出的本地改动。
+
+本地 `MessagePort` 不能跨 isolate 转移。未实现共享环境、标准流重定向、跨线程锁、调试及性能采样。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt)。
 
 ## 模块逐项对照
 
