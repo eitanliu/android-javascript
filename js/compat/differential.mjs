@@ -25,6 +25,13 @@ const contracts = {
   'parity-test-snapshot': ['test.snapshot', 'test.test.snapshot'],
   'parity-memory-fs-streams': ['fs.createReadStream', 'fs.createWriteStream', 'fs.ReadStream',
     'fs.WriteStream', 'fs.Utf8Stream', 'fs.WriteStream.prototype.close'],
+  'parity-module-types': ['module.stripTypeScriptTypes', 'module.Module.stripTypeScriptTypes'],
+  'parity-memory-test-run': ['test.run', 'test.test.run', 'test/reporters.tap', 'stream.Readable'],
+  'parity-url-inspect': ['util.inspect', 'url.URL', 'url.URLSearchParams'],
+  'parity-socket-properties': ['net.Socket', 'net.Socket.prototype.address', 'net.Socket.prototype.setNoDelay',
+    'net.Socket.prototype.setKeepAlive', 'tls.TLSSocket'],
+  'parity-http-stream-shape': ['http.OutgoingMessage', 'http.ClientRequest', 'http.ServerResponse',
+    'http.IncomingMessage', 'http.Agent'],
   'parity-process-binding': ['global.process', 'global.Buffer', 'process.hrtime', 'process.hrtime.bigint',
     'process.emitWarning', 'async_hooks.asyncWrapProviders'],
   'parity-console-options': ['console.Console', 'console.Console.prototype.group', 'console.Console.prototype.count',
@@ -90,6 +97,13 @@ function example(category, name, paths, source) {
 
 export async function differentialCases() {
   const cases = []
+  for (const [name, paths] of [
+    ['worker-locks', ['worker_threads.locks', 'global.navigator']],
+    ['worker-routing', ['worker_threads.postMessageToThread', 'worker_threads.Worker.prototype.threadId', 'process.on']],
+  ]) {
+    const source = await readFile(new URL('../test/host-contracts/parity-' + name + '.js', import.meta.url), 'utf8')
+    cases.push(example('integration', name, paths, source + "\nreturn 'ok'"))
+  }
   const workerStdio = await readFile(new URL('../test/host-contracts/parity-worker-stdio.js', import.meta.url), 'utf8')
   cases.push(example('integration', 'worker-stdio', [
     'worker_threads.Worker.prototype.stdin', 'worker_threads.Worker.prototype.stdout',

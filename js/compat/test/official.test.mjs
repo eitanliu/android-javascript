@@ -36,10 +36,12 @@ test('officialDiscovery', async t => {
     'parallel/test-http2-getpackedsettings.js': "require('node:http2').getPackedSettings()",
     'parallel/test-cluster-setup-primary-emit.js': "require('node:cluster').setupPrimary()",
     'parallel/test-cluster-setup-primary.js': "require('cluster')",
+    'parallel/test-v8-deserialize-buffer.js': "require('node:v8')",
+    'parallel/test-vm-static-this.js': "require('node:vm')",
     'fixtures/test-other.js': "throw Error()",
   })
   const byName = name => catalog.tests.find(item => item.filename.endsWith(name))
-  assert.equal(catalog.tests.length, 9)
+  assert.equal(catalog.tests.length, 11)
   const path = byName('test-path-join.js')
   assert.deepEqual(path.apis, ['global.ReadableStream.prototype.getReader', 'node:path.posix.join'])
   assert.deepEqual(catalog.byModule['node:path'], [path.id])
@@ -53,6 +55,26 @@ test('officialDiscovery', async t => {
   assert.equal(byName('test-http2-getpackedsettings.js').category, 'network')
   assert.equal(byName('test-cluster-setup-primary-emit.js').category, 'permission')
   assert.equal(byName('test-cluster-setup-primary.js').category, 'permission')
+  assert.equal(byName('test-v8-deserialize-buffer.js').category, 'v8-specific')
+  assert.equal(byName('test-vm-static-this.js').category, 'v8-specific')
+})
+
+// 当前上下文用例必须登记新增的全局值，未登记属性在收尾时失败。
+test('officialGlobalLeakCheck', async t => {
+  const { root, catalog } = await tree(t, {
+    'common/index.js': 'function allowGlobals(...values) { for (const value of values) knownGlobals.add(value) }',
+    'parallel/test-path-join.js': `
+      globalThis.registered = {}
+      require('../common').allowGlobals(globalThis.registered)
+    `,
+    'parallel/test-path-extname.js': `
+      require('../common').allowGlobals({})
+      globalThis.forgotten = {}
+    `,
+  })
+  const rows = await executeSuite(new NodeReferenceAdapter(), await officialCases(root, catalog))
+  assert.equal(rows.find(row => row.id.endsWith('join.js')).status, 'pass')
+  assert.match(rows.find(row => row.id.endsWith('extname.js')).error.message, /forgotten/)
 })
 
 // 同版标准流辅助文件需要真正执行，捕获内容与原输出均应保留。

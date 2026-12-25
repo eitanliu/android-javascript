@@ -126,6 +126,8 @@ const portable = new Set(`
   module-nodemodulepaths module-relative-lookup util-exception-with-host-port
   stream-aliases-legacy stream-pipe-needDrain stream-writable-write-cb-error
   webstream-encoding-inspect webstream-readable-from
+  webstreams-adapters-writable-buffer-sources webstreams-compression-bad-chunks
+  whatwg-webstreams-compression whatwg-webstreams-encoding whatwg-readablebytestream-bad-buffers-and-views
   stream-compose stream-readable-emit-readable-short-stream streams-highwatermark
   webstreams-compose webstreams-queue-wraparound whatwg-readablestream-byob-read-min
   perf-hooks-histogram-diff perf-hooks-histogram-import perf-hooks-resourcetiming-attributes perf-hooks-resourcetiming
@@ -149,10 +151,14 @@ const portable = new Set(`
   readline-reopen readline-set-raw-mode readline-undefined-columns
   readline-interface-no-trailing-newline readline-interface-recursive-writes
   whatwg-url-custom-parsing whatwg-url-custom-searchparams whatwg-url-custom-searchparams-sort whatwg-url-custom-setters
+  whatwg-url-custom-inspect
 `.trim().split(/\s+/).map(name => 'test/parallel/test-' + name + '.js'))
 
-// 这些文件只测试内存设置、事件、无工作进程时的断开和当前上下文的脚本解析。上游内容变化后重新审阅。
+// 仅放行已审阅的内存设置、事件、序列化、空集群断开和当前上下文脚本。上游内容变化后重新审阅。
 const localOnly = new Map([
+  ['test/parallel/test-v8-deserialize-buffer.js', '2a670b9a140d114675ef4225acce11367cd59524657968d1ab63c9145bf3743a'],
+  ['test/parallel/test-vm-new-script-this-context.js', '478800a1554845403480fcbcab0d03deaba92634b7da419bb0248cce53f0d44e'],
+  ['test/parallel/test-vm-static-this.js', 'f6c28a13ad9adc184cfb52d01b0c35a2fa0cffc667eaf4b49c6989ec81b13816'],
   ['test/parallel/test-vm-script-throw-in-tostring.js', '4569969d2c5544e67dde7d6b83f581dcadcb58069e240a1196dbcf86a2c40267'],
   ['test/parallel/test-vm-source-map-url.js', '9d6d11265542830458e5df0eb040af2ab92c7b9a8dab4b673ad0b709ce036cd4'],
   ['test/parallel/test-http2-getpackedsettings.js', '25e8aa1bb62ef17d708170d6056cbab6669f91652b720a22b0dba892a78a1587'],
@@ -167,7 +173,7 @@ const compatibleImports = new Set([
   '_stream_duplex', '_stream_passthrough', '_stream_readable', '_stream_transform', '_stream_writable',
   'assert', 'assert/strict', 'async_hooks', 'buffer', 'diagnostics_channel', 'domain', 'events',
   'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/web', 'string_decoder',
-  'test', 'url', 'util', 'util/types', 'os', 'zlib', 'console', 'http2', 'cluster', 'vm',
+  'test', 'url', 'util', 'util/types', 'os', 'zlib', 'console', 'http2', 'cluster', 'vm', 'v8',
   'timers', 'timers/promises', 'stream/promises', 'readline', 'module', 'perf_hooks', 'sea', 'punycode',
 ])
 const fixtureFiles = new Map([
@@ -312,7 +318,7 @@ function classify(filename, source, entry) {
   if (/^test\/(?:pseudo-tty|system-ca|overlapped-checker)\//.test(filename) || has(/^tty$/) || /-(?:win32|darwin|linux|windows)-only/.test(filename)) {
     return ['platform-specific', '依赖指定系统或终端']
   }
-  if (has(/^(?:v8|inspector)(?:\/|$)/) || (!verifiedLocal && has(/^vm(?:\/|$)/)) ||
+  if (has(/^inspector(?:\/|$)/) || (!verifiedLocal && has(/^(?:vm|v8)(?:\/|$)/)) ||
       /--(?:expose-gc|allow-natives-syntax)|\binternalBinding\(['"]v8/.test(source)) {
     return ['v8-specific', '依赖 V8 或独立执行环境']
   }
@@ -377,7 +383,7 @@ export async function discoverOfficial(sourceDir) {
 export async function officialCases(sourceDir, catalog) {
   const source = await readFile(join(sourceDir, 'test/common/index.js'), 'utf8')
   const helpers = syntax(source, 'index.js').body.filter(node => node.type === 'FunctionDeclaration' &&
-    ['invalidArgTypeHelper', 'getArrayBufferViews', 'getBufferSources', 'expectWarning', '_expectWarning'].includes(node.id.name))
+    ['invalidArgTypeHelper', 'getArrayBufferViews', 'getBufferSources', 'expectWarning', '_expectWarning', 'allowGlobals'].includes(node.id.name))
   const selected = []
   for (const item of catalog.tests) {
     const { id, filename, modules, apis, flags } = item

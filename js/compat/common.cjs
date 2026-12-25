@@ -6,6 +6,7 @@ module.exports = function officialHarness(load, file, usesThreadPool) {
   const nextTurn = setImmediate
   const delay = setTimeout
   const checks = []
+  const knownGlobals = new Set()
   const cases = []
   const pending = new Set()
   const originalExit = new Set(process.listeners('exit'))
@@ -133,6 +134,8 @@ module.exports = function officialHarness(load, file, usesThreadPool) {
   /* official helpers */
   return async function execute(run) {
     try {
+      // 只对显式使用上游 allowGlobals 的用例记录基线，避免枚举时触发全局惰性 getter。
+      const originalKeys = common.allowGlobals && new Set(Object.keys(globalThis))
       await run(requireModule, absolute, absolute.slice(0, -file.split('/').at(-1).length - 1), observe)
       let passed = 0
       let skipped = 0
@@ -169,6 +172,10 @@ module.exports = function officialHarness(load, file, usesThreadPool) {
         await callback.call(process, 0)
       }
       if (failures.length) throw failures[0]
+      if (originalKeys) {
+        const leaked = Object.keys(globalThis).filter(key => !originalKeys.has(key) && !knownGlobals.has(globalThis[key]))
+        if (leaked.length) assert.fail('Unexpected global(s) found: ' + leaked.join(', '))
+      }
       for (const { name, count, calls, minimum } of checks) {
         if (minimum ? calls < count : calls !== count) {
           throw Error('Expected ' + (minimum ? 'at least ' : '') + count + ' calls to ' + (name || 'callback') + ', got ' + calls)
