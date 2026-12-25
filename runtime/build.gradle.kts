@@ -45,15 +45,12 @@ abstract class NpmTestAssets : Exec() {
 
     @TaskAction
     override fun exec() {
-        commandLine("node", "test/android-assets.mjs", outputDirectory.get().asFile)
+        args("test/android-assets.mjs", outputDirectory.get().asFile)
         super.exec()
     }
 }
 
-// 目标版本影响运行库内的兼容信息以及测试基线。切换构建用 Node.js 时重新生成两者。
-val nodeRelease = providers.exec {
-    commandLine("node", "-p", "JSON.stringify([process.version, process.release])")
-}.standardOutput.asText
+val nodeExecutable = rootProject.extra["nodeExecutable"] as File
 
 androidComponents.onVariants { variant ->
     val assets = variant.androidTest?.sources?.assets ?: return@onVariants
@@ -61,8 +58,9 @@ androidComponents.onVariants { variant ->
     val variantName = variant.name.replaceFirstChar { it.uppercase() }
     val fixtures = tasks.register<NpmTestAssets>("prepare${variantName}NpmTestAssets") {
         dependsOn(":installJavaScript")
+        executable(nodeExecutable)
         workingDir(js)
-        inputs.property("nodeRelease", nodeRelease)
+        inputs.property("nodeVersion", libs.versions.nodejs)
         inputs.dir(js.dir("test/contracts"))
         inputs.dir(js.dir("test/host-contracts"))
         inputs.dir(js.dir("test/process-exit"))
@@ -99,6 +97,6 @@ androidComponents.onVariants { variant ->
 }
 
 tasks.withType<Exec>().matching { it.name.startsWith("bundle") && it.name.endsWith("JavaScript") }.configureEach {
-    inputs.property("nodeRelease", nodeRelease)
+    inputs.property("nodeVersion", libs.versions.nodejs)
     inputs.dir(rootProject.layout.projectDirectory.dir("js/licenses"))
 }

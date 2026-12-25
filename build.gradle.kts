@@ -1,37 +1,53 @@
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
 import com.android.build.api.variant.LibraryAndroidComponentsExtension
+import com.github.gradle.node.npm.task.NpmTask
 
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.compose.compiler) apply false
+    alias(libs.plugins.node)
 }
 
-val installJavaScript = tasks.register<Exec>("installJavaScript") {
-    workingDir("js")
+node {
+    version.set(libs.versions.nodejs)
+    download.set(true)
+    // 下载仓库统一在 settings.gradle.kts 中声明。
+    distBaseUrl.unset()
+    nodeProjectDir.set(layout.projectDirectory.dir("js"))
+}
+
+val nodeCommand = if (node.resolvedPlatform.get().isWindows()) "node.exe" else "bin/node"
+val nodeExecutable = node.resolvedNodeDir.get().file(nodeCommand).asFile
+extra.set("nodeExecutable", nodeExecutable)
+
+tasks.withType<NpmTask>().configureEach {
+    inputs.property("nodeVersion", libs.versions.nodejs)
+}
+
+val installJavaScript = tasks.register<NpmTask>("installJavaScript") {
     inputs.files("js/package.json", "js/package-lock.json")
     outputs.dir("js/node_modules")
-    commandLine("npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund")
+    npmCommand.set(listOf("ci", "--ignore-scripts", "--no-audit", "--no-fund"))
 }
 
-val testJavaScript = tasks.register<Exec>("testJavaScript") {
+val testJavaScript = tasks.register<NpmTask>("testJavaScript") {
     dependsOn(installJavaScript)
-    workingDir("js")
-    commandLine("npm", "test")
+    npmCommand.set(listOf("test"))
 }
 
 val piAi = layout.projectDirectory.dir("js/examples/pi-ai")
-val installPiAi = tasks.register<Exec>("installPiAi") {
-    workingDir(piAi)
+val installPiAi = tasks.register<NpmTask>("installPiAi") {
+    workingDir.set(piAi.asFile)
     inputs.files(piAi.file("package.json"), piAi.file("package-lock.json"))
     outputs.dir(piAi.dir("node_modules"))
-    commandLine("npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund")
+    npmCommand.set(listOf("ci", "--ignore-scripts", "--no-audit", "--no-fund"))
 }
 
-val testPiAi = tasks.register<Exec>("testPiAi") {
+val testPiAi = tasks.register<NpmTask>("testPiAi") {
     dependsOn(installPiAi, testJavaScript)
-    workingDir(piAi)
-    commandLine("npm", "test")
+    workingDir.set(piAi.asFile)
+    npmCommand.set(listOf("test"))
 }
 
 abstract class PiAiAssets : Exec() {
@@ -43,7 +59,7 @@ abstract class PiAiAssets : Exec() {
 
     @TaskAction
     override fun exec() {
-        commandLine("node", "prepare.mjs", outputDirectory.get().asFile, profile.get())
+        args("prepare.mjs", outputDirectory.get().asFile, profile.get())
         super.exec()
     }
 }
@@ -51,6 +67,7 @@ abstract class PiAiAssets : Exec() {
 fun Project.piAiAssets(variantName: String, target: String) =
     tasks.register<PiAiAssets>("prepare${variantName}PiAiAssets") {
         dependsOn(installPiAi)
+        executable(nodeExecutable)
         workingDir(piAi)
         profile.set(target)
         inputs.files(
@@ -77,7 +94,7 @@ abstract class BundleJavaScript : Exec() {
     override fun exec() {
         // 每个变体独占此生成目录，重新打包时移除已改名或删除的资源。
         fileSystem.delete { delete(outputDirectory) }
-        commandLine("node", "build.mjs", outputDirectory.get().asFile, moduleName.get())
+        args("build.mjs", outputDirectory.get().asFile, moduleName.get())
         super.exec()
     }
 }
@@ -104,6 +121,7 @@ subprojects {
             val variantName = variant.name.replaceFirstChar { it.uppercase() }
             val bundle = tasks.register<BundleJavaScript>("bundle${variantName}JavaScript") {
                 dependsOn(installJavaScript)
+                executable(nodeExecutable)
                 moduleName.set(module)
                 workingDir(js)
                 inputs.files(js.file("package-lock.json"), js.file("build.mjs"))

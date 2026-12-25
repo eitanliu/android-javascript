@@ -4,7 +4,7 @@
 
 [实施计划](docs/plans/ROADMAP.md) · [工程结构](docs/ARCHITECTURE.md) · [Gecko WebView 与内核切换](docs/GECKO.md) · [Node.js 模块兼容清单](docs/NODE_MODULES.md) · [剩余接口复核](docs/NODE_FOLLOWUP.md) · [测试规范](docs/TESTING.md)
 
-构建使用 Gradle 9.9.4、AGP 9.5.3、Kotlin 2.5.0、Android SDK 37.1、NDK 30.0.16248370、CMake 4.4.5、Node.js 24 和 npm。Gradle 守护进程按工程配置使用 JDK 25，Android 编译目标为 Java 17。根目录执行 `./gradlew :app:assembleDebug`，JavaScript 依赖按锁文件安装。接口对照使用 Node.js 24.24.0。
+构建使用 Gradle 9.9.4、AGP 9.5.3、Kotlin 2.5.0、Android SDK 37.1、NDK 30.0.16248370 和 CMake 4.4.5。Gradle 守护进程按工程配置使用 JDK 25，Android 编译目标为 Java 17。在 Android Studio 直接运行 `app`，或在根目录执行 `./gradlew :app:assembleDebug`。首次构建时 Gradle 自动下载 Node.js 24.24.0 和配套 npm，缓存到项目的 `.gradle/nodejs/`，并按锁文件安装 JavaScript 依赖。接口对照使用相同版本的 Node.js。
 
 ## 接入
 

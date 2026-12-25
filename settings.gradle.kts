@@ -19,6 +19,21 @@ dependencyResolutionManagement {
         mavenCentral()
         exclusiveContent {
             forRepository {
+                ivy("https://nodejs.org/dist") {
+                    patternLayout {
+                        artifact("v[revision]/[artifact]-v[revision]-[classifier].[ext]")
+                    }
+                    metadataSources {
+                        artifact()
+                    }
+                }
+            }
+            filter {
+                includeModule("org.nodejs", "node")
+            }
+        }
+        exclusiveContent {
+            forRepository {
                 maven("https://maven.mozilla.org/maven2/")
             }
             filter {
