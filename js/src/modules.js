@@ -70,6 +70,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   const cache = Object.create(null)
   const namespaces = new Map()
   const completed = new Map()
+  const builtinBindings = new Map()
   const evaluating = new Map()
   const linking = new WeakSet()
   const views = new WeakMap()
@@ -279,13 +280,20 @@ export function createLoader(sources, builtins, memory, resources = false, links
   function commonExports(file, namespace, value) {
     namespace.default = value
     if (file.endsWith('.json')) return
-    if (!file.startsWith('node:')) namespace['module.exports'] = value
+    const builtin = file.startsWith('node:')
+    if (!builtin) namespace['module.exports'] = value
     if (value && ['object', 'function'].includes(typeof value)) {
+      const bindings = builtin ? Object.create(null) : null
       const keys = file === 'node:module' ? Object.getOwnPropertyNames(value) : Object.keys(value)
       for (const key of keys) {
-        if (['default', 'prototype', 'length', 'name'].includes(key) && typeof value === 'function') continue
-        if (key !== 'default' && key !== 'module.exports') namespace[key] = value[key]
+        if (key === 'default' || key === 'module.exports') continue
+        if (['prototype', 'length', 'name'].includes(key) && typeof value === 'function') continue
+        if (builtin) {
+          bindings[key] = value[key]
+          Object.defineProperty(namespace, key, { enumerable: true, get: () => bindings[key] })
+        } else namespace[key] = value[key]
       }
+      if (builtin) builtinBindings.set(bindings, value)
     }
   }
 
@@ -536,6 +544,12 @@ export function createLoader(sources, builtins, memory, resources = false, links
     ? (name = '.env') => loadEnvironment(builtins.fs.readFileSync(name, 'utf8'))
     : hostOperation('loadEnvFile', async (name = '.env') => loadEnvironment(await builtins.fs.promises.readFile(name, 'utf8')))
   Module.Module = Module
+  // 内置模块默认导出始终是原对象，具名绑定只在显式同步时更新，导出名称集合保持不变。
+  Module.syncBuiltinESMExports = function syncBuiltinESMExports() {
+    for (const [bindings, value] of builtinBindings) {
+      for (const key of Object.keys(bindings)) bindings[key] = value[key]
+    }
+  }
   Module._cache = cache
   Module._extensions = extensions
   Module.builtinModules = Object.keys(builtins).flatMap(name => name === 'sqlite' ? ['node:sqlite'] : [name, 'node:' + name])

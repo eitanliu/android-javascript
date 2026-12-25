@@ -72,6 +72,12 @@ module.exports = {
   'loader/stars.mjs': "export * from './one.mjs'; export * from './two.mjs'",
   'loader/missing.mjs': "export { absent } from './one.mjs'",
   'loader/common.cjs': 'exports.answer = 42',
+  'loader/builtins.mjs': `
+    import fs, { readFile } from 'node:fs'
+    import { lstat } from 'fs/promises'
+    import * as namespace from 'node:fs'
+    export const values = () => [fs.readFile, readFile, namespace.readFile, lstat, 'added' in namespace]
+  `,
   'loader/info.json': '{"answer":42}',
   'loader/json.mjs': "import value from './info.json' with {type:'json'}; export const answer = value.answer",
   'loader/wait.mjs': "import './side.mjs'; export const value = await Promise.resolve(19)",
@@ -79,6 +85,29 @@ module.exports = {
   'loader/check.cjs': `
     const assert = require('node:assert/strict')
     module.exports = async () => {
+      const fs = require('fs')
+      const { syncBuiltinESMExports } = require('node:module')
+      const { values } = await import('./builtins.mjs')
+      const { readFile } = fs
+      const { lstat } = fs.promises
+      const replacement = () => 42
+      try {
+        fs.added = true
+        fs.readFile = replacement
+        fs.promises.lstat = replacement
+        assert.deepStrictEqual(values(), [replacement, readFile, readFile, lstat, false])
+        assert.equal(syncBuiltinESMExports(), undefined)
+        assert.deepStrictEqual(values(), [replacement, replacement, replacement, replacement, false])
+        delete fs.readFile
+        syncBuiltinESMExports()
+        assert.deepStrictEqual(values(), [undefined, undefined, undefined, replacement, false])
+      } finally {
+        fs.readFile = readFile
+        fs.promises.lstat = lstat
+        delete fs.added
+        syncBuiltinESMExports()
+      }
+      assert.deepStrictEqual(values(), [readFile, readFile, readFile, lstat, false])
       assert.equal(process.features.require_module, true)
       assert.equal(require('untyped').default, 42)
       assert.equal((await import('untyped')).default, 42)
