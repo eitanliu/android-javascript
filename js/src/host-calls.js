@@ -107,7 +107,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     return builtinMember(owner, key)
   }
   if (!source.includes('Atomics') && !socketPattern.test(source) && !randomPattern.test(source) && !processPattern.test(source) && !(globalKind && source.includes('(')) &&
-      !/Sync\b|\b(?:chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|memoryUsage|import)\b|\brequire\s*\(/.test(source)) return
+      !/Sync\b|\b(?:await|Promise|then|catch|finally|chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|memoryUsage|import)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
     program = parse(source, {
@@ -123,6 +123,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   const calls = []
   const identifiers = []
   const awaited = new WeakSet()
+  const scheduled = new WeakSet()
   const standalone = new WeakSet()
   const defaults = new Map()
   const statements = new Set()
@@ -133,6 +134,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   const globals = new Map([
     ['process', 'process'], ['globalThis', 'global'], ['global', 'global'], ['require', 'require'],
     ['Array', 'arrayConstructor'], ['Object', 'objectConstructor'], ['Reflect', 'reflect'], ['Atomics', 'atomics'],
+    ['Promise', 'promiseConstructor'],
   ])
   const assigned = new Map()
   root.scope = { names: new Map() }
@@ -194,6 +196,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       const frame = {
         node, callable: !node.generator && (node.async || local), active: false, calls: [],
         start: parent.type === 'Property' && parent.method ? parent.start : node.start,
+        parent,
       }
       frames.set(node, frame)
       scope = { parent: scope, names: new Map() }
@@ -252,6 +255,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     }
     if (node.type === 'CallExpression' || node.type === 'NewExpression') calls.push({ node, owner })
     if (node.type === 'CallExpression' && parent?.type === 'AwaitExpression') awaited.add(node.callee)
+    if (node.type === 'AwaitExpression') scheduled.add(node.argument.type === 'ChainExpression' ? node.argument.expression : node.argument)
     if (node.type === 'Identifier') identifiers.push({ node, parent })
     for (const [key, child] of Object.entries(node)) {
       if (key === 'params' || key === 'id' || key === 'param' || key === 'specifiers' ||
@@ -573,56 +577,140 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       }
     }
   } while (changed)
+  // 注册时可能只保存函数，真正的等待发生在另一处，如队列取出后的 await 或 Promise.race。
+  // 不以回调名判断用途。同步路径仍使用原始实现，不把普通返回值变为 Promise。
+  const delayed = [...frames.values()].filter(frame => frame.active && !frame.callable)
+  for (const frame of delayed) {
+    const { node, parent } = frame
+    if (frame.deferred || node.async || node.generator || frame.callable) continue
+    if (parent.type === 'MethodDefinition' || parent.type === 'PropertyDefinition') continue
+    if (parent.type === 'Property' && (parent.kind !== 'init' || parent.method &&
+        (parent.computed || property(parent) === '__proto__' || /\bsuper\b/.test(source.slice(node.start, node.end))))) continue
+    if (node.type === 'FunctionDeclaration' && !['Program', 'BlockStatement'].includes(parent.type)) continue
+    frame.deferred = new Map()
+    // 局部辅助函数也只在可等待的副本内沿调用链暂停。普通调用者保留同步边界。
+    for (const call of frame.calls) {
+      if (call.owner.callable || call.adapter || call.node.type !== 'CallExpression') continue
+      call.deferredCall = true
+      delayed.push(call.owner)
+    }
+  }
+  for (const { node } of calls) {
+    if (node.type !== 'CallExpression' || node.callee.type !== 'MemberExpression') continue
+    if (kind(node.callee.object) !== 'promiseConstructor') continue
+    const method = methodName(node.callee)
+    const first = node.arguments[0]
+    if (method === 'resolve' && first) scheduled.add(first)
+    if (first?.type === 'ArrayExpression' && ['race', 'all'].includes(method)) {
+      for (const item of first.elements) if (item) scheduled.add(item)
+    }
+    if (first?.type === 'CallExpression' && first.callee.type === 'MemberExpression' &&
+        ['race', 'all'].includes(method) && property(first.callee) === 'map' && kind(first.callee.object) === 'array') {
+      const mapper = first.arguments[0]
+      if (mapper?.type === 'ArrowFunctionExpression' && mapper.expression) scheduled.add(mapper.body)
+    }
+  }
   let name = '__hostCall'
   while (source.includes(name)) name += '_'
   const edits = new Map()
-  function insert(index, text, before = false) {
-    const existing = edits.get(index) ?? ''
-    edits.set(index, before ? text + existing : existing + text)
+  function insert(index, text, before = false, target = edits) {
+    const existing = target.get(index) ?? ''
+    target.set(index, before ? text + existing : existing + text)
   }
-  for (const { node, owner, operation, wait, receiver, adapter, binding, target, derived } of calls) {
+  function optionalReceiver(node) {
+    while (node.type === 'MemberExpression' || node.type === 'CallExpression') {
+      if (node.optional) return true
+      node = node.object ?? node.callee
+    }
+    return false
+  }
+  for (const { node, owner, operation, wait, receiver, adapter, binding, target, derived, deferredCall } of calls) {
     if (binding) {
       insert(binding.start, name + '.binding(')
       insert(binding.end, ')')
       continue
     }
-    if (!owner.callable || (!operation && !wait && !receiver)) continue
+    if (!operation && !wait && !receiver && !deferredCall) {
+      if (node.type !== 'CallExpression') continue
+      const fn = node.callee
+      if (fn.type === 'Identifier' && scheduled.has(node) && fn.name !== 'eval') {
+        insert(fn.start, name + '.awaited(')
+        insert(fn.end, ')')
+      } else if (fn.type === 'MemberExpression' && property(fn) === 'bind' && kind(fn.object)?.deferred) {
+        insert(fn.object.start, name + '.binding(')
+        insert(fn.object.end, ')')
+      } else if (fn.type === 'MemberExpression' && fn.object.type !== 'Super' && fn.property.type !== 'PrivateIdentifier' &&
+          !optionalReceiver(fn.object) &&
+          (scheduled.has(node) || ['then', 'catch', 'finally'].includes(property(fn)))) {
+        insert(fn.object.start, name + '.scheduled(')
+        insert(fn.object.end, ')')
+      }
+      continue
+    }
+    if (!owner.callable && !owner.deferred) continue
+    const add = (index, text, before) => insert(index, text, before, owner.deferred)
     const parameter = defaults.get(node)
     if (parameter) {
-      insert(node.start, name + '.optional(')
+      add(node.start, name + '.optional(')
       const lookup = name + '.defaults'
-      insert(owner.node.body.start + 1, 'if(' + lookup + '.has(' + parameter + '))' +
+      add(owner.node.body.start + 1, 'if(' + lookup + '.has(' + parameter + '))' +
         parameter + '=await ' + lookup + '.get(' + parameter + ');')
-    } else insert(node.start, '(await ')
+    } else add(node.start, '(await ')
     if (receiver) {
-      insert(receiver.start, name + '.' + (adapter ?? 'receiver') + '(')
-      insert(receiver.end, ')')
+      add(receiver.start, name + '.' + (adapter ?? 'receiver') + '(')
+      add(receiver.end, ')')
     }
-    if (operation) {
+    if (deferredCall) {
+      add(node.callee.start, name + '.awaited(')
+      add(node.callee.end, ')')
+    } else if (operation) {
       const construct = node.type === 'NewExpression'
       const fn = target ?? node.callee
-      insert(fn.start, (construct ? '(' : '') + name + (derived ? '.derived(' : '('))
-      insert(fn.end, construct ? '))' : ')')
+      add(fn.start, (construct ? '(' : '') + name + (derived ? '.derived(' : '('))
+      add(fn.end, construct ? '))' : ')')
     }
-    insert(node.end, ')', true)
+    add(node.end, ')', true)
   }
-  if (!edits.size) return
+  if (!edits.size && !delayed.length) return
   for (const { node, callable, active, start } of frames.values()) {
     if (!node.async && callable && active) insert(start, 'async ')
   }
-  // 新括号不能与上一条依赖自动分号插入的语句拼成一次函数调用。
-  for (const start of statements) if (edits.get(start)?.startsWith('(')) insert(start, ';', true)
-  const pieces = []
-  let cursor = 0
-  for (const [index, value] of [...edits].sort(([a], [b]) => a - b)) {
-    pieces.push(source.slice(cursor, index), value)
-    cursor = index
+  function render(start, end, changes) {
+    const pieces = []
+    let cursor = start
+    for (const [index, value] of [...changes].sort(([a], [b]) => a - b)) {
+      // 新括号不能与上一条依赖自动分号插入的语句拼成一次函数调用。
+      pieces.push(source.slice(cursor, index), statements.has(index) && value.startsWith('(') ? ';' + value : value)
+      cursor = index
+    }
+    pieces.push(source.slice(cursor, end))
+    return pieces.join('')
   }
-  pieces.push(source.slice(cursor))
+  // 从内向外保留嵌套函数自己的改写。声明的可等待实现与原声明一起提升，放在指令序言之后。
+  for (const { node, parent, deferred } of [...frames.values()].reverse()) {
+    if (!deferred?.size) continue
+    for (const [index, text] of edits) {
+      if (index > node.start && index < node.end) insert(index, text, false, deferred)
+    }
+    const body = render(node.start, node.end, deferred)
+    if (node.type === 'FunctionDeclaration') {
+      const first = parent.body.find(statement => !statement.directive)
+      insert(first.start, ';' + name + '.callback("",' + node.id.name + ',async ' + body + ');', true)
+    } else if (parent.type === 'Property' && parent.method) {
+      const key = JSON.stringify(String(property(parent)))
+      insert(node.start, ':' + name + '.callback(' + key + ',{' + key)
+      insert(node.end, '}[' + key + '],async function' + body + ')')
+    } else {
+      const inferred = parent.type === 'VariableDeclarator' ? parent.id.name :
+        parent.type === 'Property' ? property(parent) : parent.type === 'AssignmentExpression' ? parent.left.name : ''
+      insert(node.start, name + '.callback(' + JSON.stringify(inferred ?? '') + ',')
+      insert(node.end, ',async ' + body + ')')
+    }
+  }
   const exposed = new Set()
   for (const [key, value] of exported) {
     const frame = kind(value)
     if (frame?.node && frame.callable && frame.active && !frame.node.async) exposed.add(key)
   }
-  return { source: pieces.join(''), name, suspends: root.active, exposed }
+  return { source: render(0, source.length, edits), name, suspends: root.active, exposed }
 }

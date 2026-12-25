@@ -35,6 +35,30 @@ export function alternateCall(fn, implementation) {
   alternates.set(fn, implementation)
 }
 
+// 同一个回调可能既交给同步消费者，又由异步调度器稍后执行。保留原函数和闭包，
+// 只在消费方接收 Promise 时选用可等待的实现。不能先调用一次、遇错后重放副作用。
+const callbacks = new WeakMap()
+operationTarget.callback = (name, fn, task) => {
+  if (name && !fn.name) Object.defineProperty(fn, 'name', { value: name, configurable: true })
+  callbacks.set(fn, task)
+  return fn
+}
+operationTarget.awaited = fn => callbacks.get(fn) ?? fn
+
+const reactions = new Set([Promise.prototype.then, Promise.prototype.catch, Promise.prototype.finally])
+operationTarget.scheduled = receiver => receiver == null ? receiver : new Proxy(Object.create(null), {
+  get(_, key) {
+    const method = receiver[key]
+    if (typeof method !== 'function') return method
+    const task = operationTarget.awaited(method)
+    if (method === Function.prototype.call || method === Function.prototype.apply) {
+      return (...args) => Reflect.apply(method, operationTarget.awaited(receiver), args)
+    }
+    if (method === Reflect.apply) return (fn, self, args) => Reflect.apply(operationTarget.awaited(fn), self, args)
+    return (...args) => Reflect.apply(task, receiver, reactions.has(method) ? args.map(operationTarget.awaited) : args)
+  },
+})
+
 // 仅标记真正触发的默认构造，不等待调用者显式传入的值。
 operationTarget.defaults = new WeakMap()
 operationTarget.optional = value => {
@@ -97,6 +121,7 @@ operationTarget.codecTable = value => new Proxy(Object.create(null), {
 operationTarget.binding = value => ({
   bind(receiver, ...args) {
     const fn = value.bind(receiver, ...args)
+    if (callbacks.has(value)) callbacks.set(fn, callbacks.get(value).bind(receiver, ...args))
     if (isHostOperation(value) || alternates.has(value)) {
       boundOperations.add(fn)
       alternateCall(fn, operationTarget(value).bind(receiver, ...args))

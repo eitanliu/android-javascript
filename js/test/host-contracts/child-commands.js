@@ -72,4 +72,24 @@ assert.equal(expired.error.code, 'ETIMEDOUT')
 assert.equal(expired.status, null)
 assert.equal(expired.signal, 'SIGTERM')
 assert.throws(() => spawnSync('cat', { input: 3, env: {} }), { code: 'ERR_INVALID_ARG_TYPE' })
+
+// 同步回调先登记到对象，再由调度器竞争超时。两条命令都要拿到普通值，非零退出在回调内捕获。
+const tasks = []
+function register(run) {
+  tasks.push({ run })
+}
+register(() => {
+  const { stdout, status } = spawnSync('cat', { input: 'job', env: {}, encoding: 'utf8' })
+  return [stdout, status]
+})
+register(() => {
+  try {
+    execFileSync('sh', ['-c', 'printf out; printf err >&2; exit 3'], { stdio: 'pipe', env: {}, encoding: 'utf8' })
+  } catch (error) {
+    return [error.status, error.stdout, error.stderr]
+  }
+})
+const completed = []
+for (const task of tasks) completed.push(await Promise.race([task.run(), new Promise(() => {})]))
+assert.deepEqual(completed, [['job', 0], [3, 'out', 'err']])
 'ok'

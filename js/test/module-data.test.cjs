@@ -37,6 +37,46 @@ test('awaitedLocalInitialization', async t => {
 })
 const modules = { 'node_modules/sample/package.json': JSON.stringify({ exports: { './answer': './answer.wasm' } }) }
 
+// 回调与调度器可以分属不同模块。普通同步调用和同名方法不会触发 I/O，也不会被替换成异步函数。
+test('storedCallbacksUseAwaitingConsumers', async t => {
+  let reads = 0
+  const run = await sandbox({
+    'scheduler.mjs': `
+      const jobs = []
+      export function register(job) { jobs.push({job}) }
+      export async function drain() {
+        const results = []
+        for (const item of jobs) results.push(await item.job())
+        return results
+      }
+    `,
+    'register.mjs': `
+      import { readFileSync } from 'node:fs'
+      import { register } from './scheduler.mjs'
+      register(() => readFileSync('/${name}')[0])
+    `,
+  }, {}, { wasmFiles: { [name]: () => { reads++; return bytes } } })
+  t.after(run.close)
+  const setup = await run(`
+    import './register.mjs'
+    const { readFileSync } = require('node:fs')
+    let count = 0
+    const fn = () => { count++; return readFileSync('/${name}')[0] }
+    globalThis.pending = [fn]
+    const plain = { then(callback) { return callback() } }
+    const errors = []
+    try { plain.then(fn) } catch (error) { errors.push(error.code) }
+    try { pending[0]() } catch (error) { errors.push(error.code) }
+    ;[pending[0] === fn, count, errors]
+  `, true)
+  assert.equal(setup, '[true,2,["ERR_SYNC_CALL_UNSUPPORTED","ERR_SYNC_CALL_UNSUPPORTED"]]')
+  assert.equal(reads, 0)
+  assert.equal(await run('await pending[0]()', true), '0')
+  assert.equal(reads, 1)
+  assert.equal(await run("import { drain } from './scheduler.mjs'; await drain()", true), '[0]')
+  assert.equal(reads, 2)
+})
+
 for (const memoryFileSystem of [false, true]) {
   // 查找路径不读取二进制。首次并发读取合并为一次传输，读取结果之间不共享可写数据。
   test('lazyWasmAssets memory=' + memoryFileSystem, async t => {
