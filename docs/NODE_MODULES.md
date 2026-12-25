@@ -34,6 +34,8 @@
 
 `DatabaseSync(':memory:')` 支持预编译语句、标签缓存、64 位整数、BLOB、列元数据、序列化和反序列化、标量函数、聚合及窗口函数、授权回调和变更集。运行库不加载本机 SQLite 扩展。见[核心断言](../js/test/contracts/parity-sqlite.js)、[函数和授权](../js/test/contracts/parity-sqlite-functions.js)及[会话变更集](../js/test/contracts/parity-sqlite-session.js)。
 
+官方 WASM 使用 `OMIT_UTF16` 构建，只支持 UTF-8 数据库。运行库补齐 `PRAGMA encoding` 和只读表值查询 `pragma_encoding()`，均遵守授权回调。设置其他编码不能切换到 UTF-16。反序列化按传入的 Uint8Array 或 Buffer 视图范围读取。
+
 文件数据库支持字符串、Buffer 和文件 URL。默认模式须先通过 `FileAccess` 授权目录，新建和写入需要 `writable = true`。内存卷的同名数据库只属于当前会话。同一 isolate 中的连接共用 SQLite VFS、文件锁和 WAL 索引，支持快照读、写冲突和检查点。可使用异步 `backup()` 逐页备份。见[文件对照](../js/test/host-contracts/parity-sqlite-file.js)。
 
 WASM 方案只在宿主目录保存合并了已提交 WAL 帧的标准 SQLite 主文件。打开时读入文件，脚本交付结果前等待快照写回。宿主不持有 SQLite 的跨进程文件锁，不保证其他连接即时可见、运行中进程崩溃或断电后恢复最近提交。若检测到过期快照或活动外部日志，报告冲突。写入失败可能在脚本交付时才出现。请在写入期间保持目录由应用独占。

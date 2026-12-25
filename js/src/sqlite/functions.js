@@ -100,13 +100,20 @@ export function setAuthorizer(connection, callback) {
   const c = sqlite.capi
   function authorize(_, action, a, b, database, source) {
     try {
-      const decision = callback(action, a || null, b || null, database || null, source || null)
+      const decision = callback === null ? c.SQLITE_OK : callback(action, a || null, b || null, database || null, source || null)
       if (!Number.isInteger(decision)) throw new TypeError('Authorizer callback must return an integer authorization code')
+      // 由 SQLite 解析并授权后识别只读 PRAGMA，兼容引号、注释、数据库前缀和多语句。
+      if (connection.encodingModule && connection.preparing && action === c.SQLITE_PRAGMA &&
+          a?.toLowerCase() === 'encoding' && b === 0) {
+        connection.preparing.encoding = decision === c.SQLITE_OK
+      }
       return decision
     } catch (error) {
       callbackFailure(sqlite, error)
       return c.SQLITE_DENY
     }
   }
-  check(sqlite, db, c.sqlite3_set_authorizer(db, callback === null ? 0 : authorize, 0))
+  const handler = callback === null && !connection.encodingModule ? 0 : authorize
+  check(sqlite, db, c.sqlite3_set_authorizer(db, handler, 0))
+  connection.authorize = handler
 }

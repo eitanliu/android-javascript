@@ -1,5 +1,6 @@
 import { alternateCall } from './host-sync'
 import { engineLoader, check } from './sqlite/engine'
+import { installEncoding } from './sqlite/encoding'
 import { StatementSync, prepare } from './sqlite/statement'
 import { Session, applyChangeset, createSession } from './sqlite/session'
 import { defineFunction, setAuthorizer } from './sqlite/functions'
@@ -71,6 +72,8 @@ export function sqliteModule(request, system, fs) {
     Object.assign(connection, { sqlite: engine, db: handle.pointer, handle })
     try {
       configure(database)
+      installEncoding(connection)
+      if (connection.encodingModule) setAuthorizer(connection, null)
     } catch (error) {
       database.close()
       throw error
@@ -109,6 +112,9 @@ export function sqliteModule(request, system, fs) {
       const connection = opened(this)
       for (const record of connection.handles) record.close()
       connection.handle.close()
+      connection.encodingModule?.dispose()
+      connection.encodingModule = undefined
+      connection.authorize = undefined
       storage.detach(connection)
       for (const dispose of connection.functions.values()) dispose()
       connection.functions.clear()
@@ -182,7 +188,7 @@ export function sqliteModule(request, system, fs) {
       if (typeof name !== 'string') invalid('options.dbName', 'a string')
       const { capi: c, wasm } = sqlite
       const size = BigInt(buffer.length)
-      const bytes = wasm.allocFromTypedArray(buffer)
+      const bytes = wasm.allocFromTypedArray(new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength))
       const flags = c.SQLITE_DESERIALIZE_FREEONCLOSE | c.SQLITE_DESERIALIZE_RESIZEABLE
       check(sqlite, db, c.sqlite3_deserialize(db, name, bytes, size, size, flags))
     }

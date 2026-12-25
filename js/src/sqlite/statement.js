@@ -34,12 +34,26 @@ function column(sqlite, pointer, index, big) {
   }
 }
 
+// sqlite3_step 在授权器更换后会自动重新编译已有语句，沿用本次授权结果。
+function step(record) {
+  const { c, pointer, connection } = record
+  if (record.encoding === undefined) return c.sqlite3_step(pointer)
+  const previous = connection.preparing
+  connection.preparing = record
+  try {
+    return c.sqlite3_step(pointer)
+  } finally {
+    connection.preparing = previous
+  }
+}
+
 // 在 JS 迭代结束和异常路径都复位语句，避免只读一行后仍然持有事务。
 export class StatementSync {
   #record
   #flags
   #names
   #iterator
+  #encodingRead
 
   constructor(permission, record, flags) {
     if (permission !== token) illegal()
@@ -71,6 +85,9 @@ export class StatementSync {
   columns() {
     const p = this.#handle()
     const { c } = this.#record
+    if (this.#record.encoding) {
+      return [Object.assign(Object.create(null), { column: null, database: null, name: 'encoding', table: null, type: null })]
+    }
     return Array.from({ length: c.sqlite3_column_count(p) }, (_, i) => Object.assign(Object.create(null), {
       column: c.sqlite3_column_origin_name(p, i),
       database: c.sqlite3_column_database_name(p, i),
@@ -83,6 +100,7 @@ export class StatementSync {
     const p = this.#handle()
     const { c, db, sqlite } = this.#record
     this.#iterator = undefined
+    this.#encodingRead = false
     c.sqlite3_reset(p)
     check(sqlite, db, c.sqlite3_clear_bindings(p))
     bindings(this.#names, args, this.#flags, (index, value) => {
@@ -94,8 +112,13 @@ export class StatementSync {
   #next() {
     const { c, db, sqlite } = this.#record
     const p = this.#handle()
-    const rc = c.sqlite3_step(p)
+    if (this.#encodingRead) return
+    const rc = step(this.#record)
     check(sqlite, db, rc)
+    if (this.#record.encoding && rc === c.SQLITE_DONE) {
+      this.#encodingRead = true
+      return this.#flags.returnArrays ? ['UTF-8'] : Object.assign(Object.create(null), { encoding: 'UTF-8' })
+    }
     if (rc === c.SQLITE_DONE) return
     const row = this.#flags.returnArrays ? [] : Object.create(null)
     for (let i = 0; i < c.sqlite3_column_count(p); i++) {
@@ -113,7 +136,7 @@ export class StatementSync {
     const p = this.#bind(params)
     const { c, db, sqlite } = this.#record
     try {
-      check(sqlite, db, c.sqlite3_step(p))
+      check(sqlite, db, step(this.#record))
     } finally {
       this.#reset(p)
     }
@@ -174,12 +197,16 @@ export function prepare(connection, sql, settings) {
   const defaults = Object.fromEntries(Object.keys(statementFlags).map(key => [key, flags[key]]))
   const config = options(settings, defaults)
   const out = wasm.allocPtr()
+  const previous = connection.preparing
+  const statement = {}
+  connection.preparing = statement
   try {
     check(sqlite, db, c.sqlite3_prepare_v2(db, sql, -1, out, 0))
     const pointer = wasm.peekPtr(out)
     if (!pointer) invalidValue('The SQL query contains no statements.')
     const record = {
-      c, db, sqlite, pointer, commit: connection.commit,
+      c, db, sqlite, pointer, connection, commit: connection.commit,
+      encoding: c.sqlite3_column_count(pointer) === 0 ? statement.encoding : undefined,
       close() {
         if (!this.pointer) return
         c.sqlite3_finalize(this.pointer)
@@ -190,6 +217,7 @@ export function prepare(connection, sql, settings) {
     handles.add(record)
     return new StatementSync(token, record, config)
   } finally {
+    connection.preparing = previous
     wasm.dealloc(out)
   }
 }
