@@ -166,6 +166,8 @@ const portable = new Set(`
 // 受限模块只运行已审阅的本地操作。HTTP/2 握手使用自带的双工流，Inspector 仅连接当前会话，均不监听端口。
 // 文件名和内容摘要必须同时匹配，上游更改需重新审阅。
 const localOnly = new Map([
+  ['test/parallel/test-buffer-bytelength.js', '490471f924089357484db16e594bf11c5316a34a3abc145d6d561eb2bd34afd2'],
+  ['test/parallel/test-buffer-from.js', '57a051541f292810da965a6ba608007de9c141b01c86cfc571adff82725bd160'],
   ['test/parallel/test-intl-v8BreakIterator.js', '76b6b1cfe553c19da8fa43ece331d3309c5a0d134c3dd398efa8c2997da18e2b'],
   ['test/parallel/test-vm-options-validation.js', '7c39fe464304216b1cc687b5af4bad81e9095871ef7be58c57fc41e3948fb916'],
   ['test/parallel/test-querystring.js', 'b58e3b0716623cb0af626410022cfae7299bda1bca109a8454defdbef032dc41'],

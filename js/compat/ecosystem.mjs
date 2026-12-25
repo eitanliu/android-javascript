@@ -97,6 +97,24 @@ export async function ecosystemCases() {
     `, ['node:process.release', 'node:process.version', 'node:process.versions'], {
       platformReason: '默认使用系统引擎身份，未启用 Node 发行信息覆盖',
     }),
+    caseOf('platform', 'vm-port-realm', `
+      const { MessageChannel, moveMessagePortToContext } = require('node:worker_threads')
+      const vm = require('node:vm')
+      const context = vm.createContext({})
+      const { port1, port2 } = new MessageChannel()
+      const moved = moveMessagePortToContext(port1, context)
+      try {
+        context.port = moved
+        const local = vm.runInContext('port instanceof Object && port.postMessage instanceof Function', context)
+        if (!local) throw new Error('Missing target context port')
+        return [moved instanceof Object, moved.postMessage instanceof Function]
+      } finally {
+        moved.close()
+        port2.close()
+      }
+    `, ['node:worker_threads.moveMessagePortToContext', 'node:vm.createContext', 'node:vm.runInContext'], {
+      platformReason: '原生调用方可直接持有目标上下文对象，独立系统实例只能返回父会话的端口句柄',
+    }),
     caseOf('platform', 'process-inputs', `
       const value = process.env.COMPAT_LABEL
       delete process.env.COMPAT_LABEL

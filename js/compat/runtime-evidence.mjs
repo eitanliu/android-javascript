@@ -104,6 +104,24 @@ export const runtimeEvidence = {
   'parity-vm-descriptors': {
     ...paths('vm', 'call', 'createContext runInContext'),
   },
+  'parity-vm-boxed': {
+    ...paths('vm', 'call', 'createContext runInContext runInNewContext'),
+  },
+  'parity-vm-scope': {
+    'node:vm.Script': 'constructor',
+    ...paths('vm', 'call', 'createContext runInContext Script.prototype.runInContext'),
+  },
+  'parity-move-message-port': {
+    'node:worker_threads.MessageChannel': 'constructor',
+    ...paths('worker_threads', 'call', 'moveMessagePortToContext MessagePort.prototype.postMessage MessagePort.prototype.close'),
+    ...paths('vm', 'call', 'createContext runInContext'),
+  },
+  'parity-vm-port-ownership': {
+    'node:worker_threads.MessageChannel': 'constructor',
+    ...paths('worker_threads', 'call', 'moveMessagePortToContext MessagePort.prototype.close'),
+    'node:events.once': 'call',
+    ...paths('vm', 'call', 'createContext runInContext'),
+  },
   'parity-inspector-lifecycle': {
     'node:inspector.Session': 'constructor',
     'node:inspector/promises.Session': 'constructor',
@@ -120,6 +138,10 @@ const hostFiles = new Map([
   ['parity-module-register-vm', 'parity-module-register-vm'],
   ['parity-vm-completion', 'parity-vm-completion'],
   ['parity-vm-descriptors', 'parity-vm-descriptors'],
+  ['parity-vm-boxed', 'parity-vm-boxed'],
+  ['parity-vm-scope', 'parity-vm-scope'],
+  ['parity-move-message-port', 'parity-move-message-port'],
+  ['parity-vm-port-ownership', 'parity-vm-port-ownership'],
 ])
 
 export async function runtimeCases() {

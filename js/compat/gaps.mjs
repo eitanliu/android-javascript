@@ -96,35 +96,32 @@ function androidBoundary(id, row) {
     return '默认会话保留 Android 运行库身份。可选 useNodeReleaseMetadata 使用构建时 Node.js 发行信息。'
   }
   if (id === 'node:process.noProcessWarnings') return '该字段随 --no-warnings 启动选项设置，默认会话未启用。'
-  if (/^node:module\.(Module\.)?(enableCompileCache|flushCompileCache|getCompileCacheDir)$/.test(id)) {
-    return '系统引擎未提供模块编译缓存的持久化接口。已加载模块缓存与编译产物不同。'
-  }
-  if (id.startsWith('node:http2.connect')) return '当前 HTTP/2 客户端缺少该会话连接入口。协议设置和流适配无法建立此连接。'
-  if (id.startsWith('node:http2.create') || id === 'node:http2.performServerHandshake') {
-    return 'HTTP/2 服务端缺少此监听或握手入口。请求与响应对象本身不提供帧传输。'
-  }
   if (id === 'node:vm.Script.prototype.createCachedData' || id === 'node:v8.cachedDataVersionTag') {
     return '系统引擎未提供可导出的 V8 编译缓存与对应版本标记。'
   }
   if (id === 'node:vm.measureMemory') return '系统引擎未提供按 JavaScript 上下文归属的内存测量。'
-  if (id.startsWith('node:vm.') || id === 'node:worker_threads.moveMessagePortToContext') {
-    return '系统会话不能同步创建或取得独立的 V8 上下文，无法进行该上下文操作。'
-  }
-  if (id === 'node:worker_threads.Worker.prototype.cpuUsage') return '系统会话没有单个 Worker 的 CPU 用量计数。'
-  if (/^node:worker_threads\.Worker\.prototype\.(getHeap|start.*Profile)/.test(id)) {
-    return '父会话不能取得该 Worker 的引擎堆数据或采样器。'
+  if (id.startsWith('node:worker_threads.Worker.prototype.')) {
+    if (id.endsWith('.cpuUsage')) return '系统会话没有单个 Worker 的 CPU 用量计数，应用及主线程计数无法表示子实例的消耗。'
+    if (id.endsWith('.getHeapStatistics')) return '系统只提供堆上限配置，父会话无法读取子实例的实际堆统计。'
+    if (id.endsWith('.getHeapSnapshot')) return '系统没有可以向父端流式交付的 Worker 堆快照。'
+    if (id.endsWith('.startCpuProfile')) return '父会话不能为指定子实例开启 CPU 调用栈采样。'
+    if (id.endsWith('.startHeapProfile')) return '父会话不能为指定子实例开启堆分配采样。'
   }
   if (!id.startsWith('node:v8.')) return
   if (id.includes('.GCProfiler')) return '系统引擎未公开垃圾回收采样器和回收事件。'
   if (id === 'node:v8.setFlagsFromString') return '宿主不能修改系统 V8 引擎的启动参数。'
   if (id === 'node:v8.isStringOneByteRepresentation') return '脚本可见字符内容，无法查询 V8 内部字符串存储格式。'
-  if (id === 'node:v8.promiseHooks') return '系统引擎未公开 Promise 创建和结算的生命周期钩子。'
+  if (id === 'node:v8.promiseHooks') return '系统引擎未公开 Promise 创建和结算的生命周期钩子。包装 then 无法观测 await 隐式创建的 Promise。'
   if (id === 'node:v8.queryObjects') return '系统引擎未提供遍历堆中存活对象的接口。'
-  if (id === 'node:v8.startupSnapshot') return '系统引擎未提供启动快照构建和恢复接口。'
   if (id === 'node:v8.startCpuProfile') return '系统引擎未公开 CPU 采样器。'
-  if (id.endsWith('Coverage')) return '系统引擎未提供 V8 原生代码覆盖率采集控制。'
-  if (id.includes('HeapSnapshot')) return '系统引擎未提供堆快照导出及触发条件控制。'
-  if (id.endsWith('Statistics')) return '系统引擎未公开对应堆分区或对象的统计计数。'
+  if (id.endsWith('Coverage')) return '系统不提供 V8 原生代码覆盖率采集控制，不能生成、重置或停止收集真实覆盖数据。'
+  if (id === 'node:v8.setHeapSnapshotNearHeapLimit') return '引擎只报告已发生的终止，不能在达到堆上限前注册快照回调。'
+  if (id === 'node:v8.getHeapSnapshot') return '系统引擎没有导出当前堆对象和引用图的快照流。'
+  if (id === 'node:v8.writeHeapSnapshot') return '即使有写入目录授权，仍无可保存的引擎堆快照。'
+  if (id === 'node:v8.getHeapSpaceStatistics') return '系统未公开 V8 各堆分区的用量和可用容量。'
+  if (id === 'node:v8.getHeapCodeStatistics') return '系统未公开编译代码、字节码和相关元数据的实际用量。'
+  if (id === 'node:v8.getCppHeapStatistics') return '系统未公开 V8 管理的 C++ 堆统计。'
+  if (id === 'node:v8.getHeapStatistics') return '系统只允许配置实例堆上限，宿主应用的 Java 堆统计无法表示 V8 堆。'
 }
 
 const format = value => value === undefined ? '未采集' : JSON.stringify(value)
