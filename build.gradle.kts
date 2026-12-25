@@ -10,16 +10,17 @@ plugins {
     alias(libs.plugins.node)
 }
 
+val jitpackNode = providers.environmentVariable("JITPACK_NODE").orNull
 node {
     version.set(libs.versions.nodejs)
-    download.set(true)
+    download.set(jitpackNode == null)
     // 下载仓库统一在 settings.gradle.kts 中声明。
     distBaseUrl.unset()
     nodeProjectDir.set(layout.projectDirectory.dir("js"))
 }
 
 val nodeCommand = if (node.resolvedPlatform.get().isWindows()) "node.exe" else "bin/node"
-val nodeExecutable = node.resolvedNodeDir.get().file(nodeCommand).asFile
+val nodeExecutable = jitpackNode?.let { file(it) } ?: node.resolvedNodeDir.get().file(nodeCommand).asFile
 extra.set("nodeExecutable", nodeExecutable)
 
 tasks.withType<NpmTask>().configureEach {
