@@ -1,0 +1,120 @@
+import { structuredClone } from './transfer'
+
+const views = new Map([
+  Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
+  BigInt64Array, BigUint64Array, Float32Array, Float64Array, DataView,
+].map(Type => [Type.name, Type]))
+if (typeof Float16Array === 'function') views.set('Float16Array', Float16Array)
+const errors = new Map([Error, TypeError, RangeError, URIError, ReferenceError, SyntaxError, EvalError].map(Type => [Type.name, Type]))
+
+function reject(message = 'The object could not be cloned') {
+  throw new DOMException(message, 'DataCloneError')
+}
+
+// AndroidX 端口传递的是值。引用表保留循环、对象身份、稀疏数组和同一缓冲区上的多个视图。
+export function packWorkerData(value, transfer = []) {
+  const nodes = []
+  const seen = new Map()
+  function pack(item) {
+    if (item === null || typeof item === 'string' || typeof item === 'boolean') return item
+    if (typeof item === 'number') {
+      if (Object.is(item, -0)) return ['number', '-0']
+      return Number.isFinite(item) ? item : ['number', String(item)]
+    }
+    if (typeof item === 'bigint') return ['bigint', String(item)]
+    if (item === undefined) return ['undefined']
+    if (typeof item !== 'object') reject()
+    if (seen.has(item)) return [seen.get(item)]
+    const id = nodes.length
+    nodes.push(null)
+    seen.set(item, id)
+    if (typeof SharedArrayBuffer !== 'undefined' && item instanceof SharedArrayBuffer) {
+      reject('SharedArrayBuffer cannot be shared across system isolates')
+    }
+    if (typeof WebAssembly !== 'undefined' && item instanceof WebAssembly.Module) {
+      reject('WebAssembly.Module cannot be transferred across system isolates')
+    }
+    if (item instanceof ArrayBuffer) {
+      if (item.detached) reject()
+      nodes[id] = ['buffer', Buffer.from(item).toString('base64')]
+    } else if (ArrayBuffer.isView(item)) {
+      const type = Buffer.isBuffer(item) ? 'Uint8Array' : item.constructor.name
+      if (!views.has(type)) reject()
+      nodes[id] = ['view', type, pack(item.buffer), item.byteOffset, item.length ?? item.byteLength]
+    } else if (item instanceof Date) nodes[id] = ['date', pack(item.getTime())]
+    else if (item instanceof RegExp) nodes[id] = ['regexp', item.source, item.flags]
+    else if (item instanceof Error) {
+      nodes[id] = ['error', item.name, item.message, item.stack, Object.hasOwn(item, 'cause') ? [pack(item.cause)] : null]
+    } else if (item instanceof Map) nodes[id] = ['map', Array.from(item, ([k, v]) => [pack(k), pack(v)])]
+    else if (item instanceof Set) nodes[id] = ['set', Array.from(item, pack)]
+    else {
+      if (item instanceof Promise || item instanceof WeakMap || item instanceof WeakSet || item instanceof Blob ||
+          item instanceof MessagePort || item instanceof URL) reject()
+      const props = Object.keys(item).map(key => [key, pack(item[key])])
+      nodes[id] = ['properties', props, Array.isArray(item) ? item.length : null]
+    }
+    return [id]
+  }
+  const root = pack(value)
+  // 全部内容可序列化后才分离发送方的缓冲区。不可克隆的其他成员不能使发送方丢失数据。
+  if (transfer.length) {
+    for (const item of transfer) if (!(item instanceof ArrayBuffer)) reject()
+    structuredClone(null, { transfer })
+  }
+  return { root, nodes }
+}
+
+export function unpackWorkerData({ root, nodes }) {
+  const seen = new Map()
+  function unpack(value) {
+    if (!Array.isArray(value)) return value
+    const [id, argument] = value
+    if (id === 'undefined') return
+    if (id === 'bigint') return BigInt(argument)
+    if (id === 'number') return Number(argument)
+    if (seen.has(id)) return seen.get(id)
+    const [kind, a, b, c, d] = nodes[id]
+    let item
+    switch (kind) {
+      case 'buffer':
+        item = Uint8Array.from(Buffer.from(a, 'base64')).buffer
+        break
+      case 'view': {
+        const Type = views.get(a)
+        item = new Type(unpack(b), c, d)
+        break
+      }
+      case 'date': item = new Date(unpack(a)); break
+      case 'regexp': item = new RegExp(a, b); break
+      case 'error': {
+        const Type = errors.get(a) ?? Error
+        item = new Type(b)
+        seen.set(id, item)
+        item.stack = c
+        if (d != null) Object.defineProperty(item, 'cause', { value: unpack(d[0]), configurable: true, writable: true })
+        break
+      }
+      case 'map':
+        item = new Map()
+        seen.set(id, item)
+        for (const [key, entry] of a) item.set(unpack(key), unpack(entry))
+        break
+      case 'set':
+        item = new Set()
+        seen.set(id, item)
+        for (const entry of a) item.add(unpack(entry))
+        break
+      case 'properties':
+        item = b === null ? {} : new Array(b)
+        seen.set(id, item)
+        for (const [key, entry] of a) {
+          Object.defineProperty(item, key, { value: unpack(entry), enumerable: true, writable: true, configurable: true })
+        }
+        break
+      default: reject()
+    }
+    seen.set(id, item)
+    return item
+  }
+  return unpack(root)
+}

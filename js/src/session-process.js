@@ -234,7 +234,8 @@ export function uncaught(error, domain) {
     if (capture) capture(error)
     else if (!process.emit('uncaughtException', error, 'uncaughtException')) {
       if (process.report.reportOnUncaughtException) process.report.writeReport('stderr', error)
-      console.error(String(error))
+      if (uncaught.onFatal) uncaught.onFatal(error)
+      else console.error(String(error))
     }
   } catch (failure) {
     if (!exited) console.error(String(failure))

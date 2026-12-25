@@ -13,7 +13,7 @@ export class ResourceReference {
   }
   stop() {
     this.#active = false
-    active.delete(this)
+    if (active.delete(this) && !active.size) ResourceReference.onIdle?.()
   }
   ref() {
     this.#referenced = true
@@ -21,7 +21,7 @@ export class ResourceReference {
   }
   unref() {
     this.#referenced = false
-    active.delete(this)
+    if (active.delete(this) && !active.size) ResourceReference.onIdle?.()
   }
   static names() {
     return Array.from(active, item => item.#name)

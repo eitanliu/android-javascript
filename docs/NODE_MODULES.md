@@ -18,6 +18,10 @@
 
 在 29 个基线模块之外，`child_process` 提供 [Node.js 权限模型](https://nodejs.org/docs/latest-v24.x/api/permissions.html) 未允许子进程时的调用行为。可以加载依赖该模块的文件工具，`spawn`、`exec`、`execFile`、对应同步方法、`fork` 和 `ChildProcess.spawn` 校验常见参数后同步抛出 `ERR_ACCESS_DENIED`，错误中带有 `permission` 和 `resource`。未提供启动系统命令、IPC 和子进程流的能力。详见[双端断言](../js/test/contracts/parity-child-process.js)。
 
+`worker_threads` 在 Android 系统引擎中使用独立 isolate，支持字符串、项目路径和文件 URL 入口、`workerData`、`parentPort`、环境数据、双向消息、异常、退出和 `terminate()`。主线程也能使用 `MessageChannel`、`MessagePort`、`receiveMessageOnPort`。普通对象、循环引用、Map、Set、BigInt、日期、正则和二进制视图按值传递。转移 ArrayBuffer 会分离发送方缓冲区，底层传输仍有复制。线程编号用于区分同一父会话的子任务，不是系统线程 ID。
+
+AndroidX 无法跨 isolate 共享 `SharedArrayBuffer`、编译后的 `WebAssembly.Module` 或本地 `MessagePort`，传入时抛出 `DataCloneError`。WASM 可以在子会话中按需读取并编译。未实现共享环境、标准流重定向、跨线程锁、调试及性能采样。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt)。
+
 ## 模块逐项对照
 
 | 模块 | 功能及验证 | 差异与边界 |

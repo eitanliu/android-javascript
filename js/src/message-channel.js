@@ -6,6 +6,14 @@ import { structuredClone } from './transfer'
 
 const permission = Symbol()
 const peer = Symbol()
+const receive = Symbol()
+
+export function receiveMessageOnPort(port) {
+  if (!(port instanceof MessagePort)) {
+    throw Object.assign(new TypeError('Expected a MessagePort'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  return port[receive]()
+}
 
 // 消息队列属于当前 isolate，不与宿主命名端口共享数据或权限。
 export class MessagePort extends EventTarget {
@@ -90,12 +98,15 @@ export class MessagePort extends EventTarget {
     destination.#drain()
     return true
   }
+  [receive]() {
+    if (this.#queue.length) return { message: this.#queue.shift() }
+  }
   #drain() {
     if (this.#closed || this.#scheduled || !this.#started || !this.#queue.length) return
     this.#scheduled = true
     setImmediate(() => {
       this.#scheduled = false
-      if (this.#closed) return
+      if (this.#closed || !this.#queue.length) return
       const data = this.#queue.shift()
       this.#drain()
       this.dispatchEvent(new MessageEvent('message', { data }))

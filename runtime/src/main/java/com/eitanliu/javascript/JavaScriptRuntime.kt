@@ -130,7 +130,22 @@ class JavaScriptRuntime private constructor(
         }
     }
 
-    suspend fun openSession(options: SessionOptions = SessionOptions()): JavaScriptSession {
+    /** Worker 共享导入的项目和运行库设置，各自使用新会话。不会继承宿主函数、文件、进程或网络授权。 */
+    suspend fun openSession(options: SessionOptions = SessionOptions()): JavaScriptSession =
+        openSession(options, null)
+
+    private suspend fun openSession(options: SessionOptions, parent: SessionWorkers.Pipe?): JavaScriptSession {
+        val workers = SessionWorkers(parent) { pipe ->
+            val child = SessionOptions(
+                modules = options.modules,
+                onConsole = options.onConsole,
+                timeoutMillis = options.timeoutMillis,
+                heapBytes = options.heapBytes,
+                memoryFileSystem = options.memoryFileSystem,
+                useNodeReleaseMetadata = options.useNodeReleaseMetadata,
+            )
+            openSession(child, pipe)
+        }
         val session = synchronized(sessions) {
             check(!closed) { "Runtime closed" }
             val settings = IsolateStartupParameters()
@@ -144,7 +159,7 @@ class JavaScriptRuntime private constructor(
                 settings.maxEvaluationReturnSizeBytes = Int.MAX_VALUE
             }
             val isolate = sandbox.createIsolate(settings)
-            Session(isolate, options.copy(functions = options.functions.toMap()), app) {
+            Session(isolate, options.copy(functions = options.functions.toMap()), app, workers) {
                 synchronized(sessions) {
                     sessions.remove(it)
                 }
@@ -174,6 +189,7 @@ private class Session(
     private val isolate: JavaScriptIsolate,
     private val options: SessionOptions,
     app: Context,
+    private val workers: SessionWorkers,
     private val onClose: (Session) -> Unit,
 ) : JavaScriptSession {
     companion object {
@@ -186,7 +202,7 @@ private class Session(
     private class ExitStatus(val code: Int, val signal: String?)
     private val exit = AtomicReference<ExitStatus?>()
     private val stopped = CompletableDeferred<Unit>()
-    private val bridge = HostBridge(options, app, ::recordExit)
+    private val bridge = HostBridge(options, app, ::recordExit, workers)
 
     private fun recordExit(code: Int) {
         exit.compareAndSet(null, ExitStatus(code, bridge.exitSignal))
@@ -236,6 +252,8 @@ private class Session(
                 }
                 put("arch", arch)
                 put("sessionId", id)
+                put("workerThreads", true)
+                workers.parent?.let { put("worker", it.startup) }
                 put("identity", options.processAccess.identitySnapshot())
                 put("resources", options.processAccess.resources)
                 put("changeIdentity", options.processAccess.changeIdentity)

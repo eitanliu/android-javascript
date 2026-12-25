@@ -1,0 +1,85 @@
+package com.eitanliu.javascript
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
+
+/**
+ * 每个 Worker 使用独立的系统 isolate。子任务从属于父会话的桥接协程，取消时关闭 isolate 并唤醒消息接收方。
+ * 消息使用端口可传输的序列化值，不在进程之间共享对象、宿主函数或文件句柄。
+ */
+class SessionWorkers(
+    val parent: Pipe?,
+    private val open: suspend (Pipe) -> JavaScriptSession,
+) {
+    class Pipe(val startup: JsonObject) {
+        val input = Channel<JsonElement>(Channel.UNLIMITED)
+        val output = Channel<JsonObject>(Channel.UNLIMITED)
+        lateinit var job: Job
+
+        fun emit(event: String, data: JsonElement = JsonNull) {
+            output.trySend(buildJsonObject {
+                put("event", event)
+                put("data", data)
+            })
+        }
+    }
+
+    private val children = mutableMapOf<Long, Pipe>()
+
+    // 与 HostBridge 共用串行调度器。通道接收会挂起协程，不阻塞其他会话或 terminate 消息。
+    suspend fun perform(scope: CoroutineScope, id: Long, args: JsonArray): JsonElement {
+        when (args.first().jsonPrimitive.content) {
+            "start" -> {
+                val pipe = Pipe(JsonObject(args[1].jsonObject + ("threadId" to JsonPrimitive(id))))
+                children[id] = pipe
+                var status = 1
+                pipe.job = scope.launch {
+                    try {
+                        open(pipe).use { worker ->
+                            pipe.emit("online")
+                            status = worker.evaluate("startWorker()").toInt()
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: JavaScriptExitException) {
+                        status = error.exitCode
+                    } catch (error: Exception) {
+                        pipe.emit("error", JsonPrimitive(error.message ?: "Worker failed"))
+                    }
+                }
+                pipe.job.invokeOnCompletion {
+                    pipe.input.cancel()
+                    pipe.emit("exit", JsonPrimitive(status))
+                    pipe.output.close()
+                }
+            }
+            "read" -> {
+                val key = args[1].jsonPrimitive.long
+                val pipe = checkNotNull(children[key])
+                val message = pipe.output.receive()
+                if (message["event"] == JsonPrimitive("exit")) children.remove(key)
+                return message
+            }
+            "post" -> children[args[1].jsonPrimitive.long]?.input?.trySend(args[2])
+            "terminate" -> children[args[1].jsonPrimitive.long]?.job?.cancel()
+            "receive" -> return checkNotNull(parent).input.receive()
+            "send" -> checkNotNull(parent).emit("message", args[1])
+            "failure" -> checkNotNull(parent).emit("error", args[1])
+            else -> error("Unknown worker operation")
+        }
+        return JsonNull
+    }
+}

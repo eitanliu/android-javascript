@@ -47,6 +47,7 @@ class HostBridge(
     private val options: SessionOptions,
     app: Context? = null,
     private val onExit: (Int) -> Unit = {},
+    private val workers: SessionWorkers? = null,
 ) : AutoCloseable {
     private val dispatcher = Dispatchers.Default.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -171,6 +172,7 @@ class HostBridge(
                         report.configure(args.single() as? JsonObject)
                         null
                     }
+                    "worker" -> checkNotNull(workers).perform(scope, id, args)
                     "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
                     "fetch" -> checkNotNull(network) { "Network access denied" }.fetch(args)

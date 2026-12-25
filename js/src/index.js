@@ -32,6 +32,7 @@ import { webSockets } from './websocket'
 import { execute } from './execute'
 import { accessors, constructorNames, lazy } from './properties'
 import { MessageChannel, MessagePort } from './message-channel'
+import { workerThreads, startWorker } from './worker-threads'
 
 function queueMicrotask(callback) {
   queueCallback('Microtask', callback)
@@ -81,6 +82,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   }
   accessors(timers, ['promises'])
   Object.assign(constants, NODE_PORTABLE_CONSTANTS, system.constants)
+  if (system.worker) system.sessionId = system.worker.pid
   const { process, os } = environment(system, constants)
   process.getActiveResourcesInfo = request.resources
   Object.assign(buffer, {
@@ -157,6 +159,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     },
     buffer, events, process, os, timers, crypto, zlib,
     child_process: childProcess,
+    worker_threads: workerThreads(request, system),
     async_hooks: asyncHooks,
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,
@@ -165,6 +168,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   }, system.memoryFileSystem, system.resources, system.moduleLinks, system.nativeAddons, moduleData)
   lazy(crypto.constants, 'defaultCipherList', () => constants.defaultCoreCipherList, true)
   globalThis.require = loader.require
+  if (system.worker) globalThis.startWorker = () => startWorker(system.worker, request, loader)
   globalThis.evaluateScript = async (source, body = false) => {
     milestone('loopStart')
     beginTurn()

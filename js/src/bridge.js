@@ -19,6 +19,7 @@ export function connect(port) {
       task.reject(failure)
     } else task.resolve(result)
     Promise.resolve().then(endTurn)
+    request.onIdle?.()
   }
 
   function request(method, args) {
@@ -29,10 +30,14 @@ export function connect(port) {
       port.postMessage(data)
       Promise.resolve().then(endTurn)
       const tracked = method !== 'delay' && (method !== 'socket' || !['read', 'accept'].includes(args[0]))
+        && (method !== 'worker' || !['read', 'receive'].includes(args[0]))
       pending.set(id, { resolve, reject, method, tracked })
     })
     function cancel() {
-      if (pending.delete(id)) port.postMessage(JSON.stringify({ id, method: 'cancel' }))
+      if (pending.delete(id)) {
+        port.postMessage(JSON.stringify({ id, method: 'cancel' }))
+        request.onIdle?.()
+      }
     }
     return { id, promise, cancel }
   }
