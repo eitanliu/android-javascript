@@ -7,6 +7,7 @@ import { compressionStream, installWebAdapters, ReadableStreamTee } from './stre
 import { constructorNames } from './properties'
 import { invalidArgumentType } from './platform-operations'
 import EventEmitter from './events'
+import { installStreamInspection } from './inspect-streams'
 
 function bytes(chunk) {
   if (ArrayBuffer.isView(chunk)) {
@@ -347,10 +348,12 @@ export function streamModules(bufferModule, zlib) {
   globalThis.CompressionStream ??= compressionStream(stream, zlib, false)
   globalThis.DecompressionStream ??= compressionStream(stream, zlib, true)
   constructorNames({ CompressionStream, DecompressionStream }, true)
+  const webStreams = { ...web, ReadableStreamTee, TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream }
+  installStreamInspection(webStreams)
   return {
     stream,
     'stream/promises': stream.promises,
     'stream/consumers': consumers,
-    'stream/web': { ...web, ReadableStreamTee, TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream },
+    'stream/web': webStreams,
   }
 }

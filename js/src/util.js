@@ -71,7 +71,7 @@ function deprecate(fn, message, code, { modifyPrototype = true } = {}) {
         warnedCodes.add(code)
         warning.code = code
       }
-      process.nextTick(() => process.emitWarning(warning))
+      process.emitWarning(warning)
     }
     return new.target ? Reflect.construct(fn, args, new.target) : Reflect.apply(fn, this, args)
   }

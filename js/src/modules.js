@@ -166,31 +166,59 @@ export function createLoader(sources, builtins, memory, resources = false, links
     return lookup(String(name), directory, 'import', parent, loading)
   }
 
-  function requiredGraph(file) {
-    if (requirements.has(file)) return requirements.get(file)
+  function requiredGraph(file, links) {
+    if ((!links || completed.has(file)) && requirements.has(file)) return requirements.get(file)
     const pending = new Set([file])
     const result = { asynchronous: false, suspends: false }
-    for (const next of pending) {
-      if (next.startsWith('node:')) continue
+    function visit(next) {
+      if (next.startsWith('node:')) return
       if (wasmPaths.has(next)) {
         result.asynchronous = true
-        break
+        return
       }
       if (resolve.isModule(next)) {
         const info = moduleRequirements(files.get(next))
         if (info.asynchronous) {
           result.asynchronous = true
-          break
+          return
         }
-        for (const specifier of info.dependencies) pending.add(importPath(specifier, path.dirname(next)))
+        const dir = path.dirname(next)
+        if (links) {
+          // 同步加载先检查整张图，再执行模块。钩子只在实际加载时求值，预检结果限本次调用复用。
+          const targets = new Map()
+          links.set(next, targets)
+          for (const specifier of info.dependencies) {
+            if (targets.has(specifier)) continue
+            const target = lookup(specifier, dir, 'import', next, true, pending)
+            targets.set(specifier, target)
+            if (pending.has(target)) continue
+            pending.add(target)
+            visit(target)
+            if (result.asynchronous) return
+          }
+        } else {
+          // 编译期的宿主调用分析不能执行用户钩子，分支可能永远不会真正加载。
+          for (const name of info.dependencies) {
+            pending.add(resolve(name.startsWith('file:') ? builtins.url.fileURLToPath(name) : name, dir, 'import'))
+          }
+        }
       }
       if (plan(next)?.suspends) result.suspends = true
     }
-    requirements.set(file, result)
+    if (links) {
+      // 依赖钩子按深度优先顺序触发。普通静态分析仍迭代遍历，避免大项目增加调用栈。
+      visit(file)
+    } else {
+      for (const next of pending) {
+        visit(next)
+        if (result.asynchronous) break
+      }
+      requirements.set(file, result)
+    }
     return result
   }
 
-  function context(file, namespace, chain = []) {
+  function context(file, namespace, chain = [], links) {
     const dir = path.dirname(file)
     const resolveImport = name => importPath(name, dir, file)
     function link(target) {
@@ -244,27 +272,27 @@ export function createLoader(sources, builtins, memory, resources = false, links
         return importFile(target, chain)
       },
       async loadStatic(name, attributes) {
-        const target = resolveImport(name)
+        const target = links?.get(file)?.get(name) ?? resolveImport(name)
         validateAttributes(target, attributes)
         const partial = link(target)
         if (partial) return partial
         const origin = evaluating.get(file)
         if (origin) origin.waiting = target
         try {
-          return await importFile(target, chain)
+          return await importFile(target, chain, links)
         } finally {
           if (origin) origin.waiting = undefined
         }
       },
       loadSync(name, attributes) {
-        const target = resolveImport(name)
+        const target = links?.get(file)?.get(name) ?? resolveImport(name)
         validateAttributes(target, attributes)
         if (chain.includes(target) && evaluating.has(target)) {
           const partial = evaluating.get(target).namespace
           linking.add(partial)
           return partial
         }
-        return importSync(target, chain)
+        return importSync(target, chain, links)
       },
       initial(module, key) {
         if (!linking.has(module)) return module[key]
@@ -330,7 +358,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     return result
   }
 
-  function importSync(file, chain) {
+  function importSync(file, chain, links) {
     if (completed.has(file)) return completed.get(file)
     if (evaluating.has(file)) {
       throw Object.assign(new Error('Cyclic ESM require: ' + file), { code: 'ERR_REQUIRE_CYCLE_MODULE' })
@@ -339,7 +367,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     try {
       if (resolve.isModule(file)) {
         const host = plan(file)
-        const target = context(file, namespace, [...chain, file])
+        const target = context(file, namespace, [...chain, file], links)
         executeModule(host?.source ?? files.get(file), target, false, host, true)
       } else commonExports(file, namespace, load(file, null))
       return finishModule(file, namespace)
@@ -348,7 +376,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
   }
 
-  function importFile(file, chain) {
+  function importFile(file, chain, links) {
     if (completed.has(file)) return Promise.resolve(completed.get(file))
     if (chain.includes(file)) throw new Error('Cyclic ESM import requires prebundling: ' + file)
     if (namespaces.has(file)) return namespaces.get(file)
@@ -369,7 +397,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
           Object.assign(namespace, instance.exports)
         } else if (resolve.isModule(file)) {
           const host = plan(file)
-          await executeModule(host?.source ?? files.get(file), context(file, namespace, [...chain, file]), false, host)
+          await executeModule(host?.source ?? files.get(file), context(file, namespace, [...chain, file], links), false, host)
         } else {
           const value = plan(file)?.suspends ? await load(file, null, false, true) : load(file, null)
           commonExports(file, namespace, value)
@@ -392,26 +420,85 @@ export function createLoader(sources, builtins, memory, resources = false, links
     return views.get(namespace)
   }
 
+  const parents = new WeakMap()
+  let preloading = false
+
+  function moduleDirectory(parent) {
+    const dir = parent?.id && parent.filename ? path.dirname(parent.filename) : '.'
+    return path.resolve('/', process.cwd(), dir)
+  }
+
+  function sourceFile(filename) {
+    // 虚拟模块的内部键不参与文件系统路径规范化。
+    return filename.startsWith('/') ? filename : path.resolve('/', process.cwd(), filename)
+  }
+
+  function moduleSource(module, filename) {
+    const file = sourceFile(filename)
+    const source = cache[file] === module ? files.get(file) : lookup.manualSource(file)
+    if (source !== undefined) return source
+    throw Object.assign(new Error("ENOENT: no such file or directory, open '" + filename + "'"), {
+      code: 'ENOENT', errno: -2, syscall: 'open', path: filename,
+    })
+  }
+
   class Module {
-    constructor(id = '', parent = null) {
+    constructor(id = '', parent) {
+      if (typeof id !== 'string') {
+        throw Object.assign(new TypeError('Expected a module path'), { code: 'ERR_INVALID_ARG_TYPE' })
+      }
       this.id = id
-      this.filename = id
       this.path = path.dirname(id)
-      this.loaded = false
-      this.parent = parent
-      this.children = []
-      this.paths = modulePaths(this.path)
       this.exports = {}
-      this.require = loader(this.path, this)
+      parents.set(this, parent)
+      if (parent?.children) parent.children.push(this)
+      this.filename = null
+      this.loaded = false
+      this.children = []
+    }
+
+    require(id) {
+      if (typeof id !== 'string' || !id) {
+        throw Object.assign(new TypeError('Expected a non-empty module id'), {
+          code: typeof id === 'string' ? 'ERR_INVALID_ARG_VALUE' : 'ERR_INVALID_ARG_TYPE',
+        })
+      }
+      return load(lookup(id, moduleDirectory(this), 'require', this?.filename), this)
+    }
+
+    load(filename) {
+      if (this.loaded) {
+        throw Object.assign(new Error('Module is already loaded'), { code: 'ERR_INTERNAL_ASSERTION' })
+      }
+      this.filename ??= filename
+      if (typeof filename !== 'string') {
+        throw Object.assign(new TypeError('Expected a module path'), { code: 'ERR_INVALID_ARG_TYPE' })
+      }
+      this.paths ??= modulePaths(path.resolve('/', process.cwd(), path.dirname(filename)))
+      const name = path.basename(filename)
+      let compile
+      for (let dot = name.indexOf('.', 1); dot >= 0; dot = name.indexOf('.', dot + 1)) {
+        compile = extensions[name.slice(dot)]
+        if (compile) break
+      }
+      compile ??= filename.endsWith('.node') ? loadAddon : extensions['.js']
+      const pending = compile(this, filename)
+      if (pending?.then && plan(sourceFile(filename))?.suspends) {
+        return pending.then(() => {
+          this.loaded = true
+        })
+      }
+      this.loaded = true
     }
 
     _compile(source, file) {
-      const host = source === files.get(file) ? plan(file) : prepare(source, path.dirname(file))
+      const filename = sourceFile(file)
+      const host = source === files.get(filename) ? plan(filename) : prepare(source, path.dirname(filename))
       const body = (host?.source ?? source).replace(/^#![^\n]*/, '') + '\n//# sourceURL=' + encodeURI(file)
       const compile = !host && lookup.customWrapper()
         ? new Function('return ' + Module.wrap(body))()
-        : compileCommonJs(body, context(file, {}), host)
-      const args = [this.exports, this.require, this, file, path.dirname(file)]
+        : compileCommonJs(body, context(filename, {}), host)
+      const args = [this.exports, loader(moduleDirectory(this), this), this, file, path.dirname(file)]
       if (host) args.push(host.target)
       const result = compile.apply(this.exports, args)
       if (host?.suspends) return result
@@ -423,8 +510,11 @@ export function createLoader(sources, builtins, memory, resources = false, links
       if (typeof filename !== 'string' || !filename.startsWith('/')) {
         throw Object.assign(new TypeError('Expected an absolute path or file URL'), { code: 'ERR_INVALID_ARG_VALUE' })
       }
-      const parent = filename.endsWith('/') ? filename + 'index.js' : filename
-      return loader(canonical(path.dirname(parent)), null, parent)
+      const parent = new Module(filename.endsWith('/') ? filename + 'noop.js' : filename)
+      parent.filename = parent.id
+      const dir = canonical(parent.path)
+      parent.paths = modulePaths(dir)
+      return loader(dir, parent)
     }
 
     static isBuiltin(name) {
@@ -441,10 +531,44 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
   }
 
+  Object.defineProperties(Module.prototype, {
+    constructor: { get: () => Module, configurable: false },
+    isPreloading: { get: () => preloading },
+    parent: {
+      get() {
+        return parents.get(this)
+      },
+      set(value) {
+        parents.set(this, value)
+      },
+    },
+  })
+  for (const key of ['require', 'load', '_compile']) {
+    Object.defineProperty(Module.prototype, key, { enumerable: true })
+  }
+  Module._preloadModules = function (requests) {
+    if (!Array.isArray(requests)) return
+    const previous = preloading
+    preloading = true
+    try {
+      const parent = new Module('internal/preload', null)
+      parent.paths = modulePaths(moduleDirectory(parent))
+      for (const request of requests) parent.require(request)
+    } finally {
+      preloading = previous
+    }
+  }
+
   const extensions = Object.create(null)
-  extensions['.js'] = (module, file) => module._compile(files.get(file), file)
+  extensions['.js'] = (module, file) => {
+    const source = moduleSource(module, file)
+    const filename = sourceFile(file)
+    if (resolve.isModule(filename)) {
+      module.exports = load(filename, module.parent)
+    } else return module._compile(source, file)
+  }
   extensions['.json'] = (module, file) => {
-    module.exports = JSON.parse(files.get(file))
+    module.exports = JSON.parse(moduleSource(module, file))
   }
   const loadAddon = (module, file) => builtins.process.dlopen(module, file)
   extensions['.node'] = loadAddon
@@ -460,13 +584,14 @@ export function createLoader(sources, builtins, memory, resources = false, links
           const warning = Object.assign(new Error('The `punycode` module is deprecated. Please use a userland alternative instead.'), {
             name: 'DeprecationWarning', code: 'DEP0040',
           })
-          process.nextTick(() => process.emitWarning(warning))
+          process.emitWarning(warning)
         }
       }
       return builtins[file.slice(5)]
     }
     if (resolve.isModule(file)) {
-      const graph = requiredGraph(file)
+      const links = lookup.hasHooks() ? new Map() : undefined
+      const graph = requiredGraph(file, links)
       if (graph.asynchronous) {
         throw Object.assign(new Error('Use import() for a module with top-level await: ' + file), {
           code: 'ERR_REQUIRE_ASYNC_MODULE',
@@ -477,13 +602,18 @@ export function createLoader(sources, builtins, memory, resources = false, links
         if (!allowHost) {
           throw Object.assign(new Error('This require needs a supported script call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
         }
-        return importFile(file, []).then(requireView)
+        return importFile(file, [], links).then(namespace => {
+          if (links) requirements.set(file, graph)
+          return requireView(namespace)
+        })
       }
-      return requireView(importSync(file, []))
+      const namespace = importSync(file, [], links)
+      if (links) requirements.set(file, graph)
+      return requireView(namespace)
     }
     if (cache[file]) {
       const existing = cache[file]
-      if (parent && !parent.children.includes(existing)) parent.children.push(existing)
+      if (parent?.children && !parent.children.includes(existing)) parent.children.push(existing)
       if (entry) setMain(existing)
       return existing.exports
     }
@@ -491,7 +621,6 @@ export function createLoader(sources, builtins, memory, resources = false, links
       throw Object.assign(new Error('This require needs a supported script call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
     }
     const module = new Module(file, parent)
-    if (parent) parent.children.push(module)
     if (entry) {
       setMain(module)
       module.id = '.'
@@ -501,7 +630,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
     cache[file] = module
     function failure(error) {
       delete cache[file]
-      if (parent) parent.children = parent.children.filter(child => child !== module)
+      const index = parent?.children?.indexOf(module)
+      if (index >= 0) parent.children.splice(index, 1)
       if (main === module) setMain(undefined)
       throw error
     }
@@ -513,13 +643,10 @@ export function createLoader(sources, builtins, memory, resources = false, links
           module.exports[key] = exposedOperation(module.exports[key], module.exports)
         }
       }
-      module.loaded = true
       return module.exports
     }
     try {
-      const extension = path.extname(file)
-      const compile = extensions[extension] ?? (extension === '.node' ? loadAddon : extensions['.js'])
-      const pending = compile(module, file)
+      const pending = module.load(file)
       return pending && plan(file)?.suspends ? pending.then(complete, failure) : complete()
     } catch (error) {
       return failure(error)
@@ -529,7 +656,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   function loader(dir, parent = null, filename = parent?.filename) {
     const locate = (name, loading = true) => lookup(name, dir, 'require', filename, loading)
     function requireModule(name) {
-      return load(locate(name), parent)
+      return parent ? parent.require(name) : load(locate(name), parent)
     }
     if (hasHostCalls) alternateCall(requireModule, name => load(locate(name), parent, false, true))
     requireModule.resolve = name => locate(name, false)

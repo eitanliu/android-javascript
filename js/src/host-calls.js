@@ -514,6 +514,13 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       const fn = node.callee.object
       const target = kind(fn)
       const method = methodName(node.callee)
+      // Web Crypto 在调用时校验接收者，不能像可解构的 node:crypto 函数那样提取后直接调用。
+      if (target === 'webcrypto' && callee === 'random' && method === 'getRandomValues') {
+        call.receiver = fn
+        call.adapter = 'scheduled'
+        owner.active = true
+        continue
+      }
       if (callee === 'codec' && target?.codecKeys) {
         call.receiver = fn
         call.adapter = 'codecTable'

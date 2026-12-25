@@ -1,4 +1,4 @@
-import { structuredClone } from './transfer'
+import { checkCloneable, messageTransfers, structuredClone } from './transfer'
 import { isModule, moduleSource, restoreModule } from './wasm-modules'
 import { identify, isShared } from './worker-memory'
 
@@ -15,6 +15,9 @@ function reject(message = 'The object could not be cloned') {
 
 // AndroidX 端口传递的是值。引用表保留循环、对象身份、稀疏数组和同一缓冲区上的多个视图。
 export function packWorkerData(value, transfer = [], link) {
+  const list = messageTransfers(transfer)
+  // AndroidX 的跨会话协议只传递二进制和数据图，不能接管另一个会话的端口。
+  for (const item of list) if (!(item instanceof ArrayBuffer)) reject('Found invalid value in transferList.')
   const nodes = []
   const seen = new Map()
   const shared = []
@@ -29,6 +32,7 @@ export function packWorkerData(value, transfer = [], link) {
     if (item === undefined) return ['undefined']
     if (typeof item !== 'object') reject()
     if (seen.has(item)) return [seen.get(item)]
+    checkCloneable(item)
     const id = nodes.length
     nodes.push(null)
     seen.set(item, id)
@@ -63,10 +67,7 @@ export function packWorkerData(value, transfer = [], link) {
   }
   const root = pack(value)
   // 全部内容可序列化后才分离发送方的缓冲区。不可克隆的其他成员不能使发送方丢失数据。
-  if (transfer.length) {
-    for (const item of transfer) if (!(item instanceof ArrayBuffer)) reject()
-    structuredClone(null, { transfer })
-  }
+  if (list.length) structuredClone(null, { transfer: list })
   const packet = { root, nodes }
   Object.defineProperty(packet, 'buffers', { value: buffers })
   return link ? link.write(packet, shared) : packet

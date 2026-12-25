@@ -1,6 +1,7 @@
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 import { inspect } from 'node-inspect-extracted'
+import util from '@jspm/core/nodelibs/util'
 
 // APK 内的文件不属于 Node 的单文件可执行应用，资源访问遵守普通 Node 进程的校验顺序。
 function noExecutable() {
@@ -93,6 +94,23 @@ export function createTty(Socket, readline) {
     Object.setPrototypeOf(type.prototype, Socket.prototype)
   }
   constructorNames({ ReadStream, WriteStream })
+  // 借用原型方法的非终端对象只更新模式。只有调用方已提供句柄时才转发模式变更。
+  ReadStream.prototype.setRawMode = function (mode) {
+    if (typeof mode === 'string' && mode !== 'io' && mode !== 'raw') {
+      throw Object.assign(new TypeError("The argument 'mode' must be true, false, 'raw', or 'io'. Received " +
+        inspect(mode)), { code: 'ERR_INVALID_ARG_VALUE' })
+    }
+    const raw = mode === 'io' ? 'io' : mode ? 'raw' : false
+    const errno = this._handle?.setRawMode(raw === 'io' ? 2 : raw ? 3 : 0)
+    if (errno) {
+      const code = util.getSystemErrorName(errno)
+      this.emit('error', Object.assign(new Error('setRawMode ' + code), { errno, code, syscall: 'setRawMode' }))
+      return this
+    }
+    this.isRaw = raw !== false
+    this.rawMode = raw
+    return this
+  }
   Object.assign(WriteStream.prototype, {
     isTTY: true, getColorDepth, hasColors,
     getWindowSize() { return [this.columns, this.rows] },

@@ -48,8 +48,13 @@ export class KeyObject {
     if (key.asymmetricKeyType === 'rsa') return importRsa(key, key.type, makeKey)
     return makeKey(key.type, keyBytes(key), key.asymmetricKeyType, key.asymmetricKeyDetails)
   }
-  constructor(permission, type, bytes, algorithm, namedCurve, details) {
-    if (permission !== token) throw new TypeError('Illegal constructor')
+  constructor(permission, type, bytes = undefined, algorithm, namedCurve, details) {
+    if (permission !== token) {
+      const validType = ['secret', 'private', 'public'].includes(permission)
+      throw Object.assign(new TypeError(validType ? 'Invalid key handle' : 'Invalid key type'), {
+        code: validType ? 'ERR_INVALID_ARG_TYPE' : 'ERR_INVALID_ARG_VALUE',
+      })
+    }
     material.set(this, Buffer.from(bytes))
     this.#type = type
     Object.defineProperties(this, {
@@ -60,6 +65,7 @@ export class KeyObject {
   }
 
   get type() {
+    if (!material.has(this)) throw Object.assign(new TypeError('Value of "this" must be of type KeyObject'), { code: 'ERR_INVALID_THIS' })
     return this.#type
   }
   toCryptoKey(algorithm, extractable, usages) {
@@ -103,6 +109,8 @@ export class KeyObject {
     return result
   }
 }
+
+Object.defineProperty(KeyObject.prototype, Symbol.toStringTag, { value: 'KeyObject', configurable: true })
 
 export function importKey(input, type) {
   if (input instanceof KeyObject && type === 'public' && input.type === 'private') {

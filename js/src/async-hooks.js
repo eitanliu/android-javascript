@@ -30,7 +30,7 @@ class AsyncHook {
       const fn = options[name]
       if (fn === undefined) continue
       if (typeof fn !== 'function') {
-        throw Object.assign(new TypeError('Invalid hook ' + name), { code: 'ERR_ASYNC_CALLBACK' })
+        throw Object.assign(new TypeError('hook.' + name + ' must be a function'), { code: 'ERR_ASYNC_CALLBACK' })
       }
       this[name] = fn
     }
@@ -51,9 +51,12 @@ export class AsyncResource {
     if (typeof type !== 'string') {
       throw Object.assign(new TypeError('Expected a resource type'), { code: 'ERR_INVALID_ARG_TYPE' })
     }
+    if (!type && [...hooks].some(hook => hook.init)) {
+      throw Object.assign(new TypeError('Invalid name for async "type": ' + type), { code: 'ERR_ASYNC_TYPE' })
+    }
     const trigger = typeof options === 'number' ? options : options.triggerAsyncId
     if (trigger !== undefined && (!Number.isSafeInteger(trigger) || trigger < -1)) {
-      throw Object.assign(new RangeError('Invalid triggerAsyncId'), { code: 'ERR_INVALID_ASYNC_ID' })
+      throw Object.assign(new RangeError('Invalid triggerAsyncId value: ' + trigger), { code: 'ERR_INVALID_ASYNC_ID' })
     }
     const id = nextResourceId()
     this.#frame = { id, trigger: trigger ?? current.id, owner: options[ownerKey] ?? this, stores: current.stores }
@@ -190,7 +193,12 @@ class AsyncLocalStorage {
 }
 
 export const asyncHooks = {
-  AsyncLocalStorage, AsyncResource,
+  get AsyncLocalStorage() {
+    return AsyncLocalStorage
+  },
+  AsyncResource,
+  // 来自构建时锁定的 Node 版本，仅表示资源类别编号，不表示系统引擎能产生所有原生事件。
+  asyncWrapProviders: Object.freeze(Object.assign(Object.create(null), NODE_ASYNC_PROVIDERS)),
   createHook: options => new AsyncHook(options),
   executionAsyncId: () => current.id,
   executionAsyncResource: () => current.owner,

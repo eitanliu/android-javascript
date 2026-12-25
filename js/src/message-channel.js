@@ -1,3 +1,4 @@
+import { inspect } from 'node-inspect-extracted'
 import {
   clearTargetListeners, CustomEvent, Event, EventTarget, nodeEventValues, nodeListener, nodeOnceListener,
   targetEventNames, targetListeners,
@@ -6,11 +7,12 @@ import EventEmitter, { nodeTargetLimits } from './events'
 import { constructorNames } from './properties'
 import { invalidArgumentType } from './platform-operations'
 import { ResourceReference } from './resources'
-import { structuredClone } from './transfer'
+import { cloneMessage, portTransfers, structuredClone } from './transfer'
 
 const permission = Symbol()
 const peer = Symbol()
 const receive = Symbol()
+const dispatch = Symbol()
 const collected = new FinalizationRegistry(resource => resource.stop())
 
 export function receiveMessageOnPort(port) {
@@ -21,6 +23,8 @@ export function receiveMessageOnPort(port) {
 }
 
 class NodeEventTarget extends EventTarget {
+  static defaultMaxListeners = EventEmitter.defaultMaxListeners
+
   constructor() {
     super()
     nodeTargetLimits.set(this, EventEmitter.defaultMaxListeners)
@@ -61,9 +65,12 @@ class NodeEventTarget extends EventTarget {
   }
   emit(type, value) {
     if (typeof type !== 'string') invalidArgumentType('type', 'of type string', type)
+    return this[dispatch](type, value)
+  }
+  [dispatch](type, value, ports) {
     if (!this.listenerCount(type)) return false
     const event = type === 'message' || type === 'messageerror'
-      ? new MessageEvent(type, { data: value })
+      ? new MessageEvent(type, { data: value, ports })
       : new CustomEvent(type, { detail: value })
     nodeEventValues.set(event, value)
     try {
@@ -130,8 +137,41 @@ export class MessagePort extends NodeEventTarget {
     super()
     if (token !== permission) throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
     collected.register(this, this.#resource, this)
+    portTransfers.set(this, () => this.#prepareTransfer())
     super.addEventListener('newListener', this.#activate)
     super.addEventListener('removeListener', this.#deactivate)
+  }
+  // 移动队列和对端关联，不复制原端口的监听器或引用状态。
+  #prepareTransfer() {
+    const target = new MessagePort(permission)
+    const validate = () => {
+      if (this.#closing || this.#closed) {
+        throw new DOMException('MessagePort in transfer list is already detached', 'DataCloneError')
+      }
+    }
+    return {
+      target, validate,
+      commit: () => {
+        target.#queue = this.#queue
+        this.#queue = []
+        target[peer] = this[peer]
+        if (target[peer]) target[peer][peer] = target
+        this[peer] = undefined
+        this.unref()
+        this.close()
+      },
+    }
+  }
+  [inspect.custom]() {
+    const result = Object.create(MessagePort.prototype)
+    // 快照只保留公开状态，没有端口私有字段。禁止 inspect 再次进入同一个钩子。
+    Object.defineProperty(result, inspect.custom, { value: undefined })
+    result.active = !this.#closed
+    if (!this.#closed) result.refed = this.#ref
+    for (const key of Object.keys(this)) {
+      Object.defineProperty(result, key, Object.getOwnPropertyDescriptor(this, key))
+    }
+    return result
   }
   start() {
     this.#started = true
@@ -165,16 +205,28 @@ export class MessagePort extends NodeEventTarget {
     if (!arguments.length) {
       throw Object.assign(new TypeError('Not enough arguments to MessagePort.postMessage'), { code: 'ERR_MISSING_ARGS' })
     }
+    const packet = cloneMessage(this, value, transfer)
     if (this.#closing || this.#closed) return
     const destination = this[peer]
     if (!destination || destination.#closed) return false
-    const copy = structuredClone(value, Array.isArray(transfer) ? { transfer } : transfer)
-    destination.#queue.push(copy)
+    if (packet.ports.includes(destination)) {
+      process.emitWarning('The target port was posted to itself, and the communication channel was lost')
+      this[peer] = undefined
+      destination[peer] = undefined
+      destination.close()
+      setImmediate(() => this.#finish())
+      return true
+    }
+    destination.#queue.push(packet)
     destination.#drain()
     return true
   }
   [receive]() {
-    if (this.#queue.length) return { message: this.#queue.shift() }
+    if (this.#queue.length) return { message: this.#queue.shift().message }
+  }
+  #deliver() {
+    const { message, ports } = this.#queue.shift()
+    this[dispatch]('message', message, ports)
   }
   #drain() {
     if (this.#closed || this.#closing || this.#scheduled || !this.#started || !this.#queue.length) return
@@ -182,7 +234,7 @@ export class MessagePort extends NodeEventTarget {
     setImmediate(() => {
       this.#scheduled = false
       if (this.#closed || this.#closing || !this.#started || !this.#queue.length) return
-      this.emit('message', this.#queue.shift())
+      this.#deliver()
       this.#drain()
     })
   }
@@ -191,6 +243,7 @@ export class MessagePort extends NodeEventTarget {
     if (typeof callback === 'function') this.once('close', callback)
     if (this.#closing) return
     this.#closing = true
+    portTransfers.set(this, null)
     setImmediate(() => {
       const other = this[peer]
       this[peer] = undefined
@@ -199,7 +252,7 @@ export class MessagePort extends NodeEventTarget {
       other[peer] = undefined
       // 关闭发送端之前排队的消息先于对端 close 事件交付。
       while (other.#started && !other.#closing && other.#queue.length) {
-        other.emit('message', other.#queue.shift())
+        other.#deliver()
       }
       other.#finish()
     })
@@ -207,6 +260,7 @@ export class MessagePort extends NodeEventTarget {
   #finish() {
     if (this.#closed) return
     this.#closed = true
+    portTransfers.set(this, null)
     this.unref()
     collected.unregister(this)
     this.#queue.length = 0
@@ -257,6 +311,11 @@ export class BroadcastChannel extends EventTarget {
   get name() {
     return this.#name
   }
+  [inspect.custom](depth, options) {
+    if (depth < 0) return 'BroadcastChannel'
+    const nested = options.depth == null ? null : options.depth - 1
+    return 'BroadcastChannel ' + inspect({ name: this.#name, active: !!this.#channel }, { ...options, depth: nested })
+  }
   postMessage(message) {
     if (!arguments.length) {
       throw Object.assign(new TypeError('The "message" argument must be specified'), { code: 'ERR_MISSING_ARGS' })
@@ -288,6 +347,7 @@ export class BroadcastChannel extends EventTarget {
 }
 
 constructorNames({ NodeEventTarget, MessagePort, MessagePortCloseEvent, MessageChannel, BroadcastChannel })
+Object.defineProperty(MessagePort.prototype, inspect.custom, { writable: false, configurable: false })
 for (const Type of [MessagePort, BroadcastChannel]) messageAttributes(Type.prototype)
 for (const [tag, Type] of Object.entries({ NodeEventTarget, MessagePort, MessageChannel, BroadcastChannel })) {
   const prototype = Type.prototype

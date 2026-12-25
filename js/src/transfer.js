@@ -3,6 +3,9 @@ import { isModule, moduleSource, restoreModule } from './wasm-modules'
 
 const marked = new WeakSet()
 const untransferable = new WeakSet()
+const uncloneable = new WeakSet()
+// 仅当前会话内的端口能移动。提交函数必须等到整个消息图通过检查后才能执行。
+export const portTransfers = new WeakMap()
 const controllers = new WeakMap()
 const nativeClone = globalThis.structuredClone
 const errorTypes = new Map([Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError]
@@ -12,11 +15,29 @@ function invalidType() {
   throw Object.assign(new TypeError('Expected an AbortSignal or transferable object'), { code: 'ERR_INVALID_ARG_TYPE' })
 }
 
-function cloneError() {
-  const message = 'The object could not be cloned'
+function cloneError(message = 'The object could not be cloned') {
   throw typeof DOMException === 'function'
     ? new DOMException(message, 'DataCloneError')
     : Object.assign(new Error(message), { code: 25, name: 'DataCloneError' })
+}
+
+export function markAsUncloneable(value) {
+  if (value !== null && typeof value === 'object') uncloneable.add(value)
+}
+
+// V8 对数组、二进制和部分内建类型使用专用序列化路径，不读取普通对象的克隆标记。
+export function checkCloneable(value) {
+  if (portTransfers.has(value)) {
+    if (!portTransfers.get(value)) cloneError('Cannot clone object of unsupported type.')
+    cloneError('Object that needs transfer was found in message but not listed in transferList')
+  }
+  if (value instanceof URL || value instanceof URLSearchParams) cloneError('Cannot clone object of unsupported type.')
+  if (!uncloneable.has(value)) return
+  if (Array.isArray(value) || value instanceof ArrayBuffer || ArrayBuffer.isView(value) ||
+      value instanceof Map || value instanceof Set || value instanceof Date || value instanceof RegExp ||
+      value instanceof String || value instanceof Boolean || value instanceof Number ||
+      (typeof SharedArrayBuffer !== 'undefined' && value instanceof SharedArrayBuffer) || isModule(value)) return
+  cloneError('Cannot clone object of unsupported type.')
 }
 
 export function markAsUntransferable(value) {
@@ -64,21 +85,51 @@ function forward(signal, target) {
   }, { once: true })
 }
 
-function clone(input, options) {
+function transferType(message) {
+  throw Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_TYPE' })
+}
+
+export function messageTransfers(options) {
+  if (options == null) return []
+  if (typeof options !== 'object' && typeof options !== 'function') {
+    transferType('Optional transferList argument must be an iterable')
+  }
+  if (typeof options[Symbol.iterator] === 'function') return Array.from(options)
+  const list = options.transfer
+  if (list === undefined) return []
+  if (!list || typeof list === 'string' || typeof list[Symbol.iterator] !== 'function') {
+    transferType('Optional options.transfer argument must be an iterable')
+  }
+  return Array.from(list)
+}
+
+function clone(input, list = [], source, ports) {
   const transfers = new Set()
-  for (const item of options?.transfer ?? []) {
-    if (item == null || typeof item !== 'object') invalidType()
-    if (transfers.has(item) || untransferable.has(item)) cloneError()
-    if (item instanceof Blob) cloneError()
-    if (!marked.has(item) && !(item instanceof ArrayBuffer && typeof item.transfer === 'function' && !item.detached)) cloneError()
+  const moves = []
+  const seen = new Map()
+  for (const item of list) {
+    if (source && item === source) cloneError('Transfer list contains source port')
+    if (untransferable.has(item)) cloneError('Cannot transfer object of unsupported type.')
+    if (portTransfers.has(item)) {
+      if (transfers.has(item)) cloneError('Transfer list contains duplicate MessagePort')
+      const prepare = portTransfers.get(item)
+      if (!prepare) cloneError('MessagePort in transfer list is already detached')
+      const move = prepare()
+      moves.push(move)
+      ports?.push(move.target)
+      seen.set(item, move.target)
+    } else if (item instanceof ArrayBuffer) {
+      if (transfers.has(item)) cloneError('Transfer list contains duplicate ArrayBuffer')
+      if (typeof item.transfer !== 'function' || item.detached) cloneError()
+    } else if (!marked.has(item) || transfers.has(item)) cloneError('Found invalid value in transferList.')
     transfers.add(item)
   }
-  const seen = new Map()
   const subscribe = []
   function copy(value) {
     if (typeof value === 'function' || typeof value === 'symbol') cloneError()
     if (value == null || typeof value !== 'object') return value
     if (seen.has(value)) return seen.get(value)
+    checkCloneable(value)
     let target
     if (marked.has(value)) {
       if (!transfers.has(value)) cloneError()
@@ -90,7 +141,7 @@ function clone(input, options) {
       else subscribe.push(() => forward(value, controller))
     } else if (typeof SharedArrayBuffer !== 'undefined' && value instanceof SharedArrayBuffer) {
       // 没有引擎原生 clone 的环境保留同一个本地后备区，不能切片为独立数据。
-      target = value
+      target = nativeClone ? nativeClone(value) : value
     } else if (isModule(value)) {
       target = restoreModule(moduleSource(value))
     } else if (value instanceof File) {
@@ -112,7 +163,8 @@ function clone(input, options) {
         const Type = Buffer.isBuffer(value) ? Uint8Array : value.constructor
         target = new Type(buffer, value.byteOffset, value.length)
       }
-    } else if (value instanceof Date) target = new Date(value.getTime())
+    } else if (value instanceof String || value instanceof Boolean || value instanceof Number) target = Object(value.valueOf())
+    else if (value instanceof Date) target = new Date(value.getTime())
     else if (value instanceof RegExp) target = new RegExp(value.source, value.flags)
     else if (value instanceof Map) {
       target = new Map()
@@ -148,15 +200,39 @@ function clone(input, options) {
     return target
   }
   const result = copy(input)
+  for (const move of moves) move.validate()
   for (const item of transfers) if (item instanceof ArrayBuffer) item.transfer()
+  for (const move of moves) move.commit()
   for (const connect of subscribe) connect()
   return result
 }
 
+export function cloneMessage(source, value, options) {
+  const ports = []
+  const message = clone(value, messageTransfers(options), source, ports)
+  return { message, ports }
+}
+
 export function structuredClone(value, options) {
-  if (options?.transfer?.some?.(isMarkedAsUntransferable)) cloneError()
-  if (nativeClone && !marked.has(value) && !options?.transfer?.some?.(item => marked.has(item))) {
-    return nativeClone(value, options)
+  if (!arguments.length) {
+    throw Object.assign(new TypeError('The "The value argument must be specified" argument must be specified'), {
+      code: 'ERR_MISSING_ARGS',
+    })
   }
-  return clone(value, options)
+  const prefix = "Failed to execute 'structuredClone': "
+  if (options != null && typeof options !== 'object' && typeof options !== 'function') {
+    transferType(prefix + 'Options cannot be converted to a dictionary')
+  }
+  const transfer = options?.transfer
+  if (transfer === undefined) return clone(value)
+  if (!transfer || typeof transfer === 'string' || typeof transfer[Symbol.iterator] !== 'function') {
+    transferType(prefix + 'transfer in Options cannot be converted to sequence.')
+  }
+  const list = Array.from(transfer, (item, index) => {
+    if (item == null || (typeof item !== 'object' && typeof item !== 'function')) {
+      transferType(prefix + 'transfer in Options[' + index + '] is not an object.')
+    }
+    return item
+  })
+  return clone(value, list)
 }

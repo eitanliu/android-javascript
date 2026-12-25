@@ -86,16 +86,27 @@ function preview(value) {
 }
 
 function display(depth, context) {
+  const actual = preview(this.actual)
+  const expected = preview(this.expected)
+  const options = { ...context, customInspect: false, depth: 0 }
+  if (actual === this.actual && expected === this.expected) return inspect(this, options)
   const view = Object.assign(Object.create(Object.getPrototypeOf(this)), this, {
-    actual: preview(this.actual), expected: preview(this.expected),
+    actual, expected,
   })
   Object.defineProperties(view, {
     name: { value: this.name },
     message: { value: this.message },
     stack: { value: this.stack },
   })
-  return inspect(view, { ...context, customInspect: false, depth: 0 })
+  return inspect(view, options)
 }
+
+// 旧断言依赖在初始化时读不到全局符号，因而将检查方法注册到了字符串键上。
+delete assert.AssertionError.prototype.undefined
+Object.defineProperty(display, 'name', { value: '[nodejs.util.inspect.custom]' })
+Object.defineProperty(assert.AssertionError.prototype, inspect.custom, {
+  value: display, configurable: true, writable: true,
+})
 
 export function assertionFailure(actual, expected, operator, message, start, diff = 'simple') {
   if (message instanceof Error) throw message
@@ -109,6 +120,5 @@ export function assertionFailure(actual, expected, operator, message, start, dif
   if (Error.captureStackTrace) Error.captureStackTrace(error, start)
   void error.stack
   error.name = 'AssertionError'
-  Object.defineProperty(error, inspect.custom, { __proto__: null, value: display, configurable: true })
   return error
 }

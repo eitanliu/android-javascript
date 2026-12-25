@@ -7,7 +7,7 @@ import { ResourceReference } from './resources'
 import { uncaught } from './session-process'
 import { packWorkerData, unpackWorkerData } from './worker-data'
 import { SharedLink } from './worker-memory'
-import { isMarkedAsUntransferable, markAsUntransferable } from './transfer'
+import { isMarkedAsUntransferable, markAsUncloneable, markAsUntransferable, portTransfers } from './transfer'
 
 function fileName(file, evaluate) {
   if (evaluate) {
@@ -57,6 +57,8 @@ function workerClass(request, enabled, environment) {
 
     get threadId() { return this.#id }
     get threadName() { return this.#id < 0 ? null : this.#name }
+    // AndroidX 只配置整个 isolate 的堆，未提供 V8 各代、代码区或线程栈上限。
+    get resourceLimits() { return {} }
 
     async #listen(start) {
       let status = 1
@@ -112,6 +114,10 @@ function workerClass(request, enabled, environment) {
 // 父端口复用本地消息队列和引用计数，宿主端口只承载序列化的数据。
 function parentChannel(request, shared) {
   const { port1, port2 } = new MessageChannel()
+  // 父端口绑定宿主读取循环，不能仅迁移会话内队列并留下失效的发送函数。
+  portTransfers.set(port1, () => {
+    throw new DOMException('Cannot transfer object of unsupported type.', 'DataCloneError')
+  })
   let pending
   port1.postMessage = (value, transfer) => {
     const data = packWorkerData(value, transfer, shared)
@@ -145,7 +151,7 @@ export async function workerThreads(request, system) {
     threadId: worker?.threadId ?? 0, threadName: worker?.name ?? '',
     parentPort: worker ? parentChannel(request, upstream) : null, workerData,
     resourceLimits: {}, BroadcastChannel, MessageChannel, MessagePort, receiveMessageOnPort,
-    isMarkedAsUntransferable, markAsUntransferable,
+    isMarkedAsUntransferable, markAsUncloneable, markAsUntransferable,
     Worker: workerClass(request, system.workerThreads, environment),
     setEnvironmentData(key, value) {
       if (value === undefined) environment.delete(key)

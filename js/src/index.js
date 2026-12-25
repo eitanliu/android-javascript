@@ -111,7 +111,9 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     Object.defineProperty(constants, 'OPENSSL_VERSION_NUMBER', version)
     Object.defineProperty(crypto.constants, 'OPENSSL_VERSION_NUMBER', version)
   }
-  globalThis.crypto ??= crypto.webcrypto
+  if (!globalThis.crypto) {
+    Object.defineProperty(globalThis, 'crypto', { get: () => crypto.webcrypto, enumerable: true, configurable: true })
+  }
   const zlib = compression(system.wasmCodecs, request)
   globalThis.performance ??= performance
   constructorNames({ URL, URLSearchParams, URLPattern, FormData, Headers, Request, Response }, true)
@@ -184,6 +186,14 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     http, https,
     'timers/promises': timerPromises,
   }, system.memoryFileSystem, system.resources, system.moduleLinks, system.nativeAddons, moduleData)
+  // 全局绑定可以由脚本替换，模块本身继续持有会话创建时的原对象。
+  accessors(globalThis, ['process', 'Buffer'], { enumerable: false, writable: true })
+  for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(globalThis))) {
+    if (descriptor.enumerable && descriptor.configurable && /^[A-Z]/.test(name) &&
+        typeof descriptor.value === 'function' && descriptor.value.prototype) {
+      Object.defineProperty(globalThis, name, { enumerable: false })
+    }
+  }
   lazy(crypto.constants, 'defaultCipherList', () => constants.defaultCoreCipherList, true)
   globalThis.require = loader.require
   if (system.worker) globalThis.startWorker = () => startWorker(system.worker, request, loader)

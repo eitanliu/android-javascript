@@ -123,7 +123,7 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate) {
     if (file.endsWith('.json')) return 'json'
     return isModule(file) ? 'module' : 'commonjs'
   }
-  function lookup(name, dir, mode, parent, loading = true) {
+  function lookup(name, dir, mode, parent, loading = true, visited) {
     if (!hooks.length) {
       const file = resolve(mode === 'import' ? toFile(name) : name, dir, mode)
       if (loading && !cached(file) && sources.delete(file)) invalidate(file)
@@ -145,14 +145,22 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate) {
     const file = builtin ? resolve(resolved.url, dir, mode) : resolved.url.startsWith('file:')
       ? canonical(toFile(resolved.url)) : '/@hooks//' + encodeURIComponent(resolved.url) + '.js'
     if (!builtin && !resolved.url.startsWith('file:')) virtual.set(file, resolved.url)
-    if (!loading || cached(file)) return file
+    if (!loading || cached(file) || visited?.has(file)) return file
     if (!hooks.some(hook => hook.load) && !virtual.has(file) && !sources.has(file) && resolved.format === format(file)) {
       if (!builtin && !files.has(file)) {
         throw Object.assign(new Error('Cannot find module ' + file), { code: 'MODULE_NOT_FOUND' })
       }
       return file
     }
-    const result = chain(hooks.slice(), 'load', resolved.url, { ...context, format: resolved.format }, (target, options) => {
+    const data = loadSource(resolved.url, { ...context, format: resolved.format })
+    if (!builtin) {
+      sources.set(file, data)
+      invalidate(file)
+    }
+    return file
+  }
+  function loadSource(address, context) {
+    const result = chain(hooks.slice(), 'load', address, context, (target, options) => {
       if (!target.startsWith('file:') && !target.startsWith('node:')) {
         throw Object.assign(new Error('Unsupported URL ' + target), { code: 'ERR_UNSUPPORTED_ESM_URL_SCHEME' })
       }
@@ -162,15 +170,23 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate) {
         source: sourceFile.startsWith('node:') ? null : read(sourceFile),
       }
     })
-    if (builtin) return file
+    if (address.startsWith('node:')) return
     let source = result.source
     if (ArrayBuffer.isView(source) || source instanceof ArrayBuffer) source = new TextDecoder().decode(source)
     if (typeof source !== 'string') invalid('ERR_INVALID_RETURN_PROPERTY_VALUE', 'Expected module source')
-    sources.set(file, { source, format: result.format ?? resolved.format })
-    invalidate(file)
-    return file
+    return { source, format: result.format ?? context.format }
+  }
+  // 直接调用实例 load 不经过 resolve，也不能污染普通 require 的源码缓存。
+  lookup.manualSource = file => {
+    if (!hooks.some(hook => hook.load)) return read(file)
+    return loadSource(toURL(file), {
+      format: file.endsWith('.js') ? undefined : format(file),
+      conditions: ['require', 'node', 'module-sync'],
+      importAttributes: undefined,
+    }).source
   }
   lookup.url = toURL
+  lookup.hasHooks = () => hooks.length > 0
   lookup.customWrapper = () => wrap !== defaultWrap || wrapper[0] !== prefix || wrapper[1] !== suffix
   return lookup
 }

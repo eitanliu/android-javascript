@@ -3,7 +3,7 @@ import { assert, partial, same } from './assertions'
 import util from '@jspm/core/nodelibs/util'
 import { querystring } from './querystring'
 import stripAnsi from 'strip-ansi'
-import { Console } from './console'
+import { installConsole } from './console'
 import { utilityMethods } from './util'
 import { KeyObject } from './keys'
 import { accessors } from './properties'
@@ -14,7 +14,7 @@ import { nodeTest } from './node-test'
 import { testReporters } from './test-reporters'
 
 export function coreModules(constants, Socket) {
-  console.Console = Console
+  installConsole(process)
   util.types.isKeyObject = value => value instanceof KeyObject
   util.types.isCryptoKey = value => typeof CryptoKey === 'function' && value instanceof CryptoKey
   util.types.isFloat16Array = value => typeof Float16Array === 'function' && value instanceof Float16Array

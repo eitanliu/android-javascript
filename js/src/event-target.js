@@ -1,5 +1,11 @@
 import { Event as BaseEvent, EventTarget as Base, getEventAttributeValue, setEventAttributeValue, setWarningHandler } from 'event-target-shim'
 import { invalidArgumentType } from './platform-operations'
+import { inspect } from 'node-inspect-extracted'
+
+function inspectFields(target, fields, options) {
+  const depth = Number.isInteger(options.depth) ? options.depth - 1 : options.depth
+  return target.constructor.name + ' ' + inspect(fields, { ...options, depth })
+}
 
 // Node 忽略不可取消事件及被动监听器的 preventDefault，不把浏览器实现的诊断栈写到标准错误。
 setWarningHandler(({ code, message, args }) => {
@@ -86,6 +92,19 @@ export class Event extends BaseEvent {
   get srcElement() {
     return this.target
   }
+  // 所有事件子类只显示事件状态，不读取消息内容或派发目标的自定义属性。
+  [inspect.custom](depth, options) {
+    if (!this || typeof this !== 'object' || !(#timeStamp in this)) {
+      throw Object.assign(new TypeError('Value of "this" must be of type Event'), { code: 'ERR_INVALID_THIS' })
+    }
+    if (depth < 0) return this.constructor.name
+    return inspectFields(this, {
+      type: super.type,
+      defaultPrevented: super.defaultPrevented,
+      cancelable: super.cancelable,
+      timeStamp: this.#timeStamp,
+    }, options)
+  }
 }
 
 export class CustomEvent extends Event {
@@ -111,6 +130,10 @@ export function targetListeners(target, type) {
 }
 
 export class EventTarget extends Base {
+  [inspect.custom](depth, options) {
+    return depth < 0 ? this.constructor.name : inspectFields(this, {}, options)
+  }
+
   addEventListener(type, listener, options = undefined) {
     if (arguments.length < 2) missing('listener')
     if (options != null && !['object', 'function', 'boolean'].includes(typeof options)) {
@@ -248,7 +271,7 @@ function abort(signal, reason = failure('This operation was aborted', 'AbortErro
 }
 
 export class AbortSignal extends EventTarget {
-  constructor(token) {
+  constructor(token = undefined) {
     super()
     if (token !== createSignal) throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
     states.set(this, { aborted: false, dependents: new Set(), observed: new Set() })
@@ -261,6 +284,9 @@ export class AbortSignal extends EventTarget {
   }
   get reason() {
     return states.get(this).reason
+  }
+  [inspect.custom](depth, options) {
+    return depth < 0 ? this : inspectFields(this, { aborted: this.aborted }, options)
   }
   throwIfAborted() {
     if (this.aborted) throw this.reason
@@ -327,6 +353,9 @@ export class AbortController {
   }
   get signal() {
     return this.#signal
+  }
+  [inspect.custom](depth, options) {
+    return depth < 0 ? this : inspectFields(this, { signal: this.signal }, options)
   }
   abort(reason) {
     abort(this.#signal, reason)

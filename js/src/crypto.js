@@ -13,6 +13,8 @@ import { StringDecoder } from '@jspm/core/nodelibs/string_decoder'
 import { library } from './forge'
 import { rsaSignature } from './rsa'
 import { CryptoKey, webKeyMethods } from './web-keys'
+import { installWebCrypto } from './web-crypto-types'
+import { constructorNames } from './properties'
 import { keyBytes, keyMethods, KeyObject, Sign, Verify } from './keys'
 import { X509Certificate } from './certificates'
 import { dhMethods } from './dh'
@@ -324,16 +326,10 @@ export async function cryptoModule(request) {
     }
     return fill(target, 0, undefined, undefined, wait)
   }
-  const webcrypto = {
-    randomUUID: () => v4({ random: randomBytes(16) }),
-    getRandomValues: target => fillWeb(target, false),
-    subtle: {
-      async digest(algorithm, data) {
-        const name = algorithm.name ?? algorithm
-        if (!/^SHA-(1|256|384|512)$/i.test(name)) throw new Error('Unsupported digest')
-        return hashFor(name)(bytes(data)).buffer
-      },
-    },
+  async function digest(algorithm, data) {
+    const name = algorithm.name ?? algorithm
+    if (!/^SHA-(1|256|384|512)$/i.test(name)) throw new Error('Unsupported digest')
+    return hashFor(name)(bytes(data)).buffer
   }
 
   const api = {
@@ -345,8 +341,9 @@ export async function cryptoModule(request) {
       if (enabled) throw Object.assign(new Error('No FIPS provider in this isolate'), { code: 'ERR_CRYPTO_FIPS_UNAVAILABLE' })
     },
     secureHeapUsed: () => ({ total: 0, used: 0, min: 2, utilization: NaN }),
-    webcrypto, subtle: webcrypto.subtle,
-    randomBytes, randomUUID: webcrypto.randomUUID, getRandomValues: webcrypto.getRandomValues,
+    randomBytes,
+    randomUUID: options => v4({ random: randomBytes(16) }),
+    getRandomValues: target => fillWeb(target, false),
     randomUUIDv7: () => v7({ random: randomBytes(16) }),
     rng: randomBytes, prng: randomBytes, pseudoRandomBytes: randomBytes,
     randomInt(min, max, callback) {
@@ -472,9 +469,12 @@ export async function cryptoModule(request) {
       return verify()
     },
   }
-  globalThis.CryptoKey ??= CryptoKey
+  constructorNames({ KeyObject, X509Certificate })
+  api.webcrypto = installWebCrypto({
+    CryptoKey, methods: { digest, ...webKeyMethods(api) }, randomUUID: api.randomUUID, fillWeb,
+  })
+  api.subtle = api.webcrypto.subtle
   alternateCall(api.randomFillSync, (target, offset, size) => fill(target, offset, size, undefined, true))
-  alternateCall(webcrypto.getRandomValues, target => fillWeb(target, true))
-  Object.assign(webcrypto.subtle, webKeyMethods(api))
+  alternateCall(api.getRandomValues, target => fillWeb(target, true))
   return api
 }

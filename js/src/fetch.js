@@ -574,7 +574,7 @@ async function writeUpload(request, id, reader) {
 }
 
 export function createFetch(request, zlib) {
-  return async function fetch(input, init) {
+  return async function fetch(input, init = undefined) {
     const req = new Request(input, init)
     const signal = req.signal
     signal.throwIfAborted()

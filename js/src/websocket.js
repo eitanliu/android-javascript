@@ -1,5 +1,6 @@
 import { defineEventAttribute } from 'event-target-shim'
 import { Event, EventTarget } from './event-target'
+import { constructorNames } from './properties'
 
 for (const name of ['NONE', 'CAPTURING_PHASE', 'AT_TARGET', 'BUBBLING_PHASE']) {
   Object.defineProperty(Event, name, { enumerable: true, value: Event[name], configurable: false, writable: false })
@@ -177,6 +178,7 @@ export function webSockets(request) {
     }
   }
 
+  constructorNames({ WebSocket, MessageEvent, CloseEvent }, true)
   for (const type of ['open', 'message', 'error', 'close']) defineEventAttribute(WebSocket.prototype, type)
   for (const [key, value] of Object.entries({ CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 })) {
     Object.defineProperty(WebSocket, key, { value, enumerable: true })

@@ -3,6 +3,7 @@ import { operationTarget } from './host-sync'
 import { invalidArgumentType } from './platform-operations'
 import { lazy } from './properties'
 import { ResourceReference } from './resources'
+import { MockTracker } from './test-mock'
 
 // 每个 isolate 拥有独立的测试注册表。文件发现和跨进程调度由外部执行器负责。
 const custom = new Map()
@@ -67,6 +68,7 @@ function createContext(group) {
     get passed() { return group.passed },
     get error() { return group.error },
     get signal() { return group.controller.signal },
+    get mock() { return group.mock ??= new MockTracker() },
     diagnostic(message) { write(group.depth + 1, '# ' + message) },
     log(...messages) { this.diagnostic(messages.join(' ')) },
     skip(reason) { group.options.skip = reason || true },
@@ -208,6 +210,13 @@ async function execute(group) {
       }
     }
     group.controller.abort()
+    // afterEach 和 after 仍可检查替身，父测试继续执行前才恢复本层的对象。
+    try {
+      group.mock?.reset()
+    } catch (error) {
+      group.error = error
+      group.passed = false
+    }
     active = previous
   }
   if (options.expectFailure && !options.skip) {
@@ -306,6 +315,7 @@ Object.assign(nodeTest, {
   suite: describe,
   getTestContext: () => (building ?? active)?.context,
 })
+lazy(nodeTest, 'mock', () => new MockTracker())
 lazy(nodeTest, 'assert', () => ({
   register(name, fn) {
     if (typeof name !== 'string') invalidArgumentType('name', 'of type string', name)

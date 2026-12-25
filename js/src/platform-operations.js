@@ -47,7 +47,7 @@ export function processOperations() {
         warned = true
         const warning = new Error('process.execve is an experimental feature and might change at any time')
         warning.name = 'ExperimentalWarning'
-        process.nextTick(() => process.emitWarning(warning))
+        process.emitWarning(warning)
       }
       throw failure(TypeError, 'ERR_WORKER_UNSUPPORTED_OPERATION', 'Calling process.execve is not supported in workers')
     },

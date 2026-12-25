@@ -209,7 +209,7 @@ function register(target, type, listener, prepend) {
     const warning = Object.assign(new Error(message), {
       name: 'MaxListenersExceededWarning', emitter: target, count: list.length, type,
     })
-    process.nextTick(() => process.emitWarning(warning))
+    process.emitWarning(warning)
   }
   return target
 }

@@ -5,6 +5,18 @@ import { assertionFailure } from './assert-details'
 import { constructorNames } from './properties'
 
 const legacy = { ...assert }
+// 保留旧断言创建的错误原型，直接构造的错误也应带有当前使用的差异显示模式。
+const AssertionError = new Proxy(assert.AssertionError, {
+  __proto__: null,
+  construct(Type, args, target) {
+    const error = Reflect.construct(Type, args, target)
+    const { diff = 'simple' } = args[0]
+    error.diff = diff
+    return error
+  },
+})
+AssertionError.prototype.constructor = AssertionError
+assert.AssertionError = assert.strict.AssertionError = AssertionError
 const optionsKey = Symbol('options')
 const tag = value => Object.prototype.toString.call(value)
 const bytes = value => ArrayBuffer.isView(value)
@@ -182,7 +194,7 @@ function fail(actual, expected, message, operator, start) {
         'Please use assert.strictEqual() instead or only pass a message.')
       warning.name = 'DeprecationWarning'
       warning.code = 'DEP0094'
-      process.nextTick(() => process.emitWarning(warning))
+      process.emitWarning(warning)
     }
     if (arguments.length === 2) operator = '!='
   }
@@ -378,7 +390,7 @@ class CallTracker {
 }
 
 const methods = { fail, ifError, partialDeepStrictEqual, rejects, doesNotReject }
-constructorNames({ Assert, CallTracker, isDeepStrictEqual: same })
+constructorNames({ Assert, AssertionError, CallTracker, isDeepStrictEqual: same })
 for (const name of ['equal', 'notEqual', 'deepEqual', 'notDeepEqual', 'deepStrictEqual', 'notDeepStrictEqual', 'strictEqual', 'notStrictEqual']) {
   methods[name] = comparison(name)
 }

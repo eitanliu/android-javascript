@@ -6,7 +6,7 @@ import { umask } from './file-metadata'
 import { accessors, lazy } from './properties'
 import { processConfiguration } from './signals'
 import { queueCallback } from './bridge'
-import { processOperations } from './platform-operations'
+import { invalidArgumentType, processOperations } from './platform-operations'
 
 function output(write) {
   return new Writable({
@@ -17,12 +17,65 @@ function output(write) {
   })
 }
 
-function hrtime(since = [0, 0]) {
-  const elapsed = Math.floor(performance.now() * 1e6) - since[0] * 1e9 - since[1]
+function hrtime(since) {
+  const elapsed = Math.floor(performance.now() * 1e6)
   const seconds = Math.floor(elapsed / 1e9)
-  return [seconds, elapsed - seconds * 1e9]
+  const nanos = elapsed - seconds * 1e9
+  if (since === undefined) return [seconds, nanos]
+  if (!Array.isArray(since)) invalidArgumentType('time', 'an instance of Array', since)
+  if (since.length !== 2) {
+    throw Object.assign(new RangeError('The value of "time" is out of range. It must be 2. Received ' + since.length), {
+      code: 'ERR_OUT_OF_RANGE',
+    })
+  }
+  const secondsDiff = seconds - since[0]
+  const nanosDiff = nanos - since[1]
+  return nanosDiff < 0 ? [secondsDiff - 1, nanosDiff + 1e9] : [secondsDiff, nanosDiff]
 }
 hrtime.bigint = () => BigInt(Math.floor(performance.now() * 1e6))
+
+class SessionProcess extends EventEmitter {}
+Object.defineProperty(SessionProcess, 'name', { value: 'process' })
+
+function warningEmitter(owner) {
+  return function emitWarning(warning, type, code, ctor) {
+    if (owner.noDeprecation && type === 'DeprecationWarning') return
+    let detail
+    if (type && typeof type === 'object' && !Array.isArray(type)) {
+      ctor = type.ctor
+      code = type.code
+      if (typeof type.detail === 'string') detail = type.detail
+      type = type.type || 'Warning'
+    } else if (typeof type === 'function') {
+      ctor = type
+      type = undefined
+      code = undefined
+    }
+    if (type !== undefined && typeof type !== 'string') invalidArgumentType('type', 'of type string', type)
+    if (typeof code === 'function') {
+      ctor = code
+      code = undefined
+    } else if (code !== undefined && typeof code !== 'string') invalidArgumentType('code', 'of type string', code)
+    if (typeof warning === 'string') {
+      warning = new Error(warning)
+      warning.name = type || 'Warning'
+      if (code !== undefined) warning.code = code
+      if (detail !== undefined) warning.detail = detail
+      Error.captureStackTrace?.(warning, typeof ctor === 'function' ? ctor : emitWarning)
+    } else if (!(warning instanceof Error)) {
+      invalidArgumentType('warning', 'of type string or an instance of Error', warning)
+    }
+    if (warning.name === 'DeprecationWarning') {
+      if (owner.noDeprecation) return
+      if (owner.throwDeprecation) return owner.nextTick(() => { throw warning })
+    }
+    owner.nextTick(() => {
+      if (!owner.emit('warning', warning) && !owner.noProcessWarnings) {
+        console.warn(Error.prototype.toString.call(warning))
+      }
+    })
+  }
+}
 
 function releaseInfo(process, enabled) {
   const target = enabled ? NODE_TARGET_RELEASE : undefined
@@ -42,7 +95,7 @@ export function environment({
   useNodeReleaseMetadata = false,
 }, constants) {
   const uptime = () => performance.now() / 1000
-  const process = Object.assign(processConfiguration(new EventEmitter()), {
+  const process = Object.assign(processConfiguration(new SessionProcess()), {
     ...processOperations(),
     env: Object.create(null),
     argv: ['android-javascript'],
@@ -50,7 +103,7 @@ export function environment({
     execArgv: [],
     execPath: '/android-javascript',
     arch, platform: 'android', title: 'android-javascript',
-    ppid: 0, exitCode: undefined,
+    ppid: 0,
     features: {
       inspector: false, debug: false, uv: false, ipv6: true,
       tls: true, tls_alpn: tlsAlpn, tls_sni: true, tls_ocsp: false, openssl_is_boringssl: tlsBoringSslVersion !== undefined,
@@ -75,16 +128,24 @@ export function environment({
     },
     hrtime, uptime, umask,
     memoryUsage: () => ({ heapTotal: heapBytes }),
-    emitWarning(warning) {
-      if (!this.emit('warning', warning)) console.warn(String(warning))
-    },
   })
+  process.emitWarning = warningEmitter(process)
   releaseInfo(process, useNodeReleaseMetadata)
   installEnvironmentGlobals(diagnosticModules.perf_hooks, { arch, parallelism, version: process.version })
-  Object.defineProperty(process, 'pid', { value: sessionId, enumerable: true })
+  Object.defineProperties(process, {
+    pid: { value: sessionId, enumerable: true, configurable: true },
+    arch: { writable: false },
+    platform: { writable: false },
+    argv0: { writable: false, configurable: false },
+    features: { writable: false, configurable: false },
+    [Symbol.toStringTag]: { value: 'process', writable: true },
+  })
   accessors(process.features, ['cached_builtins', 'require_module', 'quic', 'typescript'])
-  lazy(process, 'stdout', () => output(text => console.log(text)))
-  lazy(process, 'stderr', () => output(text => console.error(text)))
+  // 保存引擎原有的输出端。会话安装 Node 控制台后仍使用独立的宿主日志通道，避免再次进入 console。
+  const print = console.log.bind(console)
+  const report = console.error.bind(console)
+  lazy(process, 'stdout', () => output(text => print(text.replace(/\n$/, ''))))
+  lazy(process, 'stderr', () => output(text => report(text.replace(/\n$/, ''))))
   lazy(process, 'stdin', () => Readable.from([]))
   const group = pattern => Object.fromEntries(Object.entries(constants).filter(([key]) => pattern.test(key)))
   const os = {

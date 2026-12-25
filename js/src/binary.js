@@ -91,7 +91,7 @@ export function installBuffer(api) {
     if (warnings.has(code) || !globalThis.process || process.noDeprecation) return
     warnings.add(code)
     const warning = Object.assign(new Error(message), { name: 'DeprecationWarning', code })
-    process.nextTick(() => process.emitWarning(warning))
+    process.emitWarning(warning)
   }
   function create(input, encoding, length) {
     deprecated('DEP0005', 'Buffer() is deprecated due to security and usability issues. ' +
