@@ -21,6 +21,35 @@ class PiDurableTest {
         Json.parseToJsonElement(it.readText()).jsonObject
     }
 
+    // 默认线程沙箱需要跨 isolate 共享编译对象。独立沙箱在本地 Worker 内使用官方加载器，能按原生顺序重放。
+    @Test
+    fun compareWorkerSandboxesWithNode() = runBlocking {
+        val options = SessionOptions(modules = NodeProject.load(context.assets, "pi-ai"), timeoutMillis = 30000)
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(options).use { session ->
+                val nativeWorker = session.execute(
+                    """
+                    import { CodemodeSandbox } from '@earendil-works/pi-codemode'
+                    const sandbox = new CodemodeSandbox()
+                    let result
+                    try {
+                      result = await sandbox.execute('return 6 * 7')
+                    } finally {
+                      await sandbox.close()
+                    }
+                    result.ok ? result.value : [result.error.kind, result.error.message]
+                    """.trimIndent(),
+                )
+                assertEquals(
+                    """["sandbox","Failed to start worker: WebAssembly.Module cannot be transferred across system isolates"]""",
+                    nativeWorker,
+                )
+                val isolated = session.execute("import { isolatedFixture } from './test/durable.mjs'; await isolatedFixture()")
+                assertEquals(fixture("isolated"), Json.parseToJsonElement(isolated))
+            }
+        }
+    }
+
     // 普通工具不读取 QuickJS。对照原生 Node.js 的内置沙箱、分支状态、逆序回包、取消和异常恢复。
     @Test
     fun compareDurableWithNode() = runBlocking {

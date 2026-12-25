@@ -4,6 +4,18 @@ import { createModels } from '@earendil-works/pi-ai/models'
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { quickStart } from '../quick-start.mjs'
 import { textReplies } from './responses.mjs'
+import { withWorkerSandbox } from '../isolated.mjs'
+
+export function isolatedFixture() {
+  return withWorkerSandbox(async sandbox => {
+    const result = await durableDemo(sandbox, `
+      const values = await Promise.all([tools.multiply({ a: 6, b: 7 }), tools.multiply({ a: 8, b: 9 })])
+      text(values.join(','))
+    `)
+    const ordered = await replay(sandbox)
+    return { result, ordered }
+  })
+}
 
 // 按官方快速开始运行原始提供程序和 SDK。此用例只在传输层提供固定回复，测试密钥不发往网络。
 export async function documentedQuickStart() {

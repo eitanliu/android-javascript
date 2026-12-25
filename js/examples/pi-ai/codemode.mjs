@@ -1,18 +1,9 @@
-import { readFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
-import { InlineCodemodeSandbox } from '@earendil-works/pi-codemode/portable'
+import { InlineCodemodeSandbox, loadQuickJSWasm } from '@earendil-works/pi-codemode'
 import { calculation, durableDemo } from './durable.mjs'
 
-// 只在请求沙箱时编译，失败后下一次可以重试。每次脚本执行仍由内置沙箱创建独立的 QuickJS VM。
-let compiled
+// 官方加载器按路径复用编译结果。每次执行仍由内置沙箱创建独立的 QuickJS VM。
 export async function createSandbox(options = {}) {
-  compiled ??= readFile(createRequire(import.meta.url).resolve('quickjs-wasi/quickjs.wasm'))
-    .then(bytes => WebAssembly.compile(bytes))
-    .catch(error => {
-      compiled = undefined
-      throw error
-    })
-  return new InlineCodemodeSandbox({ ...options, wasm: await compiled })
+  return new InlineCodemodeSandbox({ ...options, wasm: await loadQuickJSWasm() })
 }
 
 export async function codeModeDemo(code = calculation) {

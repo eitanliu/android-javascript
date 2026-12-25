@@ -39,6 +39,8 @@ try {
   await import('@earendil-works/pi-durable')
   await import('@earendil-works/pi-durable/codemode')
   await import('@earendil-works/pi-durable/storage/jsonl/node')
+  await import('@earendil-works/pi-codemode')
+  await import('@earendil-works/pi-codemode/worker')
   await import('@earendil-works/pi-codemode/portable')
   if (testing) {
     await import('@earendil-works/pi-ai/api/openai-decisions')
@@ -72,6 +74,8 @@ files.add('chat.mjs')
 files.add('durable.mjs')
 files.add('durable-chat.mjs')
 files.add('codemode.mjs')
+files.add('isolated.mjs')
+files.add('codemode-worker.mjs')
 files.add('recovery.mjs')
 files.add(relative(root, fileURLToPath(import.meta.resolve('quickjs-wasi/quickjs.wasm'))).split(sep).join('/'))
 if (testing) {
@@ -104,8 +108,9 @@ if (testing) {
   const conversations = {}
   for (const api of Object.keys(toolReplies)) conversations[api] = await record(api)
   await mkdir(fixtures, { recursive: true })
-  const { durableFixtures } = await import('./test/durable.mjs')
+  const { durableFixtures, isolatedFixture } = await import('./test/durable.mjs')
   await writeFile(join(fixtures, 'durable.json'), JSON.stringify(await durableFixtures()))
+  await writeFile(join(fixtures, 'isolated.json'), JSON.stringify(await isolatedFixture()))
   const { recordRecovery } = await import('./test/record-recovery.mjs')
   const recovery = await recordRecovery(join(fixtures, 'recovery'))
   await writeFile(join(fixtures, 'recovery.json'), JSON.stringify(recovery))

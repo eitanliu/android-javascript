@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { CodemodeSandbox, InlineCodemodeSandbox, loadQuickJSWasm } from '@earendil-works/pi-codemode'
 import { durableDemo } from '../durable.mjs'
-import { conversation, documentedQuickStart, replay, sandboxLifecycle } from './durable.mjs'
+import { conversation, documentedQuickStart, isolatedFixture, replay, sandboxLifecycle } from './durable.mjs'
 import { quickStart } from '../quick-start.mjs'
 import { recordRecovery } from './record-recovery.mjs'
 
@@ -54,6 +54,18 @@ test('codeModeLifecycle', { timeout: 15000 }, async () => {
     stopped: 'aborted', aborted: true, failed: 'script', saved: false,
     interrupted: 'timeout', next: 42, output: [{ type: 'text', text: 'undefined' }],
   })
+})
+
+// 通过本地 Worker 连接内置远端沙箱，两个并行工具均须有真实调用记录，确定性结果与内联实现一致。
+test('isolatedCodeMode', { timeout: 30000 }, async t => {
+  const { result, ordered } = await isolatedFixture()
+  assert.deepEqual(result, {
+    ...expected, answer: '42,72', nested: [['multiply', 'ok'], ['multiply', 'ok']],
+    calls: [{ a: 6, b: 7, value: 42 }, { a: 8, b: 9, value: 72 }],
+  })
+  const inline = new InlineCodemodeSandbox({ wasm: loadQuickJSWasm() })
+  t.after(() => inline.close())
+  assert.deepEqual(ordered, await replay(inline))
 })
 
 // 在持久化工具等待信号时结束进程，重新打开日志并重放代码，已成功的工具不能再执行。

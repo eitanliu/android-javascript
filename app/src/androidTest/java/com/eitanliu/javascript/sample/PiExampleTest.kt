@@ -95,5 +95,13 @@ class PiExampleTest {
         assertTrue(error?.message.orEmpty().contains("sample failure"))
         val edited = "text(await tools.multiply({ a: 37, b: 46 }))"
         assertEquals("multiply · ok\n1702", runExample(context, example, edited))
+        val concurrent = """
+            const result = await Promise.all([
+              tools.multiply({ a: 6, b: 7 }),
+              tools.multiply({ a: 8, b: 9 })
+            ])
+            text(result.join(','))
+        """.trimIndent()
+        assertEquals("multiply · ok\nmultiply · ok\n42,72", runExample(context, example, concurrent))
     }
 }
