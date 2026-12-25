@@ -1,6 +1,7 @@
 package com.eitanliu.javascript
 
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -20,11 +21,81 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.nio.file.Files
 
 class PiAiTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private fun asset(name: String) = context.assets.open("pi-fixtures/$name").bufferedReader().use { it.readText() }
     private val fixtures by lazy { Json.parseToJsonElement(asset("responses.json")).jsonObject }
+
+    // 两个 SDK 使用普通文件和分段输入上传，核对二进制下载、翻页和 404。
+    @Test
+    fun compareFileOperationsWithNode() {
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "upload")
+        try {
+            context.assets.open("pi-fixtures/attachment.bin").use { source ->
+                Files.copy(source, directory.resolve("attachment.bin"))
+            }
+            compareOperations(listOf("openai", "anthropic"), FileAccess(directory.toFile()))
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    // 分类请求覆盖限流重试、三种答案、用量、缺少答案和预先取消。
+    @Test
+    fun compareClassificationWithNode() = compareOperations(listOf("classify"))
+
+    private fun compareOperations(names: List<String>, access: FileAccess? = null) = runBlocking {
+        val modules = NodeProject.load(context.assets, "pi-ai")
+        val expected = Json.parseToJsonElement(asset("operations.json")).jsonObject
+        JavaScriptRuntime.connect(context).use { runtime ->
+            for (name in names) {
+                val first = CompletableDeferred<Unit>()
+                val serverOptions = SessionOptions(
+                    modules = mapOf("service.mjs" to modules.getValue("test/service.mjs")),
+                    socketAccess = SocketAccess(listeners = setOf(ListenEndpoint(0))),
+                    functions = mapOf("received" to {
+                        first.complete(Unit)
+                        JsonNull
+                    }),
+                )
+                runtime.openSession(serverOptions).use { server ->
+                    val origin = server.execute(
+                        """
+                        import { startService } from './service.mjs'
+                        globalThis.service = await startService(host.received)
+                        service.origin
+                        """.trimIndent(),
+                    )
+                    val options = SessionOptions(
+                        modules = modules,
+                        fileAccess = access,
+                        networkAccess = NetworkAccess(setOf(origin)),
+                        functions = mapOf("waitForFirst" to {
+                            withTimeout(7000) { first.await() }
+                            JsonNull
+                        }),
+                        timeoutMillis = 20000,
+                    )
+                    val clientResult = runtime.openSession(options).use { client ->
+                        client.execute(
+                            """
+                            import { classify, files } from './test/operations.mjs'
+                            await ('$name' === 'classify'
+                              ? classify('$origin')
+                              : files('$origin', '$name', 'attachment.bin', host.waitForFirst))
+                            """.trimIndent(),
+                        )
+                    }
+                    val requests = server.execute("await service.close(); service.requests")
+                    val sample = expected.getValue(name).jsonObject
+                    assertEquals("$name requests", sample.getValue("requests"), Json.parseToJsonElement(requests))
+                    assertEquals("$name result", sample.getValue("result"), Json.parseToJsonElement(clientResult))
+                }
+            }
+        }
+    }
 
     // 使用原始 npm 模块比对 Node 实测的模型目录、工具参数、流式结果、错误与取消。
     @Test

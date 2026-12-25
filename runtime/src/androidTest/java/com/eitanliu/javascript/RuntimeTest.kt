@@ -18,6 +18,31 @@ import org.junit.Test
 class RuntimeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 即使知道另一会话的对象 URL 也不能读取或撤销，两个会话均不授予网络权限。
+    @Test
+    fun objectUrlsStayInTheCreatingSession() = runBlocking {
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession().use { owner ->
+                val url = owner.execute("URL.createObjectURL(new Blob(['附件']))")
+                val address = JsonPrimitive(url)
+                runtime.openSession().use { other ->
+                    assertEquals("undefined", other.execute("typeof require('node:buffer').resolveObjectURL($address)"))
+                    val failure = other.execute(
+                        """
+                        URL.revokeObjectURL($address)
+                        await fetch($address).then(() => 'unexpected', error => error.name)
+                        """.trimIndent(),
+                    )
+                    assertEquals("TypeError", failure)
+                    assertEquals("附件", other.execute("await (await fetch('data:,附件')).text()"))
+                }
+                assertEquals("附件", owner.execute("await (await fetch($address)).text()"))
+                owner.execute("URL.revokeObjectURL($address)")
+                assertEquals("undefined", owner.execute("typeof require('node:buffer').resolveObjectURL($address)"))
+            }
+        }
+    }
+
     // 在会话启动后计数，确认首次同步调用才实例化对应模块，重复调用复用实例。
     @Test
     fun lazyCompressionCodecs() = runBlocking {

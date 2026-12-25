@@ -1,8 +1,35 @@
 import { once } from 'node:events'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { toolConversation } from './exchange.mjs'
 import { toolReplies } from './responses.mjs'
+import { attachment, classify, files } from './operations.mjs'
+import { startService } from './service.mjs'
+
+// 同一份服务和客户端脚本还会在设备上分属两个独立会话。
+export async function recordOperation(name) {
+  const first = Promise.withResolvers()
+  const service = await startService(first.resolve)
+  let directory
+  try {
+    let result
+    if (name === 'classify') {
+      result = await classify(service.origin)
+    } else {
+      directory = await mkdtemp(join(tmpdir(), 'upload-'))
+      const file = join(directory, 'attachment.bin')
+      await writeFile(file, attachment)
+      result = await files(service.origin, name, file, () => first.promise)
+    }
+    return { result, requests: service.requests }
+  } finally {
+    await service.close()
+    if (directory) await rm(directory, { recursive: true })
+  }
+}
 
 // 在回环服务记录原生 Node 实际收到的协议负载，供设备逐项比较，不记录主机、凭据或客户端标识。
 export async function record(api) {

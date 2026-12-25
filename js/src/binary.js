@@ -1,3 +1,5 @@
+import { createObjectURL, resolveObjectURL, revokeObjectURL } from './local-urls'
+
 function view(input) {
   if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
   if (input instanceof ArrayBuffer) return new Uint8Array(input)
@@ -95,15 +97,9 @@ export function installBuffer(api) {
     for (const op of ['read', 'write']) prototype[op + 'BigUint64' + order] = prototype[op + 'BigUInt64' + order]
   }
 
-  const objects = new Map()
-  URL.createObjectURL = object => {
-    if (!(object instanceof Blob)) throw new TypeError('Expected a Blob')
-    const url = 'blob:nodedata:' + crypto.randomUUID()
-    objects.set(url, object)
-    return url
-  }
-  URL.revokeObjectURL = url => objects.delete(String(url))
-  api.resolveObjectURL = url => objects.get(String(url))
+  URL.createObjectURL = createObjectURL
+  URL.revokeObjectURL = revokeObjectURL
+  api.resolveObjectURL = resolveObjectURL
   api.transcode = transcode
   api.kStringMaxLength = api.constants.MAX_STRING_LENGTH = NODE_MAX_STRING_LENGTH
 }

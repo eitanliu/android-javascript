@@ -1,6 +1,7 @@
 import { Stream as stream } from '@jspm/core/nodelibs/stream'
 import * as web from 'web-streams-polyfill'
 import { installBuffer } from './binary'
+import { MemoryBlob, MemoryFile } from './blob'
 import { compressionStream, installWebAdapters, ReadableStreamTee } from './stream-web'
 import { constructorNames } from './properties'
 
@@ -9,88 +10,6 @@ function bytes(chunk) {
     return Buffer.from(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength))
   }
   return Buffer.from(chunk)
-}
-
-class MemoryBlob {
-  #data
-
-  get [Symbol.toStringTag]() {
-    return 'Blob'
-  }
-
-  constructor(parts = [], options = {}) {
-    this.#data = Buffer.concat(Array.from(parts, part => {
-      if (part instanceof MemoryBlob) return part.#data
-      if (part instanceof ArrayBuffer || ArrayBuffer.isView(part)) return bytes(part)
-      return Buffer.from(String(part))
-    }))
-    const type = String(options.type ?? '')
-    this.#type = /[^\x20-\x7e]/.test(type) ? '' : type.toLowerCase()
-  }
-
-  #type
-
-  get type() {
-    return this.#type
-  }
-
-  get size() {
-    return this.#data.length
-  }
-
-  async arrayBuffer() {
-    return Uint8Array.from(this.#data).buffer
-  }
-
-  async text() {
-    return new TextDecoder().decode(this.#data)
-  }
-
-  async bytes() {
-    return Uint8Array.from(this.#data)
-  }
-
-  textStream() {
-    return this.stream().pipeThrough(new TextDecoderStream())
-  }
-
-  slice(start, end, type) {
-    return new MemoryBlob([this.#data.subarray(start, end)], { type })
-  }
-
-  stream() {
-    const chunk = Uint8Array.from(this.#data)
-    return new ReadableStream({
-      type: 'bytes',
-      start(controller) {
-        if (chunk.length) controller.enqueue(chunk)
-        controller.close()
-      },
-    })
-  }
-}
-
-class MemoryFile extends MemoryBlob {
-  #name
-  #lastModified
-
-  get [Symbol.toStringTag]() {
-    return 'File'
-  }
-
-  constructor(parts, name, options = {}) {
-    super(parts, options)
-    this.#name = String(name)
-    this.#lastModified = options.lastModified ?? Date.now()
-  }
-
-  get name() {
-    return this.#name
-  }
-
-  get lastModified() {
-    return this.#lastModified
-  }
 }
 
 function view(data) {

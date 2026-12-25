@@ -2,6 +2,7 @@ import { Duplex, Readable } from '@jspm/core/nodelibs/stream'
 import { performance } from './diagnostics'
 import { FormData, multipart, parseForm } from './form-data'
 import { isValidHeaderName } from './http-server'
+import { localResponse } from './local-urls'
 import { proxyFor } from './proxy'
 import { tlsPolicy } from './tls-context'
 
@@ -481,6 +482,10 @@ export function createFetch(request, zlib) {
     const req = new Request(input, init)
     const signal = req.signal
     signal.throwIfAborted()
+    if (req.url.startsWith('data:') || req.url.startsWith('blob:')) {
+      const { body, url, ...response } = localResponse(req)
+      return new Response(body, { ...response, [networkResponse]: { type: 'basic', url } })
+    }
     const startTime = performance.now()
     const policy = req.url.startsWith('https:') ? init?.[transportOptions] ?? tlsPolicy() : null
     const headers = Object.fromEntries(req.headers)

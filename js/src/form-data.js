@@ -115,11 +115,37 @@ export function multipart(form) {
 }
 
 function invalid() {
-  throw new TypeError('Failed to parse body as FormData')
+  throw new TypeError('Failed to parse body as FormData.')
 }
 
 function unescape(value) {
   return value.replace(/%0D|%0A|%22/gi, code => String.fromCharCode(parseInt(code.slice(1), 16)))
+}
+
+function dispositionFields(header) {
+  const fields = /^content-disposition:[ \t]*form-data(;[^\r\n]*)/im.exec(header)?.[1]
+  if (!fields) invalid()
+  let name
+  let filename
+  let extended
+  // 一次读取完整参数，保留引号内的分号。UTF-8 扩展文件名优先，只做一次百分号解码。
+  for (const [, key, quoted, token] of fields.matchAll(/;[ \t]*([^;=\s]+)=(?:"([^"]*)"|([^;\s"]+))/g)) {
+    switch (key.toLowerCase()) {
+      case 'name':
+        name = unescape(quoted ?? token)
+        break
+      case 'filename':
+        filename = unescape(quoted ?? token)
+        break
+      case 'filename*':
+        // Node 24 检查 UTF-8 前缀后固定跳过七个字符，包括非空语言标签的情况。
+        if (!token || !/^utf-8/i.test(token)) invalid()
+        extended = decodeURIComponent(token.slice(7))
+        break
+    }
+  }
+  if (name === undefined) invalid()
+  return { name, filename: extended ?? filename }
 }
 
 export function parseForm(type, bytes) {
@@ -143,10 +169,7 @@ export function parseForm(type, bytes) {
     const headerEnd = bytes.indexOf('\r\n\r\n', offset + 2)
     if (headerEnd < 0) invalid()
     const header = bytes.toString('utf8', offset + 2, headerEnd)
-    const disposition = /^content-disposition:[ \t]*form-data(;[^\r\n]*)/im.exec(header)?.[1]
-    const name = /;\s*name="([^"]*)"/i.exec(disposition)?.[1]
-    if (name == null) invalid()
-    const filename = /;\s*filename="([^"]*)"/i.exec(disposition)?.[1]
+    const { name, filename } = dispositionFields(header)
     const start = headerEnd + 4
     let end = start
     do {
@@ -156,11 +179,14 @@ export function parseForm(type, bytes) {
       if (['--', '\r\n'].includes(bytes.toString('ascii', next, next + 2))) break
       end += separator.length
     } while (true)
-    const value = bytes.subarray(start, end)
-    if (filename == null) form.append(unescape(name), value.toString('utf8'))
+    const encoding = /^content-transfer-encoding:[ \t]*([^\r\n]+)/im.exec(header)?.[1].trim()
+    const value = encoding === 'base64'
+      ? Buffer.from(bytes.toString('latin1', start, end), 'base64')
+      : bytes.subarray(start, end)
+    if (filename == null) form.append(name, value.toString('utf8'))
     else {
       const type = /^content-type:[ \t]*([^\r\n]+)/im.exec(header)?.[1].trim() ?? 'text/plain'
-      form.append(unescape(name), new File([value], unescape(filename), { type }))
+      form.append(name, new File([value], filename, { type }))
     }
     offset = end + 2
   }

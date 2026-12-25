@@ -120,7 +120,6 @@ export function commonFiles(fs) {
     return new Dir(folder, rows, fs.Dirent, fs.promises.readdir)
   }
   fs.opendir = (folder, ...args) => asCallback(fs.promises.opendir(folder, ...args.slice(0, -1)), args.at(-1))
-  fs.openAsBlob = async (file, options) => new Blob([await fs.promises.readFile(file)], options)
   installGlob(fs)
   return fs
 }

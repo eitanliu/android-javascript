@@ -60,7 +60,7 @@ openai-responses · 128000 tokens
 
 [依赖锁](../js/examples/pi-ai/package-lock.json)固定 `@earendil-works/pi-ai` 1.11.0。[准备脚本](../js/examples/pi-ai/prepare.mjs)跟踪构建时 Node.js 加载的文件，逐个复制到 APK 的 `assets/pi-ai/` 下。入口为 `chat.mjs` 和 `lookup.mjs`，依赖按原有 `node_modules/` 路径存放，包括包清单、`.manifest.json` 和 `_vendor/`。Android 使用 `NodeProject.load(context.assets, "pi-ai")` 读取目录，在运行时解析 `exports` 的 `import` 条件、子路径、重导出及带类型属性的 JSON。
 
-Debug 和 Release 各有 630 个原始模块文件。运行库的测试 APK 另有两个测试入口，回环数据单独位于 `assets/pi-fixtures/`。这些测试数据不会作为项目模块加载。
+Debug 和 Release 各有 630 个原始模块文件。运行库的测试 APK 另有四个测试脚本和三个分类依赖，共 637 个模块文件。回环数据和二进制样本单独位于 `assets/pi-fixtures/`，不会作为项目模块加载。
 
 应用声明联网权限，在线会话只授权用户选择的来源。示例包含 OpenAI 7.59.0、Anthropic SDK 0.129.0 及对应依赖。Android 直接运行原始 npm 文件，SDK 通过标准 `fetch` 读写请求。应用包与测试包分别生成 `assets/pi-ai/NOTICE.txt`，包含[对应版本的上游许可](https://github.com/earendil-works/pi/blob/v1.11.0/LICENSE)和实际所用的第三方声明。三个发布 AAR 不包含示例模块。
 
@@ -79,6 +79,19 @@ Debug 和 Release 各有 630 个原始模块文件。运行库的测试 APK 另�
 | 内存卷加载 | 复用共享依赖的分析结果，文件写入和重命名后清除分析缓存。[本机回归](../js/test/packages.test.cjs)覆盖改写、替换包入口、失败后重试和已有模块缓存 |
 | 运行时标识 | 默认保留 Android 运行库身份，依赖未发现 `process.versions.node` 时使用 Web 客户端标识。设置 `SessionOptions(useNodeReleaseMetadata = true)` 后请求包含 Android、构建时 Node 版本和设备架构，执行引擎仍是系统沙箱 |
 | [请求和响应](../js/test/contracts/parity-fetch.js) | 表单重复字段、文件名、二进制内容、空正文、克隆、流读取和取消。设备另测实际表单回显与读取中关闭会话 |
+
+### 文件与分类的回环验证
+
+2026-12-25 使用[同一份客户端脚本](../js/examples/pi-ai/test/operations.mjs)和[回环服务](../js/examples/pi-ai/test/service.mjs)对照原生 Node.js 与系统引擎。设备在两个独立的 JavaScriptEngine 会话中运行客户端和服务。服务只监听回环端口，客户端只可访问该来源，文件用例额外授权一个只读临时目录。测试使用固定字节和预设响应，不读取个人配置，不向外部服务上传文件或请求分类。
+
+| 功能 | 结果 |
+| --- | --- |
+| 文件上传 | 两套 SDK 分别使用内嵌数据和临时目录中的文件。中文文件名、MIME 类型、NUL、非 UTF-8 字节及换行都能完整到达服务端。OpenAI 的流式上传在收到前 5 字节的回执后才读取剩余内容，Anthropic 的文件转换先收集异步迭代器 |
+| 下载与分页 | 下载内容与上传的 16 字节一致，从对象 URL 读取第 1 至 3 字节得到 206 和 `ff0d0a`。两边都取得两个文件并对缺失资源返回 404。OpenAI 使用 `has_more` 和 `after`，Anthropic 使用 `next_page` 和 `page` |
+| 分类 | 使用 `classify()` 发送选择、评分和布尔问题。回环服务先返回 429，按重试头重新发送后成功。从乱序回复中按名称还原答案，输入 10、输出 4、缓存读 6、缓存写 2，合计 22 个 Token |
+| 失败与取消 | 缺少一个分类答案时返回 `error` 和空答案，保留响应中的用量。预先取消返回 `aborted`，服务端没有收到额外请求 |
+
+两套文件客户端各发出 6 次请求，分类客户端发出 3 次。设备对比方法、路径、查询参数、鉴权方式、解析后的表单字段与文件字节、分类请求正文以及客户端结果。表单随机分隔符和运行环境标识不参与比较。分类结果只用于验证协议处理，不代表模型预测效果。
 
 ### 同一模型的两种真实协议
 

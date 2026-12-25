@@ -1,3 +1,5 @@
+import { copyBlob, isFileBlob } from './blob'
+
 const marked = new WeakSet()
 const controllers = new WeakMap()
 const nativeClone = globalThis.structuredClone
@@ -43,6 +45,7 @@ function clone(input, options) {
   for (const item of options?.transfer ?? []) {
     if (item == null || typeof item !== 'object') invalidType()
     if (transfers.has(item)) cloneError()
+    if (item instanceof Blob) cloneError()
     if (!marked.has(item) && !(item instanceof ArrayBuffer && typeof item.transfer === 'function' && !item.detached)) cloneError()
     transfers.add(item)
   }
@@ -61,6 +64,15 @@ function clone(input, options) {
       seen.set(value, target)
       if (value.aborted) controller.abort(copy(value.reason))
       else subscribe.push(() => forward(value, controller))
+    } else if (value instanceof File) {
+      target = new File([value], value.name, { type: value.type, lastModified: value.lastModified })
+    } else if (value instanceof Blob) {
+      if (isFileBlob(value)) {
+        throw Object.assign(new TypeError('Invalid state: File-backed Blobs are not cloneable'), {
+          code: 'ERR_INVALID_STATE',
+        })
+      }
+      target = copyBlob(value)
     } else if (value instanceof ArrayBuffer) {
       if (value.detached) cloneError()
       target = value.slice(0)

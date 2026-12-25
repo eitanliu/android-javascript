@@ -33,6 +33,11 @@ try {
   await import('@earendil-works/pi-ai/api/openai-responses')
   await import('@earendil-works/pi-ai/api/openai-completions')
   await import('@earendil-works/pi-ai/api/anthropic-messages')
+  if (testing) {
+    await import('@earendil-works/pi-ai/api/openai-decisions')
+    await import('openai')
+    await import('@anthropic-ai/sdk')
+  }
 } finally {
   hooks.deregister()
 }
@@ -52,6 +57,8 @@ files.add('chat.mjs')
 if (testing) {
   files.add('test/offline.mjs')
   files.add('test/exchange.mjs')
+  files.add('test/operations.mjs')
+  files.add('test/service.mjs')
 }
 // 只重建本任务生成的目录，切换测试和示例配置时不能留下已移除的依赖或测试脚本。
 if (resolve(output) === resolve(root)) throw Error('Asset output cannot be the npm source directory')
@@ -63,12 +70,17 @@ for (const file of [...files].sort()) await copyFile(join(root, file), join(outp
 await writeFile(join(output, 'NOTICE.txt'), notices.join('\n\n'))
 if (testing) {
   const { offline } = await import('./test/offline.mjs')
+  const { attachment } = await import('./test/operations.mjs')
   const { replies, expected, refusal, toolReplies } = await import('./test/responses.mjs')
-  const { record } = await import('./test/record.mjs')
+  const { record, recordOperation } = await import('./test/record.mjs')
   const conversations = {}
   for (const api of Object.keys(toolReplies)) conversations[api] = await record(api)
   await mkdir(fixtures, { recursive: true })
   await writeFile(join(fixtures, 'expected.json'), JSON.stringify(await offline()))
   await writeFile(join(fixtures, 'responses.json'), JSON.stringify({ replies, expected, refusal }))
   await writeFile(join(fixtures, 'conversations.json'), JSON.stringify(conversations))
+  const operations = {}
+  for (const name of ['openai', 'anthropic', 'classify']) operations[name] = await recordOperation(name)
+  await writeFile(join(fixtures, 'operations.json'), JSON.stringify(operations))
+  await writeFile(join(fixtures, 'attachment.bin'), attachment)
 }

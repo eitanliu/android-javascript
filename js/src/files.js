@@ -1,5 +1,6 @@
 import path from 'path-browserify'
 import { canonical } from './resolver'
+import { installFileBlobs } from './blob'
 import { commonFiles, directoryListing } from './volumes'
 import { memoryVolume } from './memory-volume'
 import { pathModules } from './paths'
@@ -9,9 +10,24 @@ import { fileWatches } from './file-watch'
 import { utf8Stream } from './utf8-stream'
 import { hostOperation } from './host-sync'
 
+function rawPath(value) {
+  if (value instanceof URL) value = pathModules.url.fileURLToPath(value)
+  if (value instanceof Uint8Array) value = Buffer.from(value).toString()
+  if (typeof value !== 'string') {
+    throw Object.assign(new TypeError('Expected a path, Buffer or file URL'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  if (value.includes('\0')) throw Object.assign(new TypeError('Null byte in path'), { code: 'ERR_INVALID_ARG_VALUE' })
+  return value
+}
+
 export function memoryFiles(sources, heapBytes, links = {}) {
   // 仅选择内存模式时创建虚拟卷，不调用宿主文件端口。
   const fs = memoryVolume(heapBytes)
+  installFileBlobs(fs, value => {
+    const file = rawPath(value)
+    if (!file) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT', path: file })
+    return path.resolve(process.cwd(), file)
+  }, true)
   const paths = new Set()
   for (const [name, source] of Object.entries(sources)) {
     const file = canonical(name)
@@ -99,15 +115,6 @@ statDates(Stats)
 export function fileSystem(request) {
   let cwd = '/'
   process.cwd = () => cwd
-  function rawPath(value) {
-    if (value instanceof URL) return pathModules.url.fileURLToPath(value)
-    if (Buffer.isBuffer(value)) return value.toString()
-    if (typeof value !== 'string') {
-      throw Object.assign(new TypeError('Expected a path, Buffer or file URL'), { code: 'ERR_INVALID_ARG_TYPE' })
-    }
-    if (value.includes('\0')) throw Object.assign(new TypeError('Null byte in path'), { code: 'ERR_INVALID_ARG_VALUE' })
-    return value
-  }
   function filename(value) {
     const name = rawPath(value)
     if (!name) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT', path: name })
@@ -351,5 +358,6 @@ export function fileSystem(request) {
     }
   })
   fs.Utf8Stream = utf8Stream(fs, true)
+  installFileBlobs(fs, filename)
   return fileHandles(commonFiles(fs), request, filename, watches.ready)
 }

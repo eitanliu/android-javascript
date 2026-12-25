@@ -40,6 +40,32 @@ assert.deepEqual([...(await encoded.formData())], [['x', '3'], ['x', '4'], ['nam
 await assert.rejects(new Response('abc').formData(), TypeError)
 await assert.rejects(new Response('broken', { headers: { 'content-type': 'multipart/form-data; boundary=abc' } }).formData(), TypeError)
 
+// 服务端可直接返回 multipart 正文，扩展文件名优先于回退文件名，Base64 数据按字节还原。
+function parseParts(disposition) {
+  const body = [
+    '--split', 'Content-Disposition: form-data; name=note', 'Content-Transfer-Encoding: base64', '', '5L2g5aW9',
+    '--split', 'Content-Disposition: form-data; ' + disposition, 'Content-Type: APPLICATION/OCTET-STREAM',
+    'Content-Transfer-Encoding: base64', '', 'AP8N\r\nCg==', '--split--', '',
+  ].join('\r\n')
+  return new Response(body, { headers: { 'content-type': 'multipart/form-data; boundary="split"' } }).formData()
+}
+for (const [description, name] of [
+  ["name=part; filename=old.txt; filename*=UTF-8''%E4%BD%A0+1.txt", '你+1.txt'],
+  ["name=part; filename*=utf-8''a%2522b; filename=old", 'a%22b'],
+  ["name=part; filename*=UTF-8'zh'%E4%BD%A0.bin", "h'你.bin"],
+  ['filename="two; parts.bin"; name="part"', 'two; parts.bin'],
+  ['name=part; filename=raw.bin', 'raw.bin'],
+]) {
+  const decoded = await parseParts(description)
+  assert.equal(decoded.get('note'), '你好')
+  const part = decoded.get('part')
+  assert.equal(part.name, name)
+  assert.equal(part.type, 'application/octet-stream')
+  assert.deepEqual([...await part.bytes()], [0, 255, 13, 10])
+}
+await assert.rejects(parseParts("name=part; filename*=UTF-8''%ZZ"), URIError)
+await assert.rejects(parseParts("name=part; filename*=invalid"), TypeError)
+
 for (const value of [null, '', new Uint8Array(0), new Blob([])]) {
   const response = new Response(value)
   assert.equal(await response.text(), '')
