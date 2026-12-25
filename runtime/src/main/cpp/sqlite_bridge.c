@@ -67,11 +67,124 @@ static jbyteArray text(JNIEnv *env, const char *value) {
     return value ? bytes(env, value, (sqlite3_int64)strlen(value)) : NULL;
 }
 
+// 只在 SQLite 进入回调时，从当前已附加的工作线程取得 JNIEnv。连接的互斥锁保护引用和回调编号。
+typedef struct {
+    JavaVM *vm;
+    jobject owner;
+    jmethodID method;
+    int authorizer;
+    unsigned next_group;
+} Receiver;
+
+typedef struct {
+    int type;
+    sqlite3_int64 number;
+    const void *data;
+    int length;
+} Argument;
+
+static JNIEnv *current_env(Receiver *receiver) {
+    JNIEnv *env = NULL;
+    if ((*receiver->vm)->GetEnv(receiver->vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) return NULL;
+    return env;
+}
+
+static void release_receiver(void *data) {
+    Receiver *receiver = data;
+    JNIEnv *env = current_env(receiver);
+    if (env && receiver->owner) (*env)->DeleteGlobalRef(env, receiver->owner);
+    sqlite3_free(receiver);
+}
+
+static int install_receiver(JNIEnv *env, jobject self, sqlite3 *db) {
+    JavaVM *vm = NULL;
+    if ((*env)->GetJavaVM(env, &vm) != JNI_OK || !vm) return SQLITE_ERROR;
+    jclass cls = (*env)->GetObjectClass(env, self);
+    if (!cls || (*env)->ExceptionCheck(env)) return SQLITE_ERROR;
+    jmethodID method = (*env)->GetMethodID(env, cls, "invokeSqlite", "(III[[B)[B");
+    (*env)->DeleteLocalRef(env, cls);
+    if (!method || (*env)->ExceptionCheck(env)) return SQLITE_ERROR;
+    Receiver *receiver = sqlite3_malloc(sizeof(*receiver));
+    if (!receiver) return SQLITE_NOMEM;
+    *receiver = (Receiver){.vm = vm, .method = method};
+    receiver->owner = (*env)->NewGlobalRef(env, self);
+    if (!receiver->owner || (*env)->ExceptionCheck(env)) {
+        release_receiver(receiver);
+        return SQLITE_NOMEM;
+    }
+    return sqlite3_set_clientdata(db, "javascript", receiver, release_receiver);
+}
+
+static Argument string_arg(const char *text_value) {
+    if (!text_value) return (Argument){.type = SQLITE_NULL};
+    return (Argument){.type = SQLITE_TEXT, .data = text_value, .length = (int)strlen(text_value)};
+}
+
+static Argument integer_arg(sqlite3_int64 value) {
+    return (Argument){.type = SQLITE_INTEGER, .number = value};
+}
+
+static jbyteArray encode_argument(JNIEnv *env, const Argument *arg) {
+    const int numeric = arg->type == SQLITE_INTEGER || arg->type == SQLITE_FLOAT;
+    const int size = numeric ? 8 : arg->length;
+    const void *source = numeric ? (const void *)&arg->number : arg->data;
+    if (size < 0 || size == INT_MAX || (size && !source)) return NULL;
+    jbyteArray array = (*env)->NewByteArray(env, size + 1);
+    if (!array || (*env)->ExceptionCheck(env)) return NULL;
+    const jbyte tag = (jbyte)arg->type;
+    (*env)->SetByteArrayRegion(env, array, 0, 1, &tag);
+    if (!(*env)->ExceptionCheck(env) && size)
+        (*env)->SetByteArrayRegion(env, array, 1, size, source);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->DeleteLocalRef(env, array);
+        return NULL;
+    }
+    return array;
+}
+
+static unsigned char *exchange(Receiver *receiver, int fn, int phase, int group,
+                               int count, const Argument *args, int *size) {
+    JNIEnv *env = current_env(receiver);
+    if (!env || (*env)->ExceptionCheck(env)) return NULL;
+    jclass type = (*env)->FindClass(env, "[B");
+    if (!type || (*env)->ExceptionCheck(env)) return NULL;
+    jobjectArray values = (*env)->NewObjectArray(env, count, type, NULL);
+    (*env)->DeleteLocalRef(env, type);
+    if (!values || (*env)->ExceptionCheck(env)) return NULL;
+    for (int i = 0; i < count; i++) {
+        jbyteArray value = encode_argument(env, &args[i]);
+        if (!value) {
+            (*env)->DeleteLocalRef(env, values);
+            return NULL;
+        }
+        (*env)->SetObjectArrayElement(env, values, i, value);
+        (*env)->DeleteLocalRef(env, value);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->DeleteLocalRef(env, values);
+            return NULL;
+        }
+    }
+    jbyteArray answer = (jbyteArray)(*env)->CallObjectMethod(env, receiver->owner, receiver->method,
+                                                            fn, phase, group, values);
+    (*env)->DeleteLocalRef(env, values);
+    if ((*env)->ExceptionCheck(env) || !answer) return NULL;
+    unsigned char *result = read_bytes(env, answer, size);
+    (*env)->DeleteLocalRef(env, answer);
+    return result;
+}
+
+static int decision(Receiver *receiver, int fn, int phase, int count, const Argument *args, int fallback) {
+    int size = 0;
+    unsigned char *result = exchange(receiver, fn, phase, 0, count, args, &size);
+    sqlite3_int64 number = fallback;
+    if (result && size == 9 && result[0] == SQLITE_INTEGER) memcpy(&number, result + 1, 8);
+    sqlite3_free(result);
+    return (int)number;
+}
+
 static _Thread_local sqlite3 *deserializing;
 
 static int authorize(void *ctx, int action, const char *a, const char *b, const char *schema, const char *cause) {
-    (void)schema;
-    (void)cause;
     // 附加文件和 VACUUM INTO 会绕开会话的目录授权。临时数据由编译选项留在内存中。
     if (action == SQLITE_ATTACH && (!a || strcmp(a, ":memory:") != 0)) {
         // sqlite3_deserialize 内部通过 ATTACH x 重开内存库，仅在该次调用栈上允许。
@@ -79,6 +192,11 @@ static int authorize(void *ctx, int action, const char *a, const char *b, const 
     }
     if (action == SQLITE_PRAGMA && b && a &&
         (!sqlite3_stricmp(a, "temp_store_directory") || !sqlite3_stricmp(a, "data_store_directory"))) return SQLITE_DENY;
+    Receiver *receiver = sqlite3_get_clientdata(ctx, "javascript");
+    if (receiver && receiver->authorizer) {
+        Argument args[] = {integer_arg(action), string_arg(a), string_arg(b), string_arg(schema), string_arg(cause)};
+        return decision(receiver, receiver->authorizer, 5, 5, args, SQLITE_DENY);
+    }
     return SQLITE_OK;
 }
 
@@ -106,7 +224,6 @@ JNIEXPORT jlong JNICALL API(nativeVolume)(JNIEnv *env, jobject self, jlong handl
 }
 
 JNIEXPORT jlong JNICALL API(nativeOpen)(JNIEnv *env, jobject self, jint fd, jint flags, jint timeout, jlong handle) {
-    (void)self;
     struct stat held;
     char path[PATH_MAX + 1] = ":memory:";
     if (fd >= 0) {
@@ -141,6 +258,11 @@ JNIEXPORT jlong JNICALL API(nativeOpen)(JNIEnv *env, jobject self, jint fd, jint
     sqlite3_db_config(db, SQLITE_DBCONFIG_DQS_DDL, !!(flags & 4), NULL);
     sqlite3_db_config(db, SQLITE_DBCONFIG_DQS_DML, !!(flags & 4), NULL);
     sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, !!(flags & 8), NULL);
+    if (install_receiver(env, self, db) != SQLITE_OK) {
+        sqlite3_close_v2(db);
+        if (!(*env)->ExceptionCheck(env)) fail(env, "Cannot initialize SQLite callbacks");
+        return 0;
+    }
     sqlite3_set_authorizer(db, authorize, db);
     return (jlong)(intptr_t)db;
 }
@@ -325,4 +447,187 @@ JNIEXPORT jint JNICALL API(nativeBackup)(JNIEnv *env, jobject self, jlong pointe
         case 3: return sqlite3_backup_finish(job);
         default: return SQLITE_MISUSE;
     }
+}
+
+typedef struct {
+    Receiver *receiver;
+    int id;
+} Callback;
+
+static Argument sql_value(sqlite3_value *value) {
+    const int type = sqlite3_value_type(value);
+    Argument arg = {.type = type};
+    if (type == SQLITE_INTEGER) arg.number = sqlite3_value_int64(value);
+    else if (type == SQLITE_FLOAT) {
+        const double number = sqlite3_value_double(value);
+        memcpy(&arg.number, &number, 8);
+    } else if (type == SQLITE_BLOB || type == SQLITE_TEXT) {
+        if (type == SQLITE_BLOB) arg.data = sqlite3_value_blob(value);
+        else arg.data = sqlite3_value_text(value);
+        arg.length = sqlite3_value_bytes(value);
+    }
+    return arg;
+}
+
+static void sql_result(sqlite3_context *context, unsigned char *data, int size) {
+    if (!data || size < 1) {
+        sqlite3_result_error(context, "JavaScript callback failed", -1);
+    } else if (data[0] == SQLITE_INTEGER && size == 9) {
+        sqlite3_int64 value;
+        memcpy(&value, data + 1, 8);
+        sqlite3_result_int64(context, value);
+    } else if (data[0] == SQLITE_FLOAT && size == 9) {
+        double value;
+        memcpy(&value, data + 1, 8);
+        sqlite3_result_double(context, value);
+    } else if (data[0] == SQLITE_TEXT) {
+        sqlite3_result_text(context, (const char *)data + 1, size - 1, SQLITE_TRANSIENT);
+    } else if (data[0] == SQLITE_BLOB) {
+        sqlite3_result_blob(context, data + 1, size - 1, SQLITE_TRANSIENT);
+    } else if (data[0] == SQLITE_NULL) {
+        sqlite3_result_null(context);
+    } else {
+        sqlite3_result_error(context, "Returned JavaScript value cannot be converted to a SQLite value", -1);
+    }
+}
+
+static void run_function(sqlite3_context *ctx, int phase, int count, sqlite3_value **values) {
+    Callback *fn = sqlite3_user_data(ctx);
+    int group = 0;
+    if (phase) {
+        unsigned *id = sqlite3_aggregate_context(ctx, sizeof(unsigned));
+        if (!id) {
+            sqlite3_result_error_nomem(ctx);
+            return;
+        }
+        if (!*id) *id = ++fn->receiver->next_group;
+        group = (int)*id;
+    }
+    Argument *args = count ? sqlite3_malloc64(sizeof(*args) * (sqlite3_uint64)count) : NULL;
+    if (count && !args) {
+        sqlite3_result_error_nomem(ctx);
+        return;
+    }
+    for (int i = 0; i < count; i++) args[i] = sql_value(values[i]);
+    int size = 0;
+    unsigned char *result = exchange(fn->receiver, fn->id, phase, group, count, args, &size);
+    sqlite3_free(args);
+    if (phase != 1 && phase != 4) sql_result(ctx, result, size);
+    else if (!result) sqlite3_result_error(ctx, "JavaScript aggregate failed", -1);
+    sqlite3_free(result);
+}
+
+static void scalar(sqlite3_context *ctx, int n, sqlite3_value **values) {
+    run_function(ctx, 0, n, values);
+}
+
+static void step(sqlite3_context *ctx, int n, sqlite3_value **values) {
+    run_function(ctx, 1, n, values);
+}
+
+static void finish(sqlite3_context *ctx) {
+    run_function(ctx, 2, 0, NULL);
+}
+
+static void current(sqlite3_context *ctx) {
+    run_function(ctx, 3, 0, NULL);
+}
+
+static void inverse(sqlite3_context *ctx, int n, sqlite3_value **values) {
+    run_function(ctx, 4, n, values);
+}
+
+JNIEXPORT jint JNICALL API(nativeFunction)(JNIEnv *env, jobject self, jlong handle, jint id, jbyteArray name,
+                                           jint arity, jint flags, jint kind) {
+    (void)self;
+    sqlite3 *db = DB(handle);
+    Receiver *receiver = sqlite3_get_clientdata(db, "javascript");
+    if (!receiver) return SQLITE_MISUSE;
+    if (kind == 3) {
+        receiver->authorizer = id;
+        return sqlite3_set_authorizer(db, authorize, db);
+    }
+    char *function = (char *)read_bytes(env, name, NULL);
+    if (!function) return SQLITE_NOMEM;
+    Callback *fn = sqlite3_malloc(sizeof(*fn));
+    if (!fn) {
+        sqlite3_free(function);
+        return SQLITE_NOMEM;
+    }
+    *fn = (Callback){receiver, id};
+    const int encoding = SQLITE_UTF8 | (flags & (SQLITE_DETERMINISTIC | SQLITE_DIRECTONLY));
+    const int result = kind == 2
+        ? sqlite3_create_window_function(db, function, arity, encoding, fn, step, finish, current, inverse, sqlite3_free)
+        : sqlite3_create_function_v2(db, function, arity, encoding, fn,
+                                     kind ? NULL : scalar, kind ? step : NULL, kind ? finish : NULL, sqlite3_free);
+    sqlite3_free(function);
+    return result;
+}
+
+JNIEXPORT jlong JNICALL API(nativeSession)(JNIEnv *env, jobject self, jlong handle, jbyteArray schema, jbyteArray table) {
+    (void)self;
+    char *name = (char *)read_bytes(env, schema, NULL);
+    if (!name) return 0;
+    char *selected = table ? (char *)read_bytes(env, table, NULL) : NULL;
+    if (table && !selected) {
+        sqlite3_free(name);
+        return 0;
+    }
+    sqlite3_session *session = NULL;
+    int rc = sqlite3session_create(DB(handle), name, &session);
+    if (rc == SQLITE_OK) rc = sqlite3session_attach(session, selected);
+    sqlite3_free(selected);
+    sqlite3_free(name);
+    if (rc != SQLITE_OK) {
+        if (session) sqlite3session_delete(session);
+        fail(env, "Cannot start SQLite session");
+        return 0;
+    }
+    return (jlong)(intptr_t)session;
+}
+
+JNIEXPORT jbyteArray JNICALL API(nativeChanges)(JNIEnv *env, jobject self, jlong pointer, jint action) {
+    (void)self;
+    sqlite3_session *session = (sqlite3_session *)(intptr_t)pointer;
+    if (action == 2) {
+        sqlite3session_delete(session);
+        return NULL;
+    }
+    int size = 0;
+    void *output = NULL;
+    int rc = action ? sqlite3session_patchset(session, &size, &output) : sqlite3session_changeset(session, &size, &output);
+    if (rc != SQLITE_OK) {
+        fail(env, "Cannot read SQLite changes");
+        return NULL;
+    }
+    jbyteArray result = bytes(env, output, size);
+    sqlite3_free(output);
+    return result;
+}
+
+static int filter_table(void *arg, const char *name) {
+    Callback *fn = arg;
+    Argument table = string_arg(name);
+    return decision(fn->receiver, fn->id, 6, 1, &table, 0);
+}
+
+static int conflict(void *arg, int reason, sqlite3_changeset_iter *iterator) {
+    (void)iterator;
+    Callback *fn = arg;
+    if (!fn->id) return SQLITE_CHANGESET_ABORT;
+    Argument why = integer_arg(reason);
+    return decision(fn->receiver, fn->id, 7, 1, &why, SQLITE_CHANGESET_ABORT);
+}
+
+JNIEXPORT jint JNICALL API(nativeApply)(JNIEnv *env, jobject self, jlong handle, jbyteArray changes,
+                                        jint id, jboolean filter) {
+    (void)self;
+    int size;
+    unsigned char *data = read_bytes(env, changes, &size);
+    if (!data) return SQLITE_NOMEM;
+    sqlite3 *db = DB(handle);
+    Callback fn = {sqlite3_get_clientdata(db, "javascript"), id};
+    const int result = sqlite3changeset_apply(db, size, data, filter ? filter_table : NULL, conflict, &fn);
+    sqlite3_free(data);
+    return result;
 }

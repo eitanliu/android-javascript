@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -56,7 +57,7 @@ class HostBridge(
     val wasmPaths: Set<String> get() = wasmFiles.keys
     private val random = SecureRandom()
     private val handles = options.fileAccess?.Handles(options.processAccess.identity)
-    private val sqlite = SessionSqlite(options.fileAccess, options.memoryFileSystem)
+    private val sqlite = SessionSqlite(options.fileAccess, options.memoryFileSystem, ::sendSqliteCallback)
     private val watches = options.fileAccess?.watches()
     private val network = options.networkAccess?.Session()
     private val sockets = options.socketAccess?.let { SessionSockets(it, app, options.onConsole) }
@@ -166,7 +167,11 @@ class HostBridge(
                     }
                     "fs" -> checkNotNull(options.fileAccess) { "File access denied" }.perform(args, options.processAccess.identity)
                     "file" -> checkNotNull(handles) { "File access denied" }.perform(args)
-                    "sqlite" -> sqlite.perform(args)
+                    "sqlite" -> sqlite.perform(id, args)
+                    "sqliteAnswer" -> {
+                        sqlite.answer(args)
+                        null
+                    }
                     "watch" -> checkNotNull(watches) { "File access denied" }.perform(args)
                     "usage" -> options.processAccess.query(args.single().jsonPrimitive.content)
                     "processControl" -> options.processAccess.control(args)
@@ -224,6 +229,16 @@ class HostBridge(
                 reply(id, error.message ?: "Host operation failed", code)
             } finally {
                 jobs.remove(id)
+            }
+        }
+    }
+
+    private fun sendSqliteCallback(event: JsonObject) {
+        scope.launch {
+            try {
+                checkNotNull(port).postMessage(Message.createStringMessage(event.toString()))
+            } catch (_: Exception) {
+                sqlite.answer(JsonArray(listOf(event.getValue("sqliteCallback"), JsonNull)))
             }
         }
     }

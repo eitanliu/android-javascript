@@ -8,7 +8,12 @@ export function connect(port) {
   let terminated = false
   const pending = new Map()
   port.onmessage = ({ data }) => {
-    const { id, error, code, result } = JSON.parse(data)
+    const message = JSON.parse(data)
+    if (message.sqliteCallback !== undefined) {
+      request.sqliteCallback(message)
+      return
+    }
+    const { id, error, code, result } = message
     const task = pending.get(id)
     if (!task) return
     beginTurn()

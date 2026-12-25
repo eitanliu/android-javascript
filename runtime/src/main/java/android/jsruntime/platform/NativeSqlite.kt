@@ -50,11 +50,21 @@ class NativeSqlite(
     private external fun nativeDeserialize(db: Long, schema: ByteArray, data: ByteArray, readOnly: Boolean): Int
     private external fun nativeBackupStart(source: Long, target: Long, from: ByteArray, to: ByteArray): Long
     private external fun nativeBackup(job: Long, action: Int, rate: Int): Int
+    private external fun nativeFunction(db: Long, id: Int, name: ByteArray, arity: Int, flags: Int, kind: Int): Int
+    private external fun nativeSession(db: Long, schema: ByteArray, table: ByteArray?): Long
+    private external fun nativeChanges(session: Long, action: Int): ByteArray?
+    private external fun nativeApply(db: Long, data: ByteArray, id: Int, filter: Boolean): Int
 
     private var database: Long
     private var volume: Long
     private val statements = mutableSetOf<Statement>()
     private val backups = mutableSetOf<Backup>()
+    private val sessions = mutableSetOf<Session>()
+    var callback: ((Int, Int, Int, Array<ByteArray>) -> ByteArray?)? = null
+
+    @Keep
+    private fun invokeSqlite(id: Int, phase: Int, group: Int, args: Array<ByteArray>): ByteArray? =
+        callback?.invoke(id, phase, group, args)
     private val current: Long get() = database.also { check(it != 0L) { "database is not open" } }
     private val readOnly = options["readOnly"]?.jsonPrimitive?.boolean == true
 
@@ -120,10 +130,46 @@ class NativeSqlite(
     override fun close() {
         if (database == 0L) return
         backups.toList().forEach { it.close() }
+        sessions.toList().forEach { it.close() }
         statements.toList().forEach { it.close() }
         checkCode(nativeDbValue(database, 7, 0, 0).toInt())
+        callback = null
         database = 0L
         if (volume != 0L) volume = nativeVolume(volume, 3, null)
+    }
+
+    fun define(id: Int, name: String, arity: Int, flags: Int, kind: Int) {
+        require(kind in 0..3 && !name.contains('\u0000'))
+        checkCode(nativeFunction(current, id, name.encoded(), arity, flags, kind))
+    }
+
+    inner class Session(schema: String, table: String?) : AutoCloseable {
+        private var pointer = nativeSession(current, schema.encoded(), table?.encoded())
+
+        init {
+            check(pointer != 0L)
+            sessions.add(this)
+        }
+
+        fun changes(patch: Boolean): ByteArray {
+            check(pointer != 0L) { "session is not open" }
+            return checkNotNull(nativeChanges(pointer, if (patch) 1 else 0))
+        }
+
+        override fun close() {
+            if (pointer == 0L) return
+            nativeChanges(pointer, 2)
+            pointer = 0L
+            sessions.remove(this)
+        }
+    }
+
+    fun applyChangeset(data: ByteArray, id: Int, filter: Boolean): Boolean {
+        require(data.size < Int.MAX_VALUE)
+        val code = nativeApply(current, data, id, filter)
+        if (code == 4) return false
+        checkCode(code)
+        return true
     }
 
     inner class Backup(private val source: NativeSqlite, from: String, to: String) : AutoCloseable {

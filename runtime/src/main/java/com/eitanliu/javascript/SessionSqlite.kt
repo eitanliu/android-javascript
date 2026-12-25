@@ -14,16 +14,23 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.util.concurrent.CompletableFuture
 
 /** 会话内串行执行 SQL，连接和语句只使用局部编号。取消会话时中断当前操作并释放资源。 */
-class SessionSqlite(private val access: FileAccess?, private val memory: Boolean) : AutoCloseable {
+class SessionSqlite(
+    private val access: FileAccess?,
+    private val memory: Boolean,
+    private val publish: (JsonObject) -> Unit,
+) : AutoCloseable {
     private class Connection(val db: NativeSqlite, val path: String) {
         val statements = mutableMapOf<Int, NativeSqlite.Statement>()
+        val sessions = mutableMapOf<Int, NativeSqlite.Session>()
         var backup: NativeSqlite.Backup? = null
     }
 
@@ -32,12 +39,45 @@ class SessionSqlite(private val access: FileAccess?, private val memory: Boolean
     private var next = 0
     @Volatile private var closed = false
     @Volatile private var running: NativeSqlite? = null
+    private class Pending(val id: Int, val value: CompletableFuture<ByteArray?>)
+    @Volatile private var waiting: Pending? = null
+    private var requestId = 0L
 
-    suspend fun perform(args: JsonArray): JsonObject = withContext(Dispatchers.IO) {
+    // 已在 IO 调度器的连接锁内。只挂起当前 SQLite 调用线程，不占用宿主端口调度器。
+    private fun invoke(id: Int, phase: Int, group: Int, values: Array<ByteArray>): ByteArray? {
+        val pending = Pending(++next, CompletableFuture())
+        waiting = pending
+        try {
+            if (closed) return null
+            publish(buildJsonObject {
+                put("sqliteCallback", pending.id)
+                put("request", requestId)
+                put("handler", id)
+                put("phase", phase)
+                put("group", group)
+                put("args", buildJsonArray {
+                    for (value in values) add(JsonPrimitive(Base64.encodeToString(value, Base64.NO_WRAP)))
+                })
+            })
+            return pending.value.get()
+        } finally {
+            waiting = null
+        }
+    }
+
+    fun answer(args: JsonArray) {
+        val pending = waiting ?: return
+        if (pending.id != args[0].jsonPrimitive.int) return
+        val bytes = args[1].jsonPrimitive.contentOrNull?.let { Base64.decode(it, Base64.DEFAULT) }
+        pending.value.complete(bytes)
+    }
+
+    suspend fun perform(id: Long, args: JsonArray): JsonObject = withContext(Dispatchers.IO) {
         try {
             lock.withLock {
                 check(!closed)
                 try {
+                    requestId = id
                     execute(args)
                 } catch (error: SqliteFailure) {
                     buildJsonObject {
@@ -78,6 +118,7 @@ class SessionSqlite(private val access: FileAccess?, private val memory: Boolean
                 throw SqliteFailure(14, "unable to open database file", "unable to open database file")
             }
             running = db
+            db.callback = ::invoke
             val key = ++next
             connections[key] = Connection(db, path)
             return buildJsonObject {
@@ -112,6 +153,31 @@ class SessionSqlite(private val access: FileAccess?, private val memory: Boolean
         }
         val value = when (action) {
             "backupEnd" -> JsonNull
+            "define" -> {
+                db.define(
+                    args[2].jsonPrimitive.int, args[3].jsonPrimitive.content, args[4].jsonPrimitive.int,
+                    args[5].jsonPrimitive.int, args[6].jsonPrimitive.int,
+                )
+                JsonNull
+            }
+            "session" -> {
+                val session = db.Session(args[2].jsonPrimitive.content, args[3].jsonPrimitive.contentOrNull)
+                val key = ++next
+                connection.sessions[key] = session
+                JsonPrimitive(key)
+            }
+            "changes" -> {
+                val session = connection.sessions.getValue(args[2].jsonPrimitive.int)
+                JsonPrimitive(Base64.encodeToString(session.changes(args[3] == JsonPrimitive(true)), Base64.NO_WRAP))
+            }
+            "sessionClose" -> {
+                connection.sessions.remove(args[2].jsonPrimitive.int)?.close()
+                JsonNull
+            }
+            "apply" -> JsonPrimitive(db.applyChangeset(
+                Base64.decode(args[2].jsonPrimitive.content, Base64.DEFAULT),
+                args[3].jsonPrimitive.int, args[4] == JsonPrimitive(true),
+            ))
             "close" -> {
                 db.close()
                 connections.remove(id)
@@ -183,6 +249,7 @@ class SessionSqlite(private val access: FileAccess?, private val memory: Boolean
 
     override fun close() {
         closed = true
+        waiting?.value?.complete(null)
         running?.interrupt()
         release()
     }

@@ -1,7 +1,7 @@
 package com.eitanliu.javascript
 
-import android.jsruntime.platform.RuntimePlatform
 import android.jsruntime.platform.NativeSqlite
+import android.jsruntime.platform.RuntimePlatform
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
@@ -77,8 +77,11 @@ class FileAccess(
             val path = resolve(name).toPath()
             check(path != root && (readOnly || writable)) { "EACCES" }
             val flags = if (readOnly) OsConstants.O_RDONLY else OsConstants.O_RDWR or OsConstants.O_CREAT
+            val closeOnExec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) OsConstants.O_CLOEXEC else 0
             val descriptor = Os.open(
-                path.toString(), flags or OsConstants.O_CLOEXEC or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK, 384,
+                path.toString(),
+                flags or closeOnExec or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK,
+                OsConstants.S_IRUSR or OsConstants.S_IWUSR,
             )
             try {
                 check(OsConstants.S_ISREG(Os.fstat(descriptor).st_mode)) { "SQLITE_CANTOPEN" }

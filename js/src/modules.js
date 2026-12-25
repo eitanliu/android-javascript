@@ -7,6 +7,7 @@ import { bindings } from './bindings'
 import { prepareCalls, processPattern, randomPattern, socketPattern } from './host-calls'
 import { alternateCall, exposedOperation, hostOperation, isHostOperation, operationTarget } from './host-sync'
 import { identityChanges, usageQueries } from './process-info'
+import { sqliteKind } from './sqlite'
 
 function moduleFiles(sources, fs, links = {}, nativeAddons = [], moduleData) {
   const resolveLink = projectPaths(links)
@@ -113,7 +114,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, name)
     if (!descriptor || !Object.hasOwn(descriptor, 'value')) return
     const value = descriptor.value
-    return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
+    return aliases.get(value) ?? sqliteKind(value) ?? (isHostOperation(value) ? 'operation' : undefined)
   }
   const platformCall = text => socketPattern.test(text) || randomPattern.test(text) || processPattern.test(text) ||
     /\b(?:zlib|Atomics|node:sqlite)\b/.test(text)

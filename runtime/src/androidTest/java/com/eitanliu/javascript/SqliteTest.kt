@@ -1,0 +1,150 @@
+package com.eitanliu.javascript
+
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.file.Files
+
+class SqliteTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    // 保持两个独立 isolate 和数据库连接同时打开，读者事务持有旧快照，写锁和提交直接作用于宿主文件。
+    @Test
+    fun coordinateTwoSystemSessions() = runBlocking {
+        val dir = Files.createTempDirectory(context.cacheDir.toPath(), "sqlite-live").toFile()
+        try {
+            val options = SessionOptions(fileAccess = FileAccess(dir, writable = true), timeoutMillis = 15000)
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { writer ->
+                    runtime.openSession(options.copy(fileAccess = FileAccess(dir, writable = true))).use { reader ->
+                        val open = """
+                            const { DatabaseSync } = require('node:sqlite')
+                            globalThis.db = new DatabaseSync('live.sqlite')
+                        """.trimIndent()
+                        writer.execute(open + "\ndb.exec('PRAGMA journal_mode=WAL; CREATE TABLE t(n); INSERT INTO t VALUES(7)')")
+                        assertTrue(dir.resolve("live.sqlite-wal").length() > 0)
+                        assertTrue(dir.resolve("live.sqlite-shm").isFile)
+                        reader.execute(open + "\ndb.exec('BEGIN')")
+                        val select = "db.prepare('SELECT n FROM t').get().n"
+                        assertEquals("7", reader.execute(select))
+                        writer.execute("db.exec('BEGIN IMMEDIATE; UPDATE t SET n=42')")
+                        assertEquals("5", reader.execute("try { db.exec('UPDATE t SET n=99') } catch (e) { return e.errcode }"))
+                        writer.execute("db.exec('COMMIT')")
+                        assertEquals("7", reader.execute(select))
+                        reader.execute("db.exec('COMMIT')")
+                        assertEquals("42", reader.execute(select))
+                        reader.execute("db.close()")
+                        writer.execute("db.close()")
+                        assertTrue(!dir.resolve("live.sqlite-wal").exists())
+                    }
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // 关闭正在等待 JS 自定义函数的会话，原生调用应被唤醒、回滚并释放写锁。
+    @Test
+    fun cancelCallbackAndRollback() = runBlocking {
+        val dir = Files.createTempDirectory(context.cacheDir.toPath(), "sqlite-callback").toFile()
+        try {
+            val entered = CompletableDeferred<Unit>()
+            val access = FileAccess(dir, writable = true)
+            val options = SessionOptions(fileAccess = access, functions = mapOf("entered" to {
+                entered.complete(Unit)
+                JsonNull
+            }))
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { writer ->
+                    val task = async(Dispatchers.Default) {
+                        runCatching {
+                            writer.execute(
+                                """
+                                const { DatabaseSync } = require('node:sqlite')
+                                const db = new DatabaseSync('abort.sqlite')
+                                db.exec('CREATE TABLE t(n); INSERT INTO t VALUES(7); BEGIN IMMEDIATE; UPDATE t SET n=9')
+                                db.function('pause', () => {
+                                  host.entered()
+                                  const until = Date.now() + 30000
+                                  while (Date.now() < until) {}
+                                  return 1
+                                })
+                                db.prepare('SELECT pause()').get()
+                                db.exec('COMMIT')
+                                """.trimIndent(),
+                            )
+                        }
+                    }
+                    withTimeout(10000) { entered.await() }
+                    writer.close()
+                    assertTrue(withTimeout(5000) { task.await() }.isFailure)
+                }
+                runtime.openSession(SessionOptions(fileAccess = access, timeoutMillis = 10000)).use { reader ->
+                    val value = reader.execute(
+                        """
+                        const { DatabaseSync } = require('node:sqlite')
+                        const db = new DatabaseSync('abort.sqlite', { timeout: 3000 })
+                        db.exec('BEGIN IMMEDIATE')
+                        const n = db.prepare('SELECT n FROM t').get().n
+                        db.exec('COMMIT')
+                        db.close()
+                        n
+                        """.trimIndent(),
+                    )
+                    assertEquals("7", value)
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // 只读目录和未授权会话不能新建数据库。授权回调只可进一步限制连接，不得放行外部文件。
+    @Test
+    fun protectFileAccess() = runBlocking {
+        val dir = Files.createTempDirectory(context.cacheDir.toPath(), "sqlite-access").toFile()
+        try {
+            JavaScriptRuntime.connect(context).use { runtime ->
+                for (access in listOf(null, FileAccess(dir))) {
+                    runtime.openSession(SessionOptions(fileAccess = access)).use { session ->
+                        val answer = session.execute(
+                            """
+                            const { DatabaseSync } = require('node:sqlite')
+                            try { new DatabaseSync('missing.sqlite') } catch (e) { return e.errcode }
+                            """.trimIndent(),
+                        )
+                        assertEquals("14", answer)
+                    }
+                }
+                assertTrue(dir.list().orEmpty().isEmpty())
+                val options = SessionOptions(fileAccess = FileAccess(dir, writable = true))
+                runtime.openSession(options).use { session ->
+                    val answer = session.execute(
+                        """
+                        const { DatabaseSync } = require('node:sqlite')
+                        const db = new DatabaseSync('example.sqlite')
+                        db.setAuthorizer(() => 0)
+                        const errors = []
+                        for (const sql of ["ATTACH 'outside.sqlite' AS other", "VACUUM INTO 'outside.db'"]) {
+                          try { db.exec(sql) } catch (error) { errors.push(error.errcode) }
+                        }
+                        db.close()
+                        errors
+                        """.trimIndent(),
+                    )
+                    assertEquals("[23,23]", answer)
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+}

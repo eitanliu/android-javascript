@@ -1,5 +1,6 @@
 import path from 'path-browserify'
 import { alternateCall } from './host-sync'
+import { callbacks } from './sqlite/callbacks'
 import {
   SQLTagStore, bindings, connectionOptions, fileName, flag, illegal, int64, integer, invalid, options,
   outOfRange, state, statementFlags,
@@ -7,6 +8,8 @@ import {
 
 const token = Symbol()
 const connections = new WeakMap()
+const kinds = new WeakMap()
+export const sqliteKind = value => kinds.get(value)
 const limitNames = [
   'length', 'sqlLength', 'column', 'exprDepth', 'compoundSelect', 'vdbeOp', 'functionArg',
   'attach', 'likePatternLength', 'variableNumber', 'triggerDepth',
@@ -63,6 +66,7 @@ function rows(items) {
 }
 
 export function sqliteModule(request, system, fs) {
+  const handlers = callbacks(request)
   const finalizer = new FinalizationRegistry(({ connection, id }) => {
     if (connection.id) connection.send('finalize', id).catch(() => {})
   })
@@ -77,6 +81,7 @@ export function sqliteModule(request, system, fs) {
 
     constructor(permission, database, sql, config) {
       if (permission !== token) illegal()
+      kinds.set(this, 'sqliteStatement')
       this.#db = database
       this.#source = sql
       const { flags } = opened(database)
@@ -154,17 +159,47 @@ export function sqliteModule(request, system, fs) {
     }
   }
 
+  class Session {
+    #connection
+    #id
+    constructor(permission, connection, id) {
+      if (permission !== token) illegal()
+      kinds.set(this, 'sqliteSession')
+      this.#connection = connection
+      this.#id = id
+    }
+    #check() {
+      if (!this.#connection.id) state('database is not open')
+      if (!this.#id) state('session is not open')
+    }
+    async #extract(patch) {
+      this.#check()
+      const data = await this.#connection.send('changes', this.#id, patch)
+      return Uint8Array.from(Buffer.from(data, 'base64'))
+    }
+    changeset() { return this.#extract(false) }
+    patchset() { return this.#extract(true) }
+    async close() {
+      this.#check()
+      await this.#connection.send('sessionClose', this.#id)
+      this.#id = 0
+    }
+    [Symbol.dispose]() {
+      if (this.#connection.id && this.#id) return this.close()
+    }
+  }
+
   class DatabaseSync {
     constructor(location, config, permission) {
       const file = fileName(location)
       const flags = connectionOptions(config)
       let tail = Promise.resolve()
       const connection = {
-        file, flags, id: 0, transaction: false, limits: {},
+        file, flags, id: 0, transaction: false, limits: {}, references: new Map(),
         send(action, ...args) {
           const id = connection.id
           const operation = tail.then(async () => {
-            const result = reply(await request('sqlite', [action, id, ...args]).promise)
+            const result = reply(await handlers.send([action, id, ...args]))
             connection.transaction = !!result.transaction
             if (result.image != null) fs.writeFileSync(connection.location, Buffer.from(result.image, 'base64'))
             return result.value
@@ -174,6 +209,7 @@ export function sqliteModule(request, system, fs) {
         },
       }
       connections.set(this, connection)
+      kinds.set(this, 'sqliteDb')
       Object.defineProperties(this, {
         isOpen: { get: () => !!connection.id, enumerable: true },
         isTransaction: { get: () => opened(this).transaction, enumerable: true },
@@ -188,7 +224,15 @@ export function sqliteModule(request, system, fs) {
       if (connection.id) state('database is already open')
       const { file, flags } = connection
       const limits = limitNames.map(name => flags.limits[name] ?? null)
-      const name = !file || file === ':memory:' ? ':memory:' : path.resolve(process.cwd(), file)
+      let name = ':memory:'
+      if (file && file !== ':memory:') {
+        const relative = file.startsWith('/') ? file.slice(1) : process.cwd().slice(1) + '/' + file
+        const normalized = path.normalize(relative.replace(/^\/+/, ''))
+        if (normalized === '..' || normalized.startsWith('../')) {
+          reply({ error: 'unable to open database file', errcode: 14, errstr: 'unable to open database file' })
+        }
+        name = '/' + normalized
+      }
       let image
       if (system.memoryFileSystem && name !== ':memory:') {
         try {
@@ -214,6 +258,8 @@ export function sqliteModule(request, system, fs) {
     async close() {
       const connection = opened(this)
       await connection.send('close')
+      for (const id of connection.references.values()) handlers.remove(id)
+      connection.references.clear()
       connection.id = 0
       connection.transaction = false
     }
@@ -235,7 +281,30 @@ export function sqliteModule(request, system, fs) {
     }
     createTagStore(size = 1000) {
       opened(this)
-      return new SQLTagStore(this, size)
+      const store = new SQLTagStore(this, size)
+      kinds.set(store, 'sqliteTag')
+      return store
+    }
+    function(name, config, fn) {
+      return handlers.define(opened(this), name, config, fn, false)
+    }
+    aggregate(name, config) {
+      return handlers.define(opened(this), name, config, undefined, true)
+    }
+    setAuthorizer(fn) {
+      return handlers.authorize(opened(this), fn)
+    }
+    async createSession(config = {}) {
+      const connection = opened(this)
+      options(config)
+      for (const key of ['table', 'db']) {
+        if (config[key] !== undefined && typeof config[key] !== 'string') invalid('options.' + key, 'a string')
+      }
+      const id = await connection.send('session', config.db ?? 'main', config.table ?? null)
+      return new Session(token, connection, id)
+    }
+    applyChangeset(bytes, config) {
+      return handlers.apply(opened(this), bytes, config)
     }
     async enableDefensive(value) {
       await opened(this).send('defensive', flag(value, 'active'))
@@ -292,5 +361,5 @@ export function sqliteModule(request, system, fs) {
       }
     }
   }
-  return { DatabaseSync, StatementSync, constants: { ...NODE_SQLITE_CONSTANTS }, backup }
+  return { DatabaseSync, StatementSync, Session, constants: { ...NODE_SQLITE_CONSTANTS }, backup }
 }
