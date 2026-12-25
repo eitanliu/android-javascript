@@ -1,0 +1,111 @@
+import { spawn } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { availableParallelism, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { runtimeVersion, unavailable, validateCases } from './protocol.mjs'
+
+const entry = fileURLToPath(new URL('./node-entry.cjs', import.meta.url))
+
+// 每次使用工程锁定的 Node 版本。不会把宿主凭据或 NODE_OPTIONS 传给子进程。
+export class NodeReferenceAdapter {
+  name = 'node'
+  metadata = { platform: process.platform, arch: process.arch, runtimeVersion: process.version }
+
+  async initialize() {
+    if (process.version !== runtimeVersion) throw Error('Expected Node.js ' + runtimeVersion + ', got ' + process.version)
+  }
+
+  async execute(test) {
+    validateCases([test])
+    const folder = await realpath(await mkdtemp(join(tmpdir(), 'node-reference-')))
+    const cwd = join(folder, 'work')
+    try {
+      await mkdir(cwd)
+      for (const fixture of test.fixtures ?? []) {
+        const file = join(cwd, fixture.path)
+        await mkdir(dirname(file), { recursive: true })
+        await writeFile(file, Buffer.from(fixture.base64, 'base64'))
+      }
+      const output = join(folder, 'result.json')
+      const flags = test.denyChildren ? ['--permission', '--allow-fs-read=' + entry, '--allow-fs-write=' + output] : []
+      if (test.flags?.includes('--pending-deprecation')) flags.push('--pending-deprecation')
+      const start = performance.now()
+      const child = spawn(process.execPath, ['--no-warnings', ...flags, entry], {
+        cwd, env: { HOME: folder, TMPDIR: folder, TEMP: folder, TMP: folder, TZ: 'UTC' },
+        stdio: 'pipe',
+      })
+      const stdout = []
+      const stderr = []
+      child.stdout.on('data', data => stdout.push(data))
+      child.stderr.on('data', data => stderr.push(data))
+      const close = new Promise((resolve, reject) => {
+        child.once('error', reject)
+        child.once('close', (code, signal) => resolve({ code, signal }))
+      })
+      let expired = false
+      const timer = setTimeout(() => {
+        expired = child.kill('SIGKILL')
+      }, test.timeoutMs ?? 15000)
+      let end
+      try {
+        child.stdin.on('error', error => {
+          if (error.code !== 'EPIPE') child.kill()
+        })
+        child.stdin.end(JSON.stringify(test))
+        end = await close
+      } finally {
+        clearTimeout(timer)
+      }
+      const clean = text => text?.replaceAll(folder, '<workspace>').replaceAll(dirname(entry), '<runner>')
+      const result = {
+        ...this.metadata, id: test.id, durationMs: performance.now() - start, exitCode: end.code,
+        stdout: Buffer.concat(stdout).toString(), stderr: clean(Buffer.concat(stderr).toString()),
+      }
+      if (expired || end.signal) {
+        return { ...result, status: expired ? 'timeout' : 'crash', error: { name: 'Signal', message: end.signal } }
+      }
+      const record = await readFile(output, 'utf8').then(JSON.parse, error => {
+        if (error.code !== 'ENOENT') throw error
+        if (test.expectedExit === end.code) return { status: 'pass' }
+        return { status: 'fail', error: { name: 'EarlyExit', message: 'No result before exit ' + end.code } }
+      })
+      if (record.status === 'pass' && end.code !== (test.expectedExit ?? 0)) {
+        record.status = 'fail'
+        record.error = { name: 'ExitError', message: 'Unexpected exit ' + end.code }
+      }
+      if (record.error) {
+        record.error.message = clean(record.error.message)
+        record.error.stack = clean(record.error.stack)
+      }
+      if (test.normalize?.includes('cwd')) {
+        result.stdout = result.stdout.replaceAll(cwd, '<cwd>')
+        record.value = record.value?.replaceAll(cwd, '<cwd>')
+      }
+      result.stdout = clean(result.stdout)
+      record.value = clean(record.value)
+      return { ...result, ...record }
+    } catch (error) {
+      return unavailable(test, this.metadata, 'error', error.message)
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  }
+
+  async executeBatch(tests) {
+    const rows = Array(tests.length)
+    let index = 0
+    const next = async () => {
+      while (index < tests.length) {
+        const i = index++
+        rows[i] = await this.execute(tests[i])
+      }
+    }
+    const capacity = Math.max(1, Math.floor(process.availableMemory() / process.memoryUsage.rss()))
+    await Promise.all(Array.from({ length: Math.min(availableParallelism(), capacity, tests.length) }, next))
+    return rows
+  }
+
+  async reset() {}
+  async dispose() {}
+}

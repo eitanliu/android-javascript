@@ -1,0 +1,132 @@
+package com.eitanliu.javascript
+
+import android.os.Build
+import android.os.SystemClock
+import android.util.Base64
+import androidx.javascriptengine.IsolateTerminatedException
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.UUID
+
+class NodeCompatibilityTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    // 普通仪器测试检查系统引擎可用。控制端传入批次时每例新建会话，逐条落盘以便定位异常退出。
+    @Test
+    fun executeSuite() = runBlocking(Dispatchers.IO) {
+        val ticket = InstrumentationRegistry.getArguments().getString("nodeCompatibility")?.let(UUID::fromString)
+        JavaScriptRuntime.connect(context).use { runtime ->
+            if (ticket == null) {
+                runtime.openSession().use { session ->
+                    assertEquals("a/c", session.execute("require('node:path').posix.join('a','b','../c')"))
+                }
+                return@use
+            }
+            val input = File(context.cacheDir, "node-compat-$ticket")
+            val output = File(context.cacheDir, "node-compat-$ticket.out")
+            val metadata = buildJsonObject {
+                put("platform", "android")
+                put("arch", Build.SUPPORTED_ABIS.first())
+                put("sdk", Build.VERSION.SDK_INT)
+                put("runtimeVersion", JavaScriptRuntime.inspect(context).version)
+            }
+            output.bufferedWriter().use { writer ->
+                fun emit(record: JsonObject) {
+                    writer.write(record.toString())
+                    writer.newLine()
+                    writer.flush()
+                }
+                emit(metadata)
+                input.bufferedReader().use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        val test = Json.parseToJsonElement(line).jsonObject
+                        val id = test.getValue("id").jsonPrimitive.content
+                        emit(buildJsonObject {
+                            put("id", id)
+                            put("started", true)
+                        })
+                        val started = SystemClock.elapsedRealtime()
+                        val result = runCase(runtime, test)
+                        emit(buildJsonObject {
+                            put("id", id)
+                            put("durationMs", SystemClock.elapsedRealtime() - started)
+                            for ((key, value) in result) put(key, value)
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun runCase(runtime: JavaScriptRuntime, test: JsonObject): JsonObject {
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "node-case").toFile()
+        try {
+            val fixtures = test["fixtures"]?.jsonArray.orEmpty()
+            for (entry in fixtures) {
+                val file = directory.resolve(entry.jsonObject.getValue("path").jsonPrimitive.content).canonicalFile
+                check(file.startsWith(directory.canonicalFile))
+                file.parentFile?.mkdirs()
+                file.writeBytes(Base64.decode(entry.jsonObject.getValue("base64").jsonPrimitive.content, Base64.DEFAULT))
+            }
+            val mode = test.getValue("mode").jsonPrimitive.content
+            val modules = if (test.getValue("npm").jsonPrimitive.boolean) {
+                NodeProject.load(context.assets, "npm-fixture/project")
+            } else emptyMap()
+            val options = SessionOptions(
+                modules = modules,
+                memoryFileSystem = mode == "memory",
+                fileAccess = if (mode == "files" || fixtures.isNotEmpty()) FileAccess(directory, writable = true) else null,
+            )
+            val value = withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {
+                runtime.openSession(options).use { it.execute(test.getValue("source").jsonPrimitive.content) }
+            }
+            return Json.parseToJsonElement(value).jsonObject
+        } catch (exit: JavaScriptExitException) {
+            return buildJsonObject {
+                put("status", if (test["expectedExit"]?.jsonPrimitive?.int == exit.exitCode) "pass" else "fail")
+                put("exitCode", exit.exitCode)
+                put("stdout", "")
+                put("stderr", "")
+            }
+        } catch (failure: Exception) {
+            val status = when (failure) {
+                is TimeoutCancellationException -> "timeout"
+                is CancellationException -> throw failure
+                is IsolateTerminatedException -> "crash"
+                else -> "error"
+            }
+            return buildJsonObject {
+                put("status", status)
+                put("stdout", "")
+                put("stderr", "")
+                put("exitCode", JsonNull)
+                put("error", buildJsonObject {
+                    put("name", failure.javaClass.simpleName)
+                    put("message", failure.message.orEmpty())
+                })
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+}

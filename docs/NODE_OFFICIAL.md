@@ -1,0 +1,83 @@
+# Node.js 官方兼容性验证
+
+以项目锁定的 Node.js v24.24.0 为参考端。同一份用例在原生进程和 Android 系统 JavaScriptEngine 各执行一次。Node.js、官方源码和类型工具只用于开发与验证，不进入运行库。
+
+## 复测
+
+在仓库根目录使用锁定版本的 Node.js、npm、支持 xz 的 tar、Android CLI 和 adb。将 `ANDROID_SERIAL` 指向本次测试的设备，同一设备串行执行。
+
+```sh
+npm --prefix js ci --ignore-scripts
+npm --prefix js/compat ci --ignore-scripts
+npm --prefix js/compat test
+./gradlew :runtime:assembleDebugAndroidTest
+android install --device="$ANDROID_SERIAL" --apks="$PWD/runtime/build/outputs/apk/androidTest/debug/runtime-debug-androidTest.apk"
+node js/compat/run.mjs --device "$ANDROID_SERIAL" --check-latest --strict
+```
+
+首次同步从 [官方 API JSON](https://nodejs.org/docs/v24.24.0/api/all.json) 和 [对应源码包](https://nodejs.org/dist/v24.24.0/node-v24.24.0.tar.xz) 获取资料。校验[发布摘要](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt)、文档、解压目录与类型声明的 SHA-256。缓存位于 `build/node-compat/upstream`，可用 `--cache` 指定其他目录。离线模式缺文件或校验失败会终止。
+
+| 目的 | 参数及效果 |
+| --- | --- |
+| 只建立原生基准 | 用 `--reference-only` 替代 `--device`，生成 `reference-run` |
+| 选择用例 | `--only node:path,npm`，支持分类、模块、完整文件名和用例 ID，任一筛选词无匹配即报错。子集写入 `selected` 或 `reference-selected`，仍保留全部结构探测 |
+| 复用缓存 | `--offline` 不联网。与 `--check-latest` 合用时读取已缓存的版本索引 |
+| 追踪版本 | `--check-latest` 检查[版本索引](https://nodejs.org/dist/index.json)中的同系列 LTS 更新，继续执行锁定版本 |
+| 检查回归 | 保留上一份完整双端报告，传入 `--baseline 路径/compatibility.json`，用 `--out 目录` 分开保存本次结果 |
+
+原生失败、执行器异常、超时、崩溃、结构探测异常以及基线退步会返回非零退出码。`--strict` 另将行为失败与部分通过视为失败。只有双方执行成功、仅返回值有差异且该项声明了平台原因时才记为平台受限。跳过、平台受限和已有结构缺口单列。升级基准时同步审阅锁定版本、摘要、类型依赖、官方文件清单及回归差异。
+
+## 证据与计数
+
+双端全量报告默认位于 `build/node-compat/reports/`。可离线打开 `dashboard.html`，按模块、API、状态或测试名检索，展开双端详情。重新运行会更新对应输出目录。
+
+| 文件 | 内容 |
+| --- | --- |
+| `manifest/upstream.json`、`manifest/sources.json` | 来源、版本、摘要、文档与类型声明。使用 @types/node 24.19.5 和 TypeScript 7.1.2，共 9,655 个声明路径、255 个事件 |
+| `manifest/api.json` | 按原生实际公开路径关联 CJS、ESM、属性描述符、参数个数、符号、继承深度及用例。静态关联仅表示该用例引用了名称 |
+| `manifest/test-mapping.json`、`manifest/plan.json` | 扫描记录、分类、未纳入原因、选中用例和附件 |
+| `reference/`、`android/` | 各端 `runtime.json` 结构快照和 `results.json` 原始执行结果 |
+| `compatibility.json`、`missing-api.json`、`behavior-diff.json`、`regression.json` | 总表、缺失、行为差异、基线增删和退步 |
+| `junit.xml` | 自动检查结果。平台受限以 skipped 表示，JSON 中保留实际执行值和原因 |
+
+控制器通过 `js/compat/protocol.mjs` 校验唯一 ID、相对路径、脚本、附件、参数、环境和超时。适配器负责初始化、执行、重置和释放，批量传输仍须隔离每例并按顺序返回结果。比较返回类型和值、标准输出、错误输出、退出码和错误字段。其他平台可以复用协议，本次只验证原生 Node.js 和 Android。
+
+原生端按可用处理器和内存分配进程，每例另建临时工作目录。临时目录不限制进程权限，只有子进程拒绝用例启用 Node 权限模式。Android 每例新开会话，文件用例只授权当次临时目录，内存卷附件直接写入卷。用例结束释放会话与临时文件。
+
+## Android 验证结果
+
+参考端为 macOS arm64，目标为 Android API 35、arm64-v8a、系统引擎 159.0.8154.107。共执行 375 项，371 项一致，4 项平台受限。以下结果仅适用于所列样本。
+
+| 维度 | 实测 |
+| --- | --- |
+| 公开模块和全局对象 | 58 个模块与 1 组全局对象，49 组入口匹配，9 组缺失，`node:sqlite` 仅查注册状态，不加载数据库 |
+| API 结构 | 原生 8,730 条，目标存在 7,749 条。其中 4,283 条结构一致、3,330 条部分一致、136 条平台常量受限。缺失 981 条，目标另有 725 条 |
+| 官方测试 | 334 个文件通过双端对照。21 个文件另有子项计数，双方各通过 133 项、跳过 1 个 Windows 路径子项 |
+| 其他行为 | 13 项契约、3 项差分、4 项集成全部一致。9 项平台用例中 5 项一致 |
+| npm | ms、semver、dayjs、lodash-es 各检查导入、基本调用和组合场景，12 项一致，未计入各包自身测试套件 |
+
+扫描 `test/` 中符合测试命名的 JS、CJS、MJS 文件，排除辅助和夹具目录。发现 6,009 份，逐份核对纳入文件摘要，沿用原断言，适配公共辅助函数、异步收尾和子项登记。辅助登记不计作 `node:test` 实现证据，该模块另有契约验证。19 个文件含条件分支，涵盖 Windows、Intl、终端与可用内存。Android 默认会话不报告宿主总内存，未进入超长字符串断言。
+
+其余 5,675 份按首个原因归类，涉及网络、端口或证书 1,700 份，待审阅 1,453 份，目录、进程或隔离权限 1,276 份，启动参数 398 份，引擎或独立环境 298 份，内部接口 293 份，原生扩展或嵌入 167 份，动态模块路径 53 份，平台或终端 37 份。文件通过率不能推导出整个 Node.js 的行为兼容率。
+
+## 差异与边界
+
+| 双端实测差异 | 原因 |
+| --- | --- |
+| `os.platform()` 与 `os.type()` | 原生返回 darwin、Darwin，目标返回 android、Linux |
+| CPU 与内存可见性 | 默认会话未授权宿主数据，CPU 列表和系统内存计数不可见 |
+| `process.release` 与版本 | 默认保留 Android 运行库身份，未开启 Node.js 发行信息兼容选项 |
+| Worker 读取父目录 | 原生可读同一工作目录，独立会话没有继承父会话的文件授权，返回 EACCES |
+
+| 缺失模块 | 当前缺口 |
+| --- | --- |
+| `cluster` | 缺少 Node 进程派生、IPC 与监听句柄分配 |
+| `http2` | 尚未实现协议会话、双向流与流量控制 |
+| `inspector`、`inspector/promises` | 系统引擎没有提供对应的调试会话，回调和 Promise 两套接口均不可用 |
+| `repl` | 缺少持续求值上下文、交互命令及补全 |
+| `test/reporters` | 测试子集尚未提供完整事件流与内建报告器 |
+| `v8` | 系统接口未开放堆快照、引擎统计与序列化接口 |
+| `vm` | 独立系统会话无法提供同进程同步上下文和对象引用语义 |
+| `wasi` | 尚未提供 WASI 系统调用与预开放目录映射 |
+
+异步存储可恢复显式使用 `async_hooks` 或 `AsyncLocalStorage` 且直接读取 `getStore()` 的部分块体异步函数。涉及 `super`、`arguments`、`new.target`、`eval`、`var`、异步迭代等语义时保留原函数，跨等待点的上下文可能丢失。间接调用、任意 Promise 回调与微任务顺序仍有差异。性能观察器采用微任务调度，缺少引擎垃圾回收事件。`tty` 对应无终端环境，`sea` 遵循普通进程的资源访问错误语义。

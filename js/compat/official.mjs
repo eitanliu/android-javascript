@@ -1,0 +1,362 @@
+import { createHash } from 'node:crypto'
+import { readFile, readdir } from 'node:fs/promises'
+import { isBuiltin } from 'node:module'
+import { join } from 'node:path'
+import { parse } from 'acorn'
+import { analyze } from 'eslint-scope'
+import officialHarness from './common.cjs'
+
+// 只调度已审阅的公开接口测试。发现新文件时先收录，不能仅凭文件名或静态导入执行未知程序。
+const portable = new Set(`
+  assert-async assert-calltracker-getCalls assert-calltracker-report assert-calltracker-verify
+  assert-class assert-class-destructuring assert-deep-with-error assert-fail assert-if-error assert-typedarray-deepequal
+  buffer-arraybuffer buffer-ascii buffer-badhex buffer-bigint64 buffer-compare-offset buffer-compare
+  buffer-copy buffer-equals buffer-failed-alloc-typed-arrays buffer-fakes buffer-generic-methods
+  buffer-includes buffer-inheritance buffer-inspect buffer-isascii buffer-isencoding buffer-iterator
+  buffer-new buffer-no-negative-allocation buffer-parent-property buffer-prototype-inspect
+  buffer-read buffer-readdouble buffer-readfloat buffer-readint buffer-readuint buffer-resizable
+  buffer-safe-unsafe buffer-set-inspect-max-bytes buffer-sharedarraybuffer buffer-slice buffer-swap
+  buffer-tojson buffer-tostring-range buffer-tostring buffer-write buffer-writedouble buffer-writefloat
+  buffer-writeint buffer-writeuint buffer-zero-fill-reset buffer-zero-fill
+  buffer-indexof buffer-over-max-length buffer-stringlength string-decoder
+  async-local-storage-bind async-local-storage-exit-does-not-leak async-local-storage-isolation async-local-storage-snapshot
+  diagnostics-channel-bind-store diagnostics-channel-safe-subscriber-errors
+  diagnostics-channel-tracing-channel-promise-early-exit diagnostics-channel-tracing-channel-promise-error
+  diagnostics-channel-tracing-channel-promise diagnostics-channel-tracing-channel-promise-run-stores
+  diagnostics-channel-has-subscribers diagnostics-channel-object-channel-pub-sub diagnostics-channel-pub-sub
+  diagnostics-channel-symbol-named diagnostics-channel-sync-unsubscribe diagnostics-channel-tracing-channel-args-types
+  diagnostics-channel-tracing-channel-callback-default-context diagnostics-channel-tracing-channel-callback-early-exit
+  diagnostics-channel-tracing-channel-callback-error diagnostics-channel-tracing-channel-callback-run-stores
+  diagnostics-channel-tracing-channel-callback diagnostics-channel-tracing-channel-has-subscribers
+  diagnostics-channel-tracing-channel-sync-early-exit diagnostics-channel-tracing-channel-sync-error
+  diagnostics-channel-tracing-channel-sync-run-stores diagnostics-channel-tracing-channel-sync
+  event-emitter-add-listeners event-emitter-check-listener-leaks event-emitter-emit-context
+  event-emitter-error-monitor event-emitter-errors event-emitter-get-max-listeners event-emitter-invalid-listener
+  event-emitter-listener-count event-emitter-listeners-side-effects event-emitter-listeners
+  event-emitter-max-listeners-warning-for-null event-emitter-max-listeners-warning-for-symbol
+  event-emitter-max-listeners-warning event-emitter-max-listeners event-emitter-method-names
+  event-emitter-modify-in-emit event-emitter-no-error-provided-to-error-event event-emitter-num-args
+  event-emitter-once event-emitter-prepend event-emitter-remove-all-listeners event-emitter-remove-listeners
+  event-emitter-set-max-listeners-side-effects event-emitter-special-event-names event-emitter-subclass
+  event-emitter-symbols events-getmaxlisteners events-list events-listener-count-with-listener events-once
+  path path-basename path-dirname path-extname path-glob path-isabsolute path-join path-makelong
+  path-normalize path-parse-format path-posix-exists path-posix-relative-on-windows path-relative
+  path-win32-exists path-zero-length-strings querystring-escape querystring-maxKeys-non-finite
+  querystring-multichar-separator string-decoder-end string-decoder-fuzz
+  url-domain-ascii-unicode url-fileurltopath url-format-invalid-input url-format-whatwg
+  url-format url-invalid-file-url-path-input url-parse-format url-parse-query url-pathtofileurl url-relative
+  url-revokeobjecturl url-urltooptions urlpattern-invalidthis urlpattern-types urlpattern
+  util-deprecate-invalid-code util-format util-inherits util-inspect-getters-accessing-this
+  util-isDeepStrictEqual util-isPartialDeepStrictEqual util-stripvtcontrolcharacters util-text-decoder util-types-exists
+  whatwg-encoding-custom-api-basics whatwg-encoding-custom-textdecoder-api-invalid-label
+  whatwg-encoding-custom-textdecoder-ignorebom whatwg-encoding-custom-textdecoder-invalid-arg
+  whatwg-encoding-custom-textdecoder-streaming whatwg-events-add-event-listener-options-passive
+  whatwg-events-add-event-listener-options-signal whatwg-events-customevent whatwg-headers
+  whatwg-url-custom-deepequal whatwg-url-custom-global whatwg-url-custom-href-side-effect
+  whatwg-url-custom-searchparams-append whatwg-url-custom-searchparams-constructor
+  whatwg-url-custom-searchparams-delete whatwg-url-custom-searchparams-entries whatwg-url-custom-searchparams-foreach
+  whatwg-url-custom-searchparams-get whatwg-url-custom-searchparams-getall whatwg-url-custom-searchparams-has
+  whatwg-url-custom-searchparams-inspect whatwg-url-custom-searchparams-keys whatwg-url-custom-searchparams-set
+  whatwg-url-custom-searchparams-stringifier whatwg-url-custom-searchparams-values whatwg-url-custom-tostringtag
+  whatwg-url-invalidthis whatwg-url-override-hostname whatwg-url-parse-fast-path whatwg-url-properties
+  whatwg-url-searchparams-fast-path whatwg-webstreams-transform-stream-members
+  stream-duplex-props stream-ispaused stream-objectmode-undefined stream-readable-constructor-set-methods
+  stream-readable-default-encoding stream-readable-invalid-chunk stream-readable-setEncoding-null
+  stream-transform-constructor-set-methods stream-transform-split-highwatermark
+  stream-writable-aborted stream-writable-change-default-encoding stream-writable-constructor-set-methods
+  stream-writable-decoded-encoding stream-writable-invalid-chunk stream-writable-null stream-writable-properties
+  stream-auto-destroy stream-duplex-destroy stream-duplex-end stream-duplex-readable-end stream-duplex-readable-writable
+  stream-duplex-writable-finished stream-events-prepend stream-inheritance stream-once-readable-pipe
+  stream-passthrough-drain stream-pipe-after-end stream-pipe-cleanup-pause stream-pipe-cleanup stream-pipe-error-handling
+  stream-pipe-event stream-pipe-flow-after-unpipe stream-pipe-manual-resume stream-pipe-objectmode-to-non-objectmode
+  stream-pipe-same-destination-twice stream-pipe-unpipe-streams stream-pipe-without-listenerCount
+  stream-pipeline-async-iterator stream-pipeline-duplex stream-pipeline-queued-end-in-destroy stream-pipeline-with-empty-string
+  stream-readable-aborted stream-readable-add-chunk-during-data stream-readable-async-iter-half-open-duplex
+  stream-readable-didRead stream-readable-end-destroyed stream-readable-ended stream-readable-error-end
+  stream-readable-hwm-0 stream-readable-hwm-0-async stream-readable-hwm-0-no-flow-data
+  stream-readable-no-unneeded-readable stream-readable-pause-and-resume stream-readable-readable-then-resume
+  stream-readable-readable stream-readable-reading-readingMore stream-readable-resumeScheduled stream-readable-resume-hwm
+  stream-readable-setEncoding-existing-buffers stream-readable-strategy-option stream-readable-unshift
+  stream-readable-with-unimplemented-_read stream-readableListening-state stream-set-default-hwm
+  stream-transform-callback-twice stream-transform-final-sync stream-transform-final stream-transform-flush-data
+  stream-transform-hwm0 stream-transform-objectmode-falsey-value stream-typedarray stream-uint8array
+  stream-unpipe-event stream-unshift-empty-chunk stream-writable-clear-buffer stream-writable-ended-state
+  stream-writable-final-destroy stream-writable-final-throw stream-writable-finish-destroyed stream-writable-finished-state
+  stream-writable-finished stream-writable-needdrain-state stream-writable-writable stream-writable-write-error
+  stream-writable-write-writev-finish stream-writableState-ending stream-writableState-uncorked-bufferedRequestCount
+  stream-write-destroy stream-write-drain stream-write-final stream-writev
+  module-builtin module-isBuiltin module-setsourcemapssupport
+  perf-hooks-histogram-diff perf-hooks-histogram-import perf-hooks-resourcetiming-attributes perf-hooks-resourcetiming
+  perf-hooks-timerify-basic perf-hooks-timerify-constructor perf-hooks-timerify-error perf-hooks-timerify-invalid-args
+  perf-hooks-timerify-multiple-wrapping perf-hooks-timerify-return-value perf-hooks-usertiming
+  performance-global performance-measure-detail performance-resourcetimingbufferfull performance-resourcetimingbuffersize
+  performance-function-async
+  timers-api-refs timers-args timers-clear-null-does-not-throw-error timers-clear-object-does-not-throw-error
+  timers-clear-timeout-interval-equivalent timers-clearImmediate-als timers-clearImmediate timers-immediate
+  timers-invalid-clear timers-promises-scheduler timers-promises timers-refresh-in-callback timers-this
+  timers-throw-when-cb-not-function timers-to-primitive timers-user-call timers-zero-timeout
+  punycode sea-assets-not-in-sea sea-get-asset-keys
+  readline readline-async-iterators-backpressure readline-carriage-return-between-chunks
+  readline-emit-keypress-events readline-interface-escapecodetimeout readline-keys readline-line-separators
+  readline-reopen readline-set-raw-mode readline-undefined-columns
+  readline-interface-no-trailing-newline readline-interface-recursive-writes
+  whatwg-url-custom-parsing whatwg-url-custom-searchparams whatwg-url-custom-searchparams-sort whatwg-url-custom-setters
+`.trim().split(/\s+/).map(name => 'test/parallel/test-' + name + '.js'))
+
+const compatibleImports = new Set([
+  'assert', 'assert/strict', 'async_hooks', 'buffer', 'diagnostics_channel', 'domain', 'events',
+  'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/web', 'string_decoder',
+  'test', 'url', 'util', 'util/types',
+  'timers', 'timers/promises', 'stream/promises', 'readline', 'module', 'perf_hooks', 'sea', 'punycode',
+])
+const fixtureFiles = new Map([
+  ['test/parallel/test-whatwg-url-custom-parsing.js', ['wpt/url/resources/urltestdata.json', 'url-tests-additional.js']],
+  ['test/parallel/test-whatwg-url-custom-searchparams.js', ['url-searchparams.js']],
+  ['test/parallel/test-whatwg-url-custom-setters.js', ['url-setter-tests-additional.js']],
+])
+const globals = new Set([
+  'Buffer', 'URL', 'URLPattern', 'URLSearchParams', 'TextDecoder', 'TextEncoder', 'Event', 'EventTarget',
+  'AbortSignal', 'AbortController', 'queueMicrotask', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
+  'setImmediate', 'clearImmediate', 'structuredClone', 'fetch', 'Headers', 'Request', 'Response', 'CustomEvent',
+])
+const digest = source => createHash('sha256').update(source).digest('hex')
+const canonical = name => name.startsWith('node:') ? name : 'node:' + name
+
+function syntax(source, filename) {
+  const options = { ecmaVersion: 'latest', ranges: true, allowHashBang: true }
+  if (!filename.endsWith('.mjs')) {
+    try {
+      return parse(source, { ...options, sourceType: 'script', allowReturnOutsideFunction: true })
+    } catch {
+      // 部分 .js 文件通过文件头或包清单指定模块语法。
+    }
+  }
+  return parse(source, { ...options, sourceType: 'module' })
+}
+
+function visit(node, callback, parent) {
+  callback(node, parent)
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'property' && !node.computed || key === 'key' && !node.computed || key === 'id' || key === 'specifiers') continue
+    if (Array.isArray(value)) {
+      for (const child of value) if (child?.type) visit(child, callback, node)
+    } else if (value?.type) visit(value, callback, node)
+  }
+}
+
+function lexicalBindings(program) {
+  const scopes = analyze(program, { ecmaVersion: 2025, sourceType: program.sourceType, optimistic: true, ignoreEval: true })
+  const bindings = new WeakMap()
+  for (const scope of scopes.scopes) {
+    for (const variable of scope.variables) {
+      for (const id of variable.identifiers) bindings.set(id, variable)
+    }
+    for (const ref of scope.references) if (ref.resolved) bindings.set(ref.identifier, ref.resolved)
+  }
+  return bindings
+}
+
+// 不加载被扫描的模块。只跟踪静态字符串、词法绑定和可确定的成员路径。
+function inspectProgram(program) {
+  const bindings = lexicalBindings(program)
+  const aliases = new Map()
+  const imports = new Set()
+  const modules = new Set()
+  const apis = new Set()
+  let dynamic = false
+  function dependency(node) {
+    const name = node?.value
+    if (typeof name !== 'string') {
+      dynamic = true
+      return
+    }
+    imports.add(name)
+    if (isBuiltin(name)) {
+      const id = canonical(name)
+      modules.add(id)
+      return id
+    }
+  }
+  function bind(id, path) {
+    if (!path) return
+    if (id.type === 'Identifier') {
+      const variable = bindings.get(id)
+      if (variable && !variable.references.some(ref => ref.isWrite() && !ref.init)) aliases.set(variable, path)
+    } else if (id.type === 'ObjectPattern') {
+      for (const field of id.properties) {
+        const key = field.computed ? field.key?.value : field.key?.name ?? field.key?.value
+        if (typeof key === 'string') bind(field.value, path + '.' + key)
+      }
+    }
+  }
+  function origin(node) {
+    if (!node) return
+    if (node.type === 'Identifier') {
+      const binding = bindings.get(node)
+      if (binding) return aliases.get(binding)
+      if (node.name === 'Buffer') return 'node:buffer.Buffer'
+      if (node.name === 'process' || node.name === 'console') return 'node:' + node.name
+      if (globals.has(node.name)) return 'global.' + node.name
+    }
+    if (node.type === 'CallExpression' && node.callee.name === 'require' && !bindings.has(node.callee)) {
+      return dependency(node.arguments[0])
+    }
+    if (node.type === 'AwaitExpression' || node.type === 'ChainExpression') return origin(node.argument ?? node.expression)
+    if (node.type === 'ImportExpression') return dependency(node.source)
+    if (node.type === 'NewExpression') {
+      const type = origin(node.callee)
+      if (type) return type + '.prototype'
+    }
+    if (node.type === 'MemberExpression') {
+      const base = origin(node.object)
+      const key = !node.computed ? node.property.name : node.property.value
+      if (base && typeof key === 'string') return base + '.' + key
+    }
+  }
+  visit(program, (node, parent) => {
+    if (node.type === 'ImportDeclaration') {
+      const mod = dependency(node.source)
+      for (const field of node.specifiers) {
+        const name = field.imported?.name ?? field.imported?.value
+        if (mod) bind(field.local, name ? mod + '.' + name : mod)
+      }
+    } else if (node.type === 'VariableDeclarator') bind(node.id, origin(node.init))
+    else if (node.type === 'ExportAllDeclaration' || (node.type === 'ExportNamedDeclaration' && node.source)) {
+      dependency(node.source)
+    }
+    if (node.type === 'MemberExpression' || node.type === 'Identifier' || node.type === 'CallExpression' ||
+        node.type === 'ImportExpression') {
+      const name = origin(node)
+      if (name?.startsWith('node:')) modules.add(name.split('.')[0])
+      if (name?.includes('.') && !(parent?.type === 'MemberExpression' && parent.object === node)) apis.add(name)
+    }
+  })
+  return { modules: [...modules].sort(), apis: [...apis].sort(), imports: [...imports].sort(), dynamic }
+}
+
+function classify(filename, source, entry) {
+  const has = pattern => entry.imports.some(name => pattern.test(name.replace(/^node:/, '')))
+  if (/^test\/(?:addons|js-native-api|node-api|ffi|embedding)\//.test(filename) || /\.node\b/.test(filename) || has(/\.node$/)) {
+    return ['native-addon', '需要原生扩展或嵌入接口']
+  }
+  if (/^test\/internet\//.test(filename) || has(/^(?:net|http2?|https|tls|dgram|dns)(?:\/|$)/)) {
+    return ['network', '需要单独控制网络、端口或证书']
+  }
+  if (/^test\/(?:pseudo-tty|system-ca|overlapped-checker)\//.test(filename) || has(/^tty$/) || /-(?:win32|darwin|linux|windows)-only/.test(filename)) {
+    return ['platform-specific', '依赖指定系统或终端']
+  }
+  if (has(/^(?:v8|vm|inspector)(?:\/|$)/) || /--(?:expose-gc|allow-natives-syntax)|\binternalBinding\(['"]v8/.test(source)) {
+    return ['v8-specific', '依赖 V8 或独立执行环境']
+  }
+  if (has(/^internal(?:\/|$)/) || /\binternalBinding\s*\(|\bprocess\.(?:binding|_linkedBinding)\s*\(/.test(source)) {
+    return ['internal', '依赖 Node 内部接口']
+  }
+  if (has(/^(?:fs|child_process|cluster|worker_threads)(?:\/|$)/) || /test-permission-/.test(filename)) {
+    return ['permission', '需要授权目录、进程或专用隔离配置']
+  }
+  if (entry.flags.some(flag => !['--no-warnings', '--pending-deprecation'].includes(flag))) {
+    return ['unsupported', '需要 Node 启动参数']
+  }
+  if (entry.dynamic && !fixtureFiles.has(filename)) return ['unsupported', '存在动态模块路径']
+  if (!portable.has(filename)) return ['untested', '尚未审阅执行条件']
+  if (entry.imports.some(name => !compatibleImports.has(name.replace(/^node:/, '')) &&
+      !['../common', '../common/fixtures', '../common/wpt', '../common/arraystream'].includes(name))) {
+    return ['unsupported', '需要额外模块或测试辅助文件']
+  }
+  return ['portable']
+}
+
+function scan(filename, source) {
+  const id = 'official/' + filename
+  const flags = source.match(/^\/\/\s*Flags:\s*([^\r\n]*)/m)?.[1].trim().split(/\s+/) ?? []
+  const conditional = /\bskip\s*:|\bcommon\.(?:isWindows|enoughTestMem|hasIntl|skip)\b/.test(source) ||
+    /\{[^{}]*\b(?:isWindows|enoughTestMem|hasIntl|skip)\b[^{}]*\}\s*=\s*require\(['"]\.\.\/common['"]\)/.test(source)
+  const entry = { id, filename, flags, sha256: digest(source), conditional }
+  try {
+    const program = syntax(source, filename)
+    Object.assign(entry, inspectProgram(program))
+    const [category, reason] = classify(filename, source, entry)
+    return { ...entry, category, runnable: category === 'portable', reason }
+  } catch (error) {
+    return { ...entry, modules: [], apis: [], imports: [], category: 'unsupported', runnable: false, reason: '无法静态解析: ' + error.message }
+  }
+}
+
+async function* testFiles(sourceDir, folder = 'test') {
+  const entries = await readdir(join(sourceDir, folder), { withFileTypes: true })
+  for (const entry of entries) {
+    const name = entry.name
+    const filename = folder + '/' + name
+    if (entry.isDirectory() && !['fixtures', 'common', 'node_modules', 'build', '.git'].includes(name)) {
+      yield* testFiles(sourceDir, filename)
+    } else if (entry.isFile() && /^test(?:[-.].*)?\.(?:js|mjs|cjs)$/.test(name)) yield filename
+  }
+}
+
+export async function discoverOfficial(sourceDir) {
+  const tests = []
+  for await (const filename of testFiles(sourceDir)) {
+    tests.push(scan(filename, await readFile(join(sourceDir, filename), 'utf8')))
+  }
+  tests.sort((a, b) => a.filename < b.filename ? -1 : a.filename > b.filename ? 1 : 0)
+  const byModule = Object.create(null)
+  for (const test of tests) for (const id of test.modules) (byModule[id] ??= []).push(test.id)
+  return { tests, byModule }
+}
+
+// 只提取实际依赖的纯函数。上游断言留在原文件中，不修改预期、不把整个 test/common 的进程副作用带入应用。
+export async function officialCases(sourceDir, catalog) {
+  const source = await readFile(join(sourceDir, 'test/common/index.js'), 'utf8')
+  const helpers = syntax(source, 'index.js').body.filter(node => node.type === 'FunctionDeclaration' &&
+    ['invalidArgTypeHelper', 'getArrayBufferViews', 'getBufferSources', 'expectWarning', '_expectWarning'].includes(node.id.name))
+  const selected = []
+  for (const item of catalog.tests) {
+    const { id, filename, modules, apis, flags } = item
+    if (!item.runnable || !portable.has(filename)) continue
+    const original = await readFile(join(sourceDir, filename), 'utf8')
+    if (digest(original) !== item.sha256) throw Error('Test changed after discovery: ' + filename)
+    const required = helpers.filter(node => original.includes(node.id.name.replace(/^_/, '')) ||
+      (node.id.name === 'getArrayBufferViews' && original.includes('getBufferSources')))
+    const setup = required.map(node =>
+      source.slice(node.start, node.end) + '\ncommon.' + node.id.name + ' = ' + node.id.name + ';')
+    const fixtures = fixtureFiles.get(filename) ?? (item.imports.includes('../common/arraystream') ? [null] : [])
+    for (const fixture of fixtures) {
+      const target = fixture ? join('test', 'fixtures', fixture) : 'test/common/arraystream.js'
+      const data = await readFile(join(sourceDir, target), 'utf8')
+      const key = fixture ? 'requireModule("../common/fixtures").path(' + JSON.stringify(fixture) + ')' : '"../common/arraystream"'
+      const code = target.endsWith('.json') ? 'module.exports = JSON.parse(' + JSON.stringify(data) + ')' : data
+      setup.push('{ const module = {exports:{}}; (function(module,require){\n' + code +
+        '\n})(module,load); fixtures.set(' + key + ',module.exports) }')
+    }
+    const support = officialHarness.toString().replace('/* official helpers */', () => setup.join('\n'))
+    // 原测试依赖进程处理未捕获的拒绝。记录独立调用产生的 Promise，在收尾时统一等待，
+    // 不提前 await 以免改变后续断言观察到的同步状态。
+    let observe = '__observePromise'
+    while (original.includes(observe)) observe += '_'
+    const insertions = []
+    const program = syntax(original, filename)
+    const bindings = lexicalBindings(program)
+    visit(program, statement => {
+      if (statement.type !== 'ExpressionStatement' || statement.expression.type !== 'CallExpression') return
+      const { callee, start, end } = statement.expression
+      const asyncBinding = bindings.get(callee)?.defs.some(({ node }) => node.async || node.init?.async)
+      if (!asyncBinding && !callee.async &&
+          !['then', 'catch', 'finally', 'tracePromise', 'rejects', 'doesNotReject'].includes(callee.property?.name)) return
+      insertions.push([start, observe + '('], [end, ')'])
+    })
+    // 回调里也可能有独立的异步断言。按原始位置逆序插入两端，保证嵌套表达式互不覆盖。
+    let body = original
+    for (const [offset, text] of insertions.sort((a, b) => b[0] - a[0])) {
+      body = body.slice(0, offset) + text + body.slice(offset)
+    }
+    selected.push({
+      id, filename, flags, category: 'official', conditional: item.conditional, sha256: item.sha256,
+      // node:test 在控制器里只负责分发。源码映射保留该依赖，执行证据只归属实际被测模块。
+      modules: modules.filter(name => name !== 'node:test'),
+      apis: apis.filter(name => !name.startsWith('node:test.')),
+      source: 'return await (' + support + ')(require,' + JSON.stringify(filename) +
+        ')(async function(require,__filename,__dirname,' + observe + '){\n' + body + '\n})',
+    })
+  }
+  return selected
+}

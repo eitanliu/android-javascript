@@ -1,0 +1,166 @@
+// 每份上游脚本独占一个进程或会话。只提供已核对的测试辅助接口，业务模块继续由目标加载。
+module.exports = function officialHarness(load, file) {
+  'use strict'
+  const assert = load('node:assert')
+  // 有些官方用例会删除全局定时器来检查内置模块的独立性。
+  const nextTurn = setImmediate
+  const delay = setTimeout
+  const checks = []
+  const cases = []
+  const pending = new Set()
+  const originalExit = new Set(process.listeners('exit'))
+  const failures = []
+  function fail(error) {
+    failures.push(error)
+  }
+  // 保留上游针对订阅失败安装的异常处理器。其余异步异常必须使该文件失败。
+  function monitor(error) {
+    if (!process.listenerCount('uncaughtException')) fail(error)
+  }
+  function observe(value) {
+    if (!(value instanceof Promise)) return
+    const settled = value.catch(fail).finally(() => pending.delete(settled))
+    pending.add(settled)
+  }
+  process.on('uncaughtExceptionMonitor', monitor)
+  process.on('unhandledRejection', fail)
+  function checked(fn, count = 1, minimum = false) {
+    if (typeof fn === 'number') {
+      count = fn
+      fn = undefined
+    }
+    if (fn === undefined) fn = () => {}
+    if (typeof count !== 'number') throw new TypeError('Invalid count: ' + count)
+    const record = { name: fn.name, count, minimum, calls: 0 }
+    checks.push(record)
+    const call = function (...args) {
+      record.calls++
+      try {
+        return Reflect.apply(fn, this, args)
+      } catch (error) {
+        if (this === process && error?.code === 'ERR_ASSERTION') fail(error)
+        throw error
+      }
+    }
+    Object.defineProperties(call, {
+      name: { value: fn.name, configurable: true },
+      length: { value: fn.length, configurable: true },
+    })
+    return call
+  }
+  const common = {
+    isWindows: process.platform === 'win32',
+    hasIntl: typeof Intl === 'object' && typeof Intl.DateTimeFormat === 'function',
+    get enoughTestMem() {
+      return load('node:os').totalmem() > 0x70000000
+    },
+    skip,
+    mustCall: checked,
+    mustCallAtLeast: (fn, count) => checked(fn, count, true),
+    mustNotCall(message) {
+      return function mustNotCall() {
+        assert.fail(message || 'Unexpected callback')
+      }
+    },
+    mustSucceed(fn, count) {
+      return checked(function (error, ...args) {
+        assert.ifError(error)
+        if (fn) return Reflect.apply(fn, this, args)
+      }, count)
+    },
+    expectsError(expected, count) {
+      return checked((...args) => {
+        assert.strictEqual(args.length, 1)
+        assert.strictEqual(Object.prototype.propertyIsEnumerable.call(args[0], 'message'), false)
+        assert.throws(() => { throw args[0] }, expected)
+        return true
+      }, count)
+    },
+  }
+  // 用相同版本 test/common 中与平台无关的纯函数生成验证值。
+  const { inspect } = load('node:util')
+  const mustCall = checked
+  let catchWarning
+  const fixtures = new Map()
+  function skip(message) {
+    throw Object.assign(new Error(message), { code: 'ERR_TEST_SKIP' })
+  }
+  function register(name, options, fn) {
+    if (typeof name === 'function') return { fn: name }
+    if (typeof options === 'function') return { name, fn: options }
+    if (!fn) throw Error('Missing test body: ' + name)
+    return { name, options, fn }
+  }
+  function test(...args) {
+    cases.push(register(...args))
+  }
+  function describe(...args) {
+    const item = register(...args)
+    if (item.options?.skip) cases.push(item)
+    else if (item.fn()?.then) throw Error('Unsupported asynchronous describe')
+  }
+  Object.assign(test, { test, it: test, describe, suite: describe })
+
+  const filename = (common.isWindows ? 'C:/' : '/') + file
+  const absolute = common.isWindows ? filename.replaceAll('/', '\\') : filename
+  function requireModule(id) {
+    if (id === '../common') return common
+    if (fixtures.has(id)) return fixtures.get(id)
+    if (id === '../common/fixtures') {
+      const path = load('node:path')
+      return { path: (...parts) => path.resolve(path.dirname(absolute), '../fixtures', ...parts) }
+    }
+    if (id === '../common/wpt') {
+      return { harness: {
+        test: (fn, name) => test(name, fn),
+        assert_equals: assert.strictEqual,
+        assert_array_equals: assert.deepStrictEqual,
+      } }
+    }
+    if (id === 'node:test') return test
+    return load(id)
+  }
+  /* official helpers */
+  return async function execute(run) {
+    try {
+      await run(requireModule, absolute, absolute.slice(0, -file.split('/').at(-1).length - 1), observe)
+      let passed = 0
+      let skipped = 0
+      for (const item of cases) {
+        if (item.options?.skip) {
+          skipped++
+          continue
+        }
+        await item.fn({ assert })
+        passed++
+      }
+      // 等待已引用的定时器和后继微任务退出。不使用固定睡眠时间替代上游回调计数。
+      let idle = 0
+      while (idle < 2 && !failures.length) {
+        if (pending.size) await Promise.all([...pending])
+        await new Promise(resolve => nextTurn(resolve))
+        const busy = pending.size || process.getActiveResourcesInfo().some(name => name === 'Timeout' || name === 'Immediate')
+        if (busy) {
+          idle = 0
+          await new Promise(resolve => delay(resolve, 5))
+        } else idle++
+      }
+      for (const callback of process.listeners('exit')) {
+        if (originalExit.has(callback)) continue
+        process.removeListener('exit', callback)
+        await callback.call(process, 0)
+      }
+      if (failures.length) throw failures[0]
+      for (const { name, count, calls, minimum } of checks) {
+        if (minimum ? calls < count : calls !== count) {
+          throw Error('Expected ' + (minimum ? 'at least ' : '') + count + ' calls to ' + (name || 'callback') + ', got ' + calls)
+        }
+      }
+      if (cases.length && !passed) skip('All subtests skipped by upstream conditions')
+      return cases.length ? JSON.stringify({ passed, skipped }) : 'ok'
+    } finally {
+      process.removeListener('uncaughtExceptionMonitor', monitor)
+      process.removeListener('unhandledRejection', fail)
+    }
+  }
+}

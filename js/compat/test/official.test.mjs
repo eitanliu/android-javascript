@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { NodeReferenceAdapter } from '../node.mjs'
+import { discoverOfficial, officialCases } from '../official.mjs'
+import { executeSuite } from '../protocol.mjs'
+
+async function tree(t, sources) {
+  const root = await mkdtemp(join(tmpdir(), 'official-fixtures-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  for (const [file, source] of Object.entries({ 'common/index.js': '', ...sources })) {
+    const path = join(root, 'test', file)
+    await mkdir(join(path, '..'), { recursive: true })
+    await writeFile(path, source)
+  }
+  return { root, catalog: await discoverOfficial(root) }
+}
+
+// 扫描不执行脚本。解构和重命名保留原 API，局部同名对象不能成为覆盖证据。
+test('officialDiscovery', async t => {
+  const { catalog } = await tree(t, {
+    'parallel/test-path-join.js': `
+      const {posix: p} = require("node:path")
+      p.join("a", "b")
+      function local(p) { return p.notFromNode() }
+    `,
+    'parallel/test-unreviewed.mjs': "import {readFile as read} from 'fs'; read('file'); throw Error()",
+    'parallel/test-internal.js': "require('internal/test/binding')",
+    'parallel/test-addon.js': "require('./lib.node')",
+    'parallel/test-dynamic.js': "require(process.argv[2])",
+    'internet/test-site.js': "require('node:http')",
+    'fixtures/test-other.js': "throw Error()",
+  })
+  const byName = name => catalog.tests.find(item => item.filename.endsWith(name))
+  assert.equal(catalog.tests.length, 6)
+  const path = byName('test-path-join.js')
+  assert.deepEqual(path.apis, ['node:path.posix.join'])
+  assert.deepEqual(catalog.byModule['node:path'], [path.id])
+  assert.equal(path.runnable, true)
+  assert.deepEqual(byName('test-unreviewed.mjs').apis, ['node:fs.readFile'])
+  assert.equal(byName('test-unreviewed.mjs').category, 'permission')
+  assert.equal(byName('test-internal.js').category, 'internal')
+  assert.equal(byName('test-addon.js').category, 'native-addon')
+  assert.equal(byName('test-dynamic.js').category, 'unsupported')
+  assert.equal(byName('test-site.js').category, 'network')
+})
+
+// 截止到异步断言和定时器都结束再比较。额外调用、未调用、拒绝、显式跳过与成功相互独立。
+test('officialAssertionLifecycle', async t => {
+  const { root, catalog } = await tree(t, {
+    'parallel/test-path.js': "require('../common').mustCall()",
+    'parallel/test-path-join.js': "const done = require('../common').mustCall(); done(); done()",
+    'parallel/test-path-extname.js': "setTimeout(require('../common').mustCall(), 20)",
+    'parallel/test-path-dirname.js': `
+      const {test} = require('node:test')
+      test('one', () => require('assert').strictEqual(__dirname.endsWith('parallel'), true))
+      test('skipped', {skip:true}, () => { throw Error('skipped test ran') })
+    `,
+    'parallel/test-path-isabsolute.js': "require('node:test')('skip', {skip:true}, () => {})",
+    'parallel/test-path-relative.js': `
+      Promise.resolve().then(() => { throw Error('delayed rejection') })
+      require('assert').ok(true)
+    `,
+    'parallel/test-path-normalize.js': `
+      const { isWindows } = require('../common')
+      async function main() {
+        require('assert').strictEqual(typeof isWindows, 'boolean')
+      }
+      main()
+      {
+        const main = () => {}
+        main()
+        Promise.resolve().then(() => {
+          require('assert').rejects(Promise.resolve(), /missing rejection/)
+        })
+      }
+    `,
+  })
+  const cases = await officialCases(root, catalog)
+  // 原生环境会额外捕获未处理的拒绝，独立核对两层观察器以免漏测系统引擎的异步收尾。
+  const nested = cases.find(item => item.filename.endsWith('test-path-normalize.js'))
+  assert.equal(nested.conditional, true)
+  assert.equal(nested.source.match(/__observePromise\(/g).length, 3)
+  assert.equal(nested.source.match(/__observePromise\(main\(\)\)/g).length, 1)
+  const results = await executeSuite(new NodeReferenceAdapter(), cases)
+  const row = suffix => results.find(item => item.id.endsWith(suffix))
+  assert.equal(results.length, 7)
+  assert.equal(row('test-path.js').status, 'fail')
+  assert.equal(row('test-path-join.js').status, 'fail')
+  assert.equal(row('test-path-extname.js').status, 'pass')
+  assert.equal(row('test-path-isabsolute.js').status, 'skip')
+  assert.deepEqual(JSON.parse(row('test-path-dirname.js').value), { passed: 1, skipped: 1 })
+  assert.equal(row('test-path-relative.js').error.message, 'delayed rejection')
+  assert.equal(row('test-path-normalize.js').error.code, 'ERR_ASSERTION')
+  await writeFile(join(root, 'test/parallel/test-path.js'), 'throw Error()')
+  await assert.rejects(officialCases(root, catalog), /changed after discovery/)
+})
