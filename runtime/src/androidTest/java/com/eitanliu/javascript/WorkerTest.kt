@@ -13,25 +13,21 @@ import java.nio.file.Files
 class WorkerTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
-    // AndroidX 的消息在发送时复制字节，不把共享内存或编译后的引擎对象降级为空对象。
+    // 模块可以作为消息内容，但不能通过转移列表分离。
     @Test
-    fun rejectUnshareableWorkerData() = runBlocking {
+    fun rejectModuleTransferList() = runBlocking {
         JavaScriptRuntime.connect(context).use { runtime ->
             runtime.openSession().use { session ->
                 val errors = session.execute(
                     """
                     const { Worker } = require('worker_threads')
                     const wasm = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))
-                    const values = [wasm]
-                    if (typeof SharedArrayBuffer === 'function') values.push(new SharedArrayBuffer(4))
-                    values.every(value => {
-                      try {
-                        new Worker('', { eval: true, workerData: { value } })
-                        return false
-                      } catch (error) {
-                        return error.name === 'DataCloneError' && error.code === 25
-                      }
-                    })
+                    try {
+                      new Worker('', { eval: true, workerData: wasm, transferList: [wasm] })
+                      return false
+                    } catch (error) {
+                      return error.name === 'DataCloneError' && error.code === 25
+                    }
                     """.trimIndent(),
                 )
                 assertEquals("true", errors)

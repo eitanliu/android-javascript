@@ -1,4 +1,5 @@
 import { structuredClone } from './transfer'
+import { isModule, moduleSource, restoreModule } from './wasm-modules'
 
 const views = new Map([
   Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
@@ -31,10 +32,10 @@ export function packWorkerData(value, transfer = []) {
     if (typeof SharedArrayBuffer !== 'undefined' && item instanceof SharedArrayBuffer) {
       reject('SharedArrayBuffer cannot be shared across system isolates')
     }
-    if (typeof WebAssembly !== 'undefined' && item instanceof WebAssembly.Module) {
-      reject('WebAssembly.Module cannot be transferred across system isolates')
-    }
-    if (item instanceof ArrayBuffer) {
+    if (isModule(item)) {
+      const { bytes, options } = moduleSource(item)
+      nodes[id] = ['wasm', Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'), options]
+    } else if (item instanceof ArrayBuffer) {
       if (item.detached) reject()
       nodes[id] = ['buffer', Buffer.from(item).toString('base64')]
     } else if (ArrayBuffer.isView(item)) {
@@ -76,6 +77,9 @@ export function unpackWorkerData({ root, nodes }) {
     const [kind, a, b, c, d] = nodes[id]
     let item
     switch (kind) {
+      case 'wasm':
+        item = restoreModule({ bytes: Buffer.from(a, 'base64'), options: b })
+        break
       case 'buffer':
         item = Uint8Array.from(Buffer.from(a, 'base64')).buffer
         break

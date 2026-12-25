@@ -1,4 +1,5 @@
 import { copyBlob, isFileBlob } from './blob'
+import { isModule, moduleSource, restoreModule } from './wasm-modules'
 
 const marked = new WeakSet()
 const controllers = new WeakMap()
@@ -64,6 +65,8 @@ function clone(input, options) {
       seen.set(value, target)
       if (value.aborted) controller.abort(copy(value.reason))
       else subscribe.push(() => forward(value, controller))
+    } else if (isModule(value)) {
+      target = restoreModule(moduleSource(value))
     } else if (value instanceof File) {
       target = new File([value], value.name, { type: value.type, lastModified: value.lastModified })
     } else if (value instanceof Blob) {

@@ -21,7 +21,7 @@ class PiDurableTest {
         Json.parseToJsonElement(it.readText()).jsonObject
     }
 
-    // 默认线程沙箱需要跨 isolate 共享编译对象。独立沙箱在本地 Worker 内使用官方加载器，能按原生顺序重放。
+    // 默认线程沙箱还需要传递中断标记。独立沙箱在本地 Worker 内使用官方加载器，能按原生顺序重放。
     @Test
     fun compareWorkerSandboxesWithNode() = runBlocking {
         val options = SessionOptions(modules = NodeProject.load(context.assets, "pi-ai"), timeoutMillis = 30000)
@@ -41,7 +41,7 @@ class PiDurableTest {
                     """.trimIndent(),
                 )
                 assertEquals(
-                    """["sandbox","Failed to start worker: WebAssembly.Module cannot be transferred across system isolates"]""",
+                    """["sandbox","Failed to start worker: SharedArrayBuffer cannot be shared across system isolates"]""",
                     nativeWorker,
                 )
                 val isolated = session.execute("import { isolatedFixture } from './test/durable.mjs'; await isolatedFixture()")

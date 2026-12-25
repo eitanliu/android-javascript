@@ -88,7 +88,7 @@ text(products.join(','))
 
 | 内置沙箱 | 原生 Node.js | Android 系统 JavaScriptEngine |
 | --- | --- | --- |
-| `CodemodeSandbox` | 默认 Worker 模式通过工具、状态、分支和重放对照 | 已调用官方主入口。启动时无法跨 isolate 传递已编译的 `WebAssembly.Module`，AndroidX 也不能共享中断标志所用的 `SharedArrayBuffer`，返回 `sandbox` 错误 |
+| `CodemodeSandbox` | 默认 Worker 模式通过工具、状态、分支和重放对照 | 模块在子会话内重新编译。默认入口还需要传递中断标志所用的 `SharedArrayBuffer` |
 | `InlineCodemodeSandbox` | 通过 | [在线工具与恢复示例](../js/examples/pi-ai/codemode.mjs)在当前 isolate 中运行独立 QuickJS VM。计算期间调用线程会被占用，内置中断预算可中止持续计算 |
 | `RemoteCodemodeSandbox` | 通过 | [编辑器](../js/examples/pi-ai/isolated.mjs)用本地 Worker 连接[官方服务端入口](../js/examples/pi-ai/codemode-worker.mjs)。子会话自行按需编译 WASM，父会话执行工具。无需远程服务 |
 

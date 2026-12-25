@@ -33,6 +33,7 @@ import { execute } from './execute'
 import { accessors, constructorNames, lazy } from './properties'
 import { MessageChannel, MessagePort } from './message-channel'
 import { workerThreads, startWorker } from './worker-threads'
+import { installWasmModules } from './wasm-modules'
 
 function queueMicrotask(callback) {
   queueCallback('Microtask', callback)
@@ -90,6 +91,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     constants: { MAX_LENGTH: buffer.kMaxLength },
   })
   globalThis.Buffer = buffer.Buffer
+  installWasmModules()
   const crypto = await cryptoModule(request)
   accessors(crypto.webcrypto, ['subtle'])
   accessors(crypto, ['webcrypto', 'subtle', 'getRandomValues'], { configurable: false })

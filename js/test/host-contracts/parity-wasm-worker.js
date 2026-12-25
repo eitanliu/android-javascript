@@ -1,0 +1,41 @@
+const assert = require('node:assert/strict')
+const { once } = require('node:events')
+const { Worker } = require('node:worker_threads')
+const source = Buffer.from('0061736d010000000105016000017f03020100070a0106616e7377657200000a06010400412a0b00050178010203', 'hex')
+const area = new Uint8Array(source.length + 2)
+area.set(source, 1)
+const view = area.subarray(1, -1)
+const initial = new WebAssembly.Module(view)
+const compiling = WebAssembly.compile(view)
+const instantiating = WebAssembly.instantiate(view)
+area.fill(0)
+const modules = [initial, await compiling, (await instantiating).module, structuredClone(initial)]
+const thread = new Worker(`
+  const { parentPort, workerData } = require('node:worker_threads')
+  const run = m => new WebAssembly.Instance(m).exports.answer()
+  parentPort.postMessage([workerData.a === workerData.b, run(workerData.a)])
+  parentPort.once('message', entries => {
+    parentPort.postMessage({ values: entries.map(run), modules: entries, first: entries[0] })
+  })
+`, { eval: true, workerData: { a: initial, b: initial } })
+const exit = once(thread, 'exit')
+assert.deepEqual((await once(thread, 'message'))[0], [true, 42])
+assert.throws(() => thread.postMessage(initial, [initial]), { name: 'DataCloneError', code: 25 })
+const response = () => new Response(source, { headers: { 'Content-Type': 'application/wasm' } })
+modules.push(await WebAssembly.compileStreaming(Promise.resolve(response())))
+modules.push((await WebAssembly.instantiateStreaming(response())).module)
+const back = once(thread, 'message')
+thread.postMessage(modules)
+const [message] = await back
+assert.deepEqual(message.values, [42, 42, 42, 42, 42, 42])
+assert.equal(message.first, message.modules[0])
+assert.notEqual(message.first, initial)
+for (const module of message.modules) {
+  assert.ok(module instanceof WebAssembly.Module)
+  assert.equal(module.constructor, WebAssembly.Module)
+  assert.deepEqual(WebAssembly.Module.exports(module), [{ name: 'answer', kind: 'function' }])
+  assert.deepEqual([...new Uint8Array(WebAssembly.Module.customSections(module, 'x')[0])], [1, 2, 3])
+  assert.equal((await WebAssembly.instantiate(module)).exports.answer(), 42)
+}
+assert.deepEqual(await exit, [0])
+'ok'

@@ -20,7 +20,9 @@
 
 `worker_threads` 在 Android 系统引擎中使用独立 isolate，支持字符串、项目路径和文件 URL 入口、`workerData`、`parentPort`、环境数据、双向消息、异常、退出和 `terminate()`。主线程也能使用 `MessageChannel`、`MessagePort`、`receiveMessageOnPort`。普通对象、循环引用、Map、Set、BigInt、日期、正则和二进制视图按值传递。转移 ArrayBuffer 会分离发送方缓冲区，底层传输仍有复制。线程编号用于区分同一父会话的子任务，不是系统线程 ID。
 
-AndroidX 无法跨 isolate 共享 `SharedArrayBuffer`、编译后的 `WebAssembly.Module` 或本地 `MessagePort`，传入时抛出 `DataCloneError`。WASM 可以在子会话中按需读取并编译。未实现共享环境、标准流重定向、跨线程锁、调试及性能采样。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt)。
+`WebAssembly.Module` 可通过 `workerData`、`postMessage` 和结构化克隆传递，但不能列入转移列表。引擎没有导出编译对象的接口，运行库随模块保留原始字节和编译选项，在接收端重新编译。同一条消息的重复引用指向同一模块。流式编译入口会先读取完整的响应体。未经过运行库记录的外部引擎对象无法重建。见[双端往返断言](../js/test/host-contracts/parity-wasm-worker.js)。
+
+AndroidX 无法跨 isolate 直接共享 `SharedArrayBuffer` 或本地 `MessagePort`。未实现共享环境、标准流重定向、跨线程锁、调试及性能采样。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt)。
 
 ## 模块逐项对照
 
