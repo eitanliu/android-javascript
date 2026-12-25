@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { CodemodeSandbox, InlineCodemodeSandbox, loadQuickJSWasm } from '@earendil-works/pi-codemode'
+import { durableDemo } from '../durable.mjs'
+import { conversation } from './durable.mjs'
+
+const expected = {
+  status: 'done', answer: '42', sameSubmission: true, modelCalls: 2,
+  calls: [{ a: 6, b: 7, value: 42 }], nested: [],
+}
+
+// 普通工具的完整回合，重复同一 requestId 不应再发模型请求或运行工具。
+test('durableSubmission', { timeout: 15000 }, async () => {
+  assert.deepEqual(await durableDemo(), expected)
+})
+
+for (const mode of ['worker', 'inline']) {
+  // 两种内置沙箱执行相同的真实嵌套工具，验证状态、分支、工具发现和脚本失败后的下一轮。
+  test('durableCodeMode ' + mode, { timeout: 30000 }, async t => {
+    const sandbox = mode === 'worker' ? new CodemodeSandbox() : new InlineCodemodeSandbox({ wasm: loadQuickJSWasm() })
+    t.after(() => sandbox.close())
+    assert.deepEqual(await durableDemo(sandbox), { ...expected, nested: [['multiply', 'ok']] })
+    assert.deepEqual(await conversation(sandbox), {
+      offered: ['codemode'], callable: ['multiply'], values: ['42', '45', '84', '45'],
+      signature: true, globals: 'undefined,undefined,undefined,undefined,undefined',
+      recursiveRejected: true, scriptError: true, products: [42],
+    })
+  })
+}
