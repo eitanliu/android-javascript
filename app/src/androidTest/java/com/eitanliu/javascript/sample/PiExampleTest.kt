@@ -15,6 +15,14 @@ import org.junit.Test
 class PiExampleTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // DOM 示例能打开普通 HTTP 网页时，远程模型请求仍须在发送前拒绝明文连接。
+    @Test
+    fun requireHttpsForRemoteModels() = runBlocking {
+        val connection = PiConnection("http://model.example.invalid/v1")
+        val error = runCatching { PiClient(context).models(connection) }.exceptionOrNull()
+        assertEquals(R.string.pi_https_required, (error as? PiFailure)?.messageId)
+    }
+
     // 连接配置共用，历史彼此独立。显式启用实时测试后通过调试管道接收凭据，日志只输出对照指标。
     @Test
     fun checkDurableChat() = runBlocking {

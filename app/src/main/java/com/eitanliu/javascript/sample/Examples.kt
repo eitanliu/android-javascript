@@ -192,9 +192,12 @@ suspend fun runExample(context: Context, example: Example, code: String): String
     }
 }
 
+const val WEB_SCRIPT = "document.title || location.href"
+
 private fun Color.css(): String = "#" + toArgb().toUInt().toString(16).padStart(8, '0').takeLast(6)
 
-suspend fun openExamplePage(context: Context, colors: ColorScheme, engine: PageEngine): WebPage {
+suspend fun openExamplePage(context: Context, colors: ColorScheme, engine: PageEngine, url: String): WebPage {
+    if (url.isNotBlank()) return WebPage.openUrl(context, url, engine = engine)
     val label = context.getString(R.string.counter)
     return WebPage.openWith(
         context,

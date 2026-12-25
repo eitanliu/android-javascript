@@ -2,7 +2,6 @@ package com.eitanliu.javascript.sample
 
 import android.content.Context
 import android.content.res.Resources
-import android.security.NetworkSecurityPolicy
 import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.NetworkAccess
 import com.eitanliu.javascript.SandboxConnectionException
@@ -20,6 +19,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.net.URI
+
+private val localModelHosts = setOf("localhost", "127.0.0.1", "10.0.2.2", "::1")
 
 enum class PiProtocol(val api: String, val title: Int) {
     Chat("openai-completions", R.string.pi_chat_completions),
@@ -100,8 +101,8 @@ class PiClient(private val context: Context) {
         onEvent: (JsonObject) -> Unit = {},
     ): JsonObject {
         val origin = connection.origin() ?: throw PiFailure(R.string.pi_invalid_url)
-        val host = URI(origin).host.removeSurrounding("[", "]")
-        if (origin.startsWith("http:") && !NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(host)) {
+        val host = URI(origin).host.removeSurrounding("[", "]").lowercase().removeSuffix(".")
+        if (origin.startsWith("http:") && host !in localModelHosts) {
             throw PiFailure(R.string.pi_https_required)
         }
         val options = SessionOptions(

@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- 仅在线对话的独立会话授予用户选择的来源。 -->
+    <!-- 网页由 WebView 加载，在线对话仍按会话授权用户选择的来源。 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application

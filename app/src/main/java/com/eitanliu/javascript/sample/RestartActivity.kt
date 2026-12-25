@@ -15,6 +15,13 @@ import android.util.AtomicFile
 import org.json.JSONArray
 import java.io.File
 
+class EditorDrafts(
+    val example: Example,
+    val scripts: List<String>,
+    val pageUrl: String,
+    val webScript: String,
+)
+
 /** 仅在用户确认后启动。由旧进程自行退出，独立进程等到 Binder 断开后再拉起新主界面。 */
 class RestartActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
@@ -57,12 +64,18 @@ class RestartActivity : Activity() {
 
         private fun state(context: Context) = AtomicFile(File(context.noBackupFilesDir, "editor-restart"))
 
-        fun consume(context: Context): List<String>? {
+        fun consume(context: Context): EditorDrafts? {
             val state = state(context)
             if (!state.baseFile.exists()) return null
             return try {
                 val saved = JSONArray(state.readFully().decodeToString())
-                List(saved.length()) { saved.getString(it) }.takeIf { it.size == Example.entries.size + 1 }
+                val size = Example.entries.size
+                EditorDrafts(
+                    Example.valueOf(saved.getString(0)),
+                    List(size) { saved.getString(it + 1) },
+                    saved.optString(size + 1),
+                    saved.optString(size + 2, WEB_SCRIPT),
+                )
             } catch (_: Exception) {
                 null
             } finally {
@@ -70,7 +83,7 @@ class RestartActivity : Activity() {
             }
         }
 
-        fun launch(context: Context, example: Example, drafts: List<String>): Boolean {
+        fun launch(context: Context, drafts: EditorDrafts): Boolean {
             val state = state(context)
             val owner = Messenger(
                 Handler(Looper.getMainLooper()) {
@@ -81,7 +94,9 @@ class RestartActivity : Activity() {
             return try {
                 val out = state.startWrite()
                 try {
-                    out.write(JSONArray(listOf(example.name) + drafts).toString().encodeToByteArray())
+                    val saved = JSONArray(listOf(drafts.example.name) + drafts.scripts)
+                    saved.put(drafts.pageUrl).put(drafts.webScript)
+                    out.write(saved.toString().encodeToByteArray())
                     state.finishWrite(out)
                 } catch (error: Exception) {
                     state.failWrite(out)

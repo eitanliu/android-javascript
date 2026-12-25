@@ -14,7 +14,9 @@
 
 `:runtime`、`:webview` 和 `:gecko` 可以单独集成，互不依赖。示例依赖三个库，`:gecko-provider` 只依赖 `:gecko` 和官方 GeckoView。使用 AGP 内置 Kotlin、Java 17、minSdk 26、compileSdk 37.1、targetSdk 37。提供程序单独使用 minSdk 30 和 compileSdk 37.2。
 
-## Gecko 提供程序
+## WebView 渠道与 Gecko 提供程序
+
+应用内切换共用 `WebViewSelection`。官方渠道来自设备 WebView 更新服务，无法读取时解析系统提供程序配置。按应用可见性、启用状态、库声明与签名过滤。显式选择的 Chromium 包在主进程启动时注册资源，按包名隔离 WebView 目录和版本偏好。跟随系统不接管进程工厂。
 
 系统切换和应用冷启动选择共用 `WebViewFactoryProvider`，每个原生 WebView 由 `GeckoWebViewProvider` 接收调用。显式创建通过 `GeckoWebView` 覆盖页面方法，两条路径共用 `GeckoPage`。编译所需的平台声明只进入 compileOnly JAR。系统接口、启动时序与功能边界见 [Gecko WebView](GECKO.md)。
 
@@ -75,4 +77,6 @@ TLS 客户端使用不透明引用选择本脚本会话、目标、服务名和�
 
 普通对话保留模型消息，Durable 对话保留官方 JSONL 存储在内存卷中的快照。两者共用连接设置，分别提交成功回合。Durable 通过会话订阅更新文本，从本轮已提交的条目读取用量和嵌套调用。可编辑 Code Mode 和在线工具使用官方默认 Worker 沙箱，QuickJS 只接收注册工具和脚本数据。离线挂起示例使用每次独立的临时目录，关闭第一份会话后让新会话读取同一日志，结束时清理。
 
-页面模式使用真实 WebView，所有页面操作在主线程调度，页面无法调用沙箱注册的宿主函数。页面超时与销毁不等价于系统 isolate 的强制终止。
+页面模式在主线程创建 WebView。本地 HTML 通过独立的 HTTPS 基准地址加载，网址交给引擎加载。两者使用宿主应用的网络权限，页面无法调用沙箱注册的宿主函数。
+
+入口来源的文档通过 AndroidX WebKit 消息对象返回求值结果。跨站后，WebPage 只向当前主文档的确切来源传递结果端口。新文档开始加载时，旧端口关闭，未完成的调用失败。页面超时与销毁不等价于系统 isolate 的强制终止。

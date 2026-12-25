@@ -2,6 +2,7 @@ package com.eitanliu.javascript.sample
 
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -12,11 +13,14 @@ import com.eitanliu.javascript.gecko.WebViewSelection
 import com.eitanliu.javascript.webview.PageEngine
 
 class SampleApplication : Application() {
+    override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences =
+        super.getSharedPreferences(WebViewSelection.preferencesName(name), mode)
+
     override fun onCreate() {
         super.onCreate()
-        if (Build.VERSION.SDK_INT >= 30 && getProcessName() == packageName) {
+        if (Build.VERSION.SDK_INT >= 28 && getProcessName() == packageName) {
             val result = WebViewSelection.install(this, sampleProvider)
-            if (result == WebViewSelection.State.GECKO) {
+            if (result == WebViewSelection.State.GECKO || result == WebViewSelection.State.CHANNEL) {
                 WebSettings.getDefaultUserAgent(this)
                 WebViewSelection.ready(this)
             }
@@ -26,27 +30,37 @@ class SampleApplication : Application() {
 
 val sampleProvider = GeckoProvider(if (BuildConfig.DEBUG) GeckoProvider.DEBUG else GeckoProvider.RELEASE)
 
-enum class Kernel {
-    System, Page, Process;
+sealed class Kernel(val packageName: String?) {
+    data object System : Kernel(null)
+    data object Page : Kernel(null)
+    data object Process : Kernel(sampleProvider.packageName)
+    data class Channel(val name: String) : Kernel(name)
 
     companion object {
-        fun selected(context: Context): Kernel = when {
-            WebViewSelection.selected(context) != null -> Process
-            context.getSharedPreferences("page", Context.MODE_PRIVATE).getBoolean("gecko", false)
-                && sampleProvider.available(context) != null -> Page
-            else -> System
+        fun selected(context: Context): Kernel = when (val name = WebViewSelection.selected(context)) {
+            sampleProvider.packageName -> Process
+            null -> {
+                val page = context.getSharedPreferences("page", Context.MODE_PRIVATE).getBoolean("gecko", false)
+                if (page && sampleProvider.available(context) != null) Page else System
+            }
+            else -> Channel(name)
         }
     }
 
     fun select(context: Context): Boolean {
-        if (this != System && sampleProvider.available(context) == null) return false
-        if (!WebViewSelection.select(context, if (this == Process) sampleProvider else null)) return false
+        if (this == Page && sampleProvider.available(context) == null) return false
+        val saved = when (this) {
+            is Channel -> WebViewSelection.selectChannel(context, name)
+            Process -> WebViewSelection.select(context, sampleProvider)
+            Page, System -> WebViewSelection.select(context, null)
+        }
+        if (!saved) return false
         return context.getSharedPreferences("page", Context.MODE_PRIVATE).edit()
             .putBoolean("gecko", this == Page)
             .commit()
     }
 
-    fun needsRestart() = (this == Process) != (WebViewSelection.active != null)
+    fun needsRestart() = packageName != WebViewSelection.active
 
     fun engine(): PageEngine = if (this == Page && Build.VERSION.SDK_INT >= 30) {
         GeckoEngine

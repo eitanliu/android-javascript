@@ -18,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -38,6 +40,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -178,7 +181,7 @@ fun PiChatPage(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = ::back) { Text(stringResource(R.string.pi_back)) }
+                ActionIconButton(R.drawable.ic_arrow_back, R.string.pi_back, onClick = ::back)
                 Text(
                     if (wide && ready) state.connection.model else stringResource(state.title),
                     Modifier.weight(1f),
@@ -186,27 +189,21 @@ fun PiChatPage(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (wide && ready) {
-                    TextButton(enabled = !running && state.lines.isNotEmpty(), onClick = state::clear) {
-                        Text(stringResource(R.string.pi_new))
-                    }
-                }
                 if (ready) {
-                    TextButton(enabled = !running, onClick = { editing = true }) {
-                        Text(stringResource(R.string.pi_settings))
-                    }
+                    ActionIconButton(
+                        R.drawable.ic_new_chat,
+                        R.string.pi_new,
+                        enabled = !running && state.lines.isNotEmpty(),
+                        onClick = state::clear,
+                    )
+                    ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, enabled = !running) { editing = true }
                 }
             }
             if (ready && !wide) {
                 Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(16.dp)) {
-                    Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
-                            Text(state.connection.model, style = type.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(stringResource(state.connection.protocol.title), style = type.bodySmall, color = colors.onSurfaceVariant)
-                        }
-                        TextButton(enabled = !running && state.lines.isNotEmpty(), onClick = state::clear) {
-                            Text(stringResource(R.string.pi_new))
-                        }
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Text(state.connection.model, style = type.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(stringResource(state.connection.protocol.title), style = type.bodySmall, color = colors.onSurfaceVariant)
                     }
                 }
             }
@@ -293,10 +290,15 @@ fun PiChatPage(
                         state.useTool = true
                         state.prompt = resources.getString(if (state.durable) R.string.pi_code_prompt else R.string.pi_tool_prompt)
                     }) { Text(stringResource(R.string.pi_tool_example)) }
-                    Button(
+                    FilledIconButton(
                         enabled = running || state.prompt.isNotBlank(),
                         onClick = { if (running) state.task?.cancel() else send() },
-                    ) { Text(stringResource(if (running) R.string.stop else R.string.pi_send)) }
+                    ) {
+                        Icon(
+                            painterResource(if (running) R.drawable.ic_stop else R.drawable.ic_send),
+                            contentDescription = stringResource(if (running) R.string.stop else R.string.pi_send),
+                        )
+                    }
                 }
             }
         }

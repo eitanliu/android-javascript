@@ -1,8 +1,11 @@
 package com.eitanliu.javascript.sample
 
 import android.os.Bundle
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -25,9 +29,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
@@ -52,21 +58,27 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.viewModelScope
 import com.eitanliu.javascript.SandboxConnectionException
 import com.eitanliu.javascript.gecko.GeckoProvider
+import com.eitanliu.javascript.gecko.WebViewChannel
+import com.eitanliu.javascript.gecko.WebViewChannels
 import com.eitanliu.javascript.gecko.WebViewSelection
 import com.eitanliu.javascript.sample.theme.SampleTheme
 import com.eitanliu.javascript.webview.WebPage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val chat by viewModels<PiChatViewModel>()
@@ -89,18 +101,21 @@ private fun Playground(chat: PiChatViewModel) {
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val version = remember { WebView.getCurrentWebViewPackage()?.versionName }
+    val systemVersion = WebViewSelection.systemVersion ?: version
     val geckoActive = remember { GeckoProvider.isCurrent(context) }
     var installed by remember { mutableStateOf(sampleProvider.available(context)?.versionName) }
     val restored = remember { RestartActivity.consume(context) }
     var kernel by remember { mutableStateOf(Kernel.selected(context)) }
-    var current by rememberSaveable { mutableStateOf(kernel) }
+    var pageOnly by rememberSaveable { mutableStateOf(kernel == Kernel.Page) }
     var choosing by rememberSaveable { mutableStateOf(false) }
     var restarting by rememberSaveable { mutableStateOf(false) }
     var example by rememberSaveable {
         val initial = if (geckoActive) Example.Dom else Example.Sandbox
-        mutableStateOf(Example.entries.find { it.name == restored?.first() } ?: initial)
+        mutableStateOf(restored?.example ?: initial)
     }
-    var drafts by rememberSaveable { mutableStateOf(restored?.drop(1) ?: Example.entries.map { it.code }) }
+    var drafts by rememberSaveable { mutableStateOf(restored?.scripts ?: Example.entries.map { it.code }) }
+    var pageUrl by rememberSaveable { mutableStateOf(restored?.pageUrl.orEmpty()) }
+    var webScript by rememberSaveable { mutableStateOf(restored?.webScript ?: WEB_SCRIPT) }
     var piExample by rememberSaveable {
         mutableStateOf(example.takeIf { it.tab == Example.PiAi } ?: Example.PiAi)
     }
@@ -108,6 +123,7 @@ private fun Playground(chat: PiChatViewModel) {
     var failed by remember { mutableStateOf(false) }
     var task by remember { mutableStateOf<Job?>(null) }
     var page by remember { mutableStateOf<WebPage?>(null) }
+    var canGoBack by remember { mutableStateOf(false) }
     var chatting by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
@@ -120,28 +136,58 @@ private fun Playground(chat: PiChatViewModel) {
     fun reset() {
         page?.close()
         page = null
+        canGoBack = false
         output = null
         failed = false
     }
+
+    fun isWebsite() = example == Example.Dom && pageUrl.isNotBlank()
+
+    fun currentScript() = if (isWebsite()) webScript else drafts[example.ordinal]
+
+    suspend fun openPage(): WebPage {
+        val current = if (pageOnly) Kernel.Page else Kernel.System
+        val created = openExamplePage(context, colors, current.engine(), pageUrl)
+        page = created
+        if (isWebsite()) {
+            fun updateLocation(view: WebView) {
+                if (page !== created || created.isClosed) return
+                view.url?.let { pageUrl = it }
+                canGoBack = view.canGoBack()
+            }
+            updateLocation(created.view)
+            created.view.webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView, newProgress: Int) {
+                    if (newProgress == 100) updateLocation(view)
+                }
+            }
+        }
+        return created
+    }
+
+    fun pageBack() {
+        page?.takeUnless { it.isClosed }?.view?.goBack() ?: reset()
+    }
+    BackHandler(enabled = canGoBack && task == null, onBack = ::pageBack)
 
     fun run() {
         if (task != null) {
             task?.cancel()
             return
         }
-        reset()
-        val code = drafts[example.ordinal]
+        if (!isWebsite() || page?.isClosed == true) reset()
+        val code = currentScript()
+        failed = false
         task = scope.launch {
             try {
                 output = if (example == Example.Dom) {
-                    val created = openExamplePage(context, colors, current.engine())
-                    page = created
-                    created.execute(code)
+                    val active = page ?: openPage()
+                    active.execute(code)
                 } else {
                     runExample(context, example, code)
                 }
             } catch (error: Exception) {
-                reset()
+                if (page?.isClosed == true || error is CancellationException) reset()
                 if (error is CancellationException && error !is TimeoutCancellationException) {
                     output = resources.getString(R.string.stopped)
                     throw error
@@ -157,7 +203,7 @@ private fun Playground(chat: PiChatViewModel) {
             } finally {
                 task = null
             }
-        }
+        }.takeIf { it.isActive }
     }
 
     if (chatting) {
@@ -170,19 +216,23 @@ private fun Playground(chat: PiChatViewModel) {
         return
     }
     Editor(
-        version = if (example == Example.Dom && current == Kernel.Page) installed else version,
-        gecko = geckoActive || (example == Example.Dom && current == Kernel.Page),
+        version = if (example == Example.Dom && pageOnly) installed else version,
+        gecko = geckoActive || (example == Example.Dom && pageOnly),
         pending = kernel.needsRestart(),
-        onKernel = {
-            installed = sampleProvider.available(context)?.versionName
-            choosing = true
-        },
+        onKernel = { choosing = true },
         example = example,
-        code = drafts[example.ordinal],
+        code = currentScript(),
+        pageUrl = pageUrl,
+        onPageUrl = {
+            reset()
+            pageUrl = it
+        },
         running = task != null,
         output = output,
         failed = failed,
         page = page,
+        canGoBack = canGoBack,
+        onPageBack = ::pageBack,
         onSelect = { selected ->
             val next = if (selected == Example.PiAi && example.tab != Example.PiAi) piExample else selected
             if (example != next) {
@@ -192,10 +242,15 @@ private fun Playground(chat: PiChatViewModel) {
             }
         },
         onEdit = { text ->
-            drafts = drafts.toMutableList().apply { set(example.ordinal, text) }
+            if (isWebsite()) webScript = text
+            else drafts = drafts.toMutableList().apply { set(example.ordinal, text) }
         },
         onReset = {
             reset()
+            if (example == Example.Dom) {
+                pageUrl = ""
+                webScript = WEB_SCRIPT
+            }
             drafts = drafts.toMutableList().apply { set(example.ordinal, example.code) }
         },
         onRun = ::run,
@@ -209,20 +264,34 @@ private fun Playground(chat: PiChatViewModel) {
         output = resources.getString(R.string.kernel_save_error)
     }
     if (choosing) {
+        var channels by remember { mutableStateOf<List<WebViewChannel>?>(null) }
+        LaunchedEffect(Unit) {
+            val options = withContext(Dispatchers.IO) {
+                sampleProvider.available(context)?.versionName to WebViewChannels.installed(context)
+            }
+            installed = options.first
+            channels = options.second
+        }
+        val available = channels ?: return
         KernelDialog(
             selected = kernel,
             installed = installed,
+            channels = available,
+            systemVersion = systemVersion,
+            activePackage = WebViewSelection.active,
             onDismiss = { choosing = false },
             onSelect = { next ->
                 choosing = false
-                if (next.select(context)) {
-                    kernel = next
-                    restarting = next.needsRestart()
-                    if (!restarting && current != next) {
-                        if (example == Example.Dom) reset()
-                        current = next
-                    }
-                } else reportFailure()
+                scope.launch {
+                    if (withContext(Dispatchers.IO) { next.select(context) }) {
+                        kernel = next
+                        restarting = next.needsRestart()
+                        if (!restarting && pageOnly != (next == Kernel.Page)) {
+                            if (example == Example.Dom) reset()
+                            pageOnly = next == Kernel.Page
+                        }
+                    } else reportFailure()
+                }
             },
         )
     }
@@ -231,7 +300,13 @@ private fun Playground(chat: PiChatViewModel) {
             onLater = { restarting = false },
             onRestart = {
                 restarting = false
-                if (!RestartActivity.launch(context, example, drafts)) reportFailure()
+                val state = EditorDrafts(example, drafts, pageUrl, webScript)
+                scope.launch {
+                    if (page?.isClosed == false && !geckoActive && !pageOnly) {
+                        withContext(Dispatchers.IO) { CookieManager.getInstance().flush() }
+                    }
+                    if (!RestartActivity.launch(context, state)) reportFailure()
+                }
             },
         )
     }
@@ -248,6 +323,10 @@ private fun Editor(
     output: String? = null,
     failed: Boolean = false,
     page: WebPage? = null,
+    canGoBack: Boolean = false,
+    onPageBack: () -> Unit = {},
+    pageUrl: String = "",
+    onPageUrl: (String) -> Unit = {},
     onKernel: () -> Unit = {},
     onSelect: (Example) -> Unit = {},
     onEdit: (String) -> Unit = {},
@@ -260,8 +339,11 @@ private fun Editor(
     val type = MaterialTheme.typography
     val shape = RoundedCornerShape(16.dp)
     val result = remember { BringIntoViewRequester() }
+    val preview = remember { BringIntoViewRequester() }
+    val website = example == Example.Dom && pageUrl.isNotBlank()
     LaunchedEffect(output, running) {
         if (example.tab == Example.PiAi && !running && output != null) result.bringIntoView()
+        if (website && !running && page != null) preview.bringIntoView()
     }
     Surface(Modifier.fillMaxSize()) {
         Column(
@@ -279,6 +361,11 @@ private fun Editor(
                     )
                 }
                 TextButton(enabled = !running, onClick = onKernel) {
+                    Icon(
+                        painterResource(if (pending) R.drawable.ic_refresh else R.drawable.ic_kernel),
+                        contentDescription = null,
+                        modifier = Modifier.padding(end = ButtonDefaults.IconSpacing).size(ButtonDefaults.IconSize),
+                    )
                     Text(stringResource(if (pending) R.string.kernel_pending else R.string.kernel))
                 }
             }
@@ -323,6 +410,19 @@ private fun Editor(
                 }
             }
             Text(stringResource(example.hint), style = type.bodyMedium, color = colors.onSurfaceVariant)
+            if (example == Example.Dom) {
+                OutlinedTextField(
+                    value = pageUrl,
+                    onValueChange = onPageUrl,
+                    modifier = Modifier.fillMaxWidth(),
+                    readOnly = running,
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.dom_url)) },
+                    placeholder = { Text(stringResource(R.string.dom_url_hint)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                    shape = shape,
+                )
+            }
             OutlinedTextField(
                 value = code,
                 onValueChange = onEdit,
@@ -331,13 +431,14 @@ private fun Editor(
                 label = { Text(stringResource(if (example == Example.CodeMode) R.string.pi_code_mode else R.string.script)) },
                 textStyle = type.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                minLines = 8,
+                minLines = if (example == Example.Dom) 4 else 8,
                 maxLines = 13,
                 shape = shape,
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(enabled = !running, onClick = onReset) {
                     Text(stringResource(R.string.reset))
@@ -346,6 +447,11 @@ private fun Editor(
                     focus.clearFocus()
                     onRun()
                 }) {
+                    Icon(
+                        painterResource(if (running) R.drawable.ic_stop else R.drawable.ic_play),
+                        contentDescription = null,
+                        modifier = Modifier.padding(end = ButtonDefaults.IconSpacing).size(ButtonDefaults.IconSize),
+                    )
                     Text(stringResource(if (running) R.string.stop else R.string.run))
                 }
             }
@@ -367,12 +473,26 @@ private fun Editor(
                     )
                 }
             }
-            if (page != null && !running) {
-                Text(stringResource(R.string.page), style = type.titleMedium)
+            if (page != null && !page.isClosed) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (website) {
+                        ActionIconButton(
+                            R.drawable.ic_arrow_back,
+                            R.string.dom_back,
+                            enabled = canGoBack && !running,
+                            onClick = onPageBack,
+                        )
+                    }
+                    Text(stringResource(R.string.page), style = type.titleMedium)
+                }
                 key(page) {
                     AndroidView(
                         factory = { page.view },
-                        modifier = Modifier.fillMaxWidth().height(100.dp).clip(shape),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (website) 320.dp else 100.dp)
+                            .clip(shape)
+                            .bringIntoViewRequester(preview),
                     )
                 }
             }
@@ -476,6 +596,14 @@ private fun CodeModePreview() {
 private fun OutputPreview() {
     SampleTheme {
         Editor("159", Example.Dom, Example.Dom.code, output = "42")
+    }
+}
+
+@Preview
+@Composable
+private fun WebPagePreview() {
+    SampleTheme {
+        Editor("159", Example.Dom, WEB_SCRIPT, pageUrl = "https://example.org/", output = "Example Domain")
     }
 }
 

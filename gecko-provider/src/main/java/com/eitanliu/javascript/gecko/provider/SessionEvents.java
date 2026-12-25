@@ -40,6 +40,7 @@ final class SessionEvents implements GeckoSession.NavigationDelegate, GeckoSessi
     private boolean forward;
     private boolean loading;
     private boolean failed;
+    private boolean awaitingLocation;
     private String tentative;
     private String historyLocation;
     private boolean awaitingHistory;
@@ -67,6 +68,7 @@ final class SessionEvents implements GeckoSession.NavigationDelegate, GeckoSessi
     void loading(Document next) {
         close();
         snapshot = null;
+        awaitingLocation = false;
         tentative = null;
         document = next;
         current = next.url;
@@ -136,8 +138,9 @@ final class SessionEvents implements GeckoSession.NavigationDelegate, GeckoSessi
     @Override
     public void onPageStart(GeckoSession session, String url) {
         if (document == null || "about:blank".equals(url) || url.startsWith("javascript:")) return;
+        awaitingLocation = Document.network(url);
         // 进度通知可能早于导航委托。由委托拒绝跳转，避免 stop 连同后续的脚本求值一起取消。
-        if (Document.network(url) && (offline || document.local || !document.url.equals(url))) {
+        if (awaitingLocation && (offline || document.local || !document.url.equals(url))) {
             tentative = url;
             return;
         }
@@ -171,10 +174,16 @@ final class SessionEvents implements GeckoSession.NavigationDelegate, GeckoSessi
             session.stop();
             return;
         }
-        if (tentative != null && Document.network(url)) {
-            discardEvaluations();
-            tentative = null;
-            begin(url);
+        if (awaitingLocation && Document.network(url)) {
+            awaitingLocation = false;
+            if (tentative != null) {
+                tentative = null;
+                begin(url);
+                discardEvaluations();
+            } else if (!url.equals(document.url)) {
+                // 直接加载时 Gecko 可能只为入口报告开始，首次提交的地址才是重定向后的文档。
+                document = new Document(url, null, false, null);
+            }
         }
         current = document.publicUrl(url);
         location();
@@ -278,6 +287,7 @@ final class SessionEvents implements GeckoSession.NavigationDelegate, GeckoSessi
 
     @Override
     public void onPageStop(GeckoSession session, boolean success) {
+        awaitingLocation = false;
         if (tentative != null) {
             tentative = null;
             // 导航未提交，当前 Document 仍有效。

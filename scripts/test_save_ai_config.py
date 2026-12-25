@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import call, patch
 
@@ -28,6 +29,25 @@ class SetupTests(unittest.TestCase):
         ]
         self.assertEqual(setup.visible_text(layout), {"visible"})
         self.assertEqual(setup.selector("suite/a.2"), r"text=/^suite\/a\.2$/")
+
+    # 图标按无障碍描述点击，普通文字仍按文字点击，不能用输入框和密码内容定位。
+    def test_icon_selectors(self):
+        device = setup.Device("test")
+        back = setup.STRINGS["pi_back"]
+        title = setup.STRINGS["pi_ai"]
+        layout = [{"package": setup.PACKAGE, "content": [
+            {"content-desc": back},
+            {"text": title},
+            {"content-desc": "hidden", "hidden": True},
+            {"content-desc": "secret", "state": ["PASSWORD"]},
+            {"content-desc": "field", "class": "android.widget.EditText"},
+        ]}]
+        with patch.object(setup, "run", return_value=json.dumps(layout)) as run:
+            self.assertEqual(device.labels(), {back, title})
+            device.tap(back)
+            self.assertEqual(run.call_args.args[-1], "desc=/^" + back + "$/")
+            device.tap(title)
+            self.assertEqual(run.call_args.args[-1], setup.selector(title))
 
     # 前台正在生成回复时不切换界面，也不覆盖配置。
     def test_active_request(self):

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
@@ -13,8 +14,10 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
@@ -32,6 +35,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -90,7 +95,10 @@ fun PiSettingsDialog(initial: PiConnection, onDismiss: () -> Unit, onApply: (PiC
                         onClick = { protocols = true },
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text(stringResource(protocol.title)) }
+                    ) {
+                        Text(stringResource(protocol.title), Modifier.weight(1f))
+                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = protocols)
+                    }
                     DropdownMenu(expanded = protocols, onDismissRequest = { protocols = false }) {
                         PiProtocol.entries.forEach { item ->
                             DropdownMenuItem(text = { Text(stringResource(item.title)) }, onClick = {
@@ -140,8 +148,19 @@ fun PiSettingsDialog(initial: PiConnection, onDismiss: () -> Unit, onApply: (PiC
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         trailingIcon = {
-                            TextButton(enabled = !busy && url.isNotBlank(), onClick = ::models) {
-                                Text(stringResource(if (loading) R.string.pi_loading else R.string.pi_models))
+                            if (loading) {
+                                val label = stringResource(R.string.pi_loading)
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp).semantics { contentDescription = label },
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                ActionIconButton(
+                                    R.drawable.ic_refresh,
+                                    R.string.pi_models,
+                                    enabled = !busy && url.isNotBlank(),
+                                    onClick = ::models,
+                                )
                             }
                         },
                     )

@@ -21,12 +21,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.eitanliu.javascript.gecko.WebViewChannel
 import com.eitanliu.javascript.sample.theme.SampleTheme
 
 @Composable
 fun KernelDialog(
     selected: Kernel,
     installed: String?,
+    channels: List<WebViewChannel>,
+    systemVersion: String?,
+    activePackage: String?,
     onDismiss: () -> Unit,
     onSelect: (Kernel) -> Unit,
 ) {
@@ -38,38 +42,33 @@ fun KernelDialog(
         title = { Text(stringResource(R.string.kernel_title)) },
         text = {
             Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
-                Kernel.entries.forEach { option ->
-                    val (title, hint) = when (option) {
-                        Kernel.System -> R.string.kernel_system to R.string.kernel_system_note
-                        Kernel.Page -> R.string.kernel_dom to R.string.kernel_dom_note
-                        Kernel.Process -> R.string.kernel_process to R.string.kernel_process_note
-                    }
-                    val enabled = option == Kernel.System || installed != null
-                    Row(
-                        Modifier.fillMaxWidth().selectable(
-                            selected = selected == option,
-                            enabled = enabled,
-                            role = Role.RadioButton,
-                            onClick = { onSelect(option) },
-                        ).padding(vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = selected == option, enabled = enabled, onClick = null)
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                stringResource(title),
-                                style = type.titleSmall,
-                                color = if (enabled) colors.onSurface else colors.outline,
-                            )
-                            Text(
-                                stringResource(hint),
-                                style = type.bodySmall,
-                                color = if (enabled) colors.onSurfaceVariant else colors.outline,
-                            )
-                        }
-                    }
+                KernelOption(
+                    stringResource(R.string.kernel_system),
+                    systemVersion?.let { stringResource(R.string.provider, it) }
+                        ?: stringResource(R.string.kernel_system_note),
+                    selected == Kernel.System,
+                ) { onSelect(Kernel.System) }
+                channels.forEach { channel ->
+                    val option = Kernel.Channel(channel.packageName)
+                    val label = if (channel.packageName == activePackage) R.string.kernel_active else R.string.kernel_channel
+                    KernelOption(
+                        channel.description,
+                        stringResource(label, channel.version),
+                        selected == option,
+                    ) { onSelect(option) }
                 }
+                KernelOption(
+                    stringResource(R.string.kernel_dom),
+                    stringResource(R.string.kernel_dom_note),
+                    selected == Kernel.Page,
+                    installed != null,
+                ) { onSelect(Kernel.Page) }
+                KernelOption(
+                    stringResource(R.string.kernel_process),
+                    stringResource(R.string.kernel_process_note),
+                    selected == Kernel.Process,
+                    installed != null,
+                ) { onSelect(Kernel.Process) }
                 Text(
                     installed?.let { stringResource(R.string.kernel_gecko, it) }
                         ?: stringResource(R.string.kernel_missing),
@@ -81,6 +80,35 @@ fun KernelDialog(
         },
         confirmButton = {},
     )
+}
+
+@Composable
+private fun KernelOption(title: String, hint: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().selectable(
+            selected = selected,
+            enabled = enabled,
+            role = Role.RadioButton,
+            onClick = onClick,
+        ).padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, enabled = enabled, onClick = null)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (enabled) colors.onSurface else colors.outline,
+            )
+            Text(
+                hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (enabled) colors.onSurfaceVariant else colors.outline,
+            )
+        }
+    }
 }
 
 @Composable
@@ -103,7 +131,11 @@ fun RestartDialog(onLater: () -> Unit, onRestart: () -> Unit) {
 @Composable
 private fun KernelPreview() {
     SampleTheme {
-        KernelDialog(Kernel.System, "162.0.20261218144139", {}, {})
+        val channels = listOf(
+            WebViewChannel("com.google.android.webview", "Google WebView", "159.0.8154.107"),
+            WebViewChannel("com.google.android.webview.beta", "Google WebView Beta", "161.0.8219.7"),
+        )
+        KernelDialog(Kernel.System, "162.0.20261218144139", channels, channels.first().version, null, {}, {})
     }
 }
 
@@ -111,7 +143,7 @@ private fun KernelPreview() {
 @Composable
 private fun KernelUnavailablePreview() {
     SampleTheme {
-        KernelDialog(Kernel.System, null, {}, {})
+        KernelDialog(Kernel.System, null, emptyList(), null, null, {}, {})
     }
 }
 

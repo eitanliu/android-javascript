@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:networkSecurityConfig="@xml/test_network">
+        <activity
+            android:name="com.eitanliu.javascript.webview.PageTestActivity"
+            android:exported="false" />
+    </application>
+</manifest>

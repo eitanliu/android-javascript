@@ -61,16 +61,17 @@ def select_device(listing, wanted):
     return online[0]
 
 
-def selector(text):
-    return "text=/^" + re.escape(text).replace("/", r"\/") + "$/"
+def selector(text, description=False):
+    field = "desc" if description else "text"
+    return field + "=/^" + re.escape(text).replace("/", r"\/") + "$/"
 
 
-def visible_text(layout):
+def visible_text(layout, field="text"):
     return {
-        item["text"]
+        item[field]
         for window in layout if window.get("package") == PACKAGE
         for item in window.get("content", [])
-        if item.get("text") and not item.get("off-screen") and not item.get("hidden")
+        if item.get(field) and not item.get("off-screen") and not item.get("hidden")
         and item.get("class") != "android.widget.EditText"
         and "PASSWORD" not in item.get("state", [])
     }
@@ -80,13 +81,16 @@ class Device:
     def __init__(self, serial):
         self.serial = serial
         self.option = "--device=" + serial
+        self.icons = set()
 
     def adb(self, *args, error):
         return run("adb", "-s", self.serial, "shell", *args, error=error)
 
     def labels(self):
         raw = run("android", "layout", self.option, "--flat", error="无法读取示例界面，请解锁设备后重试。")
-        return visible_text(json.loads(raw))
+        layout = json.loads(raw)
+        self.icons = visible_text(layout, "content-desc")
+        return visible_text(layout) | self.icons
 
     def wait(self, condition, error, seconds=15):
         end = time.monotonic() + seconds
@@ -99,7 +103,7 @@ class Device:
             time.sleep(0.2)
 
     def tap(self, text):
-        run("android", "input", "tap", self.option, "--wait=3000", selector(text),
+        run("android", "input", "tap", self.option, "--wait=3000", selector(text, text in self.icons),
             error="无法点击目标控件，请检查设备是否解锁、界面是否被遮挡。")
 
     def open_settings(self, durable=False):

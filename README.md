@@ -4,7 +4,7 @@
 
 基于 Android 系统 WebView 提供程序的 Kotlin JavaScript 运行库。无页面脚本使用 `:runtime`，需要 DOM 的脚本使用 `:webview`，`:app` 提供可运行示例。
 
-[实施计划](docs/plans/ROADMAP.md) · [工程结构](docs/ARCHITECTURE.md) · [Gecko WebView 与内核切换](docs/GECKO.md) · [Node.js 模块兼容清单](docs/NODE_MODULES.md) · [剩余接口复核](docs/NODE_FOLLOWUP.md) · [测试规范](docs/TESTING.md)
+[实施计划](docs/plans/ROADMAP.md) · [工程结构](docs/ARCHITECTURE.md) · [Node.js 模块兼容清单](docs/NODE_MODULES.md) · [剩余接口复核](docs/NODE_FOLLOWUP.md) · [测试规范](docs/TESTING.md)
 
 构建使用 Gradle 9.9.4、AGP 9.5.3、Kotlin 2.5.0、Android SDK 37.1、NDK 30.0.16248370 和 CMake 4.4.5。Gradle 守护进程按工程配置使用 JDK 25，Android 编译目标为 Java 17。在 Android Studio 直接运行 `app`，或在根目录执行 `./gradlew :app:assembleDebug`。首次构建时 Gradle 自动下载 Node.js 24.24.0 和配套 npm，缓存到项目的 `.gradle/nodejs/`，并按锁文件安装 JavaScript 依赖。接口对照使用相同版本的 Node.js。
 
@@ -39,16 +39,6 @@ JitPack 只发布三个库的 Release AAR。`gecko` 是客户端，使用时还�
 ### 本地接入
 
 在 Android 工程中按需依赖 `implementation(project(":runtime"))` 或 `implementation(project(":webview"))`。示例位于 [Examples.kt](app/src/main/java/com/eitanliu/javascript/sample/Examples.kt)。单独拷贝 AAR 需另行提供其 Gradle 依赖，库不内嵌 V8、Node 或 Chromium。
-
-### Gecko WebView
-
-Android 11 起可选用独立的 `:gecko-provider` APK。构建该模块还需要 Android SDK 37.2。执行 `./gradlew :gecko-provider:assembleDebug :app:assembleDebug`，在同一设备上安装两个 Debug APK，在示例顶部选择「内核」。
-
-- 仅 DOM 使用 Gecko。新页面通过 `GeckoProvider(GeckoProvider.DEBUG).create(context)` 创建，不更换进程工厂，沙箱和 Node.js 继续使用系统服务。
-- 整个应用使用 Gecko。保存选择并冷启动主进程，原生 `WebView(context)` 走 Gecko。该方式依赖非 SDK 接口，适合在受控设备验证。
-- 系统切换。需要设备预先认可提供程序的包和签名，普通设备安装 APK 不会自动增加系统候选。
-
-Gecko 提供页面与 DOM，不实现 AndroidX JavaScriptEngine 的独立沙箱。签名校验、正式包、接入代码、数据隔离、系统切换与还原见 [接入说明](docs/GECKO.md)。
 
 ### 系统沙箱
 
@@ -152,18 +142,6 @@ await text(Readable.fromWeb(response.body))
 
 [独立网络用例](app/src/androidTest/assets/node-client.cjs)可以在原生 Node.js 和系统引擎中直接运行。它在同一来源对照 `http.get()` 或 `https.get()` 与 `fetch()`，不需要第三方 npm 包。流式读写、错误与证书策略见[兼容清单](docs/NODE_MODULES.md)。
 
-### Pi AI 示例
-
-选择「Pi AI → 在线对话 → 配置连接」，填写 Base URL、API Key 和模型。可从服务获取模型列表，也可手动输入。应用配置后发送消息，或点击「工具示例」再发送，查看工具调用、结果回传和模型回复。连接信息只保存在内存中。原有「运行」仍执行无需密钥的离线示例。
-
-在「Pi AI」的示例菜单选择「Pi Durable」提交消息并读取助手记录，选择「挂起与恢复」或「SQLite 恢复」在新会话中接续工具任务，选择「Code Mode」在默认 Worker 的内置 QuickJS 沙箱中执行可编辑代码。进入「Durable 对话」可用同一份连接配置测试真实模型、流式回复和嵌套工具。原生 Node.js 与 Android 双向恢复及复测命令见 [Pi Durable 接入说明](docs/PI_AI.md)。
-
-主分支与 `sqlite-wasm` 使用官方 SQLite WASM，支持 `node:sqlite` 的同步语句和回调。文件写入在脚本交付结果前完成。独立的 `sqlite-native` 分支使用宿主 SQLite 实时访问文件。选型、共享内存和同步调用限制见 [Worker 与 SQLite 双端对照](docs/WORKER_SQLITE.md)。
-
-调试版可以使用[设置脚本](scripts/save_ai_config.py)读取本项目的 `local.properties`。执行 `python3 scripts/save_ai_config.py --list-models` 查询模型，设备选择、导入和验证见[配置说明](docs/AI本地代理配置.md)。
-
-执行 `./gradlew testPiAi` 可重跑原生 Node.js 与隔离环境对照。示例使用 [Pi AI](https://docs.earendil.com/pi/latest/ai) 原始 npm 模块。开发机配置导入、直接调用和真实服务验证见[运行说明](docs/PI_AI.md)。
-
 ### 回环服务
 
 创建服务对象不会自动监听。宿主通过 `SocketAccess.listeners` 授权允许绑定的本机 IP 和端口，出站与域名查询权限不包含监听权限。下面的示例只允许系统在 `127.0.0.1` 分配临时端口，脚本通过 `address()` 取得实际端口。
@@ -196,6 +174,14 @@ runtime.openSession(options).use { session ->
 
 ### WebView 页面
 
+直接打开 HTTP 或 HTTPS 网址，或传入本地 HTML。两种页面都可以加载网络资源、点击链接和跟随重定向。联网需要宿主声明 `INTERNET` 权限，HTTP 遵循应用的网络安全配置。
+
+```kotlin
+WebPage.openUrl(context, "https://example.org/").use { page ->
+    val title = page.evaluate("document.title")
+}
+```
+
 ```kotlin
 WebPage.open(
     context,
@@ -212,6 +198,34 @@ WebPage.open(
 }
 ```
 
-页面使用独立的随机 HTTPS 来源，默认阻止外部资源、导航、文件和内容访问。需要显示时将 `page.view` 挂到界面，持有页面直至移除并调用 `close()`。页面和脚本应由宿主信任，不能把 WebView 当作可强制终止的计算沙箱。
+显示页面时将 `page.view` 挂到界面，使用结束后调用 `close()`。`documentStart` 只在与入口同源的文档中执行。跳转到新文档会中断旧文档未完成的求值，加载后可以继续调用 `evaluate` 和 `execute`。
+
+示例的「DOM」页可输入网址，留空运行本地计数器。网页脚本默认读取标题，点击链接后再次运行可读取当前页面。有浏览历史时，系统返回键先回到上一页。
+
+### 官方 WebView 渠道
+
+Android 9 起，示例的「内核」列表显示设备配置中已安装、已启用且签名匹配的渠道，如 Stable、Beta、Dev 和 Canary。选定后重启应用生效，选择「跟随系统」可恢复。切换只影响当前应用，不改系统首选项。不同渠道分别保存站点数据。接入条件与非 SDK 接口限制见[内核切换说明](docs/GECKO.md)。
+
+### Gecko WebView
+
+Android 11 起可选用独立的 `:gecko-provider` APK。构建该模块还需要 Android SDK 37.2。执行 `./gradlew :gecko-provider:assembleDebug :app:assembleDebug`，在同一设备上安装两个 Debug APK，在示例顶部选择「内核」。
+
+- 仅 DOM 使用 Gecko。新页面通过 `GeckoProvider(GeckoProvider.DEBUG).create(context)` 创建，不更换进程工厂，沙箱和 Node.js 继续使用系统服务。
+- 整个应用使用 Gecko。保存选择并冷启动主进程，原生 `WebView(context)` 走 Gecko。该方式依赖非 SDK 接口，适合在受控设备验证。
+- 系统切换。需要设备预先认可提供程序的包和签名，普通设备安装 APK 不会自动增加系统候选。
+
+Gecko 提供页面与 DOM，不实现 AndroidX JavaScriptEngine 的独立沙箱。签名校验、正式包、接入代码、数据隔离、系统切换与还原见 [Gecko WebView 与内核切换](docs/GECKO.md)。
+
+### Pi AI 示例
+
+选择「Pi AI → 在线对话 → 配置连接」，填写 Base URL、API Key 和模型。可从服务获取模型列表，也可手动输入。应用配置后发送消息，或点击「工具示例」再发送，查看工具调用、结果回传和模型回复。连接信息只保存在内存中。原有「运行」仍执行无需密钥的离线示例。
+
+在「Pi AI」的示例菜单选择「Pi Durable」提交消息并读取助手记录，选择「挂起与恢复」或「SQLite 恢复」在新会话中接续工具任务，选择「Code Mode」在默认 Worker 的内置 QuickJS 沙箱中执行可编辑代码。进入「Durable 对话」可用同一份连接配置测试真实模型、流式回复和嵌套工具。原生 Node.js 与 Android 双向恢复及复测命令见 [Pi Durable 接入说明](docs/PI_AI.md)。
+
+主分支与 `sqlite-wasm` 使用官方 SQLite WASM，支持 `node:sqlite` 的同步语句和回调。文件写入在脚本交付结果前完成。独立的 `sqlite-native` 分支使用宿主 SQLite 实时访问文件。选型、共享内存和同步调用限制见 [Worker 与 SQLite 双端对照](docs/WORKER_SQLITE.md)。
+
+调试版可以使用[设置脚本](scripts/save_ai_config.py)读取本项目的 `local.properties`。执行 `python3 scripts/save_ai_config.py --list-models` 查询模型，设备选择、导入和验证见[配置说明](docs/AI本地代理配置.md)。
+
+执行 `./gradlew testPiAi` 可重跑原生 Node.js 与隔离环境对照。示例使用 [Pi AI](https://docs.earendil.com/pi/latest/ai) 原始 npm 模块。开发机配置导入、直接调用和真实服务验证见[运行说明](docs/PI_AI.md)。
 
 [兼容范围](docs/COMPATIBILITY.md) · [验证记录](docs/TESTING.md)

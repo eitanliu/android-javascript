@@ -7,11 +7,20 @@
 | 方式 | 页面创建 | 影响范围 | 生效与恢复 |
 | --- | --- | --- | --- |
 | 跟随系统 | `WebView(context)` | 当前设备已选的实现 | 默认路径 |
+| 指定官方渠道 | `WebViewSelection.selectChannel` 与 `install` | 应用主进程和依赖该包的脚本服务 | Android 9 起，冷启动生效，选择跟随系统后重启恢复 |
 | 显式创建 | `provider.create(context)` | 本次新建的页面 | 立即生效，下次创建普通 WebView 即可使用进程默认内核 |
 | 应用冷启动 | `WebViewSelection.select` 与 `install` | 宿主主进程的原生构造器、静态接口与 AndroidX WebKit | 选择后冷启动。保存 null 后重启恢复系统选择 |
 | 系统切换 | 开发者选项中的 WebView 实现 | 使用系统 WebView 的应用 | 仅适用于已配置候选的系统镜像。切回原提供程序并重新启动使用方 |
 
 需要同时使用 DOM 和 AndroidX JavaScriptEngine 时，推荐显式创建。Gecko 提供网页 JavaScript 和 DOM，没有 AndroidX JavaScriptSandbox 服务。进程或系统选用 Gecko 后，依赖该服务的沙箱、Node.js 和 npm 示例会报告不支持。现有会话不会转到网页执行。
+
+## 官方 WebView 渠道
+
+示例每次打开「内核」都通过 `WebViewChannels.installed(context)` 读取本机渠道。Android 9 起可以指定包名，使用此功能无需安装 Gecko。菜单保留「跟随系统」，并列出当前用户已安装且启用的候选包及版本。保存选择和主进程启动时重新核对系统配置、包信息、WebViewLibrary 和签名。无固定发行证书的候选只接受系统预装包或其更新。
+
+在工作线程调用 `WebViewSelection.selectChannel(context, channel.packageName)` 保存选择。只有应用下次冷启动才会切换，不改变系统或其他应用的内核。启动接入见下方「主进程冷启动」。每个指定包使用独立的网页数据目录和 Chromium 版本偏好，跟随系统时使用原目录。AndroidX JavaScriptEngine 能力取决于实际加载的包及其服务。
+
+示例从已打开的 Chromium 网页立即重启时会先刷新 Cookie。网页的 `localStorage` 由浏览器异步写入，刚修改就结束进程可能来不及保存。四个渠道的冷启动、网页渲染、脚本执行和数据隔离结果见[测试记录](TESTING.md)。
 
 ## 构建与安装
 
@@ -85,6 +94,7 @@ view.loadDataWithBaseURL(
 
 ```kotlin
 import android.app.Application
+import android.content.SharedPreferences
 import android.webkit.WebSettings
 import com.eitanliu.javascript.gecko.GeckoProvider
 import com.eitanliu.javascript.gecko.WebViewSelection
@@ -94,9 +104,13 @@ class HostApplication : Application() {
         val target = GeckoProvider()
     }
 
+    override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences =
+        super.getSharedPreferences(WebViewSelection.preferencesName(name), mode)
+
     override fun onCreate() {
         super.onCreate()
-        if (WebViewSelection.install(this, target) == WebViewSelection.State.GECKO) {
+        val state = WebViewSelection.install(this, target)
+        if (state == WebViewSelection.State.GECKO || state == WebViewSelection.State.CHANNEL) {
             WebSettings.getDefaultUserAgent(this)
             WebViewSelection.ready(this)
         }
@@ -104,7 +118,7 @@ class HostApplication : Application() {
 }
 ```
 
-在宿主清单注册 Application，或者把初始化逻辑合入现有 Application。选择列表与启动时传给 `install` 的可信包必须一致。以上示例针对 Release，调试时传入对应的 Debug 包。
+在宿主清单注册 Application，或者把初始化逻辑合入现有 Application。只使用官方渠道时调用 `WebViewSelection.install(this)`。额外支持 Gecko 时传入宿主认可的提供程序，以上示例针对 Release，调试时传入对应的 Debug 包。
 
 ```kotlin
 val saved = WebViewSelection.select(context, HostApplication.target)
@@ -114,7 +128,7 @@ val active = WebViewSelection.active
 
 `saved` 表示选择写入成功，`pending` 是下一次启动要加载的包名，`active` 是当前已由应用安装的工厂包名。选择跟随系统时调用 `WebViewSelection.select(context, null)`。只有下一次冷启动才会改变主进程的工厂，重新创建 Activity 不足以切换。宿主应先完成自己的状态保存，重启动作见 [RestartActivity](../app/src/main/java/com/eitanliu/javascript/sample/RestartActivity.kt)。
 
-该入口使用 Android [非 SDK 接口](https://developer.android.com/guide/app-compatibility/restrictions-non-sdk-interfaces)，具有系统版本和厂商限制。必须早于 WebView、CookieManager、WebSettings 和 AndroidX WebKit 的首次初始化，注意某些 ContentProvider 会早于 Application.onCreate 执行。初始化期间不要从其他线程并行创建 WebView。其他进程和低版本设备会跳过。若工厂已经初始化、访问受限、上一次装载中断或重新校验失败，保留现有系统路径并清除无效选择。不要在同一进程反复装载多个工厂。启动标记由 `ready` 在工厂确认后清除。
+该入口使用 Android [非 SDK 接口](https://developer.android.com/guide/app-compatibility/restrictions-non-sdk-interfaces)，具有系统版本和厂商限制。必须早于 WebView、CookieManager、WebSettings 和 AndroidX WebKit 的首次初始化，注意某些 ContentProvider 会早于 Application.onCreate 执行。初始化期间不要从其他线程并行创建 WebView。其他进程和低版本设备会跳过。若工厂已经初始化、访问受限、上一次装载中断或重新校验失败，保留现有系统路径并清除无效选择。启动标记由 `ready` 在工厂确认后清除。若 Chromium 数据目录已切换后发生初始化异常，当前启动可能失败，下次冷启动恢复跟随系统，避免在同一进程混用两个版本。
 
 ## 系统集成
 

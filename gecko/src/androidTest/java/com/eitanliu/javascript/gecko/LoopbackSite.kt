@@ -9,7 +9,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 
 /** 仅绑定模拟器自身回环地址，不访问外部站点。 */
-class LoopbackSite(port: Int = 0) : AutoCloseable {
+class LoopbackSite(port: Int = 0, private val redirectTo: String? = null) : AutoCloseable {
     private val server = ServerSocket().apply {
         reuseAddress = true
         bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port))
@@ -55,6 +55,11 @@ class LoopbackSite(port: Int = 0) : AutoCloseable {
             data.append(reader.read().toChar())
         }
         if (path != "/favicon.ico") requests.offer(path)
+        if (path == "/redirect" && redirectTo != null) {
+            val headers = "HTTP/1.1 302 Found\r\nLocation: $redirectTo\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            socket.getOutputStream().write(headers.encodeToByteArray())
+            return
+        }
         val html = "<!doctype html><title>$path</title><body>" +
             "<a id=link href='/second'>next</a><a id=blocked href='/blocked'>stop</a>" +
             "<p id=echo>$data</p><p id=header>" + headers["x-example"] + "</p>" +
