@@ -25,6 +25,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.DataInputStream
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -200,7 +201,13 @@ private class Session(
             check(wasmCodecs)
             require(codec == "brotli" || codec == "zstd")
             val bytes = withContext(Dispatchers.IO) {
-                context.assets.open("$RUNTIME_ASSETS/$codec.wasm").use { it.readBytes() }
+                DataInputStream(context.assets.open("$RUNTIME_ASSETS/$codec.wasm")).use { input ->
+                    // Android 资源流的 available() 返回剩余字节数，直接填充交给沙箱的数组。
+                    val data = ByteArray(input.available())
+                    input.readFully(data)
+                    check(input.read() == -1) { "Unexpected $codec.wasm length" }
+                    data
+                }
             }
             isolate.provideNamedData(name, bytes)
         }
