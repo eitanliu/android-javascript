@@ -79,6 +79,12 @@
 | NodeExecutionEnv 默认监听 | 24/24 | 24/24 | 文件视图、目录分页、递归监听、软链接、参数、管道、超时和中止 |
 | NodeExecutionEnv 轮询 | 24/24 | 24/24 | 同一组环境断言，轮询间隔 100 毫秒 |
 
+## 进程中断
+
+[原生进程](../js/examples/pi-ai/test/interruption.test.mjs)和[Android 独立测试进程](../runtime/src/androidTest/java/com/eitanliu/javascript/DurableInterruptionTest.kt)各自对 SQLite 和 JSONL 执行同一份[中断脚本](../js/examples/pi-ai/test/interruption.mjs)。第一个进程在工具挂起后被终止，第二个进程提交下一次工具结果，在恢复脚本执行时被终止。两次都没有关闭 Harness。第三个进程只读取存储，三阶段实际执行的标签依次只有 one、two、three，最终结果包含三个标签。挂起时的重启计数为 0，重放中断后为 1。
+
+Android 测试等待每阶段脚本结果交付，再由非导出的测试服务在解绑时终止自身。测试确认了进程退出和新进程接续。SQLite WASM 在脚本交付前写回文件，未写回的提交仍可能在进程异常退出时丢失，详见[存储边界](WORKER_SQLITE.md)。
+
 ## 复测入口
 
 按 [Pi AI 验证说明](PI_AI.md)准备测试 APK。令 `PI_EXAMPLES` 指向上述版本的 `packages/durable/test/examples`，在项目根目录运行 `node js/examples/pi-ai/test/examples/run.mjs --source "$PI_EXAMPLES" --device "$ANDROID_SERIAL"`。可加 `--only 16,18` 指定编号。结果写入 `build/pi-durable/`。例行构建不下载上游仓库。

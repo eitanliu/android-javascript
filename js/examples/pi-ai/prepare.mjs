@@ -96,6 +96,7 @@ if (testing) {
   files.add('node_modules/@earendil-works/pi-durable/dist/images/pi-images/node-worker.js')
   files.add('test/examples/observe.mjs')
   files.add('test/conformance.mjs')
+  files.add('test/interruption.mjs')
   files.add('test/durable.mjs')
   files.add('test/durable-exchange.mjs')
   files.add('test/recovery.mjs')

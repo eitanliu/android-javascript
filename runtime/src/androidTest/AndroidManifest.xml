@@ -5,5 +5,9 @@
             android:name="com.eitanliu.javascript.ProcessControlService"
             android:exported="false"
             android:process=":process_controls" />
+        <service
+            android:name="com.eitanliu.javascript.DurableInterruptionService"
+            android:exported="false"
+            android:process=":durable_interruption" />
     </application>
 </manifest>
