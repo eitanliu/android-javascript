@@ -7,6 +7,7 @@ module.exports = function officialHarness(load, file, usesThreadPool, observesRe
   const delay = setTimeout
   const checks = []
   const knownGlobals = new Set()
+  let hasInspector = Boolean(process.features.inspector)
   const cases = []
   const pending = new Set()
   const originalExit = new Set(process.listeners('exit'))
@@ -140,9 +141,33 @@ module.exports = function officialHarness(load, file, usesThreadPool, observesRe
     if (id === 'node:test') return test
     return load(id)
   }
+  // Android 不公开 V8 调试端口。仅为已审阅的本地 Session 用例验证实际命令往返，不修改进程特性。
+  async function supportsLocalInspector() {
+    if (!load('node:module').isBuiltin('node:inspector')) return false
+    const { Session } = load('node:inspector')
+    const session = new Session()
+    try {
+      session.connect()
+      const response = await new Promise((resolve, reject) => {
+        session.post('Runtime.evaluate', { expression: '1 + 1' }, (error, value) => {
+          if (error) reject(error)
+          else resolve(value)
+        })
+      })
+      assert.strictEqual(response.exceptionDetails, undefined)
+      assert.strictEqual(response.result.type, 'number')
+      assert.strictEqual(response.result.value, 2)
+      return true
+    } finally {
+      session.disconnect()
+    }
+  }
   /* official helpers */
   return async function execute(run) {
     try {
+      if (file === 'test/parallel/test-inspector-module.js' && process.platform === 'android') {
+        hasInspector = await supportsLocalInspector()
+      }
       // 只对显式使用上游 allowGlobals 的用例记录基线，避免枚举时触发全局惰性 getter。
       const originalKeys = common.allowGlobals && new Set(Object.keys(globalThis))
       await run(requireModule, absolute, absolute.slice(0, -file.split('/').at(-1).length - 1), observe)

@@ -1,0 +1,118 @@
+import { readFile } from 'node:fs/promises'
+
+// 只登记脚本实际调用或断言的公开路径。模块别名、未调用的继承方法和未启用的实验分支不随之计入。
+function paths(module, type, names) {
+  return Object.fromEntries(names.split(' ').map(name => ['node:' + module + '.' + name, type]))
+}
+
+function inspectorEvents(module) {
+  const session = module + '.Session'
+  const proto = session + '.prototype'
+  return {
+    ...paths(module, 'call', 'url'),
+    ...paths(module, 'error', 'waitForDebugger Network DOMStorage'),
+    ...paths(module, 'event', 'console NetworkResources'),
+    ...paths(module, 'constructor', 'Session'),
+    ...paths(session, 'constructor', 'EventEmitterAsyncResource'),
+    ...paths(session, 'call', 'init getEventListeners getMaxListeners setMaxListeners listenerCount'),
+    ...paths(session, 'event', 'once on addAbortListener errorMonitor'),
+    ...paths(session, 'value', 'EventEmitter usingDomains captureRejections captureRejectionSymbol defaultMaxListeners'),
+    ...paths(session, 'value', 'kMaxEventTargetListeners kMaxEventTargetListenersWarned'),
+    ...paths(proto, 'call', 'connect disconnect post setMaxListeners getMaxListeners listenerCount'),
+    ...paths(proto, 'call', 'removeListener off removeAllListeners listeners rawListeners eventNames'),
+    ...paths(proto, 'event', 'emit addListener on prependListener once prependOnceListener'),
+    ...paths(proto, 'error', 'connectToMainThread'),
+  }
+}
+
+export const runtimeEvidence = {
+  'parity-http2-frames': {
+    'node:http2.connect': 'call',
+    'node:http2.sensitiveHeaders': 'value',
+    'node:stream.Duplex': 'constructor',
+    'node:stream.Duplex.prototype.push': 'call',
+    'node:events.once': 'call',
+    'node:process.nextTick': 'call',
+  },
+  'parity-http2-session': {
+    ...paths('http2', 'call', 'connect performServerHandshake createServer createSecureServer'),
+    'node:http2.connect[Symbol.for("nodejs.util.promisify.custom")]': 'call',
+    ...paths('http2.constants', 'value', 'NGHTTP2_SESSION_CLIENT NGHTTP2_SESSION_SERVER NGHTTP2_CANCEL'),
+    'node:http2.Http2ServerRequest.prototype.on': 'event',
+    'node:http2.Http2ServerRequest.prototype.url': 'getter',
+    ...paths('http2.Http2ServerResponse.prototype', 'call', 'writeHead addTrailers end'),
+    'node:stream.duplexPair': 'call',
+    'node:events.once': 'call',
+    'node:util.promisify': 'call',
+    'node:util.promisify.custom': 'value',
+  },
+  'parity-http2-flow-control': {
+    ...paths('http2', 'call', 'connect performServerHandshake'),
+    'node:http2.constants.NGHTTP2_CANCEL': 'value',
+    'node:stream.duplexPair': 'call',
+    'node:events.once': 'call',
+  },
+  'parity-inspector-events': {
+    ...inspectorEvents('inspector'),
+    ...inspectorEvents('inspector/promises'),
+  },
+  'parity-inspector-session': {
+    ...paths('inspector', 'value', 'console Network NetworkResources DOMStorage'),
+    ...paths('inspector/promises', 'value', 'console Network NetworkResources DOMStorage'),
+    'node:inspector.Session': 'constructor',
+    'node:inspector/promises.Session': 'constructor',
+    ...paths('inspector.Session.prototype', 'call', 'connect post disconnect'),
+    ...paths('inspector/promises.Session.prototype', 'call', 'connect post disconnect'),
+    // 回调会话实收通知。Promise 会话只保证注册成功，网络检查关闭时不应收到对应事件。
+    'node:inspector.Session.prototype.on': 'event',
+    'node:inspector/promises.Session.prototype.on': 'call',
+    'node:events.EventEmitter': 'prototype',
+  },
+  'parity-v8-runtime': {
+    // 普通启动状态下的对象身份、isBuildingSnapshot 和注册失败，不代表能够生成启动快照。
+    'node:v8.startupSnapshot': 'value',
+  },
+  'parity-memory-module-register': {
+    'node:module.register': 'error',
+    'node:module.registerHooks': 'call',
+  },
+  'parity-module-register': {
+    ...paths('module', 'call', 'register Module.register registerHooks'),
+    ...paths('worker_threads', 'value', 'isMainThread isInternalThread parentPort'),
+    'node:path.basename': 'call',
+  },
+  'parity-memory-module-register-files': {
+    'node:module.register': 'call',
+    ...paths('fs', 'call', 'mkdtempSync realpathSync writeFileSync readFileSync rmSync'),
+    'node:url.pathToFileURL': 'call',
+    'global.URL': 'constructor',
+    'global.TextDecoder': 'constructor',
+  },
+}
+
+// host-contracts 的同名文件验证真正的本地加载，必须与仅验证注册失败的契约分开。
+const hostFiles = new Map([
+  ['parity-module-register', 'parity-module-register'],
+  ['parity-memory-module-register-files', 'parity-memory-module-register'],
+])
+
+export async function runtimeCases() {
+  const cases = []
+  for (const [name, verificationTypes] of Object.entries(runtimeEvidence)) {
+    const host = hostFiles.get(name)
+    const category = host ? 'integration' : 'behavior'
+    const folder = host ? 'host-contracts' : 'contracts'
+    const filename = (host ?? name) + '.js'
+    const source = await readFile(new URL('../test/' + folder + '/' + filename, import.meta.url), 'utf8')
+    const apis = Object.keys(verificationTypes)
+    const item = {
+      id: category + '/' + name, category, filename: folder + '/' + filename,
+      apis, verifiedApis: apis, verificationTypes,
+      modules: [...new Set(apis.map(api => api.split('.')[0]))],
+      source: source + "\nreturn 'ok'",
+    }
+    if (name.startsWith('parity-memory-')) item.mode = 'memory'
+    cases.push(item)
+  }
+  return cases
+}

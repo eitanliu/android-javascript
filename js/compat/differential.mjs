@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { evidence } from './behavior-evidence.mjs'
+import { runtimeCases } from './runtime-evidence.mjs'
 
 const hostFiles = new Set(['parity-fs-overloads', 'parity-stream-write', 'parity-path-component'])
 const checks = {
@@ -215,5 +216,6 @@ export async function differentialCases() {
     }
     return JSON.stringify(checks)
   `))
+  cases.push(...await runtimeCases())
   return cases
 }

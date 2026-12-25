@@ -86,7 +86,9 @@ function androidBoundary(id, row) {
     return 'Android 没有 SIGINFO。信号 29 已用于 SIGIO 和 SIGPOLL。'
   }
   if (id.startsWith('node:inspector.') || id.startsWith('node:inspector/promises.')) {
-    return '系统引擎未公开 Inspector 调试会话。无法从该入口取得调试对象或其成员。'
+    if (id.endsWith('.open')) return '系统引擎未公开远程调试端口，脚本内会话不能启动原生调试服务。'
+    if (id.endsWith('.close')) return '当前会话没有可关闭的原生调试服务，本地 Session 由 disconnect 释放。'
+    return '该功能需要系统引擎公开对应的调试协议能力。'
   }
   if (id === 'node:tls.TLSSocket.prototype.getFinished') return '系统 TLS 接口未公开本端 Finished 验证数据。'
   if (id === 'node:tls.TLSSocket.prototype.getPeerFinished') return '系统 TLS 接口未公开对端 Finished 验证数据。'
@@ -94,7 +96,6 @@ function androidBoundary(id, row) {
     return '默认会话保留 Android 运行库身份。可选 useNodeReleaseMetadata 使用构建时 Node.js 发行信息。'
   }
   if (id === 'node:process.noProcessWarnings') return '该字段随 --no-warnings 启动选项设置，默认会话未启用。'
-  if (/^node:module\.(Module\.)?register$/.test(id)) return '异步模块加载钩子需要单独的执行上下文。同步 registerHooks 不提供该接口。'
   if (/^node:module\.(Module\.)?(enableCompileCache|flushCompileCache|getCompileCacheDir)$/.test(id)) {
     return '系统引擎未提供模块编译缓存的持久化接口。已加载模块缓存与编译产物不同。'
   }

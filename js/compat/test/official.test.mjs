@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import officialHarness from '../common.cjs'
 import { NodeReferenceAdapter } from '../node.mjs'
 import { discoverOfficial, officialCases } from '../official.mjs'
 import { executeSuite } from '../protocol.mjs'
@@ -34,6 +37,10 @@ test('officialDiscovery', async t => {
     'parallel/test-dynamic.js': "require(process.argv[2])",
     'internet/test-site.js': "require('node:http')",
     'parallel/test-http2-getpackedsettings.js': "require('node:http2').getPackedSettings()",
+    'parallel/test-http2-perform-server-handshake.js': "require('node:http2').performServerHandshake",
+    'parallel/test-inspector-module.js': "require('inspector').Session",
+    'parallel/test-unreviewed-inspector.js': "require('node:inspector/promises').Session",
+    'parallel/test-v8-startup-snapshot-api.js': "require('node:v8').startupSnapshot",
     'parallel/test-cluster-setup-primary-emit.js': "require('node:cluster').setupPrimary()",
     'parallel/test-cluster-setup-primary.js': "require('cluster')",
     'parallel/test-fs-promises-exists.js': "require('node:fs/promises')",
@@ -42,7 +49,7 @@ test('officialDiscovery', async t => {
     'fixtures/test-other.js': "throw Error()",
   })
   const byName = name => catalog.tests.find(item => item.filename.endsWith(name))
-  assert.equal(catalog.tests.length, 12)
+  assert.equal(catalog.tests.length, 16)
   const path = byName('test-path-join.js')
   assert.deepEqual(path.apis, ['global.ReadableStream.prototype.getReader', 'node:path.posix.join'])
   assert.deepEqual(catalog.byModule['node:path'], [path.id])
@@ -54,11 +61,44 @@ test('officialDiscovery', async t => {
   assert.equal(byName('test-dynamic.js').category, 'unsupported')
   assert.equal(byName('test-site.js').category, 'network')
   assert.equal(byName('test-http2-getpackedsettings.js').category, 'network')
+  assert.equal(byName('test-http2-perform-server-handshake.js').category, 'network')
+  assert.equal(byName('test-inspector-module.js').category, 'v8-specific')
+  assert.equal(byName('test-unreviewed-inspector.js').category, 'v8-specific')
+  assert.equal(byName('test-v8-startup-snapshot-api.js').category, 'v8-specific')
   assert.equal(byName('test-cluster-setup-primary-emit.js').category, 'permission')
   assert.equal(byName('test-cluster-setup-primary.js').category, 'permission')
   assert.equal(byName('test-fs-promises-exists.js').category, 'permission')
   assert.equal(byName('test-v8-deserialize-buffer.js').category, 'v8-specific')
   assert.equal(byName('test-vm-static-this.js').category, 'v8-specific')
+})
+
+// 已导出的本地会话若返回错误值，探测必须失败并释放连接，不能当成跳过或修改进程特性。
+test('officialInspectorProbeFailure', async () => {
+  const require = createRequire(import.meta.url)
+  const environment = Object.assign(new EventEmitter(), { platform: 'android', features: { inspector: false } })
+  const harness = new Function('process', 'return (' + officialHarness.toString() + ')')(environment)
+  const events = []
+  class BrokenSession {
+    connect() {
+      events.push('connect')
+    }
+    post(method, params, callback) {
+      events.push(method)
+      callback(null, { result: { type: 'number', value: 3 } })
+    }
+    disconnect() {
+      events.push('disconnect')
+    }
+  }
+  const load = name => {
+    if (name === 'node:module') return { isBuiltin: id => id === 'node:inspector' }
+    if (name === 'node:inspector') return { Session: BrokenSession }
+    return require(name)
+  }
+  const run = harness(load, 'test/parallel/test-inspector-module.js')
+  await assert.rejects(run(() => events.push('test')), { code: 'ERR_ASSERTION', actual: 3, expected: 2 })
+  assert.deepEqual(events, ['connect', 'Runtime.evaluate', 'disconnect'])
+  assert.equal(environment.features.inspector, false)
 })
 
 // 域处理器必须实际接收监视器看到的异常，不能因为安装了处理器就放过错误或缺失的断言。

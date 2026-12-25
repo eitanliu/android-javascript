@@ -163,8 +163,12 @@ const portable = new Set(`
   whatwg-url-custom-inspect
 `.trim().split(/\s+/).map(name => 'test/parallel/test-' + name + '.js'))
 
-// 这些受限模块用例只检查内存设置、参数、事件、序列化、空集群断开或当前上下文脚本。上游内容变化后重新审阅。
+// 受限模块只运行已审阅的本地操作。HTTP/2 握手使用自带的双工流，Inspector 仅连接当前会话，均不监听端口。
+// 文件名和内容摘要必须同时匹配，上游更改需重新审阅。
 const localOnly = new Map([
+  ['test/parallel/test-http2-perform-server-handshake.js', 'b49fce8db6c2006ecf59b21b23e73069dd16bfa475bead0c0b19a5dc8afa3c2b'],
+  ['test/parallel/test-inspector-module.js', '69ea9d74aef65e0d44e3aa65263a9dfe5ca900147202830644eb7dd8097789b0'],
+  ['test/parallel/test-v8-startup-snapshot-api.js', '07862d128aa356f66cb070789e68f65828842fc2dc6e759b7073f08dc486bcf1'],
   ['test/parallel/test-file-validate-mode-flag.js', 'fbf79aa9b680769fd9895b4a8e75fd18997649ef7b1483d7116647db3cd8f922'],
   ['test/parallel/test-fs-buffertype-writesync.js', 'ccde529acb830e75686b2b2e2f4a7f5f48d6b332bd990387dae0d1d50f37ee0e'],
   ['test/parallel/test-fs-constants.js', '2d7f389c601e1c3f0d9e13fa20de60244ac7c7fa829f3a6378432bd3d7ccb764'],
@@ -198,7 +202,7 @@ for (const name of [
 }
 
 const compatibleImports = new Set([
-  'process', 'fs', 'fs/promises',
+  'process', 'fs', 'fs/promises', 'inspector',
   '_stream_duplex', '_stream_passthrough', '_stream_readable', '_stream_transform', '_stream_writable',
   'assert', 'assert/strict', 'async_hooks', 'buffer', 'diagnostics_channel', 'domain', 'events',
   'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/web', 'string_decoder',
@@ -347,7 +351,7 @@ function classify(filename, source, entry) {
   if (/^test\/(?:pseudo-tty|system-ca|overlapped-checker)\//.test(filename) || has(/^tty$/) || /-(?:win32|darwin|linux|windows)-only/.test(filename)) {
     return ['platform-specific', '依赖指定系统或终端']
   }
-  if (has(/^inspector(?:\/|$)/) || (!verifiedLocal && has(/^(?:vm|v8)(?:\/|$)/)) ||
+  if ((!verifiedLocal && has(/^(?:vm|v8|inspector)(?:\/|$)/)) ||
       /--(?:expose-gc|allow-natives-syntax)|\binternalBinding\(['"]v8/.test(source)) {
     return ['v8-specific', '依赖 V8 或独立执行环境']
   }
@@ -373,7 +377,7 @@ function classify(filename, source, entry) {
 function scan(filename, source) {
   const id = 'official/' + filename
   const flags = source.match(/^\/\/\s*Flags:\s*([^\r\n]*)/m)?.[1].trim().split(/\s+/) ?? []
-  const conditional = /\bskip\s*:|\bprocess\.(?:env\.TERM|platform)\b|\bcommon\.(?:isWindows|enoughTestMem|hasIntl|skip)\b/.test(source) ||
+  const conditional = /\bskip\s*:|\bprocess\.(?:env\.TERM|platform)\b|\bcommon\.(?:isWindows|enoughTestMem|hasIntl|skip|skipIfInspectorDisabled)\b/.test(source) ||
     /\{[^{}]*\b(?:isWindows|enoughTestMem|hasIntl|skip)\b[^{}]*\}\s*=\s*require\(['"]\.\.\/common['"]\)/.test(source)
   const entry = { id, filename, flags, sha256: digest(source), conditional }
   try {
@@ -431,7 +435,8 @@ function importStatement(node) {
 export async function officialCases(sourceDir, catalog) {
   const source = await readFile(join(sourceDir, 'test/common/index.js'), 'utf8')
   const helpers = syntax(source, 'index.js').body.filter(node => node.type === 'FunctionDeclaration' &&
-    ['invalidArgTypeHelper', 'getArrayBufferViews', 'getBufferSources', 'expectWarning', '_expectWarning', 'allowGlobals'].includes(node.id.name))
+    ['invalidArgTypeHelper', 'getArrayBufferViews', 'getBufferSources', 'expectWarning', '_expectWarning',
+      'allowGlobals', 'skipIfInspectorDisabled'].includes(node.id.name))
   const selected = []
   for (const item of catalog.tests) {
     const { id, filename, modules, apis, flags } = item
