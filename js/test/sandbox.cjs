@@ -9,6 +9,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   const timers = new Map()
   const codecs = new Map()
   const codecRequests = []
+  const runtimeRequests = []
   const modules = new Map()
   const { wasmFiles = {}, ...features } = system
   let exit
@@ -32,6 +33,16 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
       }
       if (method === 'socket' || method === 'websocket') {
         queueMicrotask(() => reply({ error: 'Socket access denied', code: 'EACCES' }))
+        return
+      }
+      if (method === 'runtimeData') {
+        const key = 'resource-' + id
+        runtimeRequests.push(args[0])
+        modules.set(key, () => {
+          if (!['sqlite3.wasm', 'sqlite3.js'].includes(args[0])) throw Error('Unknown test asset')
+          return fs.readFileSync(path.join(assets, args[0]))
+        })
+        queueMicrotask(() => reply({ result: key }))
         return
       }
       if (method === 'codec') {
@@ -89,6 +100,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
     termination.then(exitCode => { throw Object.assign(new Error('Session exited'), { exitCode }) }),
   ])
   run.codecRequests = codecRequests
+  run.runtimeRequests = runtimeRequests
   run.close = () => {
     for (const timer of timers.values()) clearTimeout(timer)
     timers.clear()

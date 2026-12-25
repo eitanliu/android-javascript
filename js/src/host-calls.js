@@ -25,6 +25,7 @@ function property(node) {
 }
 
 function moduleName(name) {
+  if (name === 'node:sqlite') return 'sqlite'
   if (name === 'fs' || name === 'node:fs') return 'fs'
   if (name === 'fs/promises' || name === 'node:fs/promises') return 'promises'
   if (name === 'dgram' || name === 'node:dgram') return 'dgram'
@@ -37,6 +38,9 @@ function moduleName(name) {
 }
 
 function builtinMember(kind, key) {
+  if (kind === 'sqlite' && key === 'default') return 'sqlite'
+  if (kind === 'sqlite' && key === 'DatabaseSync') return 'sqliteClass'
+  if (kind === 'sqliteDb' && key === 'open') return 'sqliteOpen'
   if (kind === 'atomics' && atomicCalls.has(key)) return 'atomic'
   if (kind?.codecKeys) {
     if (key === undefined || kind.codecKeys.has(String(key)) || kind.codecKeys.has(undefined)) return 'codec'
@@ -335,6 +339,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (node.type === 'AssignmentExpression' && node.operator === '=') return kind(node.right)
     if (node.type === 'ChainExpression' || node.type === 'AwaitExpression') return kind(node.expression ?? node.argument)
     if (node.type === 'ImportExpression') return dependency(staticText(node.source), 'import')
+    if (node.type === 'NewExpression' && kind(node.callee) === 'sqliteClass') return 'sqliteDb'
     if (node.type === 'NewExpression' && kind(node.callee) === 'udpFactory') return 'udp'
     if (node.type === 'NewExpression' && kind(node.callee) === 'tlsFactory') return 'tlsSocket'
     if (node.type === 'NewExpression' && kind(node.callee) === 'logClass') {
@@ -425,7 +430,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     const { node, owner } = call
     const callee = kind(node.callee)
     if (node.type === 'NewExpression') {
-      if (callee === 'dhClass' || (!memory && kind(node) === 'log')) {
+      if (callee === 'dhClass' || callee === 'sqliteClass' || (!memory && kind(node) === 'log')) {
         call.operation = true
         owner.active = true
       }
@@ -461,8 +466,8 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       }
     }
     const name = callee === 'require' ? staticText(node.arguments[0]) : undefined
-    if (callee === 'hostMethod' && node.callee.type === 'MemberExpression' &&
-        (!memory || ['udp', 'tlsSocket'].includes(kind(node.callee.object)))) {
+    if (node.callee.type === 'MemberExpression' && (callee === 'sqliteOpen' ||
+        callee === 'hostMethod' && (!memory || ['udp', 'tlsSocket'].includes(kind(node.callee.object))))) {
       call.receiver = node.callee.object
       owner.active = true
       continue

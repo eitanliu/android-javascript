@@ -146,8 +146,8 @@ class HostBridge(
                         delay(args.first().jsonPrimitive.long.coerceIn(1, Int.MAX_VALUE.toLong()))
                         null
                     }
-                    "codec" -> {
-                        val name = "codec-$id"
+                    "codec", "runtimeData" -> {
+                        val name = "$method-$id"
                         provideCodec(args.single().jsonPrimitive.content, name)
                         JsonPrimitive(name)
                     }

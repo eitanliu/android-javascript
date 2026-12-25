@@ -28,6 +28,12 @@
 
 本地 `MessagePort` 不能跨 isolate 转移。未实现共享环境、标准流重定向、跨线程锁、调试及性能采样。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt)。
 
+### SQLite 内存数据库
+
+只通过 `node:sqlite` 导入，不占用 npm 包名 `sqlite`。首次打开数据库时加载运行库附带的官方 SQLite WASM 3.55.0。仅导入模块或使用 `open: false` 不初始化 WASM。可识别的首次构造和 `open()` 调用由脚本入口等待资源。初始化完成后，SQL、参数绑定、迭代器、事务及回调直接同步执行。
+
+`DatabaseSync(':memory:')` 支持预编译语句、标签缓存、64 位整数、BLOB、列元数据、序列化和反序列化、标量函数、聚合及窗口函数、授权回调和变更集。运行库不加载本机 SQLite 扩展。见[核心断言](../js/test/contracts/parity-sqlite.js)、[函数和授权](../js/test/contracts/parity-sqlite-functions.js)及[会话变更集](../js/test/contracts/parity-sqlite-session.js)。
+
 ## 模块逐项对照
 
 | 模块 | 功能及验证 | 差异与边界 |

@@ -6,6 +6,7 @@ import { kStringMaxLength } from 'node:buffer'
 import { getSystemErrorMap, inspect } from 'node:util'
 import { constants as cryptoConstants } from 'node:crypto'
 import { constants as zlibConstants } from 'node:zlib'
+import { constants as sqliteConstants } from 'node:sqlite'
 import constants from 'node:constants'
 import dns from 'node:dns'
 import { rootCertificates } from 'node:tls'
@@ -56,6 +57,7 @@ const result = await build({
     NODE_BINDING_CONSTANTS: JSON.stringify({ trace, internal }),
     NODE_CRYPTO_CONSTANTS: JSON.stringify(cryptoFlags),
     NODE_ZLIB_CONSTANTS: JSON.stringify(zlibConstants),
+    NODE_SQLITE_CONSTANTS: JSON.stringify(sqliteConstants),
     NODE_DNS_CODES: JSON.stringify(dnsCodes),
     NODE_TLS_ROOTS: JSON.stringify(rootCertificates),
     // JavaScriptIsolate 没有 navigator，依赖内部的默认 locale 不从设备读取。
@@ -92,6 +94,22 @@ for (const dir of [...packages].sort()) {
   notices.push(name + '@' + version + '\n' + await readFile(dir + '/' + license, 'utf8'))
 }
 if (!page) {
+  // 引导代码与二进制分开，未打开数据库的会话不需要读取或运行 SQLite。
+  const pkg = 'node_modules/@sqlite.org/sqlite-wasm'
+  const { name, version } = JSON.parse(await readFile(pkg + '/package.json', 'utf8'))
+  await build({
+    entryPoints: [pkg + '/dist/index.mjs'],
+    outfile: output + '/sqlite3.js',
+    bundle: true,
+    globalName: 'sqliteDriver',
+    format: 'iife',
+    platform: 'neutral',
+    target: 'es2022',
+    define: { 'import.meta.url': '"file:///sqlite3.js"' },
+    minify: true,
+  })
+  await copyFile(pkg + '/dist/sqlite3.wasm', output + '/sqlite3.wasm')
+  notices.push(name + '@' + version + '\n' + await readFile(pkg + '/LICENSE.md', 'utf8'))
   const source = 'https://github.com/nodejs/node/blob/' + process.version + '/src/node_root_certs.h'
   notices.push('Node.js ' + process.version + ' bundled Mozilla CA certificates\n' + source + '\n' +
     await readFile('licenses/node.txt', 'utf8'))

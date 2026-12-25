@@ -212,15 +212,19 @@ private class Session(
     suspend fun initialize(sandbox: JavaScriptSandbox, source: String, context: Context) {
         val wasmCodecs = sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER) &&
             sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_WASM_COMPILATION)
-        bridge.attach(sandbox, isolate) { codec, name ->
-            require(codec == "brotli" || codec == "zstd")
+        bridge.attach(sandbox, isolate) { resource, name ->
+            val file = when (resource) {
+                "brotli", "zstd" -> "$resource.wasm"
+                "sqlite3.js", "sqlite3.wasm" -> resource
+                else -> error("Unknown runtime resource")
+            }
             if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER) &&
                 sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_WASM_COMPILATION)
             ) {
-                val bytes = withContext(Dispatchers.IO) { context.assets.readWasm("$RUNTIME_ASSETS/$codec.wasm") }
+                val bytes = withContext(Dispatchers.IO) { context.assets.readWasm("$RUNTIME_ASSETS/$file") }
                 isolate.provideNamedData(name, bytes)
             } else {
-                throw UnsupportedOperationException("WASM codec unsupported")
+                throw UnsupportedOperationException("WASM resource unsupported")
             }
         }
         if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_CONSOLE_MESSAGING)) {

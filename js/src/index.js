@@ -17,6 +17,7 @@ import { structuredClone } from './transfer'
 import { hasExited, sessionProcess } from './session-process'
 import { processInfo } from './process-info'
 import { childProcess } from './child-process'
+import { sqliteModule } from './sqlite'
 import { connect, installTimers, queueCallback } from './bridge'
 import { createLoader } from './modules'
 import { installModuleData } from './module-data'
@@ -147,6 +148,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   accessors(http, ['globalAgent'], { writable: true })
   installProxy(http, https)
   const loadDomain = domains(process)
+  const sqlite = sqliteModule(request, system, fs)
   const loader = createLoader(sources, {
     ...coreModules(constants),
     ...streamModules(buffer, zlib),
@@ -163,6 +165,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     },
     buffer, events, process, os, timers, crypto, zlib,
     child_process: childProcess,
+    sqlite: sqlite.api,
     worker_threads: workerThreads(request, system),
     async_hooks: asyncHooks,
     string_decoder: stringDecoder,
@@ -185,6 +188,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     } finally {
       const pending = !hasExited() && checkpoint()
       if (pending) await pending
+      if (!hasExited() && sqlite.flush) await sqlite.flush()
       endTurn()
     }
     // 退出由宿主销毁 isolate，并把退出码交给调用方。即使脚本捕获了异常也不再交付求值结果。
