@@ -1,12 +1,13 @@
 import path from 'path-browserify'
-import { canonical, resolver, builtinKey, modulePaths, projectPaths } from './resolver'
+import { canonical, resolver, builtinKey, modulePaths, prefixOnly, projectPaths } from './resolver'
 import { compileCommonJs, executeModule, moduleRequirements } from './esm'
-import { registerMap } from './source-maps'
+import { findSourceMap, getSourceMapsSupport, registerMap, setSourceMapsSupport, SourceMap } from './source-maps'
 import { onVolumeChange } from './memory-volume'
 import { bindings } from './bindings'
 import { prepareCalls, processPattern, randomPattern, socketPattern } from './host-calls'
 import { alternateCall, exposedOperation, hostOperation, isHostOperation, operationTarget } from './host-sync'
 import { identityChanges, usageQueries } from './process-info'
+import { prepareContexts } from './context-calls'
 
 function moduleFiles(sources, fs, links = {}, nativeAddons = [], moduleData) {
   const resolveLink = projectPaths(links)
@@ -119,7 +120,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
   }
   const platformCall = text => socketPattern.test(text) || randomPattern.test(text) || processPattern.test(text) ||
-    /\b(?:zlib|Atomics|node:sqlite|child_process)\b/.test(text)
+    /\b(?:zlib|Atomics|node:sqlite|child_process|AsyncLocalStorage|async_hooks)\b/.test(text)
   const hasHostCalls = resources || lazyReads || Object.values(sources).some(text =>
     platformCall(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
 
@@ -140,6 +141,10 @@ export function createLoader(sources, builtins, memory, resources = false, links
       }
     }
     const compiled = prepareCalls(source, depends, module, memory, lookup, lazyReads)
+    if (source.includes('getStore') && source.includes('await')) {
+      const contextual = prepareContexts(compiled?.source ?? source, compiled?.name, module)
+      if (contextual) return { ...compiled, ...contextual, target: operationTarget }
+    }
     if (compiled) return { ...compiled, target: operationTarget }
   }
   function plan(file) {
@@ -388,7 +393,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   }
 
   class Module {
-    constructor(id, parent = null) {
+    constructor(id = '', parent = null) {
       this.id = id
       this.filename = id
       this.path = path.dirname(id)
@@ -423,7 +428,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
 
     static isBuiltin(name) {
-      return typeof name === 'string' && name !== 'sqlite' && Object.hasOwn(builtins, builtinKey(name))
+      return typeof name === 'string' && !prefixOnly.has(name) && Object.hasOwn(builtins, builtinKey(name))
     }
 
     static runMain(entry = '.') {
@@ -451,6 +456,12 @@ export function createLoader(sources, builtins, memory, resources = false, links
       if (!loadedModules.has(description)) {
         loadedModules.add(description)
         moduleLoadList.push(description)
+        if (file === 'node:punycode') {
+          const warning = Object.assign(new Error('The `punycode` module is deprecated. Please use a userland alternative instead.'), {
+            name: 'DeprecationWarning', code: 'DEP0040',
+          })
+          process.nextTick(() => process.emitWarning(warning))
+        }
       }
       return builtins[file.slice(5)]
     }
@@ -546,6 +557,10 @@ export function createLoader(sources, builtins, memory, resources = false, links
     ? (name = '.env') => loadEnvironment(builtins.fs.readFileSync(name, 'utf8'))
     : hostOperation('loadEnvFile', async (name = '.env') => loadEnvironment(await builtins.fs.promises.readFile(name, 'utf8')))
   Module.Module = Module
+  for (const key of ['isBuiltin', 'createRequire', 'runMain']) {
+    Object.defineProperty(Module, key, { enumerable: true })
+  }
+  Object.assign(Module, { SourceMap, findSourceMap, getSourceMapsSupport, setSourceMapsSupport })
   // 内置模块默认导出始终是原对象，具名绑定只在显式同步时更新，导出名称集合保持不变。
   Module.syncBuiltinESMExports = function syncBuiltinESMExports() {
     for (const [bindings, value] of builtinBindings) {
@@ -554,7 +569,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   }
   Module._cache = cache
   Module._extensions = extensions
-  Module.builtinModules = Object.keys(builtins).flatMap(name => name === 'sqlite' ? ['node:sqlite'] : [name, 'node:' + name])
+  Module.builtinModules = Object.freeze(Object.keys(builtins).map(name => prefixOnly.has(name) ? 'node:' + name : name).sort())
   return {
     require: loader('/'),
     preload: specifier => importFile(importPath(specifier, process.cwd()), []),

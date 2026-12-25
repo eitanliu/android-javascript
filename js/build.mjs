@@ -31,6 +31,15 @@ const result = await build({
   bundle: true,
   // 沙箱没有浏览器内建对象，选择可以独立运行的入口。
   platform: 'neutral',
+  // 流库内建的浏览器 nextTick 依赖定时器。导出它实际导入的调度对象，交给会话安装统一的微任务顺序。
+  plugins: [{
+    name: 'stream-scheduler',
+    setup(builder) {
+      builder.onLoad({ filter: /[\\/]@jspm[\\/]core[\\/]nodelibs[\\/]browser[\\/]stream\.js$/ }, async ({ path }) => ({
+        contents: await readFile(path, 'utf8') + '\nexport { process as streamScheduler }\n',
+      }))
+    },
+  }],
   mainFields: ['module', 'main'],
   format: 'iife',
   // Forge 仅在 Node 环境加载该分支，沙箱的 require 只解析本地内置模块。

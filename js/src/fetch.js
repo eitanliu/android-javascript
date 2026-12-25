@@ -1,4 +1,5 @@
 import { Duplex, Readable } from '@jspm/core/nodelibs/stream'
+import { formatWithOptions } from 'node-inspect-extracted'
 import { performance } from './diagnostics'
 import { bodyMimeType, FormData, multipart, parseForm } from './form-data'
 import { isValidHeaderName } from './http-server'
@@ -16,84 +17,177 @@ function writable(headers) {
   if (immutable.has(headers)) throw new TypeError('immutable')
 }
 
-function headerName(input) {
-  const name = String(input)
-  if (!isValidHeaderName(name)) throw new TypeError('Invalid header name')
-  return name.toLowerCase()
+const headerLists = new WeakMap()
+const cursors = new WeakMap()
+
+function headerList(receiver, method, count, required) {
+  const list = headerLists.get(receiver)
+  if (!list) throw Object.assign(new TypeError('Illegal invocation'), { code: 'ERR_INVALID_THIS' })
+  if (count < required) {
+    throw new TypeError('Headers.' + method + ': ' + required + ' argument' + (required === 1 ? '' : 's') +
+      ' required, but ' + (count ? 'only ' : '') + count + ' found.')
+  }
+  return list
 }
 
-function headerValue(input) {
-  const value = String(input).replace(/^[\t\r\n ]+|[\t\r\n ]+$/g, '')
-  if (/[\0\r\n\u0100-\uffff]/.test(value)) throw new TypeError('Invalid header value')
-  return value
+function byteString(input, field) {
+  if (typeof input === 'symbol') {
+    throw new TypeError(field + ' is a symbol, which cannot be converted to a ByteString.')
+  }
+  const text = String(input)
+  const index = text.search(/[\u0100-\uffff]/)
+  if (index >= 0) {
+    throw new TypeError('Cannot convert argument to a ByteString because the character at index ' + index +
+      ' has a value of ' + text.charCodeAt(index) + ' which is greater than 255.')
+  }
+  return text
+}
+
+function headerName(input, method) {
+  const name = byteString(input, 'Headers.' + method + ': name')
+  if (!isValidHeaderName(name)) throw new TypeError('Headers.' + method + ': "' + name + '" is an invalid header name.')
+  return name
+}
+
+function writeHeader(receiver, method, args) {
+  const list = headerList(receiver, method, args.length, 2)
+  const name = byteString(args[0], 'Headers.' + method + ': name')
+  const value = byteString(args[1], 'Headers.' + method + ': value').replace(/^[\t\r\n ]+|[\t\r\n ]+$/g, '')
+  if (!isValidHeaderName(name)) throw new TypeError('Headers.' + method + ': "' + name + '" is an invalid header name.')
+  const key = name.toLowerCase()
+  if (/[\0\r\n]/.test(value)) throw new TypeError('Headers.' + method + ': "' + value + '" is an invalid header value.')
+  writable(receiver)
+  // 迭代采用小写名，检查对象时保留首次 append 或最后一次 set 使用的大小写。
+  const existing = list.fields.get(key)
+  if (!existing || method === 'set') list.fields.set(key, { name, values: [value] })
+  else if (key === 'set-cookie') existing.values.push(value)
+  else existing.values[0] += (key === 'cookie' ? '; ' : ', ') + value
+  list.sorted = null
+}
+
+// Headers 的游标是当前排序结果中的下标。迭代期间增删字段时重新排序，不回退已消费的下标。
+const headerIterator = Object.create(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())), {
+  [Symbol.toStringTag]: { value: 'Headers Iterator', configurable: true },
+  next: {
+    configurable: true, enumerable: true, writable: true,
+    value: function next() {
+      const cursor = cursors.get(this)
+      if (!cursor) throw new TypeError("'next' called on an object that does not implement interface Headers Iterator.")
+      const { list, field } = cursor
+      list.sorted ??= [...list.fields.keys()].sort().flatMap(key =>
+        list.fields.get(key).values.map(value => [key, value]))
+      if (cursor.index >= list.sorted.length) return { value: undefined, done: true }
+      const row = list.sorted[cursor.index++]
+      return { value: field == null ? row.slice() : row[field], done: false }
+    },
+  },
+})
+
+function iterateHeaders(receiver, field) {
+  const iterator = Object.create(headerIterator)
+  cursors.set(iterator, { list: headerList(receiver), field, index: 0 })
+  return iterator
 }
 
 export class Headers {
-  #entries = new Map()
-
-  constructor(init = {}) {
-    const entries = init[Symbol.iterator] ? init : Object.entries(init)
-    for (const entry of entries) {
-      const pair = Array.from(entry)
-      if (pair.length !== 2) throw new TypeError('Expected a header pair')
-      this.append(pair[0], pair[1])
+  constructor(init = undefined) {
+    const fields = new Map()
+    headerLists.set(this, { fields, sorted: null })
+    if (init === undefined) return
+    if (init == null || (typeof init !== 'object' && typeof init !== 'function')) {
+      throw new TypeError('Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>.')
+    }
+    const iterator = init[Symbol.iterator]
+    if (headerLists.has(init) && iterator === Headers.prototype.entries) {
+      for (const [key, { name, values }] of headerLists.get(init).fields) fields.set(key, { name, values: values.slice() })
+    } else if (typeof iterator === 'function') {
+      let index = 0
+      for (const entry of { [Symbol.iterator]: () => iterator.call(init) }) {
+        const field = 'Headers constructor: init[' + index++ + ']'
+        const object = entry != null && (typeof entry === 'object' || typeof entry === 'function')
+        const values = object && entry[Symbol.iterator]
+        if (typeof values !== 'function') {
+          const label = typeof entry === 'string' ? JSON.stringify(entry) : formatWithOptions({}, entry)
+          throw new TypeError(field + (object ? '' : ' (' + label + ')') + ' is not iterable.')
+        }
+        const pair = Array.from({ [Symbol.iterator]: () => values.call(entry) }, (value, i) =>
+          byteString(value, field + '[' + i + ']'))
+        if (pair.length !== 2) {
+          throw new TypeError('Headers constructor: expected name/value pair to be length 2, found ' + pair.length + '.')
+        }
+        writeHeader(this, 'append', pair)
+      }
+    } else {
+      for (const name of Reflect.ownKeys(init)) {
+        if (typeof name === 'symbol') {
+          throw new TypeError('Headers constructor: Key Symbol(' + name.description + ') in init is a symbol, which cannot be converted to a ByteString.')
+        }
+        const value = byteString(init[name], 'Headers constructor: init[' + JSON.stringify(name) + ']')
+        if (name !== '__proto__') writeHeader(this, 'append', [name, value])
+      }
     }
   }
 
   append(key, value) {
-    writable(this)
-    const name = headerName(key)
-    const field = headerValue(value)
-    const entries = this.#entries.get(name)
-    if (!entries) this.#entries.set(name, [field])
-    else if (name === 'set-cookie') entries.push(field)
-    else entries[0] += (name === 'cookie' ? '; ' : ', ') + field
-  }
-
-  set(key, value) {
-    writable(this)
-    this.#entries.set(headerName(key), [headerValue(value)])
-  }
-
-  get(key) {
-    return this.#entries.get(headerName(key))?.join(', ') ?? null
-  }
-
-  getSetCookie() {
-    return this.#entries.get('set-cookie')?.slice() ?? []
-  }
-
-  has(key) {
-    return this.get(key) !== null
+    writeHeader(this, 'append', arguments)
   }
 
   delete(key) {
+    const list = headerList(this, 'delete', arguments.length, 1)
+    const name = headerName(key, 'delete').toLowerCase()
     writable(this)
-    this.#entries.delete(headerName(key))
+    if (list.fields.delete(name)) list.sorted = null
   }
 
-  forEach(fn, receiver) {
-    for (const [key, value] of this) fn.call(receiver, value, key, this)
+  get(key) {
+    const { fields } = headerList(this, 'get', arguments.length, 1)
+    return fields.get(headerName(key, 'get').toLowerCase())?.values.join(', ') ?? null
   }
 
-  *keys() {
-    for (const [key] of this) yield key
+  has(key) {
+    const { fields } = headerList(this, 'has', arguments.length, 1)
+    return fields.has(headerName(key, 'has').toLowerCase())
   }
 
-  *values() {
-    for (const [, value] of this) yield value
+  set(key, value) {
+    writeHeader(this, 'set', arguments)
   }
 
-  *entries() {
-    for (const key of [...this.#entries.keys()].sort()) {
-      for (const value of this.#entries.get(key) ?? []) yield [key, value]
+  getSetCookie() {
+    return headerList(this).fields.get('set-cookie')?.values.slice() ?? []
+  }
+
+  keys() {
+    return iterateHeaders(this, 0)
+  }
+
+  values() {
+    return iterateHeaders(this, 1)
+  }
+
+  entries() {
+    return iterateHeaders(this)
+  }
+
+  forEach(fn, receiver = globalThis) {
+    headerList(this, 'forEach', arguments.length, 1)
+    if (typeof fn !== 'function') {
+      throw new TypeError("Failed to execute 'forEach' on 'Headers': parameter 1 is not of type 'Function'.")
     }
+    for (const [key, value] of iterateHeaders(this)) fn.call(receiver, value, key, this)
   }
 
-  [Symbol.iterator]() {
-    return this.entries()
+  [Symbol.for('nodejs.util.inspect.custom')](depth, options) {
+    const entries = {}
+    for (const { name, values } of headerList(this).fields.values()) entries[name] = values.join(', ')
+    return 'Headers ' + formatWithOptions({ ...options, depth: options?.depth ?? depth }, entries)
   }
 }
+
+for (const key of ['append', 'delete', 'get', 'has', 'set', 'getSetCookie', 'keys', 'values', 'entries', 'forEach']) {
+  Object.defineProperty(Headers.prototype, key, { enumerable: true })
+}
+Object.defineProperty(Headers.prototype, Symbol.iterator, { value: Headers.prototype.entries, writable: true, configurable: true })
 
 const copyBody = Symbol('copyBody')
 const moveBody = Symbol('moveBody')

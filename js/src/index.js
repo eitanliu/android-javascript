@@ -1,5 +1,5 @@
 import './web-globals'
-import { URL, URLSearchParams } from 'whatwg-url'
+import { URL, URLSearchParams, URLPattern } from './node-url'
 import buffer from '@jspm/core/nodelibs/buffer'
 import events from './events'
 import { asyncHooks } from './async-hooks'
@@ -114,11 +114,13 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   globalThis.crypto ??= crypto.webcrypto
   const zlib = compression(system.wasmCodecs, request)
   globalThis.performance ??= performance
-  constructorNames({ URL, URLSearchParams, FormData, Headers, Request, Response }, true)
+  constructorNames({ URL, URLSearchParams, URLPattern, FormData, Headers, Request, Response }, true)
+  for (const [name, value] of Object.entries({ URL, URLSearchParams, URLPattern })) {
+    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true, enumerable: false })
+  }
   Object.assign(globalThis, {
     global: globalThis,
     self: globalThis,
-    URL, URLSearchParams,
     FormData, Headers, Request, Response, fetch: createFetch(request, zlib),
     btoa, atob,
     queueMicrotask, structuredClone, process,
@@ -156,7 +158,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const loadDomain = domains(process)
   const sqlite = sqliteModule(request, system, fs)
   const loader = createLoader(sources, {
-    ...coreModules(constants),
+    ...coreModules(constants, sockets.net.Socket),
     ...streamModules(buffer, zlib),
     ...diagnosticModules,
     ...sockets,

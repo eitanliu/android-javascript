@@ -1,4 +1,5 @@
 import { fileData } from './file-writers'
+import { resumeContext } from './async-hooks'
 
 // 默认模式的同步调用只能由编译后的调用点进入。未转换的代码在发起 I/O 前失败。
 const entry = Object.freeze({})
@@ -26,6 +27,8 @@ export function operationTarget(fn) {
   if (operations.has(fn)) return fn.bind(entry)
   return alternates.get(fn) ?? fn
 }
+
+operationTarget.context = resumeContext
 
 export function isHostOperation(value) {
   return operations.has(value) || boundOperations.has(value)

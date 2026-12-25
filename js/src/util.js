@@ -1,14 +1,95 @@
 import { parseArgs } from '@pkgjs/parseargs'
 import { diffArrays } from 'diff'
-import { inspect, formatWithOptions } from 'node-inspect-extracted'
+import { inspect as inspectValue, formatWithOptions as formatValues } from 'node-inspect-extracted'
 import { MIMEType as Mime } from 'whatwg-mimetype'
 import util from '@jspm/core/nodelibs/util'
 import { transferableAbortController, transferableAbortSignal } from './transfer'
 import { setTraceSigInt } from './signals'
 import { addAbortListener } from './event-target'
+import { invalidArgumentType } from './platform-operations'
+import stripAnsi from 'strip-ansi'
 
 const wrapCallback = util.promisify
 const customPromise = Symbol.for('nodejs.util.promisify.custom')
+
+// 原型已清空的实例没有 constructor。V8 的公开栈帧仍能给出接收者的类型名。
+// 仅读取这一帧，在格式化前还原调用方的栈钩子，原始对象始终保持不变。
+function displayValue(value) {
+  if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== null ||
+      Object.hasOwn(value, 'constructor') || Object.hasOwn(value, inspectValue.custom)) return value
+  const prior = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace')
+  if (prior && !prior.configurable) return value
+  let name
+  try {
+    Object.defineProperty(Error, 'prepareStackTrace', {
+      __proto__: null, configurable: true, value: (_, frames) => frames[0]?.getTypeName?.(),
+    })
+    name = Reflect.apply(function () { return new Error().stack }, value, [])
+  } catch {
+    return value
+  } finally {
+    if (prior) Object.defineProperty(Error, 'prepareStackTrace', prior)
+    else delete Error.prepareStackTrace
+  }
+  if (typeof name !== 'string' || !name || name === 'Object' || name.includes('\n')) return value
+  return new Proxy(value, {
+    get(target, key) {
+      return key === 'constructor' ? { name } : Reflect.get(target, key)
+    },
+  })
+}
+
+const inspect = new Proxy(inspectValue, {
+  apply(fn, receiver, args) {
+    if (args.length) args[0] = displayValue(args[0])
+    return Reflect.apply(fn, receiver, args)
+  },
+})
+
+function formatWithOptions(options, ...args) {
+  return formatValues(options, ...args.map(displayValue))
+}
+
+function inherits(ctor, superCtor) {
+  if (ctor == null) invalidArgumentType('ctor', 'of type function', ctor)
+  if (superCtor == null) invalidArgumentType('superCtor', 'of type function', superCtor)
+  const prototype = superCtor.prototype
+  if (prototype === undefined) invalidArgumentType('superCtor.prototype', 'of type object', prototype)
+  Object.defineProperty(ctor, 'super_', { value: superCtor, configurable: true, writable: true })
+  Object.setPrototypeOf(ctor.prototype, prototype)
+}
+
+const warnedCodes = new Set()
+function deprecate(fn, message, code, { modifyPrototype = true } = {}) {
+  if (code !== undefined && typeof code !== 'string') invalidArgumentType('code', 'of type string', code)
+  let warned = false
+  function deprecated(...args) {
+    if (!warned && !process.noDeprecation && !warnedCodes.has(code)) {
+      warned = true
+      const warning = Object.assign(new Error(message), { name: 'DeprecationWarning' })
+      if (code !== undefined) {
+        warnedCodes.add(code)
+        warning.code = code
+      }
+      process.nextTick(() => process.emitWarning(warning))
+    }
+    return new.target ? Reflect.construct(fn, args, new.target) : Reflect.apply(fn, this, args)
+  }
+  Object.defineProperty(deprecated, 'name', { value: 'deprecated' })
+  if (modifyPrototype) {
+    Object.setPrototypeOf(deprecated, fn)
+    if (fn.prototype) deprecated.prototype = fn.prototype
+    const length = Object.getOwnPropertyDescriptor(fn, 'length')
+    if (length) Object.defineProperty(deprecated, 'length', length)
+  }
+  return deprecated
+}
+
+function stripVTControlCharacters(str) {
+  if (typeof str !== 'string') invalidArgumentType('str', 'of type string', str)
+  // 未终止的 OSC 不吞掉余下文本，Node 仍会把开头可识别的短控制序列移除。
+  return stripAnsi(str).replace(/[\x1b\x9b]\][#;?()\[\]]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g, '')
+}
 
 function promisify(fn) {
   if (typeof fn !== 'function') throw Object.assign(new TypeError('Expected a function'), { code: 'ERR_INVALID_ARG_TYPE' })
@@ -207,6 +288,7 @@ export function utilityMethods(constants) {
     return errors.get(code) ?? Array(2).fill('Unknown system error ' + code)
   }
   return {
+    inherits, deprecate, stripVTControlCharacters,
     MIMEType, MIMEParams, parseArgs, parseEnv, diff, styleText, aborted, inspect, formatWithOptions, promisify,
     transferableAbortController, transferableAbortSignal, setTraceSigInt,
     format: (...args) => args.length ? formatWithOptions({}, ...args) : '',

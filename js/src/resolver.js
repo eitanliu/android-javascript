@@ -28,6 +28,8 @@ export function builtinKey(name) {
   return name.replace(/^(node:|koss:node\/)/, '')
 }
 
+export const prefixOnly = new Set(['sqlite', 'sea', 'test', 'test/reporters'])
+
 export function modulePaths(dir) {
   const paths = []
   for (let parent = dir; ; parent = path.dirname(parent)) {
@@ -131,7 +133,7 @@ export function resolver(files, builtins) {
     }
     const key = builtinKey(name)
     // 仅带 node: 前缀的内置模块不能遮蔽同名 npm 包。
-    if (name !== 'sqlite' && Object.hasOwn(builtins, key)) return 'node:' + key
+    if (!prefixOnly.has(name) && Object.hasOwn(builtins, key)) return 'node:' + key
     if (key !== name) throw failure('ERR_UNKNOWN_BUILTIN_MODULE', 'Unsupported builtin ' + name)
     if (name.startsWith('/') || /^\.{1,2}(\/|$)/.test(name)) {
       const file = lookup(canonical(name.startsWith('/') ? name : dir + '/' + name))

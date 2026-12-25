@@ -1,0 +1,315 @@
+import { assert } from './assertions'
+import { operationTarget } from './host-sync'
+import { invalidArgumentType } from './platform-operations'
+import { lazy } from './properties'
+import { ResourceReference } from './resources'
+
+// 每个 isolate 拥有独立的测试注册表。文件发现和跨进程调度由外部执行器负责。
+const custom = new Map()
+const assertions = [
+  'deepEqual', 'deepStrictEqual', 'doesNotMatch', 'doesNotReject', 'doesNotThrow', 'equal', 'fail', 'ifError',
+  'match', 'notDeepEqual', 'notDeepStrictEqual', 'notEqual', 'notStrictEqual', 'ok', 'partialDeepStrictEqual',
+  'rejects', 'strictEqual', 'throws',
+]
+const hookNames = ['before', 'after', 'beforeEach', 'afterEach']
+let active
+let building
+let header = false
+let finish
+const root = createScope(null, '', {}, undefined, false)
+root.context = { name: '<root>', fullName: '<root>', signal: root.controller.signal }
+
+function createScope(parent, name, options, fn, suite) {
+  const group = {
+    parent, name, options, fn, suite,
+    fullName: parent?.fullName ? parent.fullName + ' > ' + name : name,
+    depth: parent ? parent.depth + 1 : -1,
+    controller: new AbortController(), children: [], count: 0, checks: 0,
+    tail: Promise.resolve(), passed: false, error: null, failedChildren: 0,
+  }
+  for (const hook of hookNames) group[hook] = []
+  return group
+}
+
+function failure(code, message) {
+  return Object.assign(new Error(message), { code })
+}
+
+function validate(options) {
+  if (options.timeout !== undefined) {
+    if (typeof options.timeout !== 'number') invalidArgumentType('options.timeout', 'of type number', options.timeout)
+    if (!(options.timeout >= 0 && options.timeout <= 2147483647)) {
+      throw Object.assign(new RangeError('Invalid options.timeout'), { code: 'ERR_OUT_OF_RANGE' })
+    }
+  }
+  if (options.signal != null && typeof options.signal.aborted !== 'boolean') {
+    invalidArgumentType('options.signal', 'an instance of AbortSignal', options.signal)
+  }
+}
+
+function write(depth, line) {
+  process.stdout.write('    '.repeat(depth) + line.replace(/[\r\n]/g, ' ') + '\n')
+}
+
+function registerHook(group, name, fn, options = {}) {
+  if (typeof fn !== 'function') invalidArgumentType('fn', 'of type function', fn)
+  validate(options)
+  group[name].push({ fn, options })
+}
+
+function createContext(group) {
+  const methods = Object.create(null)
+  const context = {
+    name: group.name,
+    fullName: group.fullName,
+    filePath: process.argv[1],
+    attempt: 0,
+    get passed() { return group.passed },
+    get error() { return group.error },
+    get signal() { return group.controller.signal },
+    diagnostic(message) { write(group.depth + 1, '# ' + message) },
+    log(...messages) { this.diagnostic(messages.join(' ')) },
+    skip(reason) { group.options.skip = reason || true },
+    todo(reason) { group.options.todo = reason || true },
+    plan(count) {
+      if (!Number.isSafeInteger(count) || count < 0) {
+        throw Object.assign(new RangeError('Invalid plan'), { code: 'ERR_OUT_OF_RANGE' })
+      }
+      if (group.plan !== undefined) throw failure('ERR_INVALID_STATE', 'Plan already set')
+      group.plan = count
+    },
+    assert: methods,
+    test(name, options, fn) {
+      group.checks++
+      return register(group, false, undefined, name, options, fn)
+    },
+    async waitFor(condition, { interval = 50, timeout = 1000 } = {}) {
+      const start = Date.now()
+      for (;;) {
+        if (context.signal.aborted) throw context.signal.reason
+        try {
+          return await operationTarget.awaited(condition)()
+        } catch (error) {
+          if (Date.now() - start >= timeout) {
+            throw Object.assign(failure('ERR_TEST_FAILURE', 'Condition was not met before timeout'), { cause: error })
+          }
+          await new Promise(resolve => setTimeout(resolve, interval))
+        }
+      }
+    },
+  }
+  for (const name of hookNames) context[name] = (fn, options) => registerHook(group, name, fn, options)
+  for (const name of [...assertions, ...custom.keys()]) {
+    methods[name] = (...args) => {
+      group.checks++
+      const fn = custom.get(name) ?? assert.strict[name]
+      return Reflect.apply(fn, context, args)
+    }
+  }
+  return context
+}
+
+function call(fn, context) {
+  const task = operationTarget.awaited(fn)
+  if (fn.length < 2) return Reflect.apply(task, context, [context])
+  return new Promise((resolve, reject) => {
+    // 同步 done 不能抢先结算。先检查同一次调用是否重复完成、抛错或同时返回 Promise。
+    let completed = false
+    const done = error => {
+      if (completed) {
+        reject(failure('ERR_TEST_FAILURE', 'Callback called multiple times'))
+        return
+      }
+      completed = true
+      queueMicrotask(() => error ? reject(error) : resolve())
+    }
+    const result = Reflect.apply(task, context, [context, done])
+    if (result?.then) {
+      Promise.resolve(result).catch(reject)
+      reject(failure('ERR_TEST_FAILURE', 'A callback test must not also return a Promise'))
+    }
+  })
+}
+
+async function limited(run, options, controller) {
+  const { timeout, signal } = options
+  if (timeout == null && !signal) return run()
+  const stop = Promise.withResolvers()
+  function abort(error) {
+    controller.abort(error)
+    stop.reject(error)
+  }
+  const cancel = () => abort(signal.reason ?? failure('ABORT_ERR', 'The operation was aborted'))
+  let timer
+  if (signal?.aborted) cancel()
+  else signal?.addEventListener('abort', cancel, { once: true })
+  if (timeout != null) timer = setTimeout(() => abort(failure('ERR_TEST_FAILURE', 'Test exceeded ' + timeout + 'ms')), timeout)
+  try {
+    return await Promise.race([stop.promise, Promise.resolve().then(() => {
+      if (!signal?.aborted) return run()
+    })])
+  } finally {
+    if (timer) clearTimeout(timer)
+    signal?.removeEventListener('abort', cancel)
+  }
+}
+
+async function hooks(entries, group) {
+  for (const { fn, options } of entries) {
+    await limited(() => call(fn, group.context), options, group.controller)
+  }
+}
+
+function executeBefore(group) {
+  return group.started ??= hooks(group.before, group)
+}
+
+async function execute(group) {
+  const { parent, options, depth } = group
+  const previous = active
+  active = group
+  const parents = []
+  for (let p = parent; p; p = p.parent) parents.push(p)
+  if (!header) {
+    header = true
+    write(0, 'TAP version 13')
+  }
+  write(depth, '# Subtest: ' + group.name)
+  try {
+    if (!options.skip) {
+      await limited(async () => {
+        await executeBefore(parent)
+        if (group.suite) {
+          await group.registration
+          await executeBefore(group)
+          for (const child of group.children) await execute(child)
+        } else {
+          for (const p of [...parents].reverse()) await hooks(p.beforeEach, group)
+          if (group.fn) await call(group.fn, group.context)
+        }
+        await group.tail
+        if (group.failedChildren) throw failure('ERR_TEST_FAILURE', group.failedChildren + ' subtests failed')
+        if (group.plan !== undefined && group.plan !== group.checks) {
+          throw failure('ERR_TEST_FAILURE', 'Expected ' + group.plan + ' assertions, got ' + group.checks)
+        }
+      }, options, group.controller)
+    }
+    group.passed = true
+  } catch (error) {
+    group.error = error ?? failure('ERR_TEST_FAILURE', 'Test failed')
+  } finally {
+    if (!options.skip) {
+      try {
+        if (!group.suite) for (const p of parents) await hooks(p.afterEach, group)
+        await hooks(group.after, group)
+      } catch (error) {
+        group.error = error
+        group.passed = false
+      }
+    }
+    group.controller.abort()
+    active = previous
+  }
+  if (options.expectFailure && !options.skip) {
+    group.passed = !group.passed
+    if (!group.passed) group.error = failure('ERR_TEST_FAILURE', 'Expected test to fail')
+  }
+  if (!group.passed && !options.todo && !options.skip) {
+    parent.failedChildren++
+    if (parent === root) process.exitCode = 1
+  }
+  if (group.count) write(depth + 1, '1..' + group.count)
+  const label = options.skip ? 'SKIP' : options.todo ? 'TODO' : ''
+  const reason = options.skip || options.todo
+  const suffix = label ? ' # ' + label + (typeof reason === 'string' ? ' ' + reason : '') : ''
+  write(depth, (group.passed ? 'ok ' : 'not ok ') + (++parent.count) + ' - ' + group.name + suffix)
+  if (!group.passed) write(depth + 1, '# ' + String(group.error))
+}
+
+function endBatch() {
+  if (finish) clearImmediate(finish)
+  finish = setImmediate(async () => {
+    const tail = root.tail
+    await tail
+    if (tail !== root.tail) return
+    try {
+      await hooks(root.after.splice(0), root)
+    } catch (error) {
+      process.exitCode = 1
+      write(0, '# ' + String(error))
+    }
+    write(0, '1..' + root.count)
+    finish = undefined
+    header = false
+    root.count = 0
+  })
+}
+
+function register(parent, suite, mode, name, options, fn) {
+  if (typeof name !== 'string') {
+    fn = options
+    options = name
+    name = undefined
+  }
+  if (typeof options === 'function') {
+    fn = options
+    options = undefined
+  }
+  if (typeof fn !== 'function') fn = undefined
+  options = { ...options }
+  if (mode) options[mode] = true
+  validate(options)
+  const group = createScope(parent, name || fn?.name || '<anonymous>', options, fn, suite)
+  group.context = createContext(group)
+  if (options.plan !== undefined) group.context.plan(options.plan)
+  if (suite && fn && !options.skip) {
+    const previous = building
+    building = group
+    try {
+      group.registration = Promise.resolve(call(fn, group.context))
+    } catch (error) {
+      group.registration = Promise.reject(error)
+    } finally {
+      building = previous
+    }
+    group.registration.catch(() => {})
+  }
+  if (parent.suite && building === parent) {
+    parent.children.push(group)
+    return Promise.resolve()
+  }
+  const reference = new ResourceReference('Test')
+  reference.start()
+  parent.tail = parent.tail.then(() => execute(group)).finally(() => reference.stop())
+  if (parent === root) endBatch()
+  return parent.tail
+}
+
+function entry(suite) {
+  const create = mode => function (name, options, fn) {
+    return register(building ?? active ?? root, suite, mode, name, options, fn)
+  }
+  const result = create()
+  for (const mode of ['expectFailure', 'skip', 'todo', 'only']) result[mode] = create(mode)
+  return result
+}
+
+export const nodeTest = entry(false)
+const describe = entry(true)
+for (const name of hookNames) {
+  nodeTest[name] = (fn, options) => registerHook(building ?? active ?? root, name, fn, options)
+}
+Object.assign(nodeTest, {
+  test: nodeTest,
+  it: nodeTest,
+  describe,
+  suite: describe,
+  getTestContext: () => (building ?? active)?.context,
+})
+lazy(nodeTest, 'assert', () => ({
+  register(name, fn) {
+    if (typeof name !== 'string') invalidArgumentType('name', 'of type string', name)
+    if (typeof fn !== 'function') invalidArgumentType('fn', 'of type function', fn)
+    custom.set(name, fn)
+  },
+}))

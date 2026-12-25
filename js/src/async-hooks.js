@@ -107,6 +107,35 @@ export function ownedResource(type, owner) {
   return new AsyncResource(type, { [ownerKey]: owner, requireManualDestroy: true })
 }
 
+// 系统 isolate 没有 Promise 钩子。可识别的异步函数每次暂停时保存当时的存储，
+// 仅在恢复这段 JavaScript 时切回，离开该段后立即还原调用者，避免并行任务串用上下文。
+export function resumeContext(iterator) {
+  return new Promise((resolve, reject) => {
+    let frame = current
+    function step(method, value) {
+      const parent = current
+      current = frame
+      try {
+        const result = iterator[method](value)
+        if (result.done) {
+          resolve(result.value)
+          return
+        }
+        frame = { ...current }
+        Promise.resolve(result.value).then(
+          result => step('next', result),
+          error => step('throw', error),
+        )
+      } catch (error) {
+        reject(error)
+      } finally {
+        current = parent
+      }
+    }
+    step('next')
+  })
+}
+
 class AsyncLocalStorage {
   #key = Symbol()
   #name
@@ -119,9 +148,7 @@ class AsyncLocalStorage {
     return this.#name
   }
   disable() {
-    current.stores = new Map(current.stores)
     current.stores.delete(this.#key)
-    this.#key = Symbol()
   }
   enterWith(store) {
     current.stores = new Map(current.stores).set(this.#key, store)
@@ -130,26 +157,29 @@ class AsyncLocalStorage {
     return current.stores.has(this.#key) ? current.stores.get(this.#key) : this.#fallback
   }
   run(store, fn, ...args) {
-    const previous = current.stores
+    const previous = this.getStore()
+    if (Object.is(previous, store)) return Reflect.apply(fn, null, args)
     this.enterWith(store)
     try {
-      return fn(...args)
+      return Reflect.apply(fn, null, args)
     } finally {
-      current.stores = previous
+      // 只还原本实例。回调内其他实例的 enterWith 和 disable 都应继续生效。
+      this.enterWith(previous)
     }
   }
   exit(fn, ...args) {
     return this.run(undefined, fn, ...args)
   }
   withScope(store) {
-    const frame = current
-    const previous = frame.stores
+    const previous = this.getStore()
     this.enterWith(store)
-    return {
-      [Symbol.dispose]() {
-        frame.stores = previous
-      },
+    let disposed = false
+    const dispose = () => {
+      if (disposed) return
+      disposed = true
+      this.enterWith(previous)
     }
+    return { dispose, [Symbol.dispose]: dispose }
   }
   static bind(fn) {
     return AsyncResource.bind(fn)

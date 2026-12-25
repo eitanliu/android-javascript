@@ -1,4 +1,10 @@
-import { Event as BaseEvent, EventTarget as Base, getEventAttributeValue, setEventAttributeValue } from 'event-target-shim'
+import { Event as BaseEvent, EventTarget as Base, getEventAttributeValue, setEventAttributeValue, setWarningHandler } from 'event-target-shim'
+import { invalidArgumentType } from './platform-operations'
+
+// Node 忽略不可取消事件及被动监听器的 preventDefault，不把浏览器实现的诊断栈写到标准错误。
+setWarningHandler(({ code, message, args }) => {
+  if (code !== 'W04' && code !== 'W05') console.warn(message, ...args)
+})
 
 const registrations = new WeakMap()
 const targets = new WeakMap()
@@ -23,15 +29,66 @@ function invalid(name) {
   throw Object.assign(new TypeError('Invalid ' + name), { code: 'ERR_INVALID_ARG_TYPE' })
 }
 
-function capture(options) {
-  return typeof options === 'boolean' ? options : !!options?.capture
+function missing(argument) {
+  const label = argument === 'listener' ? '"type" and "listener" arguments' : '"' + argument + '" argument'
+  throw Object.assign(new TypeError('The ' + label + ' must be specified'), { code: 'ERR_MISSING_ARGS' })
+}
+
+function eventName(type) {
+  if (typeof type === 'symbol') {
+    throw Object.assign(new TypeError('Value is a Symbol and cannot be converted to a string.'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  return String(type)
+}
+
+function validateListener(listener) {
+  if (typeof listener !== 'function' && typeof listener !== 'object') {
+    invalidArgumentType('listener', 'an instance of EventListener', listener)
+  }
 }
 
 export class Event extends BaseEvent {
+  #timeStamp = globalThis.performance?.now() ?? super.timeStamp
+
+  constructor(type, options = undefined) {
+    if (!arguments.length) missing('type')
+    if (options != null && (typeof options !== 'object' || Array.isArray(options))) {
+      invalidArgumentType('options', 'of type object', options)
+    }
+    const init = { bubbles: options?.bubbles, cancelable: options?.cancelable, composed: options?.composed }
+    super('' + type, init)
+  }
+  initEvent(type, bubbles = false, cancelable = false) {
+    if (!arguments.length) missing('type')
+    if (!this.currentTarget) super.initEvent('' + type, bubbles, cancelable)
+  }
+  get timeStamp() {
+    return this.#timeStamp
+  }
   get target() {
     return super.target ?? targets.get(this) ?? null
   }
+  get srcElement() {
+    return this.target
+  }
 }
+
+export class CustomEvent extends Event {
+  #detail
+
+  constructor(type, options = undefined) {
+    if (!arguments.length) missing('type')
+    super(type, options)
+    this.#detail = options?.detail ?? null
+  }
+  get detail() {
+    if (!(#detail in this)) {
+      throw Object.assign(new TypeError('Value of "this" must be of type CustomEvent'), { code: 'ERR_INVALID_THIS' })
+    }
+    return this.#detail
+  }
+}
+Object.defineProperty(CustomEvent.prototype, 'detail', { enumerable: true })
 
 export function targetListeners(target, type) {
   if (!(target instanceof EventTarget)) invalid('event target')
@@ -39,51 +96,79 @@ export function targetListeners(target, type) {
 }
 
 export class EventTarget extends Base {
-  addEventListener(type, listener, options) {
-    if (listener == null) return
-    if (typeof listener !== 'function' && typeof listener !== 'object') invalid('listener')
+  addEventListener(type, listener, options = undefined) {
+    if (arguments.length < 2) missing('listener')
+    if (options != null && !['object', 'function', 'boolean'].includes(typeof options)) {
+      invalidArgumentType('options', 'of type object', options)
+    }
+    // 注册选项的 getter 可观察，即使监听器为空或重复，也要按原生顺序只取一次。
+    const once = !!options?.once
+    const useCapture = typeof options === 'boolean' ? options : !!options?.capture
+    const passive = !!options?.passive
     const signal = options?.signal
+    if (signal !== undefined && typeof signal?.aborted !== 'boolean') {
+      invalidArgumentType('options.signal', 'an instance of AbortSignal', signal)
+    }
     if (signal?.aborted) return
-    const name = String(type)
+    if (listener == null) {
+      const warning = Object.assign(new Error('addEventListener called with ' + listener + ' which has no effect.'), {
+        name: 'AddEventListenerArgumentTypeWarning', target: this, type,
+      })
+      globalThis.process?.emitWarning(warning)
+      return
+    }
+    validateListener(listener)
+    const name = eventName(type)
     let events = registrations.get(this)
     if (!events) registrations.set(this, events = new Map())
     let list = events.get(name)
     if (!list) events.set(name, list = [])
-    const useCapture = capture(options)
-    if (list.some(item => item.listener === listener && item.capture === useCapture)) return
-    const remove = () => this.removeEventListener(name, listener, useCapture)
-    const once = !!options?.once
+    const remove = () => this.removeEventListener(name, listener, { capture: useCapture })
+    const existing = list.find(item => item.listener === listener && item.capture === useCapture)
+    if (existing) {
+      // 同一个监听器只派发一次。重复注册时附加的取消信号仍然可以撤销它。
+      if (signal) (existing.aborts ??= []).push(addAbortListener(signal, remove))
+      return
+    }
     const invoke = event => {
       if (once) remove()
       if (typeof listener === 'function') listener.call(this, event)
       else listener.handleEvent?.(event)
     }
     const item = { listener, invoke, capture: useCapture, protected: !!options?.[protectedAbort] }
-    if (signal) item.abort = addAbortListener(signal, remove)
+    if (signal) item.aborts = [addAbortListener(signal, remove)]
     list.push(item)
-    super.addEventListener(name, invoke, { capture: useCapture, passive: !!options?.passive })
+    super.addEventListener(name, invoke, { capture: useCapture, passive })
     if (name === 'abort') retain(this)
   }
 
-  removeEventListener(type, listener, options) {
-    const name = String(type)
+  removeEventListener(type, listener, options = undefined) {
+    if (arguments.length < 2) missing('listener')
+    if (listener == null) return
+    validateListener(listener)
+    const name = eventName(type)
+    const useCapture = options?.capture === true
     const list = registrations.get(this)?.get(name)
     if (!list) return
-    const useCapture = capture(options)
     const index = list.findIndex(item => item.listener === listener && item.capture === useCapture)
     if (index < 0) return
     const [item] = list.splice(index, 1)
-    super.removeEventListener(type, item.invoke, useCapture)
-    item.abort?.[Symbol.dispose]()
+    super.removeEventListener(name, item.invoke, useCapture)
+    for (const subscription of item.aborts ?? []) subscription[Symbol.dispose]()
     if (!list.length) registrations.get(this).delete(name)
     if (name === 'abort') retain(this)
   }
 
   dispatchEvent(event) {
-    if (event instanceof Event) targets.set(event, this)
+    if (!arguments.length) missing('event')
+    if (!(event instanceof Event)) invalidArgumentType('event', 'an instance of Event', event)
+    if (event.currentTarget) {
+      throw Object.assign(new Error('The event "' + event.type + '" is already being dispatched'), { code: 'ERR_EVENT_RECURSION' })
+    }
+    targets.set(event, this)
     const list = registrations.get(this)?.get(event.type)
     const pending = event.type === 'abort' && list?.filter(item => item.protected)
-    const result = super.dispatchEvent(event)
+    super.dispatchEvent(event)
     // addAbortListener 的一次性监听不受其他监听器 stopImmediatePropagation 的影响。
     if (pending) {
       for (const item of pending) {
@@ -95,9 +180,16 @@ export class EventTarget extends Base {
         }
       }
     }
-    return result
+    return !event.defaultPrevented
   }
 }
+
+for (const Type of [Event, EventTarget]) {
+  for (const name of Object.getOwnPropertyNames(Type.prototype)) {
+    if (name !== 'constructor') Object.defineProperty(Type.prototype, name, { enumerable: true })
+  }
+}
+EventTarget[Symbol.for('nodejs.event_target')] = true
 
 export function addAbortListener(signal, listener) {
   if (typeof signal?.aborted !== 'boolean' || typeof signal.addEventListener !== 'function') invalid('signal')

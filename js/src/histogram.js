@@ -1,11 +1,19 @@
-import { decode, encode } from 'cborg'
+import { encode, Tokenizer, Type } from 'cborg'
+import { invalidArgumentType } from './platform-operations'
+import { constructorNames } from './properties'
 
 const empty = 2n ** 63n - 1n
 const states = new WeakMap()
 
-function invalid(code = 'ERR_INVALID_ARG_VALUE') {
-  const ErrorType = code === 'ERR_OUT_OF_RANGE' ? RangeError : TypeError
-  throw Object.assign(new ErrorType('Invalid histogram data'), { code })
+function invalid(code = 'ERR_INVALID_ARG_VALUE', message = 'Invalid histogram export data') {
+  const ErrorType = code === 'ERR_OUT_OF_RANGE' ? RangeError : code === 'ERR_INVALID_STATE' ? Error : TypeError
+  throw Object.assign(new ErrorType(message), { code })
+}
+
+function stateOf(value) {
+  const state = states.get(value)
+  if (!state) invalid('ERR_INVALID_THIS', 'Value of "this" must be of type Histogram')
+  return state
 }
 
 function integer(value, minimum = 1, maximum = Number.MAX_SAFE_INTEGER) {
@@ -109,7 +117,8 @@ function binAt(state, percent) {
     remaining -= count
     if (remaining <= 0n) return state.layout.range(key)
   }
-  return { low: 0n, high: 0n }
+  // 没有样本时仍按首桶计算，lowest 为 4 时百分位上界是 3。
+  return state.layout.range(0)
 }
 
 function buckets(state, initial, next) {
@@ -129,19 +138,27 @@ function buckets(state, initial, next) {
   return result
 }
 
+function refreshBounds(state) {
+  const rows = entries(state)
+  state.min = rows.length ? state.layout.range(rows[0][0]).low : empty
+  state.max = rows.length ? state.layout.range(rows.at(-1)[0]).high : 0n
+}
+
 function subtract(state, source, strict) {
-  if (!source) invalid('ERR_INVALID_ARG_TYPE')
-  for (const [key, count] of source.bins) {
-    const index = state.layout.index(source.layout.range(key).low)
+  const earlier = 'other contains values that are not in the histogram'
+  if (strict && source.exceeds > state.exceeds) invalid('ERR_INVALID_ARG_VALUE', earlier)
+  // Node 按物理桶逐项相减，超过本直方图布局的桶不参与普通 subtract。
+  for (const [physical, count] of entries(source, true)) {
+    if (physical >= state.layout.size) break
+    const index = (physical + state.offset) % state.layout.size
     const own = state.bins.get(index) ?? 0n
-    if (strict && count > own) invalid()
+    if (strict && count > own) invalid('ERR_INVALID_ARG_VALUE', earlier)
     state.count -= count > own ? own : count
     if (own <= count) state.bins.delete(index)
     else state.bins.set(index, own - count)
   }
-  const rows = entries(state)
-  state.min = rows.length ? state.layout.range(rows[0][0]).low : empty
-  state.max = rows.length ? state.layout.range(rows.at(-1)[0]).high : 0n
+  state.exceeds = state.exceeds > source.exceeds ? state.exceeds - source.exceeds : 0n
+  refreshBounds(state)
 }
 
 class Histogram {
@@ -164,15 +181,15 @@ class Histogram {
     return Number(this.minBigInt)
   }
   get minBigInt() {
-    const { layout, count, min } = states.get(this)
-    return count ? layout.range(layout.index(min)).low : empty
+    const { layout, min } = stateOf(this)
+    return min === empty ? empty : layout.range(layout.index(min)).low
   }
   get max() {
     return Number(this.maxBigInt)
   }
   get maxBigInt() {
-    const { layout, count, max } = states.get(this)
-    return count ? layout.range(layout.index(max)).high : 0n
+    const { layout, max } = stateOf(this)
+    return max ? layout.range(layout.index(max)).high : 0n
   }
   #moment(mean, order) {
     const { layout, bins, count } = states.get(this)
@@ -207,7 +224,7 @@ class Histogram {
     return this.ewmaErrorRate / (1 - sloTarget)
   }
   get resetCount() {
-    return states.get(this).resets
+    return stateOf(this).resets
   }
   reset() {
     const state = states.get(this)
@@ -275,15 +292,24 @@ class Histogram {
     return results
   }
   snapshot() {
-    const state = states.get(this)
+    const state = stateOf(this)
     return new Histogram({ ...state, bins: new Map(state.bins) })
   }
   diff(other) {
-    const copy = this.snapshot()
-    const state = states.get(copy)
-    subtract(state, states.get(other), true)
-    Object.assign(state, { alpha: 0, average: 0, variance: 0, rate: 0, threshold: 0, exceeds: 0n })
-    return copy
+    const current = stateOf(this)
+    const previous = states.get(other)
+    if (!previous) invalidArgumentType('other', 'an instance of Histogram', other)
+    if (current.offset !== previous.offset ||
+        ['lowest', 'highest', 'figures'].some(key => current.layout[key] !== previous.layout[key])) {
+      invalid('ERR_INVALID_ARG_VALUE', 'other must have the same configuration as the histogram')
+    }
+    if (current.resets !== previous.resets) {
+      invalid('ERR_INVALID_STATE', 'Values were removed from the histogram after other was taken')
+    }
+    const delta = { ...current, bins: new Map(current.bins), resets: 0, last: undefined,
+      alpha: 0, average: 0, variance: 0, rate: 0, threshold: 0 }
+    subtract(delta, previous, true)
+    return new Histogram(delta)
   }
   export() {
     const state = states.get(this)
@@ -339,8 +365,10 @@ class RecordableHistogram extends Histogram {
     if (remaining + step < state.min) state.min = remaining + step
   }
   subtract(other) {
-    if (!(other instanceof RecordableHistogram)) invalid('ERR_INVALID_ARG_TYPE')
-    subtract(states.get(this), states.get(other), false)
+    const target = stateOf(this)
+    if (!(other instanceof RecordableHistogram)) invalidArgumentType('other', 'an instance of RecordableHistogram', other)
+    subtract(target, stateOf(other), false)
+    target.resets++
   }
   add(other) {
     const source = states.get(other)
@@ -352,6 +380,8 @@ class RecordableHistogram extends Histogram {
     }
   }
 }
+
+constructorNames({ Histogram, RecordableHistogram })
 
 export function createHistogram(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) invalid('ERR_INVALID_ARG_TYPE')
@@ -367,39 +397,75 @@ export function createHistogram(options = {}) {
   return histogram
 }
 
+// CBOR 的无符号整数与浮点数可能解码成同一个 JS 值，必须在读取字段时保留原始类型。
+function readFields(bytes) {
+  const reader = new Tokenizer(bytes, { allowBigInt: true, allowIndefinite: false })
+  function read(type) {
+    const token = reader.next()
+    if (token.type !== type) invalid()
+    return token.value
+  }
+  function number() {
+    const token = reader.next()
+    if (token.type === Type.uint || (token.type === Type.float && token.encodedLength === 9)) return Number(token.value)
+    invalid()
+  }
+  function fields(weighted) {
+    const count = read(Type.map)
+    const result = new Map()
+    for (let i = 0; i < count; i++) {
+      const key = read(Type.uint)
+      if (key > (weighted ? 4 : 11) || result.has(key)) invalid()
+      if (weighted) result.set(key, key === 4 ? integer64(read(Type.uint), 0n) : number())
+      else if (key === 8) result.set(key, number())
+      else if (key === 11) result.set(key, fields(true))
+      else if (key === 10) {
+        const length = read(Type.array)
+        if (length % 2 || length > bytes.length - reader.pos()) invalid()
+        const data = []
+        for (let j = 0; j < length; j++) data.push(read(Type.uint))
+        result.set(key, data)
+      } else result.set(key, read(Type.uint))
+    }
+    return result
+  }
+  return fields(false)
+}
+
 export function importHistogram(bytes) {
-  if (!(bytes instanceof Uint8Array)) invalid('ERR_INVALID_ARG_TYPE')
+  if (!(bytes instanceof Uint8Array)) invalidArgumentType('data', 'an instance of Uint8Array', bytes)
   try {
-    const map = decode(bytes, { useMaps: true, allowIndefinite: false, rejectDuplicateMapKeys: true })
-    if (!(map instanceof Map) || map.size !== (map.has(11) ? 12 : 11) || map.get(0) !== 1) invalid()
-    const histogram = createHistogram({ lowest: map.get(1), highest: map.get(2), figures: map.get(3) })
+    const map = readFields(bytes)
+    if (map.has(0) && map.get(0) !== 1) invalid()
+    const histogram = createHistogram({ lowest: map.get(1), highest: map.get(2) ?? empty, figures: map.get(3) })
     const state = states.get(histogram)
-    const data = map.get(10)
-    if (state.layout.size !== map.get(9) || !Array.isArray(data) || data.length % 2) invalid()
-    state.offset = integer(map.get(7), 0, state.layout.size - 1)
-    state.ratio = map.get(8)
-    if (!Number.isFinite(state.ratio) || state.ratio <= 0) invalid()
+    const data = map.get(10) ?? []
+    if (state.layout.size !== map.get(9)) invalid()
+    state.offset = integer(map.get(7) ?? 0, 0, state.layout.size - 1)
+    state.ratio = map.get(8) ?? 1
     if (map.has(11)) {
       const ewma = map.get(11)
-      if (!(ewma instanceof Map) || ewma.size !== 5) invalid()
-      const values = [0, 1, 2, 3, 4].map(key => ewma.get(key))
-      if (!values.every(value => Number.isFinite(value) && value >= 0) || values[0] > 1 || values[3] > 1) invalid()
-      ;[state.alpha, state.average, state.variance, state.rate, state.threshold] = values
+      const alpha = ewma.get(0)
+      if (alpha > 0) {
+        if (alpha < 1) state.alpha = alpha
+        state.average = ewma.get(1) ?? 0
+        state.variance = ewma.get(2) ?? 0
+        state.rate = ewma.get(3) ?? 0
+        state.threshold = ewma.get(4) ?? 0
+      }
     }
     let index = 0
     for (let i = 0; i < data.length; i += 2) {
       index += integer(data[i], i === 0 ? 0 : 1)
-      const count = integer64(data[i + 1])
+      const count = integer64(data[i + 1], 0n)
       if (index >= state.layout.size || state.count + count > empty) invalid()
-      state.bins.set((index + state.offset) % state.layout.size, count)
+      if (count) state.bins.set((index + state.offset) % state.layout.size, count)
       state.count += count
     }
-    if (state.count !== integer64(map.get(4), 0n)) invalid()
-    if (state.count) {
-      state.min = integer64(map.get(5), 0n)
-      state.max = integer64(map.get(6), state.min)
-      if (!state.offset && (state.layout.index(state.min) !== data[0] || state.layout.index(state.max) !== index)) invalid()
-    }
+    if (map.has(4) && state.count !== integer64(map.get(4), 0n)) invalid()
+    refreshBounds(state)
+    if (map.has(5)) state.min = integer64(map.get(5), 0n)
+    if (map.has(6)) state.max = integer64(map.get(6), 0n)
     return histogram
   } catch {
     invalid()

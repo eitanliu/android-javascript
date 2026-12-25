@@ -1,4 +1,5 @@
 import { addAbortListener } from './event-target'
+import { constructorNames } from './properties'
 
 function abortError(signal) {
   return Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR', cause: signal.reason })
@@ -32,23 +33,33 @@ function wait(delay, value, options = {}, immediate = false) {
   })
 }
 
+const schedulerKey = Symbol('kScheduler')
+
+function validateScheduler(value) {
+  if (!value[schedulerKey]) {
+    throw Object.assign(new TypeError('Value of "this" must be of type Scheduler'), { code: 'ERR_INVALID_THIS' })
+  }
+}
+
 class Scheduler {
-  constructor(key) {
-    if (key !== Scheduler) throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
+  constructor() {
+    throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
   }
 
   wait(delay, options) {
-    if (this !== scheduler) throw Object.assign(new TypeError('Invalid receiver'), { code: 'ERR_INVALID_THIS' })
+    validateScheduler(this)
     return wait(delay, undefined, options)
   }
 
   yield() {
-    if (this !== scheduler) throw Object.assign(new TypeError('Invalid receiver'), { code: 'ERR_INVALID_THIS' })
+    validateScheduler(this)
     return wait(0, undefined, {}, true)
   }
 }
 
-const scheduler = new Scheduler(Scheduler)
+constructorNames({ Scheduler })
+const scheduler = Object.create(Scheduler.prototype)
+scheduler[schedulerKey] = true
 
 export const timerPromises = {
   setTimeout: (delay, value, options) => wait(delay, value, options),

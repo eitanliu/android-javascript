@@ -1,0 +1,105 @@
+import { invalidArgumentType } from './platform-operations'
+import { constructorNames } from './properties'
+import { inspect } from 'node-inspect-extracted'
+
+// APK 内的文件不属于 Node 的单文件可执行应用，资源访问遵守普通 Node 进程的校验顺序。
+function noExecutable() {
+  throw Object.assign(new Error('Operation cannot be invoked when not in a single-executable application'), {
+    code: 'ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION',
+  })
+}
+
+function rawAsset(key) {
+  if (typeof key !== 'string') invalidArgumentType('key', 'of type string', key)
+  noExecutable()
+}
+
+export const sea = {
+  isSea() { return false },
+  getAsset(key, encoding) {
+    if (encoding !== undefined && typeof encoding !== 'string') invalidArgumentType('encoding', 'of type string', encoding)
+    rawAsset(key)
+  },
+  getRawAsset(key) { rawAsset(key) },
+  getAssetAsBlob(key, options) { rawAsset(key) },
+  getAssetKeys() { noExecutable() },
+}
+
+let warned = false
+function getColorDepth(env = process.env) {
+  const disabled = ['NODE_DISABLE_COLORS', 'NO_COLOR'].filter(key => env[key] !== undefined && env[key] !== '')
+  if (env.FORCE_COLOR !== undefined) {
+    const level = new Map([['', 4], ['1', 4], ['true', 4], ['2', 8], ['3', 24]]).get(env.FORCE_COLOR)
+    if (level && disabled.length && !warned) {
+      warned = true
+      process.emitWarning("The '" + disabled.join("' and '") + "' env is ignored due to the 'FORCE_COLOR' env being set.")
+    }
+    return level ?? 1
+  }
+  if (disabled.length || env.TERM === 'dumb') return 1
+  if (env.TMUX) return 24
+  if (Object.hasOwn(env, 'TF_BUILD') && Object.hasOwn(env, 'AGENT_NAME')) return 4
+  if (Object.hasOwn(env, 'CI')) {
+    for (const key of ['APPVEYOR', 'BUILDKITE', 'CIRCLECI', 'DRONE', 'GITEA_ACTIONS', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TRAVIS']) {
+      if (Object.hasOwn(env, key)) return ['CIRCLECI', 'GITEA_ACTIONS', 'GITHUB_ACTIONS'].includes(key) ? 24 : 8
+    }
+    return env.CI_NAME === 'codeship' ? 8 : 1
+  }
+  if ('TEAMCITY_VERSION' in env) return /^(?:9\.0*[1-9]\d*\.|\d{2,}\.)/.test(env.TEAMCITY_VERSION) ? 4 : 1
+  if (env.TERM_PROGRAM === 'iTerm.app') return !env.TERM_PROGRAM_VERSION || /^[0-2]\./.test(env.TERM_PROGRAM_VERSION) ? 8 : 24
+  if (['MacTerm', 'HyperTerm'].includes(env.TERM_PROGRAM)) return 24
+  if (env.TERM_PROGRAM === 'Apple_Terminal') return 8
+  if (['truecolor', '24bit'].includes(env.COLORTERM) || /truecolor/.test(env.TERM)) return 24
+  if (/^xterm-256/.test(env.TERM)) return 8
+  const term = (env.TERM || '').toLowerCase()
+  if (/^(?:mosh|rxvt-unicode-24bit|terminator|xterm-kitty)$/.test(term)) return 24
+  if (/ansi|color|linux|direct|^(?:rxvt|screen|xterm|vt100|vt220|con\d*x\d)/.test(term)) return 4
+  return env.COLORTERM || /^(?:eterm|cons25|console|cygwin|dtterm|gnome|hurd|jfbterm|konsole|kterm|mlterm|putty|st)$/.test(term) ? 4 : 1
+}
+
+function hasColors(count, env) {
+  if (env === undefined && (count === undefined || typeof count === 'object' && count !== null)) {
+    env = count
+    count = 16
+  }
+  if (typeof count !== 'number') invalidArgumentType('count', 'of type number', count)
+  if (!Number.isSafeInteger(count) || count < 2) {
+    const expected = Number.isInteger(count) ? '>= 2 && <= 9007199254740991' : 'an integer'
+    throw Object.assign(new RangeError('The value of "count" is out of range. It must be ' + expected + '. Received ' + count), {
+      code: 'ERR_OUT_OF_RANGE',
+    })
+  }
+  return count <= 2 ** getColorDepth(env)
+}
+
+function unavailable(fd) {
+  if ((fd | 0) !== fd || fd < 0) {
+    throw Object.assign(new RangeError('"fd" must be a positive integer: ' + (typeof fd === 'string' ? fd : inspect(fd))), {
+      code: 'ERR_INVALID_FD',
+    })
+  }
+  const info = { errno: -22, code: 'EINVAL', message: 'invalid argument', syscall: 'uv_tty_init' }
+  throw Object.assign(new Error('TTY initialization failed: uv_tty_init returned EINVAL (invalid argument)'), {
+    name: 'SystemError', code: 'ERR_TTY_INIT_FAILED', info, errno: info.errno, syscall: info.syscall,
+  })
+}
+
+// 系统 isolate 的标准流是管道，逻辑文件编号不能指向应用或设备的终端。
+export function createTty(Socket, readline) {
+  function ReadStream(fd, options) { unavailable(fd) }
+  function WriteStream(fd) { unavailable(fd) }
+  for (const type of [ReadStream, WriteStream]) {
+    Object.setPrototypeOf(type, Socket)
+    Object.setPrototypeOf(type.prototype, Socket.prototype)
+  }
+  constructorNames({ ReadStream, WriteStream })
+  Object.assign(WriteStream.prototype, {
+    isTTY: true, getColorDepth, hasColors,
+    getWindowSize() { return [this.columns, this.rows] },
+    cursorTo(x, y, callback) { return readline.cursorTo(this, x, y, callback) },
+    moveCursor(x, y, callback) { return readline.moveCursor(this, x, y, callback) },
+    clearLine(direction, callback) { return readline.clearLine(this, direction, callback) },
+    clearScreenDown(callback) { return readline.clearScreenDown(this, callback) },
+  })
+  return { isatty(fd) { return false }, ReadStream, WriteStream }
+}

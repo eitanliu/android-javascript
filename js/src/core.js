@@ -7,8 +7,12 @@ import { Console } from './console'
 import { utilityMethods } from './util'
 import { KeyObject } from './keys'
 import { accessors } from './properties'
+import punycode from 'punycode/'
+import { createTty, sea } from './non-terminal'
+import { readline, readlinePromises } from './readline'
+import { nodeTest } from './node-test'
 
-export function coreModules(constants) {
+export function coreModules(constants, Socket) {
   console.Console = Console
   util.types.isKeyObject = value => value instanceof KeyObject
   util.types.isCryptoKey = value => typeof CryptoKey === 'function' && value instanceof CryptoKey
@@ -26,6 +30,9 @@ export function coreModules(constants) {
   accessors(util, ['aborted', 'debounce', 'throttle', 'transferableAbortController', 'transferableAbortSignal'])
   return {
     ...pathModules,
+    punycode, sea, tty: createTty(Socket, readline),
+    readline, 'readline/promises': readlinePromises,
+    test: nodeTest,
     querystring, assert, 'assert/strict': assert.strict,
     util, sys: util, 'util/types': util.types, constants, console,
   }

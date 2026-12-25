@@ -1,5 +1,5 @@
 import { TextDecoder as Decoder, TextEncoder as Encoder, TextEncoderStream as EncoderStream } from '@exodus/bytes/encoding.js'
-import { AbortController, AbortSignal, Event, EventTarget } from './event-target'
+import { AbortController, AbortSignal, CustomEvent, Event, EventTarget } from './event-target'
 import * as streams from 'web-streams-polyfill'
 import { constructorNames } from './properties'
 import { DOMException } from './dom-exception'
@@ -131,12 +131,15 @@ for (const Type of [TextEncoder, TextDecoder, TextEncoderStream, TextDecoderStre
 // 流模块初始化时就会读取这些构造器。只在缺失时补充，保留系统实现。
 constructorNames({
   ...streams, TextDecoder, TextEncoder,
-  DOMException, Event, EventTarget, AbortController, AbortSignal,
+  DOMException, CustomEvent, Event, EventTarget, AbortController, AbortSignal,
 }, true)
 constructorNames({ TextEncoderStream, TextDecoderStream })
 globalThis.self ??= globalThis
 globalThis.DOMException ??= DOMException
 globalThis.Event ??= Event
+if (globalThis.CustomEvent === undefined) {
+  Object.defineProperty(globalThis, 'CustomEvent', { value: CustomEvent, writable: true, configurable: true })
+}
 globalThis.EventTarget ??= EventTarget
 globalThis.AbortController ??= AbortController
 globalThis.AbortSignal ??= AbortSignal

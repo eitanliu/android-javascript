@@ -2,6 +2,7 @@ import { uncaught } from './session-process'
 import { beginTurn, endTurn } from './diagnostics'
 import { ResourceReference } from './resources'
 import { ownedResource } from './async-hooks'
+import { constructorNames } from './properties'
 
 export function connect(port) {
   let nextId = 0
@@ -89,8 +90,14 @@ export function installTimers(request) {
   const handles = new Map()
   const timers = new WeakMap()
 
+  function releaseImmediate(state) {
+    state.referenced = false
+    state.finished = true
+    state.reference.unref()
+  }
+
   function stop(state) {
-    handles.delete(state.id)
+    handles.delete(String(state.id))
     state.task?.cancel()
     state.task = null
     state.reference.stop()
@@ -104,13 +111,12 @@ export function installTimers(request) {
       state.resource = ownedResource(state.type, handle)
       state.id = state.resource.asyncId()
       state.reference.start()
-      handles.set(state.id, handle)
     }
     const task = state.task = request('delay', [state.delay])
     task.promise.then(() => {
       if (state.task !== task) return
       state.task = null
-      if (state.type === 'Immediate') handle.unref()
+      if (state.type === 'Immediate') releaseImmediate(state)
       try {
         state.resource.runInAsyncScope(state.fn, handle, ...state.args)
       } finally {
@@ -125,12 +131,18 @@ export function installTimers(request) {
     })
   }
 
-  function clear(value) {
-    const handle = typeof value === 'number' || typeof value === 'string' ? handles.get(Number(value)) : value
+  // Timeout 和 Interval 可以互相清除。Immediate 只接受对应句柄，不能误取消同编号的定时器。
+  function clear(handle, type) {
     const state = timers.get(handle)
-    if (!state || state.cleared) return
+    if (!state || state.type !== type || state.cleared || state.finished) return
+    if (type === 'Immediate') releaseImmediate(state)
     state.cleared = true
     stop(state)
+  }
+
+  function clearTimer(value) {
+    const byId = typeof value === 'number' || typeof value === 'string'
+    clear(byId ? handles.get(String(value)) : value, 'Timeout')
   }
 
   class Timer {
@@ -149,6 +161,7 @@ export function installTimers(request) {
     }
     ref() {
       const state = timers.get(this)
+      if (state.finished) return this
       state.referenced = true
       state.reference.ref()
       return this
@@ -162,9 +175,6 @@ export function installTimers(request) {
     hasRef() {
       return timers.get(this).referenced
     }
-    [Symbol.dispose]() {
-      clear(this)
-    }
   }
 
   class Timeout extends Timer {
@@ -177,11 +187,17 @@ export function installTimers(request) {
       return this
     }
     close() {
-      clear(this)
+      clear(this, 'Timeout')
       return this
     }
+    [Symbol.dispose]() {
+      clear(this, 'Timeout')
+    }
     [Symbol.toPrimitive]() {
-      return timers.get(this).id
+      // 只有实际发生过原始值转换的活跃句柄才能按数字或原样的十进制字符串清除。
+      const state = timers.get(this)
+      if (state.resource) handles.set(String(state.id), this)
+      return state.id
     }
   }
 
@@ -189,15 +205,19 @@ export function installTimers(request) {
     constructor(fn, args) {
       super('Immediate', false, fn, 1, args)
     }
+    [Symbol.dispose]() {
+      clear(this, 'Immediate')
+    }
   }
 
+  constructorNames({ Timeout, Immediate })
   const api = {
     setTimeout: (fn, delay, ...args) => new Timeout(false, fn, delay, args),
     setInterval: (fn, delay, ...args) => new Timeout(true, fn, delay, args),
     setImmediate: (fn, ...args) => new Immediate(fn, args),
-    clearTimeout: clear,
-    clearInterval: clear,
-    clearImmediate: clear,
+    clearTimeout: value => clearTimer(value),
+    clearInterval: value => clearTimer(value),
+    clearImmediate: value => clear(value, 'Immediate'),
   }
   Object.assign(globalThis, api)
   return api
