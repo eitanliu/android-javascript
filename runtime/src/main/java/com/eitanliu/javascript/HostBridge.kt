@@ -164,6 +164,7 @@ class HostBridge(
                         JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
                     }
                     "fs" -> checkNotNull(options.fileAccess) { "File access denied" }.perform(args, options.processAccess.identity)
+                    "sqliteImage" -> checkNotNull(options.fileAccess) { "File access denied" }.sqliteImage(args)
                     "file" -> checkNotNull(handles) { "File access denied" }.perform(args)
                     "watch" -> checkNotNull(watches) { "File access denied" }.perform(args)
                     "usage" -> options.processAccess.query(args.single().jsonPrimitive.content)

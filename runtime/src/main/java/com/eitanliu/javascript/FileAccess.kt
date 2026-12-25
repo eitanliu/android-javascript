@@ -43,8 +43,14 @@ import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.attribute.PosixFilePermissions
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
+
+private val sqliteImages = Mutex()
+
+private fun imageVersion(bytes: ByteArray) =
+    Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes), Base64.NO_WRAP)
 
 /**
  * 仅授权宿主独占的应用私有目录。写入和删除需要开启 writable。
@@ -67,6 +73,57 @@ class FileAccess(
     }
 
     fun watches() = FileWatches(lock) { name -> resolve(name).toPath() }
+
+    /**
+     * SQLite WASM 在授权目录读入主文件，在交付脚本结果前提交完整的一致性快照。
+     * 同进程提交串行比较原文件内容。外部写入冲突或活动日志不能用过期快照覆盖。
+     */
+    suspend fun sqliteImage(args: JsonArray): JsonElement = withContext(Dispatchers.IO) {
+        lock.withLock {
+            sqliteImages.withLock {
+                val path = resolve(args[1].jsonPrimitive.content).toPath()
+                val reading = args.first().jsonPrimitive.content == "open"
+                val readOnly = reading && args[2].jsonPrimitive.boolean
+                check(path != root && (readOnly || writable)) { "EACCES" }
+                if (reading && !readOnly && Files.notExists(path)) Files.createFile(path)
+                check(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) { "SQLITE_CANTOPEN" }
+                val bytes = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readBytes() }
+                val version = imageVersion(bytes)
+                val wal = path.resolveSibling("${path.fileName}-wal")
+                val journal = path.resolveSibling("${path.fileName}-journal")
+                val hasWal = Files.isRegularFile(wal, LinkOption.NOFOLLOW_LINKS) && Files.size(wal) > 0
+                check(!hasWal || readOnly) { "SQLITE_BUSY" }
+                check(!Files.isRegularFile(journal, LinkOption.NOFOLLOW_LINKS) || Files.size(journal) == 0L) { "SQLITE_BUSY" }
+                if (reading) {
+                    buildJsonObject {
+                        put("version", version)
+                        put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        if (hasWal) {
+                            val frames = Files.newInputStream(wal, LinkOption.NOFOLLOW_LINKS).use { it.readBytes() }
+                            put("wal", Base64.encodeToString(frames, Base64.NO_WRAP))
+                        }
+                    }
+                } else {
+                    check(args.first().jsonPrimitive.content == "save")
+                    check(version == args[2].jsonPrimitive.content) { "SQLITE_BUSY_SNAPSHOT" }
+                    val image = Base64.decode(args[3].jsonPrimitive.content, Base64.DEFAULT)
+                    val mode = PosixFilePermissions.asFileAttribute(Files.getPosixFilePermissions(path))
+                    val pending = Files.createTempFile(path.parent, ".sqlite-", ".tmp", mode)
+                    try {
+                        FileChannel.open(pending, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { channel ->
+                            val buffer = ByteBuffer.wrap(image)
+                            while (buffer.hasRemaining()) channel.write(buffer)
+                            channel.force(true)
+                        }
+                        Files.move(pending, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                        JsonPrimitive(imageVersion(image))
+                    } finally {
+                        Files.deleteIfExists(pending)
+                    }
+                }
+            }
+        }
+    }
 
     private fun resolve(name: String, allowLastLink: Boolean = false): File {
         require(name.isNotEmpty() && '\u0000' !in name)

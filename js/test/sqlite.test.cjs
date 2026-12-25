@@ -1,6 +1,16 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
 const sandbox = require('./sandbox.cjs')
+
+// 与原生和 Android 授权目录执行相同的 WAL 事务、文件重开与备份检查。
+test('sqliteFileInMemoryVolume', async t => {
+  const run = await sandbox({}, {}, { memoryFileSystem: true })
+  t.after(run.close)
+  const source = fs.readFileSync(path.join(__dirname, 'host-contracts/parity-sqlite-file.js'), 'utf8')
+  assert.equal(await run(source, true), 'ok')
+})
 
 // 不带前缀时按 npm 解析。仅解析内置模块和创建延迟连接不能加载 SQLite。
 test('lazySqlite', async t => {

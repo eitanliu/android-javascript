@@ -28,11 +28,15 @@
 
 本地 `MessagePort` 不能跨 isolate 转移。未实现共享环境、标准流重定向、跨线程锁、调试及性能采样。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt)。
 
-### SQLite 内存数据库
+### SQLite 数据库
 
 只通过 `node:sqlite` 导入，不占用 npm 包名 `sqlite`。首次打开数据库时加载运行库附带的官方 SQLite WASM 3.55.0。仅导入模块或使用 `open: false` 不初始化 WASM。可识别的首次构造和 `open()` 调用由脚本入口等待资源。初始化完成后，SQL、参数绑定、迭代器、事务及回调直接同步执行。
 
 `DatabaseSync(':memory:')` 支持预编译语句、标签缓存、64 位整数、BLOB、列元数据、序列化和反序列化、标量函数、聚合及窗口函数、授权回调和变更集。运行库不加载本机 SQLite 扩展。见[核心断言](../js/test/contracts/parity-sqlite.js)、[函数和授权](../js/test/contracts/parity-sqlite-functions.js)及[会话变更集](../js/test/contracts/parity-sqlite-session.js)。
+
+文件数据库支持字符串、Buffer 和文件 URL。默认模式须先通过 `FileAccess` 授权目录，新建和写入需要 `writable = true`。内存卷的同名数据库只属于当前会话。同一 isolate 中的连接共用 SQLite VFS、文件锁和 WAL 索引，支持快照读、写冲突和检查点。可使用异步 `backup()` 逐页备份。见[文件对照](../js/test/host-contracts/parity-sqlite-file.js)。
+
+WASM 方案只在宿主目录保存合并了已提交 WAL 帧的标准 SQLite 主文件。打开时读入文件，脚本交付结果前等待快照写回。宿主不持有 SQLite 的跨进程文件锁，不保证其他连接即时可见、运行中进程崩溃或断电后恢复最近提交。若检测到过期快照或活动外部日志，报告冲突。写入失败可能在脚本交付时才出现。请在写入期间保持目录由应用独占。
 
 ## 模块逐项对照
 

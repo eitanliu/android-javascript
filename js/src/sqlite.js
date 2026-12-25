@@ -3,7 +3,8 @@ import { engineLoader, check } from './sqlite/engine'
 import { StatementSync, prepare } from './sqlite/statement'
 import { Session, applyChangeset, createSession } from './sqlite/session'
 import { defineFunction, setAuthorizer } from './sqlite/functions'
-import { SQLTagStore, connectionOptions, fileName, flag, invalid, options, state } from './sqlite/values'
+import { sqliteFiles } from './sqlite/storage'
+import { SQLTagStore, connectionOptions, fileName, flag, invalid, options, outOfRange, state } from './sqlite/values'
 
 const limitNames = {
   length: 'LENGTH', sqlLength: 'SQL_LENGTH', column: 'COLUMN', exprDepth: 'EXPR_DEPTH',
@@ -57,14 +58,16 @@ function configure(database) {
 export function sqliteModule(request, system, fs) {
   const load = engineLoader(request)
   let engine
+  let storage
 
   function connect(database) {
     const connection = connectionOf.get(database)
     if (connection.db) state('database is already open')
     const { file, flags } = connection
     if (!engine) throw Object.assign(new Error('SQLite requires a supported open call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
-    if (file !== ':memory:' && file !== '') check(engine, null, engine.capi.SQLITE_CANTOPEN)
-    const handle = new engine.oo1.DB(':memory:', flags.readOnly ? 'r' : 'c')
+    const handle = file === ':memory:' || file === ''
+      ? new engine.oo1.DB(':memory:', flags.readOnly ? 'r' : 'c')
+      : storage.attach(connection)
     Object.assign(connection, { sqlite: engine, db: handle.pointer, handle })
     try {
       configure(database)
@@ -75,7 +78,12 @@ export function sqliteModule(request, system, fs) {
   }
 
   async function open() {
+    const connection = connectionOf.get(this)
+    if (connection.db) state('database is already open')
     engine ??= await load()
+    storage ??= sqliteFiles(engine, request, system.memoryFileSystem, fs)
+    if (!system.memoryFileSystem) request.beforeFile = storage.flush
+    if (connection.file && connection.file !== ':memory:') await storage.prepare(connection.file, !connection.flags.readOnly)
     connect(this)
   }
 
@@ -84,6 +92,7 @@ export function sqliteModule(request, system, fs) {
       const file = fileName(path)
       const flags = connectionOptions(settings)
       const connection = { file, flags, db: 0, handles: new Set(), functions: new Map() }
+      connection.commit = () => storage.committed(connection)
       connectionOf.set(this, connection)
       const limits = limitsFor(this)
       Object.defineProperties(this, {
@@ -100,6 +109,7 @@ export function sqliteModule(request, system, fs) {
       const connection = opened(this)
       for (const record of connection.handles) record.close()
       connection.handle.close()
+      storage.detach(connection)
       for (const dispose of connection.functions.values()) dispose()
       connection.functions.clear()
       connection.db = 0
@@ -115,7 +125,12 @@ export function sqliteModule(request, system, fs) {
     exec(sql) {
       const { sqlite, db } = opened(this)
       if (typeof sql !== 'string') invalid('sql', 'a string')
-      check(sqlite, db, sqlite.capi.sqlite3_exec(db, sql, 0, 0, 0))
+      const rc = sqlite.capi.sqlite3_exec(db, sql, 0, 0, 0)
+      try {
+        check(sqlite, db, rc)
+      } finally {
+        opened(this).commit()
+      }
     }
     prepare(sql, settings) {
       return prepare(opened(this), sql, settings)
@@ -132,7 +147,12 @@ export function sqliteModule(request, system, fs) {
       return new SQLTagStore(this, maxSize)
     }
     createSession(config) { return createSession(opened(this), config) }
-    applyChangeset(changeset, config) { return applyChangeset(opened(this), changeset, config) }
+    applyChangeset(changeset, config) {
+      const connection = opened(this)
+      const result = applyChangeset(connection, changeset, config)
+      connection.commit()
+      return result
+    }
     enableDefensive(active) {
       const { sqlite, db } = opened(this)
       const c = sqlite.capi
@@ -173,5 +193,54 @@ export function sqliteModule(request, system, fs) {
     return open.call(database).then(() => database)
   })
   alternateCall(DatabaseSync.prototype.open, open)
-  return { api: { DatabaseSync, StatementSync, Session, constants: { ...NODE_SQLITE_CONSTANTS } } }
+  function backup(sourceDb, path, config = {}) {
+    if (!connectionOf.has(sourceDb)) invalid('sourceDb', 'an object')
+    const source = opened(sourceDb)
+    const file = fileName(path)
+    options(config)
+    for (const key of ['source', 'target']) {
+      if (config[key] !== undefined && typeof config[key] !== 'string') invalid('options.' + key, 'a string')
+    }
+    if (config.progress !== undefined && typeof config.progress !== 'function') invalid('options.progress', 'a function')
+    const rate = config.rate === undefined ? 100 : config.rate
+    if (!Number.isInteger(rate) || rate <= 0) outOfRange('The "options.rate" argument must be a positive integer.')
+    return copy(source, file, config, rate)
+  }
+  async function copy(source, file, config, rate) {
+    const target = new DatabaseSync(file, { open: false })
+    await open.call(target)
+    const dest = opened(target)
+    const { sqlite } = source
+    const c = sqlite.capi
+    try {
+      const handle = c.sqlite3_backup_init(dest.db, config.target ?? 'main', source.db, config.source ?? 'main')
+      if (!handle) check(sqlite, dest.db, c.sqlite3_errcode(dest.db) || c.SQLITE_ERROR)
+      let totalPages
+      let done
+      try {
+        while (!done) {
+          const rc = c.sqlite3_backup_step(handle, rate)
+          check(sqlite, dest.db, rc)
+          totalPages = c.sqlite3_backup_pagecount(handle)
+          done = rc === c.SQLITE_DONE
+          if (!done) {
+            config.progress?.({ totalPages, remainingPages: c.sqlite3_backup_remaining(handle) })
+            await new Promise(resolve => setImmediate(resolve))
+          }
+        }
+      } finally {
+        const rc = c.sqlite3_backup_finish(handle)
+        if (done) check(sqlite, dest.db, rc)
+      }
+      dest.commit()
+      await storage.flush()
+      return totalPages
+    } finally {
+      target.close()
+    }
+  }
+  return {
+    api: { DatabaseSync, StatementSync, Session, constants: { ...NODE_SQLITE_CONSTANTS }, backup },
+    get flush() { return storage?.flush },
+  }
 }

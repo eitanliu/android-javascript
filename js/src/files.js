@@ -139,6 +139,7 @@ export function fileSystem(request) {
   const perform = async (op, file, ...args) => {
     const target = filename(file)
     try {
+      if (request.beforeFile) await request.beforeFile()
       if (op !== 'stat') await watches.ready()
       return await request('fs', [op, target, ...args]).promise
     } catch (error) {

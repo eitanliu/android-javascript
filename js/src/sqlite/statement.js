@@ -105,18 +105,20 @@ export class StatementSync {
     return row
   }
   #reset(p) {
-    if (this.#record.pointer) this.#record.c.sqlite3_reset(p)
+    if (!this.#record.pointer) return
+    this.#record.c.sqlite3_reset(p)
+    this.#record.commit()
   }
   run(...params) {
     const p = this.#bind(params)
     const { c, db, sqlite } = this.#record
     try {
       check(sqlite, db, c.sqlite3_step(p))
-      const big = this.#flags.readBigInts
-      return { changes: integer(c.sqlite3_changes64(db), big), lastInsertRowid: integer(c.sqlite3_last_insert_rowid(db), big) }
     } finally {
       this.#reset(p)
     }
+    const big = this.#flags.readBigInts
+    return { changes: integer(c.sqlite3_changes64(db), big), lastInsertRowid: integer(c.sqlite3_last_insert_rowid(db), big) }
   }
   get(...params) {
     const p = this.#bind(params)
@@ -177,7 +179,7 @@ export function prepare(connection, sql, settings) {
     const pointer = wasm.peekPtr(out)
     if (!pointer) invalidValue('The SQL query contains no statements.')
     const record = {
-      c, db, sqlite, pointer,
+      c, db, sqlite, pointer, commit: connection.commit,
       close() {
         if (!this.pointer) return
         c.sqlite3_finalize(this.pointer)
