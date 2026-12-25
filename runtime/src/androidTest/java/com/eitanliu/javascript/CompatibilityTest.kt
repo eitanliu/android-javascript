@@ -64,6 +64,24 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                         else -> null
                     },
                     processAccess = ProcessAccess(identity = process, resources = process),
+                    childProcessAccess = if (script == "host-contracts/child-commands.js") {
+                        ChildProcessAccess { command ->
+                            val allowed = when (command.file) {
+                                "cat" -> command.arguments.isEmpty()
+                                "sleep" -> command.arguments == listOf("5")
+                                "sh", "/system/bin/sh" -> command.arguments in listOf(
+                                    listOf("-c", "printf done"),
+                                    listOf("-c", "printf out; printf err >&2; exit 3"),
+                                )
+                                else -> false
+                            }
+                            if (!allowed || command.environment.isNotEmpty()) return@ChildProcessAccess null
+                            val executable = "/system/bin/" + command.file.substringAfterLast('/')
+                            ProcessBuilder(listOf(executable) + command.arguments).directory(root).apply {
+                                environment().clear()
+                            }
+                        }
+                    } else null,
                 )
                 runtime.openSession(options).use { session ->
                     assertEquals(script, "ok", session.execute(source))

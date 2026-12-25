@@ -62,6 +62,7 @@ data class SessionOptions(
     val webSocketAccess: WebSocketAccess? = null,
     val processAccess: ProcessAccess = ProcessAccess(),
     val useNodeReleaseMetadata: Boolean = false,
+    val childProcessAccess: ChildProcessAccess? = null,
 ) {
     init {
         require(timeoutMillis >= 0 && heapBytes >= 0)
@@ -262,6 +263,8 @@ private class Session(
                 put("resources", options.processAccess.resources)
                 put("changeIdentity", options.processAccess.changeIdentity)
                 put("changePriority", options.processAccess.changePriority)
+                put("childProcesses", options.childProcessAccess != null)
+                put("nativeChildSignals", Build.VERSION.SDK_INT >= 34)
                 put("useNodeReleaseMetadata", options.useNodeReleaseMetadata)
                 put("release", Build.VERSION.RELEASE)
                 put("parallelism", Runtime.getRuntime().availableProcessors())

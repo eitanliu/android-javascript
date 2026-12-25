@@ -16,7 +16,7 @@ import { environment } from './environment'
 import { structuredClone } from './transfer'
 import { hasExited, sessionProcess } from './session-process'
 import { processInfo } from './process-info'
-import { childProcess } from './child-process'
+import { childProcess, installChildProcesses } from './child-process'
 import { sqliteModule } from './sqlite'
 import { connect, installTimers, queueCallback } from './bridge'
 import { createLoader } from './modules'
@@ -131,6 +131,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   accessors(fs, ['promises', 'Utf8Stream'])
   accessors(fs, ['ReadStream', 'WriteStream', 'FileReadStream', 'FileWriteStream'], { writable: true })
   const checkpoint = sessionProcess(process, os, fs, request, system.resources)
+  if (system.childProcesses) installChildProcesses(request, os.constants.signals, system.nativeChildSignals)
   processInfo(process, os, request, system)
   const sockets = socketModules(request, system)
   accessors(sockets.net, ['BlockList', 'SocketAddress'])

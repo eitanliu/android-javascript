@@ -1,0 +1,157 @@
+package com.eitanliu.javascript
+
+import android.jsruntime.platform.NativeChild
+import android.os.Build
+import android.system.ErrnoException
+import android.system.OsConstants
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import java.io.File
+import java.io.IOException
+
+/** 均为脚本请求的内容。cwd 是脚本路径，环境、参数、输入管道和程序本身均须由宿主核准。 */
+data class ChildProcessRequest(
+    val file: String,
+    val arguments: List<String>,
+    val cwd: String,
+    val environment: Map<String, String>,
+    val detached: Boolean,
+    val stdio: List<String>,
+)
+
+/**
+ * 默认没有子进程授权。每次启动前在 IO 线程调用，返回 null 拒绝，允许时提供独立的 ProcessBuilder。
+ * 子进程使用应用身份，工作目录不能限制其文件和网络访问。宿主须指定可信的可执行文件绝对路径、参数和实际目录，
+ * 并按需清空 ProcessBuilder 继承的应用环境。运行库接管三条标准流，调用方不应自行启动或复用该对象。
+ * 会话关闭时终止仍存活的直接子进程，不保证终止其后代。Worker 不继承此授权。
+ */
+fun interface ChildProcessAccess {
+    fun prepare(request: ChildProcessRequest): ProcessBuilder?
+}
+
+/** 只接受本会话启动时分配的请求编号，不接受系统 PID。 */
+class SessionChildren(private val access: ChildProcessAccess) : AutoCloseable {
+    private val processes = mutableMapOf<Long, Process>()
+    private var closed = false
+
+    suspend fun perform(id: Long, args: JsonArray): JsonElement = withContext(Dispatchers.IO) {
+        val operation = args[0].jsonPrimitive.content
+        if (operation == "start") {
+            val spec = args[1].jsonObject
+            val request = ChildProcessRequest(
+                file = spec.getValue("file").jsonPrimitive.content,
+                arguments = spec.getValue("args").jsonArray.map { it.jsonPrimitive.content },
+                cwd = spec.getValue("cwd").jsonPrimitive.content,
+                environment = spec.getValue("env").jsonObject.mapValues { it.value.jsonPrimitive.content },
+                detached = spec.getValue("detached").jsonPrimitive.boolean,
+                stdio = spec.getValue("stdio").jsonArray.map { it.jsonPrimitive.content },
+            )
+            require(request.stdio.size == 3 && request.stdio.all { it == "pipe" || it == "ignore" })
+            val builder = access.prepare(request) ?: throw SecurityException("Child process denied")
+            ensureActive()
+            val process = try {
+                if (Build.VERSION.SDK_INT >= 34) NativeChild.launch(builder, request.stdio, request.detached)
+                else launch(builder, request.stdio)
+            } catch (error: ErrnoException) {
+                throw IOException(OsConstants.errnoName(error.errno) ?: "EIO", error)
+            } catch (error: IOException) {
+                val code = when {
+                    error.message?.contains("error=2,") == true -> "ENOENT"
+                    error.message?.contains("error=13,") == true -> "EACCES"
+                    error.message?.contains("error=20,") == true -> "ENOTDIR"
+                    else -> "EIO"
+                }
+                throw IOException(code, error)
+            }
+            // 关闭可能发生在宿主准备命令或系统启动进程期间。
+            val accepted = synchronized(this@SessionChildren) {
+                if (!closed) processes[id] = process
+                !closed
+            }
+            if (!accepted) dispose(process)
+            return@withContext JsonNull
+        }
+        val key = args[1].jsonPrimitive.long
+        val process = synchronized(this@SessionChildren) {
+            if (operation == "release") processes.remove(key) else processes[key]
+        } ?: return@withContext JsonNull
+        when (operation) {
+            "wait" -> JsonPrimitive(process.waitFor())
+            "stdout", "stderr" -> {
+                val stream = if (operation == "stdout") process.inputStream else process.errorStream
+                val buffer = ByteArray(32 * 1024)
+                val size = try {
+                    stream.read(buffer)
+                } catch (error: IOException) {
+                    // Android 的 destroy 会关掉管道，退出后到达的读取与正常 EOF 等价。
+                    if (process.isAlive) throw error
+                    -1
+                }
+                if (size < 0) JsonNull else JsonPrimitive(Base64.encodeToString(buffer, 0, size, Base64.NO_WRAP))
+            }
+            "stdin" -> {
+                val value = args[2].jsonPrimitive.contentOrNull
+                if (value == null) process.outputStream.close()
+                else {
+                    process.outputStream.write(Base64.decode(value, Base64.DEFAULT))
+                    process.outputStream.flush()
+                }
+                JsonNull
+            }
+            "stop" -> {
+                val number = args[2].jsonPrimitive.int
+                if (Build.VERSION.SDK_INT >= 34) NativeChild.signal(process, number, args[3].jsonPrimitive.boolean)
+                else if (number == OsConstants.SIGKILL) process.destroyForcibly()
+                else process.destroy()
+                JsonNull
+            }
+            "release" -> {
+                dispose(process)
+                JsonNull
+            }
+            else -> error("Unknown child process operation")
+        }
+    }
+
+    private fun launch(builder: ProcessBuilder, stdio: List<String>): Process {
+        val discard = File("/dev/null")
+        builder.redirectErrorStream(false)
+        builder.redirectInput(if (stdio[0] == "pipe") ProcessBuilder.Redirect.PIPE else ProcessBuilder.Redirect.from(discard))
+        builder.redirectOutput(if (stdio[1] == "pipe") ProcessBuilder.Redirect.PIPE else ProcessBuilder.Redirect.to(discard))
+        builder.redirectError(if (stdio[2] == "pipe") ProcessBuilder.Redirect.PIPE else ProcessBuilder.Redirect.to(discard))
+        return builder.start()
+    }
+
+    private fun dispose(process: Process) {
+        if (process.isAlive) process.destroyForcibly()
+        for (stream in listOf(process.outputStream, process.inputStream, process.errorStream)) {
+            try {
+                stream.close()
+            } catch (_: IOException) {
+                // 进程退出或被终止时管道可能已经关闭。
+            }
+        }
+    }
+
+    override fun close() {
+        val active = synchronized(this) {
+            closed = true
+            processes.values.toList().also { processes.clear() }
+        }
+        for (process in active) Dispatchers.IO.asExecutor().execute { dispose(process) }
+    }
+}

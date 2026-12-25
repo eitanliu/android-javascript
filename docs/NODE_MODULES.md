@@ -14,9 +14,13 @@
 - `execute` 可直接使用静态 import、动态 import() 和顶层 await。加载 .mjs 或 type 为 module 的 .js 文件时，支持默认导出、具名导出、转导出、import.meta 与异步初始化。入口返回命名空间的 JSON 表示。普通 evaluate 使用引擎自己的脚本语义，发生同步调用转换时按 execute 的尾表达式规则返回。
 - 默认模式可识别的同步文件方法、资源查询和部分套接字调用由执行入口自动等待。支持静态模块引用、别名、局部函数、部分模块导出和数组回调。动态代码、未知高阶函数和依赖同一调用栈的用法仍有差异。详见[转换条件](NODE_API_144.md)。
 - `require` 可加载同步 ES 模块，按原生行为处理默认导出的 `__esModule` 标记与显式 `module.exports`。整个静态依赖图中存在顶层 await 时抛出 `ERR_REQUIRE_ASYNC_MODULE`。模块内部可转换的同步宿主方法仍会等待真实结果。ESM 的 JSON 导入需声明 `with { type: 'json' }`，动态导入使用 `import('./data.json', { with: { type: 'json' } })`。
-- 静态导入按词法作用域读取实时绑定。支持常见循环依赖、具名转导出、命名空间复用和星号导出冲突过滤。动态自等待、混合 CommonJS 循环、自定义加载钩子及复杂跨模块星号转导出仍有限制。复杂项目或 TypeScript 可先预打包。没有设备端安装、生命周期脚本、原生插件或 shell。
+- 静态导入按词法作用域读取实时绑定。支持常见循环依赖、具名转导出、命名空间复用和星号导出冲突过滤。动态自等待、混合 CommonJS 循环、自定义加载钩子及复杂跨模块星号转导出仍有限制。复杂项目或 TypeScript 可先预打包。没有设备端安装、生命周期脚本或原生插件。
 
-在 29 个基线模块之外，`child_process` 提供 [Node.js 权限模型](https://nodejs.org/docs/latest-v24.x/api/permissions.html) 未允许子进程时的调用行为。可以加载依赖该模块的文件工具，`spawn`、`exec`、`execFile`、对应同步方法、`fork` 和 `ChildProcess.spawn` 校验常见参数后同步抛出 `ERR_ACCESS_DENIED`，错误中带有 `permission` 和 `resource`。未提供启动系统命令、IPC 和子进程流的能力。详见[双端断言](../js/test/contracts/parity-child-process.js)。
+### 子进程
+
+`child_process` 默认按 [Node.js 权限模型](https://nodejs.org/docs/latest-v24.x/api/permissions.html) 校验参数后同步抛出 `ERR_ACCESS_DENIED`。可选的 [ChildProcessAccess](../runtime/src/main/java/com/eitanliu/javascript/ChildProcessAccess.kt) 只对当前会话生效。每条命令由宿主核对程序、完整参数、环境、工作目录和标准流，明确返回用于本次调用的 ProcessBuilder。返回 null 时向脚本异步发送 `EACCES`。子进程具有应用本身的权限，`FileAccess`、网络来源和当前目录不能约束子进程的系统访问。示例应用不开放此授权。
+
+授权后支持 `spawn`、`ChildProcess.spawn`、`execFile`、`exec` 的异步调用、管道和忽略标准流。可用逻辑 PID 操作本会话的子进程。Android 14 起使用系统进程组和退出状态区分信号与普通退出，较早系统的 ProcessBuilder 只能请求终止直接子进程，不能保证实际信号或进程组行为。会话关闭会终止仍存活的直接子进程。同步入口、`fork`、IPC 和继承宿主描述符仍不可用。详见[默认权限](../js/test/contracts/parity-child-process.js)和[管道及退出](../js/test/host-contracts/child-commands.js)对照。
 
 `worker_threads` 在 Android 系统引擎中使用独立 isolate，支持字符串、项目路径和文件 URL 入口、`workerData`、`parentPort`、环境数据、双向消息、异常、退出和 `terminate()`。主线程也能使用 `MessageChannel`、`MessagePort`、`receiveMessageOnPort`。普通对象、循环引用、Map、Set、BigInt、日期、正则和二进制视图按值传递。转移 ArrayBuffer 会分离发送方缓冲区，底层传输仍有复制。线程编号用于区分同一父会话的子任务，不是系统线程 ID。
 

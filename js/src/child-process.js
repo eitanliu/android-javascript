@@ -1,9 +1,31 @@
 import { inspect } from 'node-inspect-extracted'
+import { Readable, Writable } from '@jspm/core/nodelibs/stream'
 import EventEmitter from './events'
 import { invalidArgumentType } from './platform-operations'
 import { pathModules } from './paths'
+import { ResourceReference } from './resources'
+import { uncaught } from './session-process'
+import { diagnostics } from './channels'
 
-// 系统沙箱没有启动宿主子进程的授权。与 Node --permission 一样，先校验调用参数，再同步拒绝创建。
+// 每份引导脚本只属于一个 isolate。未配置授权时沿用 Node --permission 的同步拒绝行为。
+let port
+let signals
+let nativeSignals
+const children = new Map()
+const start = Symbol('start')
+const stopProcess = Symbol('stop')
+
+export function installChildProcesses(request, names, native) {
+  port = request
+  signals = names
+  nativeSignals = native
+  const kill = process.kill
+  process.kill = (pid, signal) => {
+    const child = children.get(Number(pid))
+    return child ? child[stopProcess](signal, pid < 0) : kill(pid, signal)
+  }
+}
+
 function deny(resource) {
   throw Object.assign(new Error('Access to this API has been restricted. Use --allow-child-process to manage permissions.'), {
     code: 'ERR_ACCESS_DENIED', permission: 'ChildProcess', resource,
@@ -34,7 +56,7 @@ function parameters(args, options) {
   return options ?? {}
 }
 
-function launch(file, options, shellCommand = false) {
+function validate(file, options, shellCommand = false) {
   validateName('file', file)
   if (!file) invalid('file', file, 'cannot be empty')
   const { cwd, signal, timeout, maxBuffer, stdio } = options
@@ -61,15 +83,21 @@ function launch(file, options, shellCommand = false) {
   const shell = shellCommand && typeof options.shell !== 'string' ? true : options.shell
   if (typeof shell === 'string') validateName('options.shell', shell)
   else if (shell != null && typeof shell !== 'boolean') invalidArgumentType('options.shell', 'one of type boolean or string', shell)
-  deny(shell === true ? '/system/bin/sh' : shell || file)
+  return shell === true ? '/system/bin/sh' : shell
 }
 
 function spawn(file, args, options) {
-  launch(file, parameters(args, options))
+  const config = parameters(args, options)
+  const shell = validate(file, config)
+  if (!port) deny(shell || file)
+  const argv = Array.isArray(args) ? args.map(String) : []
+  const child = new ChildProcess()
+  child[start](shell || file, shell ? ['-c', [file, ...argv].join(' ')] : argv, config)
+  return child
 }
 
 function spawnSync(file, args, options) {
-  launch(file, parameters(args, options))
+  deny(validate(file, parameters(args, options)) || file)
 }
 
 function execFile(file, args, options, callback) {
@@ -81,7 +109,41 @@ function execFile(file, args, options, callback) {
     options = undefined
   }
   if (callback != null && typeof callback !== 'function') invalidArgumentType('callback', 'of type function', callback)
-  spawn(file, args, options)
+  const config = parameters(args, options)
+  const child = spawn(file, Array.isArray(args) ? args : [], { ...config, stdio: 'pipe' })
+  const { maxBuffer = 1024 * 1024, encoding = 'utf8' } = config
+  let error
+  const capture = name => {
+    const chunks = []
+    let size = 0
+    child[name].on('data', bytes => {
+      if (error) return
+      chunks.push(bytes.subarray(0, maxBuffer - size))
+      size += bytes.length
+      if (size > maxBuffer) {
+        error = Object.assign(new RangeError(name + ' maxBuffer length exceeded'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' })
+        child.kill(config.killSignal)
+      }
+    })
+    return () => {
+      const value = Buffer.concat(chunks)
+      return encoding && encoding !== 'buffer' ? value.toString(encoding) : value
+    }
+  }
+  const stdout = capture('stdout')
+  const stderr = capture('stderr')
+  child.on('error', failure => { error ??= failure })
+  child.once('close', (code, signal) => {
+    const out = stdout()
+    const err = stderr()
+    const cmd = [file, ...(Array.isArray(args) ? args : [])].join(' ')
+    if (!error && (code !== 0 || signal)) {
+      error = Object.assign(new Error('Command failed: ' + cmd + '\n' + err), { code, signal, killed: child.killed })
+    }
+    if (error) error.cmd = cmd
+    callback?.(error ?? null, out, err)
+  })
+  return child
 }
 
 function execFileSync(file, args, options) {
@@ -95,18 +157,27 @@ function exec(command, options, callback) {
     options = undefined
   }
   if (callback != null && typeof callback !== 'function') invalidArgumentType('callback', 'of type function', callback)
-  launch(command, parameters(null, options), true)
+  const config = parameters(null, options)
+  return execFile(command, [], { ...config, shell: typeof config.shell === 'string' ? config.shell : true }, callback)
 }
 
 function execSync(command, options) {
   validateName('command', command)
-  launch(command, parameters(null, options), true)
+  deny(validate(command, parameters(null, options), true) || command)
 }
 
 // 原生自定义 promisify 包装在构造返回的 Promise 之前创建子进程，权限错误仍同步抛出。
 for (const method of [exec, execFile]) {
   Object.defineProperty(method, Symbol.for('nodejs.util.promisify.custom'), {
-    configurable: true, value: (...args) => method(...args),
+    configurable: true,
+    value: (...args) => {
+      const { promise, resolve, reject } = Promise.withResolvers()
+      promise.child = method(...args, (error, stdout, stderr) => {
+        if (error) reject(Object.assign(error, { stdout, stderr }))
+        else resolve({ stdout, stderr })
+      })
+      return promise
+    },
   })
 }
 
@@ -119,27 +190,167 @@ function fork(modulePath, args = [], options) {
       code: 'ERR_CHILD_PROCESS_IPC_REQUIRED',
     })
   }
-  launch(settings.execPath || process.execPath, { ...settings, shell: false })
+  const file = settings.execPath || process.execPath
+  validate(file, { ...settings, shell: false })
+  deny(file)
+}
+
+function inputStream(call) {
+  return new Writable({
+    write(chunk, encoding, done) {
+      call('stdin', chunk.toString('base64')).then(() => done(), done)
+    },
+    final(done) {
+      call('stdin', null).then(() => done(), done)
+    },
+  })
+}
+
+function outputStream(child, call, channel) {
+  // 每次 _read 只取一块。消费方暂停时让系统管道施加背压。
+  return new Readable({
+    read() {
+      call(channel).then(data => {
+        this.push(data === null ? null : Buffer.from(data, 'base64'))
+      }, error => {
+        // 终止时系统可能先关闭进程管道，再通知 wait。仍要让流读者收到结束事件。
+        if (child.killed) this.push(null)
+        else this.destroy(error)
+      })
+    },
+  })
+}
+
+function finished(stream) {
+  if (!stream) return
+  return new Promise(resolve => {
+    stream.once('end', resolve)
+    stream.once('close', resolve)
+    stream.once('error', resolve)
+  })
+}
+
+function signalName(signal) {
+  if (signal === 0) return 0
+  const name = typeof signal === 'string' ? signal.toUpperCase() : Object.keys(signals ?? {}).find(key => signals[key] === signal)
+  if (name && Object.hasOwn(signals ?? {}, name) && (nativeSignals || name === 'SIGTERM' || name === 'SIGKILL')) return name
+  throw Object.assign(new TypeError('Unsupported child signal: ' + signal), { code: 'ERR_UNKNOWN_SIGNAL' })
 }
 
 class ChildProcess extends EventEmitter {
+  #call
+  #stopping
+  #reference = new ResourceReference('ProcessWrap')
   connected = false
   signalCode = null
   exitCode = null
   killed = false
   spawnfile = null
+  constructor() {
+    super()
+    diagnostics.channel('child_process').publish({ process: this })
+  }
   spawn(options) {
     if (!options || typeof options !== 'object') invalidArgumentType('options', 'of type object', options)
     validateName('options.file', options.file)
     if (options.args != null && !Array.isArray(options.args)) invalidArgumentType('options.args', 'an instance of Array', options.args)
-    this.spawnfile = options.file
-    this.spawnargs = options.args
-    deny(options.file)
+    if (!port) deny(options.file)
+    this[start](options.file, options.args?.slice(1) ?? [], options)
+    return 0
   }
-  // 未获得进程句柄时不会发送信号，也没有可保活的资源。
-  kill() { return false }
-  ref() {}
-  unref() {}
+  [start](file, args, options) {
+    const { stdio, signal, timeout, detached = false } = options
+    const streams = [0, 1, 2].map(i => {
+      const mode = (Array.isArray(stdio) ? stdio[i] : stdio) ?? 'pipe'
+      if (mode === 'overlapped') return 'pipe'
+      if (!['ignore', 'pipe'].includes(mode)) invalid('stdio', mode)
+      return mode
+    })
+    if (options.killSignal != null) signalName(options.killSignal)
+    const cwd = options.cwd instanceof URL ? pathModules.url.fileURLToPath(options.cwd) : String(options.cwd ?? process.cwd())
+    const env = Object.create(null)
+    for (const [key, value] of Object.entries(options.env ?? process.env)) {
+      if (value === undefined) continue
+      validateName('options.env', key)
+      env[key] = String(value)
+      validateName('options.env', env[key])
+    }
+    const launch = port('child', ['start', { file, args, cwd, env, detached, stdio: streams }])
+    const call = this.#call = async (operation, ...params) => {
+      await launch.promise
+      return port('child', [operation, launch.id, ...params]).promise
+    }
+    this.spawnfile = file
+    this.spawnargs = [options.argv0 ?? file, ...args]
+    // 使用逻辑 PID，脚本只能向当前会话持有的直接子进程发送信号。
+    this.pid = process.pid + launch.id
+    children.set(this.pid, this)
+    if (detached) children.set(-this.pid, this)
+    this.#reference.start()
+    this.stdin = streams[0] === 'pipe' ? inputStream(call) : null
+    this.stdout = streams[1] === 'pipe' ? outputStream(this, call, 'stdout') : null
+    this.stderr = streams[2] === 'pipe' ? outputStream(this, call, 'stderr') : null
+    this.stdio = [this.stdin, this.stdout, this.stderr]
+    const pipes = Promise.all([finished(this.stdout), finished(this.stderr)])
+    const stop = () => this.kill(options.killSignal)
+    const abort = () => {
+      if (stop()) this.emit('error', Object.assign(new Error('The operation was aborted'), {
+        code: 'ABORT_ERR', name: 'AbortError', cause: signal.reason,
+      }))
+    }
+    const timer = timeout ? setTimeout(stop, timeout) : undefined
+    if (signal?.aborted) queueMicrotask(abort)
+    else signal?.addEventListener('abort', abort, { once: true })
+    const complete = async () => {
+      try {
+        await launch.promise
+        this.emit('spawn')
+        const status = await call('wait')
+        if (status < 0) this.signalCode = signalName(-status)
+        else if (!nativeSignals && this.#stopping && (status === 137 || status === 143)) this.signalCode = signalName(status - 128)
+        else this.exitCode = status
+        this.emit('exit', this.exitCode, this.signalCode)
+        for (const stream of [this.stdout, this.stderr]) {
+          if (stream && stream.readableFlowing == null) stream.resume()
+        }
+        await pipes
+      } catch (error) {
+        this.stdout?.destroy()
+        this.stderr?.destroy()
+        const code = error.code || error.message
+        this.exitCode = -({ EACCES: 13, ENOENT: 2, ENOTDIR: 20 }[code] ?? 5)
+        this.emit('error', Object.assign(error, {
+          code, errno: this.exitCode, path: file, syscall: 'spawn ' + file, spawnargs: args,
+        }))
+      } finally {
+        if (timer) clearTimeout(timer)
+        signal?.removeEventListener('abort', abort)
+        children.delete(this.pid)
+        children.delete(-this.pid)
+        this.stdin?.destroy()
+        this.#call = undefined
+        await port('child', ['release', launch.id]).promise
+        this.#reference.stop()
+        this.emit('close', this.exitCode, this.signalCode)
+      }
+    }
+    complete().catch(uncaught)
+  }
+  kill(signal = 'SIGTERM') {
+    return this[stopProcess](signal, false)
+  }
+  [stopProcess](signal = 'SIGTERM', group) {
+    if (!this.#call) return false
+    const name = signalName(signal)
+    if (this.exitCode !== null || this.signalCode !== null) return false
+    if (name === 0) return true
+    this.#stopping = name
+    this.killed = true
+    this.#call('stop', signals[name], group).catch(error => this.emit('error', error))
+    return true
+  }
+  ref() { this.#reference.ref() }
+  unref() { this.#reference.unref() }
   [Symbol.dispose]() { this.kill() }
 }
 
