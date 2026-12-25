@@ -72,11 +72,11 @@ export const calculation = `const product = await tools.multiply({ a: 6, b: 7 })
 store('product', product)
 text(product)`
 
-export async function durableDemo(sandbox) {
+export async function durableDemo(sandbox, code = calculation) {
   const session = await openDurable({ sandbox })
   try {
     const step = sandbox
-      ? await submitRound(session, 'example', 'codemode', { code: calculation })
+      ? await submitRound(session, 'example', 'codemode', { code })
       : await submitRound(session, 'example', 'multiply', { a: 6, b: 7 })
     const again = await session.root.submit(step.input, context)
     const duplicate = await again.wait(context)

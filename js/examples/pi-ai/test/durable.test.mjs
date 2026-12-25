@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { CodemodeSandbox, InlineCodemodeSandbox, loadQuickJSWasm } from '@earendil-works/pi-codemode'
 import { durableDemo } from '../durable.mjs'
-import { conversation } from './durable.mjs'
+import { conversation, replay, sandboxLifecycle } from './durable.mjs'
 
 const expected = {
   status: 'done', answer: '42', sameSubmission: true, modelCalls: 2,
@@ -25,5 +25,19 @@ for (const mode of ['worker', 'inline']) {
       signature: true, globals: 'undefined,undefined,undefined,undefined,undefined',
       recursiveRejected: true, scriptError: true, products: [42],
     })
+    const sample = await replay(sandbox)
+    assert.deepEqual(await replay(sandbox), sample)
+    assert.match(sample.fingerprint, /quickjs-wasi.*prelude/)
+    assert.deepEqual(sample.value.slice(1), [[6, 1100], [14, 1200]])
+    assert.equal(sample.writes.set.total, 20)
+    assert.deepEqual(sample.during, { seq: 2, issued: 2 })
   })
 }
+
+// 脚本失败时丢弃本次写入；任务取消、执行中断后仍能启动新 VM。
+test('codeModeLifecycle', { timeout: 15000 }, async () => {
+  assert.deepEqual(await sandboxLifecycle(), {
+    stopped: 'aborted', aborted: true, failed: 'script', saved: false,
+    interrupted: 'timeout', next: 42, output: [{ type: 'text', text: 'undefined' }],
+  })
+})

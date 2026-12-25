@@ -33,6 +33,9 @@ try {
   await import('@earendil-works/pi-ai/api/openai-responses')
   await import('@earendil-works/pi-ai/api/openai-completions')
   await import('@earendil-works/pi-ai/api/anthropic-messages')
+  await import('@earendil-works/pi-durable')
+  await import('@earendil-works/pi-durable/codemode')
+  await import('@earendil-works/pi-codemode/portable')
   if (testing) {
     await import('@earendil-works/pi-ai/api/openai-decisions')
     await import('@earendil-works/pi-ai/api/openrouter-images')
@@ -54,10 +57,18 @@ for (const dir of [...packages].sort()) {
   if (name === '@earendil-works/pi-schema') {
     notices.push(await readFile(dir + '/THIRD_PARTY_NOTICES/typebox-LICENSE', 'utf8'))
   }
+  if (name === 'quickjs-wasi') {
+    // 与该版本 WASM 一起发布的 QuickJS-NG 引擎有独立许可。
+    notices.push('QuickJS-NG\n' + await readFile('LICENSE.quickjs', 'utf8'))
+  }
 }
 files.add('lookup.mjs')
 files.add('chat.mjs')
+files.add('durable.mjs')
+files.add('codemode.mjs')
+files.add(relative(root, fileURLToPath(import.meta.resolve('quickjs-wasi/quickjs.wasm'))).split(sep).join('/'))
 if (testing) {
+  files.add('test/durable.mjs')
   files.add('test/offline.mjs')
   files.add('test/exchange.mjs')
   files.add('test/operations.mjs')
@@ -84,6 +95,8 @@ if (testing) {
   const conversations = {}
   for (const api of Object.keys(toolReplies)) conversations[api] = await record(api)
   await mkdir(fixtures, { recursive: true })
+  const { durableFixtures } = await import('./test/durable.mjs')
+  await writeFile(join(fixtures, 'durable.json'), JSON.stringify(await durableFixtures()))
   await writeFile(join(fixtures, 'expected.json'), JSON.stringify(await offline()))
   await writeFile(join(fixtures, 'responses.json'), JSON.stringify({ replies, expected, refusal }))
   await writeFile(join(fixtures, 'conversations.json'), JSON.stringify(conversations))

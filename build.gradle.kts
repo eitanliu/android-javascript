@@ -75,7 +75,10 @@ fun Project.piAiAssets(variantName: String, target: String) =
             piAi.file("prepare.mjs"),
             piAi.file("lookup.mjs"),
             piAi.file("chat.mjs"),
+            piAi.file("durable.mjs"),
+            piAi.file("codemode.mjs"),
             piAi.file("LICENSE.pi"),
+            piAi.file("LICENSE.quickjs"),
         )
         if (target == "test") inputs.dir(piAi.dir("test"))
     }
