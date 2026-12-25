@@ -13,7 +13,11 @@ setWarningHandler(({ code, message, args }) => {
 })
 
 const registrations = new WeakMap()
-// NodeEventTarget 的 on 与 addEventListener 共用同一份注册表。仅内部 emit 派发时传递原始参数。
+const hybridDispatch = Symbol.for('nodejs.internal.kHybridDispatch')
+const routes = new WeakMap()
+const dispatched = new WeakSet()
+const stopped = new WeakSet()
+// NodeEventTarget 的 on 与 addEventListener 共用同一份注册表。混合派发时仅 on 接收原始参数。
 export const nodeListener = Object.freeze({})
 export const nodeOnceListener = Object.freeze({ once: true })
 export const nodeEventValues = new WeakMap()
@@ -70,6 +74,7 @@ function validateListener(listener) {
 
 export class Event extends BaseEvent {
   #timeStamp = globalThis.performance?.now() ?? super.timeStamp
+  #cancelBubble = false
 
   constructor(type, options = undefined) {
     if (!arguments.length) missing('type')
@@ -85,6 +90,36 @@ export class Event extends BaseEvent {
   }
   get timeStamp() {
     return this.#timeStamp
+  }
+  get type() {
+    // 分发键和显式事件的 type 可以不同。底层派发器首先按 type 查找监听器，回调仍读取事件自己的类型。
+    if (!routes.has(this)) return super.type
+    const name = routes.get(this)
+    routes.delete(this)
+    return name
+  }
+  get currentTarget() {
+    return dispatched.has(this) ? null : super.currentTarget
+  }
+  get eventPhase() {
+    return dispatched.has(this) ? 0 : super.eventPhase
+  }
+  composedPath() {
+    return dispatched.has(this) ? [] : super.composedPath()
+  }
+  get cancelBubble() {
+    return this.#cancelBubble
+  }
+  set cancelBubble(value) {
+    if (value) this.#cancelBubble = true
+  }
+  stopPropagation() {
+    this.#cancelBubble = true
+  }
+  stopImmediatePropagation() {
+    this.#cancelBubble = true
+    stopped.add(this)
+    super.stopImmediatePropagation()
   }
   get target() {
     return super.target ?? targets.get(this) ?? null
@@ -172,8 +207,12 @@ export class EventTarget extends Base {
     const invoke = event => {
       if (once) remove()
       if (raw && typeof listener === 'function' && nodeEventValues.has(event)) listener.call(this, nodeEventValues.get(event))
-      else if (typeof listener === 'function') listener.call(this, event)
-      else listener.handleEvent?.(event)
+      else {
+        if (typeof listener === 'function') listener.call(this, event)
+        else listener.handleEvent?.(event)
+        // Node 在第一个 Web 回调返回时结束当前事件阶段，后续回调仍共享同一事件。
+        dispatched.add(event)
+      }
     }
     const item = { listener, invoke, capture: useCapture, protected: !!options?.[protectedAbort] }
     if (signal) item.aborts = [addAbortListener(signal, remove)]
@@ -205,10 +244,37 @@ export class EventTarget extends Base {
     if (event.currentTarget) {
       throw Object.assign(new Error('The event "' + event.type + '" is already being dispatched'), { code: 'ERR_EVENT_RECURSION' })
     }
-    targets.set(event, this)
-    const list = registrations.get(this)?.get(event.type)
-    const pending = event.type === 'abort' && list?.filter(item => item.protected)
-    super.dispatchEvent(event)
+    const value = nodeEventValues.has(event) ? nodeEventValues.get(event) : event
+    this[hybridDispatch](value, event.type, event)
+    return !event.defaultPrevented
+  }
+
+  [hybridDispatch](value, type, event) {
+    if (event !== undefined) targets.set(event, this)
+    const list = registrations.get(this)?.get(type)
+    if (!list?.length && (typeof type !== 'string' || !getEventAttributeValue(this, type))) return true
+    if (event === undefined) {
+      const message = (type === 'message' || type === 'messageerror') &&
+        typeof MessagePort === 'function' && this instanceof MessagePort
+      event = message ? new MessageEvent(type, { data: value }) : new CustomEvent(type, { detail: value })
+      targets.set(event, this)
+    }
+    const pending = type === 'abort' && list?.filter(item => item.protected)
+    const prior = nodeEventValues.has(event)
+    const previous = nodeEventValues.get(event)
+    nodeEventValues.set(event, value)
+    try {
+      // Node 对同一事件再次派发时仍保留停止标志，受保护的取消监听器继续独立处理。
+      if (!stopped.has(event)) {
+        if (event.type !== type) routes.set(event, type)
+        super.dispatchEvent(event)
+      }
+    } finally {
+      routes.delete(event)
+      dispatched.delete(event)
+      if (prior) nodeEventValues.set(event, previous)
+      else nodeEventValues.delete(event)
+    }
     // addAbortListener 的一次性监听不受其他监听器 stopImmediatePropagation 的影响。
     if (pending) {
       for (const item of pending) {
@@ -220,7 +286,6 @@ export class EventTarget extends Base {
         }
       }
     }
-    return !event.defaultPrevented
   }
 }
 

@@ -28,6 +28,9 @@ import { FormData } from './form-data'
 import { httpClient } from './http'
 import { installProxy } from './proxy'
 import { httpServer } from './http-server'
+import { http2 } from './http2-settings'
+import { configureCluster } from './cluster'
+import { wasi } from './wasi'
 import { socketModules } from './sockets'
 import { dnsModules } from './dns'
 import { webSockets } from './websocket'
@@ -183,7 +186,10 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     async_hooks: asyncHooks,
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,
-    http, https,
+    http, https, http2, wasi,
+    get cluster() {
+      return configureCluster(process, system.childProcesses)
+    },
     'timers/promises': timerPromises,
   }, system.memoryFileSystem, system.resources, system.moduleLinks, system.nativeAddons, moduleData)
   // 全局绑定可以由脚本替换，模块本身继续持有会话创建时的原对象。

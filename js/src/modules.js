@@ -580,6 +580,9 @@ export function createLoader(sources, builtins, memory, resources = false, links
       if (!loadedModules.has(description)) {
         loadedModules.add(description)
         moduleLoadList.push(description)
+        if (file === 'node:wasi') {
+          process.emitWarning('WASI is an experimental feature and might change at any time', 'ExperimentalWarning')
+        }
         if (file === 'node:punycode') {
           const warning = Object.assign(new Error('The `punycode` module is deprecated. Please use a userland alternative instead.'), {
             name: 'DeprecationWarning', code: 'DEP0040',

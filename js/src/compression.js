@@ -6,6 +6,8 @@ import { initialize as initZstd } from '../node_modules/@bokuweb/zstd-wasm/dist/
 import { compress as zstd } from '../node_modules/@bokuweb/zstd-wasm/dist/esm/simple/compress.js'
 import { Decompress } from 'fzstd'
 import { alternateCall } from './host-sync'
+import { bindTransform, compressionType } from './compression-types'
+import { invalidArgumentType } from './platform-operations'
 
 // 同一会话内并发的首次调用共享初始化，失败后允许新请求重试。
 function lazyCodec(request, name, initialize) {
@@ -30,7 +32,7 @@ function lazyCodec(request, name, initialize) {
 
 function outputLimit(options) {
   const size = options.maxOutputLength
-  if (size === undefined) return Infinity
+  if (size === undefined || Number.isNaN(size)) return Infinity
   if (typeof size !== 'number') throw Object.assign(new TypeError('Invalid maxOutputLength'), { code: 'ERR_INVALID_ARG_TYPE' })
   if (!(size >= 1 && size <= Number.MAX_SAFE_INTEGER)) {
     throw Object.assign(new RangeError('Invalid maxOutputLength'), { code: 'ERR_OUT_OF_RANGE' })
@@ -69,11 +71,14 @@ function bytes(value) {
 const processSync = Symbol('processSync')
 
 // 一次性调用与流式入口共用编解码器，info 返回实际使用的实例和它消耗的字节数。
-function installCodec(name, Type, codec) {
+function installCodec(name, Engine, codec) {
+  const Type = compressionType(name, Engine, zlib.constants)
   const key = name[0].toLowerCase() + name.slice(1)
   Object.defineProperty(Type, 'name', { value: name })
   zlib[name] = Type
-  zlib['create' + name] = options => new Type(options)
+  const factory = function (options) { return new Type(options) }
+  Object.defineProperty(factory, 'name', { value: 'create' + name })
+  zlib['create' + name] = factory
   zlib[key + 'Sync'] = (input, options) => {
     const data = bytes(input)
     const limit = outputLimit(options ?? {})
@@ -81,7 +86,7 @@ function installCodec(name, Type, codec) {
     if (codec && !codec.ready) {
       throw Object.assign(new Error(name + ' requires a supported initial call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
     }
-    const buffer = engine[processSync](data)
+    const buffer = engine._processChunk(data, engine._finishFlushFlag)
     checkOutput(buffer.length, limit)
     return options?.info ? { buffer, engine } : buffer
   }
@@ -122,6 +127,8 @@ function installCodec(name, Type, codec) {
     })
     engine.end(data)
   }
+  Object.defineProperty(zlib[key], 'name', { value: 'asyncBufferWrapper' })
+  Object.defineProperty(zlib[key + 'Sync'], 'name', { value: 'syncBufferWrapper' })
 }
 
 function decode(input, store, strict) {
@@ -205,9 +212,9 @@ function register(name, codec) {
   const brotliMode = name.startsWith('brotli')
   const encode = name.endsWith('Compress')
   const commands = new WeakMap()
-  class Codec extends Transform {
+  class Codec {
+    #stream
     #parts = []
-    #size = 0
     #output = 0
     #flushed = false
     #complete = false
@@ -215,48 +222,32 @@ function register(name, codec) {
     #strict
     #prefix = Buffer.alloc(0)
     #options
-    constructor(options = {}) {
-      super(options)
+    constructor(stream, options) {
+      this.#stream = stream
       this.#options = options
       this.#strict = rejectTrailing(options) && brotliMode && !encode
     }
-    [processSync](input) {
-      this.#size = input.length
-      return operation(name, input, this.#options, size => { this.#size = size })
-    }
-    get bytesWritten() {
-      return this.#size
+    processSync(input) {
+      this.#stream.bytesWritten = input.length
+      return operation(name, input, this.#options, size => { this.#stream.bytesWritten = size })
     }
     reset() {
       this.#parts = []
-      this.#output = this.#size = 0
+      this.#output = this.#stream.bytesWritten = 0
       this.#flushed = this.#complete = false
       this.#prefix = Buffer.alloc(0)
       this.#decoder?.free?.()
       this.#decoder = undefined
     }
-    close(callback) {
-      if (callback) this.once('close', callback)
-      this.destroy()
-    }
     flush(kind, callback) {
-      if (typeof kind === 'function') {
-        callback = kind
-        kind = undefined
-      }
-      option(kind ?? 1, 0, brotliMode ? 3 : 2)
-      if (this.writableEnded) {
-        if (callback) queueMicrotask(callback)
-        return
-      }
       const marker = Buffer.alloc(0)
       commands.set(marker, kind ?? 1)
-      this.write(marker, callback)
+      this.#stream.write(marker, callback)
     }
     #store(bytes) {
       this.#output += bytes.length
       checkOutput(this.#output, outputLimit(this.#options))
-      if (bytes.length) this.push(Buffer.from(bytes))
+      if (bytes.length) this.#stream.push(Buffer.from(bytes))
     }
     #decode(chunk, final) {
       if (this.#complete) {
@@ -287,7 +278,7 @@ function register(name, codec) {
           offset += result.input_offset
           if (result.code === 1) {
             this.#complete = true
-            this.#size -= chunk.length - offset
+            this.#stream.bytesWritten -= chunk.length - offset
             if (this.#strict && offset < chunk.length) throw trailingData()
             break
           }
@@ -333,7 +324,7 @@ function register(name, codec) {
     _transform(chunk, encoding, done) {
       if (codec && !codec.ready) {
         codec.ensure().then(() => {
-          if (this.destroyed) done()
+          if (this.#stream.destroyed) done()
           else this._transform(chunk, encoding, done)
         }, done)
         return
@@ -346,7 +337,7 @@ function register(name, codec) {
           if (this.#complete && encode) {
             throw Object.assign(new Error('Compression failed'), { code: 'ERR_BROTLI_COMPRESSION_FAILED' })
           }
-          if (!this.#complete || encode) this.#size += chunk.length
+          if (!this.#complete || encode) this.#stream.bytesWritten += chunk.length
           if (encode) this.#parts.push(Buffer.from(chunk))
           else this.#decode(chunk, false)
         }
@@ -358,7 +349,7 @@ function register(name, codec) {
     _flush(done) {
       if (codec && !codec.ready) {
         codec.ensure().then(() => {
-          if (this.destroyed) done()
+          if (this.#stream.destroyed) done()
           else this._flush(done)
         }, done)
         return
@@ -392,43 +383,43 @@ function register(name, codec) {
 function legacyStream(name) {
   const Base = zlib[name]
   const decoding = ['Gunzip', 'Inflate', 'InflateRaw', 'Unzip'].includes(name)
-  class CompressionStream extends Transform {
+  class CompressionStream {
+    #stream
     #codec
     #finished
     #strict
-    bytesWritten = 0
-    constructor(options, mode) {
-      super(options)
+    constructor(stream, options, mode) {
+      this.#stream = stream
       this.#strict = rejectTrailing(options) && decoding
       this.#codec = new Base(options)
       // 初始化后的窗口已指定 gzip 头和校验方式。严格模式用单帧处理分支，保留末尾未消费的输入。
       if (this.#strict && (name === 'Gunzip' || name === 'Unzip')) this.#codec._handle.mode = zlib.constants.INFLATE
       if (mode === processSync) return
+      stream._read = size => {
+        this.#codec.resume()
+        Transform.prototype._read.call(stream, size)
+      }
       this.#codec.on('data', chunk => {
-        if (!this.push(chunk)) this.#codec.pause()
+        if (!stream.push(chunk)) this.#codec.pause()
       })
-      this.#codec.on('error', error => this.destroy(error))
+      this.#codec.on('error', error => stream.destroy(error))
       this.#codec.once('end', () => {
         this.#finished?.()
         this.#finished = null
       })
     }
-    [processSync](input) {
+    processSync(input, flag) {
       const handle = this.#codec._handle
-      const buffer = this.#codec._processChunk(input, this.#codec._finishFlushFlag)
+      const buffer = this.#codec._processChunk(input, flag)
       const remaining = handle.strm.avail_in
-      this.bytesWritten = input.length - remaining
+      this.#stream.bytesWritten = input.length - remaining
       if (this.#strict && remaining) throw trailingData()
       return buffer
-    }
-    _read(size) {
-      this.#codec.resume()
-      super._read(size)
     }
     _transform(chunk, encoding, done) {
       this.#codec.write(chunk, error => {
         const remaining = decoding ? this.#codec._handle?.strm.avail_in ?? 0 : 0
-        this.bytesWritten += chunk.length - remaining
+        this.#stream.bytesWritten += chunk.length - remaining
         done(this.#strict && remaining ? trailingData() : error)
       })
     }
@@ -443,11 +434,7 @@ function legacyStream(name) {
     }
     reset() {
       this.#codec.reset()
-      this.bytesWritten = 0
-    }
-    close(callback) {
-      if (callback) this.once('close', callback)
-      this.destroy()
+      this.#stream.bytesWritten = 0
     }
     flush(...args) {
       return this.#codec.flush(...args)
@@ -460,14 +447,22 @@ function legacyStream(name) {
 }
 
 export function compression(wasmCodecs, request) {
+  Promise.resolve().then(bindTransform)
   zlib.constants = { ...NODE_ZLIB_CONSTANTS, ...Object.fromEntries(Object.entries(zlib).filter(([name]) => name.startsWith('Z_'))) }
   for (const [key, value] of Object.entries(zlib.constants)) {
     if (!key.startsWith('BROTLI_')) zlib[key] ??= value
   }
   zlib.crc32 = (data, value = 0) => {
-    if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) throw new RangeError('Invalid CRC seed')
+    if (typeof data !== 'string' && !ArrayBuffer.isView(data)) {
+      invalidArgumentType('data', 'a string or an instance of Buffer, TypedArray, or DataView', data)
+    }
+    if (typeof value !== 'number') invalidArgumentType('value', 'of type number', value)
+    if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
+      throw Object.assign(new RangeError('Invalid CRC seed'), { code: 'ERR_OUT_OF_RANGE' })
+    }
     return crc.buf(bytes(data), value) >>> 0
   }
+  Object.defineProperty(zlib.crc32, 'name', { value: 'crc32' })
   for (const name of ['Deflate', 'Inflate', 'DeflateRaw', 'InflateRaw', 'Gzip', 'Gunzip', 'Unzip']) {
     legacyStream(name)
   }
@@ -486,6 +481,15 @@ export function compression(wasmCodecs, request) {
     codes[code] = name
   }
   const fields = Object.getOwnPropertyDescriptors(zlib)
-  fields.codes.value = Object.freeze(codes)
+  fields.codes = { value: Object.freeze(codes), enumerable: true }
+  const constants = Object.create(null)
+  for (const [name, value] of Object.entries(zlib.constants)) {
+    Object.defineProperty(constants, name, { value, enumerable: true })
+    if (!name.startsWith('BROTLI')) fields[name] = { value }
+  }
+  fields.constants = { value: constants, enumerable: true }
+  for (const name of Object.keys(fields)) {
+    if (name.startsWith('create')) fields[name].writable = false
+  }
   return Object.create(Object.getPrototypeOf(zlib), fields)
 }

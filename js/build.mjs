@@ -2,6 +2,7 @@ import { build } from 'esbuild'
 import { asyncWrapProviders } from 'node:async_hooks'
 import { copyFile, readFile, readdir, writeFile } from 'node:fs/promises'
 import { STATUS_CODES } from 'node:http'
+import { constants as http2Constants, getDefaultSettings } from 'node:http2'
 import { join } from 'node:path'
 import { kStringMaxLength } from 'node:buffer'
 import { getSystemErrorMap, inspect } from 'node:util'
@@ -58,6 +59,9 @@ const result = await build({
     global: 'globalThis',
     'import.meta.url': '""',
     NODE_HTTP_STATUS_CODES: JSON.stringify(STATUS_CODES),
+    NODE_HTTP2_CONSTANTS: JSON.stringify(Object.entries(Object.getOwnPropertyDescriptors(http2Constants))
+      .map(([key, descriptor]) => [key, descriptor.value, descriptor.enumerable])),
+    NODE_HTTP2_DEFAULTS: JSON.stringify(getDefaultSettings()),
     NODE_ASYNC_PROVIDERS: JSON.stringify(asyncWrapProviders),
     NODE_DOM_EXCEPTION_CODES: JSON.stringify({ ...DOMException }),
     NODE_TARGET_RELEASE: JSON.stringify(target),

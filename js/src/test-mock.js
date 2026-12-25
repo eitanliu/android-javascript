@@ -1,4 +1,5 @@
 import { inspect } from 'node-inspect-extracted'
+import { MockTimers } from './mock-timers'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 
@@ -168,6 +169,11 @@ function accessor(tracker, key, object, name, implementation, options) {
 // 每一组测试持有独立追踪器。restoreAll 保留已注册替身，reset 才释放引用。
 export class MockTracker {
   #restores = []
+  #timers
+
+  get timers() {
+    return this.#timers ??= new MockTimers()
+  }
 
   #track(implementation, restore, times) {
     const context = new MockFunctionContext(implementation, restore, times)
@@ -241,6 +247,7 @@ export class MockTracker {
 
   reset() {
     this.restoreAll()
+    this.#timers?.reset()
     this.#restores.length = 0
   }
 

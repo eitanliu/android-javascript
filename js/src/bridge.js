@@ -89,6 +89,29 @@ export function queueCallback(type, fn, args = []) {
 export function installTimers(request) {
   const handles = new Map()
   const timers = new WeakMap()
+  const warned = new Set()
+
+  function duration(value) {
+    if (value === undefined) return 1
+    const ms = +value
+    if (ms >= 1 && ms <= 2147483647) return ms
+    let reason
+    let type
+    if (ms > 2147483647) {
+      reason = 'does not fit into a 32-bit signed integer.'
+      type = 'TimeoutOverflowWarning'
+    } else if (ms < 0 && !warned.has('negative')) {
+      warned.add('negative')
+      reason = 'is a negative number.'
+      type = 'TimeoutNegativeWarning'
+    } else if (Number.isNaN(ms) && !warned.has('nan')) {
+      warned.add('nan')
+      reason = 'is not a number.'
+      type = 'TimeoutNaNWarning'
+    }
+    if (type) process.emitWarning(ms + ' ' + reason + '\nTimeout duration was set to 1.', type)
+    return 1
+  }
 
   function releaseImmediate(state) {
     state.referenced = false
@@ -107,25 +130,36 @@ export function installTimers(request) {
 
   function schedule(handle, state) {
     state.task?.cancel()
+    handle._destroyed = false
     if (!state.resource) {
       state.resource = ownedResource(state.type, handle)
       state.id = state.resource.asyncId()
       state.reference.start()
     }
-    const task = state.task = request('delay', [state.delay])
+    const task = state.task = request('delay', [Math.trunc(state.delay)])
     task.promise.then(() => {
       if (state.task !== task) return
       state.task = null
-      if (state.type === 'Immediate') releaseImmediate(state)
+      if (state.type === 'Immediate') {
+        handle._destroyed = true
+        releaseImmediate(state)
+      }
       try {
-        state.resource.runInAsyncScope(state.fn, handle, ...state.args)
+        const fn = state.type === 'Immediate' ? handle._onImmediate : handle._onTimeout
+        if (fn) state.resource.runInAsyncScope(fn, handle, ...state.args)
       } finally {
         if (!state.task && !state.cleared) {
-          if (state.repeat) schedule(handle, state)
-          else stop(state)
+          if (state.type === 'Timeout' && handle._repeat && handle._idleTimeout !== -1 && handle._onTimeout) {
+            handle._idleTimeout = state.delay = duration(handle._repeat)
+            schedule(handle, state)
+          } else {
+            handle._destroyed = true
+            stop(state)
+          }
         }
       }
     }).catch(error => {
+      handle._destroyed = true
       stop(state)
       uncaught(error, handle.domain)
     })
@@ -135,7 +169,14 @@ export function installTimers(request) {
   function clear(handle, type) {
     const state = timers.get(handle)
     if (!state || state.type !== type || state.cleared || state.finished) return
-    if (type === 'Immediate') releaseImmediate(state)
+    if (type === 'Immediate') {
+      releaseImmediate(state)
+      handle._onImmediate = undefined
+    } else {
+      handle._idleTimeout = -1
+      handle._onTimeout = undefined
+    }
+    handle._destroyed = true
     state.cleared = true
     stop(state)
   }
@@ -150,10 +191,15 @@ export function installTimers(request) {
       if (typeof fn !== 'function') {
         throw Object.assign(new TypeError('Expected a callback'), { code: 'ERR_INVALID_ARG_TYPE' })
       }
-      const ms = Number(delay)
+      const ms = duration(delay)
+      if (type === 'Timeout') {
+        this._idleTimeout = ms
+        this._repeat = repeat ? ms : null
+        this._onTimeout = fn
+      } else this._onImmediate = fn
       if (globalThis.process?.domain) this.domain = process.domain
       const state = {
-        type, repeat, fn, args, delay: ms >= 1 && ms <= 2147483647 ? Math.trunc(ms) : 1,
+        type, args, delay: ms,
         reference: new ResourceReference(type), referenced: true,
       }
       timers.set(this, state)

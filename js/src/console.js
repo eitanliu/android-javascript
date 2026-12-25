@@ -1,6 +1,7 @@
 import util from '@jspm/core/nodelibs/util'
 import { diagnostics } from './channels'
 import { invalidArgumentType } from './platform-operations'
+import { renderTable } from './console-table'
 
 const brand = Symbol('isConsole')
 const ignore = () => {}
@@ -68,57 +69,62 @@ class ConsoleInstance {
     return { colors, ...this.#options.get(stream) }
   }
 
-  #write(stream, values, method) {
+  #write(key, values, method) {
     if (method) {
       const name = 'console.' + method
       if (diagnostics.hasSubscribers(name)) diagnostics.channel(name).publish(values)
     }
+    // 订阅者和自定义检查方法都可能替换输出流，实际写入时再取一次。
+    const line = values.length === 1 && typeof values[0] === 'string'
+      ? values[0] : util.formatWithOptions(this.#style(this[key]), ...values)
+    const stream = this[key]
     const pad = ' '.repeat(this.#indent * this.#indentation)
-    const line = util.formatWithOptions(this.#style(stream), ...values).replaceAll('\n', '\n' + pad)
-    const text = pad + line + '\n'
+    const text = pad + line.replaceAll('\n', '\n' + pad) + '\n'
     if (!this.#ignore) {
       stream.write(text)
       return
     }
     // 同步写入失败和稍后触发的 error 使用相同的 ignoreErrors 策略，保留调用方自己的监听器。
-    stream.once?.('error', ignore)
+    let listen = false
     try {
+      if (stream.once && !stream.listenerCount?.('error')) {
+        stream.once('error', ignore)
+        listen = true
+      }
       stream.write(text, error => {
-        if (error && !stream.listenerCount?.('error')) stream.once?.('error', ignore)
+        if (error == null) return
+        const target = this[key]
+        if (!target._writableState?.errorEmitted && !target.listenerCount?.('error')) target.once?.('error', ignore)
       })
     } catch (error) {
       if (error instanceof RangeError && error.message === 'Maximum call stack size exceeded') throw error
     } finally {
-      stream.removeListener?.('error', ignore)
+      if (listen) stream.removeListener?.('error', ignore)
     }
   }
 
   log(...values) {
-    this.#write(this._stdout, values, 'log')
+    this.#write('_stdout', values, 'log')
   }
 
   info(...values) {
-    this.#write(this._stdout, values, 'info')
+    this.#write('_stdout', values, 'info')
   }
 
   debug(...values) {
-    this.#write(this._stdout, values, 'debug')
+    this.#write('_stdout', values, 'debug')
   }
 
   warn(...values) {
-    this.#write(this._stderr, values, 'warn')
+    this.#write('_stderr', values, 'warn')
   }
 
   error(...values) {
-    this.#write(this._stderr, values, 'error')
+    this.#write('_stderr', values, 'error')
   }
 
   dir(value, options) {
-    this.#write(this._stdout, [util.inspect(value, { ...this.#style(this._stdout), customInspect: false, ...options })])
-  }
-
-  dirxml(...values) {
-    this.log(...values)
+    this.#write('_stdout', [util.inspect(value, { ...this.#style(this._stdout), customInspect: false, ...options })])
   }
 
   trace(...values) {
@@ -175,26 +181,21 @@ class ConsoleInstance {
     this.#indent++
   }
 
-  groupCollapsed(...values) {
-    this.group(...values)
-  }
-
   groupEnd() {
     if (this.#indent) this.#indent--
   }
 
   table(rows, fields) {
-    if (!rows || typeof rows !== 'object') return this.log(rows)
-    const columns = fields ?? [...new Set(Object.values(rows).flatMap(row =>
-      row && typeof row === 'object' ? Object.keys(row) : ['Values']))]
-    this.log(['(index)', ...columns].join('\t'))
-    for (const [index, row] of Object.entries(rows)) {
-      const record = row && typeof row === 'object' ? row : { Values: row }
-      this.log([index, ...columns.map(key => util.inspect(record[key]))].join('\t'))
+    if (fields !== undefined && !Array.isArray(fields)) {
+      invalidArgumentType('properties', 'an instance of Array', fields)
     }
+    if (!rows || typeof rows !== 'object') return this.log(rows)
+    return this.log(renderTable(rows, fields, () => this.#style(this._stdout)))
   }
 }
 
+ConsoleInstance.prototype.dirxml = ConsoleInstance.prototype.log
+ConsoleInstance.prototype.groupCollapsed = ConsoleInstance.prototype.group
 for (const name of Object.getOwnPropertyNames(ConsoleInstance.prototype)) {
   if (name !== 'constructor') Object.defineProperty(ConsoleInstance.prototype, name, { enumerable: true })
 }
