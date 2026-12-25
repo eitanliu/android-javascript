@@ -60,6 +60,8 @@ openai-responses · 128000 tokens
 
 按 [Pi Durable 官方文档](https://docs.earendil.com/pi/latest/durable)接入。普通 Pi AI 对话和 Durable 对话共用连接配置，分别保留历史。切换服务、密钥、协议或模型会清空两边的历史。
 
+[逐项对照](PI_DURABLE.md)收录官方 00–48 号示例、四种存储后端、执行环境、真实流式推理和平台差异。
+
 ### 快速开始
 
 1. 选择「Pi AI → 模型查询 ▾ → Pi Durable」，点击「运行」。默认显示 `assistant · done` 和 `Echo · Pi Durable`。修改输入再运行，观察返回的助手消息。离线回显使用官方 `fauxProvider()`。

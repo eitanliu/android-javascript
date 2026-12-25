@@ -24,7 +24,9 @@ async function project(profile) {
     if (entry.endsWith('.wasm')) wasmFiles[key] = () => bytes
     else modules[key] = bytes.toString()
   }
-  assert.deepEqual(Object.keys(wasmFiles), ['node_modules/quickjs-wasi/quickjs.wasm'])
+  const wasm = ['node_modules/quickjs-wasi/quickjs.wasm']
+  if (profile === 'test') wasm.push('node_modules/@earendil-works/pi-images/pi-images.wasm')
+  assert.deepEqual(Object.keys(wasmFiles).sort(), wasm.sort())
   const notices = await readFile(join(dir, 'NOTICE.txt'), 'utf8')
   for (const name of ['pi-durable', 'pi-codemode', 'quickjs-wasi', 'QuickJS-NG']) assert.ok(notices.includes(name))
   return { modules, wasmFiles }

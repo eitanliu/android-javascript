@@ -44,6 +44,15 @@ try {
   await import('@earendil-works/pi-codemode/worker')
   await import('@earendil-works/pi-codemode/portable')
   if (testing) {
+    await import('@earendil-works/chord')
+    await import('@earendil-works/chord/sqlite/node')
+    await import('@earendil-works/pi-codemode/discovery')
+    await import('@earendil-works/pi-durable/env/node')
+    await import('@earendil-works/pi-durable/tools')
+    await import('@earendil-works/pi-durable/storage/store')
+    await import('@earendil-works/pi-durable/images/fit')
+    await import('@earendil-works/pi-durable/images/pi-images/node')
+    await import('@earendil-works/pi-durable/testing')
     await import('@earendil-works/pi-ai/api/openai-decisions')
     await import('@earendil-works/pi-ai/api/openrouter-images')
     await import('@earendil-works/pi-ai/api/openrouter-chat-images')
@@ -68,6 +77,9 @@ for (const dir of [...packages].sort()) {
     // 与该版本 WASM 一起发布的 QuickJS-NG 引擎有独立许可。
     notices.push('QuickJS-NG\n' + await readFile('LICENSE.quickjs', 'utf8'))
   }
+  if (name === '@earendil-works/pi-images') {
+    notices.push(await readFile(dir + '/LICENSE', 'utf8'), await readFile(dir + '/THIRD-PARTY.md', 'utf8'))
+  }
 }
 files.add('lookup.mjs')
 files.add('quick-start.mjs')
@@ -80,6 +92,10 @@ files.add('codemode-worker.mjs')
 files.add('recovery.mjs')
 files.add(relative(root, fileURLToPath(import.meta.resolve('quickjs-wasi/quickjs.wasm'))).split(sep).join('/'))
 if (testing) {
+  files.add('node_modules/@earendil-works/pi-images/pi-images.wasm')
+  files.add('node_modules/@earendil-works/pi-durable/dist/images/pi-images/node-worker.js')
+  files.add('test/examples/observe.mjs')
+  files.add('test/conformance.mjs')
   files.add('test/durable.mjs')
   files.add('test/durable-exchange.mjs')
   files.add('test/recovery.mjs')
