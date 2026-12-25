@@ -54,7 +54,7 @@ class WebPage private constructor(
         ): WebPage {
             require(timeoutMillis >= 0)
             val evaluator = withContext(Dispatchers.IO) {
-                context.assets.open("eitan/webview/bootstrap.js").bufferedReader().use { it.readText() }
+                context.assets.open("javascript/webview/bootstrap.js").bufferedReader().use { it.readText() }
             }
             var page: WebPage? = null
             try {

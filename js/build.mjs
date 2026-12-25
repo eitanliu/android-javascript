@@ -1,6 +1,7 @@
 import { build } from 'esbuild'
 import { copyFile, readFile, readdir, writeFile } from 'node:fs/promises'
 import { STATUS_CODES } from 'node:http'
+import { join } from 'node:path'
 import { kStringMaxLength } from 'node:buffer'
 import { getSystemErrorMap, inspect } from 'node:util'
 import { constants as cryptoConstants } from 'node:crypto'
@@ -21,7 +22,7 @@ const { name, lts, sourceUrl, headersUrl } = process.release
 const target = { version: process.version, node: process.versions.node, release: { name, lts, sourceUrl, headersUrl } }
 // 仅打包与架构无关的事件阶段和无扩展名文件格式编号。
 const { trace, internal } = process.binding('constants')
-const output = (process.argv[2] ?? '../build/javascript-test') + (page ? '/eitan/webview' : '/eitan/javascript')
+const output = join(process.argv[2] ?? '../build/javascript-test', 'javascript', page ? 'webview' : 'runtime')
 const result = await build({
   entryPoints: [page ? 'src/execute.js' : 'src/index.js'],
   globalName: page ? 'scriptBody' : undefined,

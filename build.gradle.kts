@@ -64,6 +64,9 @@ fun Project.piAiAssets(variantName: String, target: String) =
     }
 
 abstract class BundleJavaScript : Exec() {
+    @get:Inject
+    abstract val fileSystem: FileSystemOperations
+
     @get:Input
     abstract val moduleName: Property<String>
 
@@ -72,6 +75,8 @@ abstract class BundleJavaScript : Exec() {
 
     @TaskAction
     override fun exec() {
+        // 每个变体独占此生成目录，重新打包时移除已改名或删除的资源。
+        fileSystem.delete { delete(outputDirectory) }
         commandLine("node", "build.mjs", outputDirectory.get().asFile, moduleName.get())
         super.exec()
     }

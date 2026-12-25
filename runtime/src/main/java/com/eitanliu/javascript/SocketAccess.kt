@@ -1,6 +1,7 @@
 package com.eitanliu.javascript
 
 import android.content.Context
+import android.jsruntime.platform.RuntimePlatform
 import android.net.ssl.SSLSockets
 import android.os.Build
 import android.os.ParcelFileDescriptor

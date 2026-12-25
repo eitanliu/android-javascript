@@ -2,7 +2,8 @@ const vm = require('node:vm')
 const fs = require('node:fs')
 const path = require('node:path')
 const { randomBytes } = require('node:crypto')
-const bootstrap = fs.readFileSync(path.join(__dirname, '../../build/javascript-test/eitan/javascript/bootstrap.js'), 'utf8')
+const assets = path.join(__dirname, '../../build/javascript-test/javascript/runtime')
+const bootstrap = fs.readFileSync(path.join(assets, 'bootstrap.js'), 'utf8')
 
 module.exports = async function sandbox(sources = {}, functions = {}, system = {}) {
   const timers = new Map()
@@ -51,7 +52,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
       getNamedPort: async () => port,
       async consumeNamedDataAsArrayBuffer(name) {
         if (!['brotli', 'zstd'].includes(name)) throw new Error('Unknown test codec')
-        const file = path.join(__dirname, '../../build/javascript-test/eitan/javascript', name + '.wasm')
+        const file = path.join(assets, name + '.wasm')
         return Uint8Array.from(fs.readFileSync(file)).buffer
       },
     },

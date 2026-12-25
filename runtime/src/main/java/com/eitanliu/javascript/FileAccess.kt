@@ -1,5 +1,6 @@
 package com.eitanliu.javascript
 
+import android.jsruntime.platform.RuntimePlatform
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException

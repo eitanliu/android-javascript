@@ -32,6 +32,8 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import kotlin.coroutines.resumeWithException
 
+private const val RUNTIME_ASSETS = "javascript/runtime"
+
 typealias HostFunction = suspend (JsonArray) -> JsonElement
 
 class SandboxConnectionException(cause: Throwable? = null) :
@@ -100,7 +102,7 @@ class JavaScriptRuntime private constructor(
             val app = context.applicationContext
             if (!JavaScriptSandbox.isSupported()) throw SandboxConnectionException()
             val source = withContext(Dispatchers.IO) {
-                app.assets.open("eitan/javascript/bootstrap.js").bufferedReader().use { it.readText() }
+                app.assets.open("$RUNTIME_ASSETS/bootstrap.js").bufferedReader().use { it.readText() }
             }
             // 绑定完成前取消也要释放迟到的连接，否则进程无法重新绑定。
             val sandbox = suspendCancellableCoroutine<JavaScriptSandbox> { continuation ->
@@ -213,7 +215,7 @@ private class Session(
             ) {
                 for (codec in listOf("brotli", "zstd")) {
                     val bytes = withContext(Dispatchers.IO) {
-                        context.assets.open("eitan/javascript/$codec.wasm").use { it.readBytes() }
+                        context.assets.open("$RUNTIME_ASSETS/$codec.wasm").use { it.readBytes() }
                     }
                     isolate.provideNamedData(codec, bytes)
                 }

@@ -28,7 +28,7 @@ static jlong micros(const struct timeval *value) {
 }
 
 JNIEXPORT jlongArray JNICALL
-Java_com_eitanliu_javascript_RuntimePlatform_nativeUsage(JNIEnv *env, jobject self, jboolean thread) {
+Java_android_jsruntime_platform_RuntimePlatform_nativeUsage(JNIEnv *env, jobject self, jboolean thread) {
     (void) self;
     struct rusage data = {0};
     if (getrusage(thread ? RUSAGE_THREAD : RUSAGE_SELF, &data) != 0) {
@@ -49,7 +49,7 @@ Java_com_eitanliu_javascript_RuntimePlatform_nativeUsage(JNIEnv *env, jobject se
 }
 
 JNIEXPORT jintArray JNICALL
-Java_com_eitanliu_javascript_RuntimePlatform_nativeGroups(JNIEnv *env, jobject self) {
+Java_android_jsruntime_platform_RuntimePlatform_nativeGroups(JNIEnv *env, jobject self) {
     (void) self;
     int count = getgroups(0, NULL);
     if (count < 0) {
@@ -80,7 +80,7 @@ Java_com_eitanliu_javascript_RuntimePlatform_nativeGroups(JNIEnv *env, jobject s
 }
 
 JNIEXPORT jint JNICALL
-Java_com_eitanliu_javascript_RuntimePlatform_nativeSetPriority(JNIEnv *env, jobject self, jint priority) {
+Java_android_jsruntime_platform_RuntimePlatform_nativeSetPriority(JNIEnv *env, jobject self, jint priority) {
     (void) env;
     (void) self;
     if (priority < -20 || priority > 19) return EINVAL;
@@ -88,7 +88,7 @@ Java_com_eitanliu_javascript_RuntimePlatform_nativeSetPriority(JNIEnv *env, jobj
 }
 
 JNIEXPORT jbyteArray JNICALL
-Java_com_eitanliu_javascript_RuntimePlatform_nativeUserName(JNIEnv *env, jobject self) {
+Java_android_jsruntime_platform_RuntimePlatform_nativeUserName(JNIEnv *env, jobject self) {
     (void) self;
     struct passwd entry;
     struct passwd *result = NULL;
@@ -132,8 +132,8 @@ static int credential_policy(void) {
 }
 
 JNIEXPORT jint JNICALL
-Java_com_eitanliu_javascript_RuntimePlatform_nativeSetIdentity(JNIEnv *env, jobject self, jboolean group,
-                                                             jboolean effective, jint value) {
+Java_android_jsruntime_platform_RuntimePlatform_nativeSetIdentity(JNIEnv *env, jobject self, jboolean group,
+                                                                jboolean effective, jint value) {
     (void) env;
     (void) self;
     if (group) {
@@ -148,7 +148,7 @@ Java_com_eitanliu_javascript_RuntimePlatform_nativeSetIdentity(JNIEnv *env, jobj
 }
 
 JNIEXPORT jint JNICALL
-Java_com_eitanliu_javascript_RuntimePlatform_nativeSetGroups(JNIEnv *env, jobject self, jintArray values) {
+Java_android_jsruntime_platform_RuntimePlatform_nativeSetGroups(JNIEnv *env, jobject self, jintArray values) {
     (void) self;
     if (values == NULL) return EINVAL;
     int policy = credential_policy();
@@ -170,7 +170,7 @@ Java_com_eitanliu_javascript_RuntimePlatform_nativeSetGroups(JNIEnv *env, jobjec
 }
 
 JNIEXPORT jint JNICALL
-Java_com_eitanliu_javascript_RuntimePlatform_nativeInitGroups(JNIEnv *env, jobject self, jstring user, jint group) {
+Java_android_jsruntime_platform_RuntimePlatform_nativeInitGroups(JNIEnv *env, jobject self, jstring user, jint group) {
     (void) self;
     if (user == NULL) return EINVAL;
     int policy = credential_policy();
@@ -187,14 +187,14 @@ Java_com_eitanliu_javascript_RuntimePlatform_nativeInitGroups(JNIEnv *env, jobje
 }
 
 JNIEXPORT jint JNICALL
-Java_com_eitanliu_javascript_RuntimePlatform_nativePathFlags(JNIEnv *env, jobject self) {
+Java_android_jsruntime_platform_RuntimePlatform_nativePathFlags(JNIEnv *env, jobject self) {
     (void) env;
     (void) self;
     return O_PATH | O_NOFOLLOW | O_CLOEXEC;
 }
 
 JNIEXPORT void JNICALL
-Java_com_eitanliu_javascript_RuntimePlatform_nativeReset(JNIEnv *env, jobject self, jint fd) {
+Java_android_jsruntime_platform_RuntimePlatform_nativeReset(JNIEnv *env, jobject self, jint fd) {
     (void) self;
     const struct linger reset = { .l_onoff = 1, .l_linger = 0 };
     if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)) != 0) {
@@ -224,9 +224,9 @@ static int read_address(JNIEnv *env, jbyteArray bytes, struct sockaddr_storage *
 
 // 按授权的组、绑定接口和可选的来源处理 IPv4 与 IPv6 成员关系。
 JNIEXPORT jint JNICALL
-Java_com_eitanliu_javascript_RuntimePlatform_nativeMembership(JNIEnv *env, jobject self, jint fd,
-                                                            jbyteArray group, jint index,
-                                                            jbyteArray source, jboolean join) {
+Java_android_jsruntime_platform_RuntimePlatform_nativeMembership(JNIEnv *env, jobject self, jint fd,
+                                                               jbyteArray group, jint index,
+                                                               jbyteArray source, jboolean join) {
     (void) self;
     if (fd < 0 || index < 0) return EINVAL;
     struct group_req request = { .gr_interface = (uint32_t) index };
@@ -257,7 +257,7 @@ Java_com_eitanliu_javascript_RuntimePlatform_nativeMembership(JNIEnv *env, jobje
 }
 
 JNIEXPORT jlong JNICALL
-Java_com_eitanliu_javascript_RuntimePlatform_nativeType(JNIEnv *env, jobject self, jint fd) {
+Java_android_jsruntime_platform_RuntimePlatform_nativeType(JNIEnv *env, jobject self, jint fd) {
     (void) self;
     struct statfs info;
     if (fd < 0 || fstatfs(fd, &info) != 0) {
@@ -268,8 +268,8 @@ Java_com_eitanliu_javascript_RuntimePlatform_nativeType(JNIEnv *env, jobject sel
 }
 
 JNIEXPORT jint JNICALL
-Java_com_eitanliu_javascript_RuntimePlatform_nativeTimes(JNIEnv *env, jobject self, jint fd, jboolean link,
-                                                       jlong atime, jint access_ns, jlong mtime, jint modified_ns) {
+Java_android_jsruntime_platform_RuntimePlatform_nativeTimes(JNIEnv *env, jobject self, jint fd, jboolean link,
+                                                          jlong atime, jint access_ns, jlong mtime, jint modified_ns) {
     (void) env;
     (void) self;
     struct stat info;

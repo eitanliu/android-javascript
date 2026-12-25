@@ -1,4 +1,4 @@
-package com.eitanliu.javascript
+package android.jsruntime.platform
 
 import android.os.ParcelFileDescriptor
 import android.system.Os
