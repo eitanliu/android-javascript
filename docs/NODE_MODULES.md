@@ -142,6 +142,7 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 - 需要指定网络解析器时，宿主构造 `val server = DnsServer(address, port)`，用 `dnsServers = mapOf(server.name to server)` 授权。可选来源地址由宿主传入，并通过 `dnsRoutes` 显式映射。先发 UDP，响应截断时通过同一服务器的 TCP 取得完整结果。Resolver 支持 timeout、tries 和 maxTimeout，默认尝试次数 4，网络解析器的首次等待以本机 Node.js 实测的 2 秒为基准。具体重试间隔可能与系统解析器不同。
 - `SocketAccess(boundSockets = listOf(ListenEndpoint(0)))` 在创建会话时绑定一个回环地址，等待脚本调用 `new net.BoundSocket({ host: '127.0.0.1', port: 0 })` 领取。服务器用 `server.listen(handle)` 或 `server.listen({ handle })` 接管。客户端用 `new net.Socket({ handle })` 接管，连接目标仍需 endpoints 授权。一次预留只能接管一次，关闭会话会释放未使用的预留。
 - `FileAccess` 的 writable 允许写入和删除，links、changeMode、changeOwner 分别控制链接、文件权限位和文件归属。授权 links 后允许跟随根目录内的软链接。绝对目标以授权根为起点，循环链接和越界目标会报错。文件归属和硬链接结果由 Android 文件系统决定。
+- `FileAccess(exposeRealPaths = true)` 允许脚本用 `fs.realpath` 取得授权目录内的实际绝对路径，和命令的工作目录对照，也可将路径传回文件接口。默认返回虚拟路径。此选项不改变逻辑工作目录、模块路径、宿主目录范围或子进程权限。
 - 文件句柄使用会话内编号，改名或同名重建后仍指向原对象，关闭会话后失效。实时授权目录支持可转换的同步方法。使用 `SessionOptions(memoryFileSystem = true)` 时直接操作内存卷，不能与宿主目录并用。两种模式的工作目录和环境变化均限当前会话。
 - `ProcessAccess(identity = true)` 允许访问应用自身的用户名、用户、组、补充组和应用所有文件的归属。`ProcessAccess(resources = true)` 允许按调用读取应用常驻内存、Java 堆、应用进程与应用主线程的资源计数。
 - `ProcessAccess(changeIdentity = true)` 允许请求变更宿主应用用户和组。`ProcessAccess(changePriority = true)` 允许设置应用主线程的 nice 值。四项权限相互独立，默认均关闭。已生效的系统变更会影响宿主，不随会话关闭而撤销。

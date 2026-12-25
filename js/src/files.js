@@ -119,12 +119,19 @@ class Stats extends Dirent {
 
 statDates(Stats)
 
-export function fileSystem(request) {
+export function fileSystem(request, root) {
   const views = request.fileViews = fileViews()
   let cwd = '/'
   process.cwd = () => cwd
+  // 只剥离完整的授权根前缀，余下的路径仍由宿主解析与授权。模块和逻辑工作目录保持原来的命名。
+  function virtual(name) {
+    if (!root) return name
+    if (name === root) return '/'
+    return name.startsWith(root + '/') ? name.slice(root.length) : name
+  }
+  if (root) request.virtualPath = virtual
   function filename(value) {
-    const name = rawPath(value)
+    const name = virtual(rawPath(value))
     if (!name) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT', path: name })
     const parts = (name.startsWith('/') ? name : cwd + '/' + name).split('/')
     const result = []
@@ -226,7 +233,7 @@ export function fileSystem(request) {
       if (type != null && !['dir', 'file', 'junction'].includes(type)) {
         throw Object.assign(new TypeError('Invalid link type'), { code: 'ERR_INVALID_ARG_VALUE' })
       }
-      await perform('symlink', path, rawPath(target))
+      await perform('symlink', path, virtual(rawPath(target)))
     },
     async readlink(path, options) {
       const data = Buffer.from(await perform('readlink', path))
@@ -266,7 +273,8 @@ export function fileSystem(request) {
       await perform('rm', file, !!options.recursive, !!options.force)
     },
     async realpath(file, options) {
-      const value = await perform('realpath', file)
+      const relative = await perform('realpath', file)
+      const value = root ? (relative === '/' ? root : root + relative) : relative
       return encoding(options) === 'buffer' ? Buffer.from(value) : value
     },
     async mkdtemp(prefix, options) {

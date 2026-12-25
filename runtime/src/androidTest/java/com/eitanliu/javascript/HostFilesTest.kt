@@ -11,6 +11,45 @@ import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 
 class HostFilesTest {
+    // 只有显式授权才返回实际规范路径。该路径可以回传给文件 API，不能向上跨越授权根或放宽写权限。
+    @Test
+    fun exposeRealPathsBySession() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val work = Files.createTempDirectory(context.cacheDir.toPath(), "realpath").toFile()
+        val root = work.resolve("project").apply { mkdir() }
+        val child = root.resolve("内容.txt").apply { writeText("example") }
+        work.resolve("outside").writeText("private")
+        try {
+            JavaScriptRuntime.connect(context).use { runtime ->
+                for (expose in listOf(false, true, false)) {
+                    val options = SessionOptions(fileAccess = FileAccess(root, exposeRealPaths = expose))
+                    runtime.openSession(options).use { session ->
+                        val actual = session.execute(
+                            """
+                            const assert = require('node:assert/strict')
+                            const fs = require('node:fs')
+                            const { pathToFileURL } = require('node:url')
+                            const base = await fs.promises.realpath('/')
+                            const name = fs.realpathSync('内容.txt')
+                            const url = pathToFileURL(name)
+                            assert.equal(await fs.promises.readFile(url, 'utf8'), 'example')
+                            assert.equal(fs.readFileSync(Buffer.from(name), 'utf8'), 'example')
+                            assert.equal(fs.realpathSync(name), name)
+                            await assert.rejects(fs.promises.readFile(base + '/../outside'), { code: 'EACCES' })
+                            await assert.rejects(fs.promises.writeFile(url, 'no'), { code: 'EACCES' })
+                            name
+                            """.trimIndent(),
+                        )
+                        assertEquals(if (expose) child.canonicalPath else "/内容.txt", actual)
+                    }
+                }
+            }
+            assertEquals("example", child.readText())
+        } finally {
+            work.deleteRecursively()
+        }
+    }
+
     // 同一授权目录下的路径和句柄仅在当前会话获准读取应用身份时才返回归属。
     @Test
     fun ownerFieldsFollowSessionIdentity() = runBlocking {

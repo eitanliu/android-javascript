@@ -125,7 +125,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   })
   const fs = system.memoryFileSystem
     ? memoryFiles(sources, system.heapBytes, system.moduleLinks, system.wasmFiles)
-    : fileSystem(request)
+    : fileSystem(request, system.fileRoot)
   const moduleData = installModuleData(fs, request, system)
   for (const [name, value] of Object.entries(constants)) {
     if (/^(?:O_|S_I|UV_FS_|UV_DIRENT_)/.test(name)) fs.constants[name] ??= value

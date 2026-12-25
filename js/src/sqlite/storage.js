@@ -15,6 +15,7 @@ export function sqliteFiles(sqlite, request, memory, fs) {
     check(sqlite, null, code, busy ? 'database is locked' : 'unable to open database file')
   }
   function filename(file) {
+    if (request.virtualPath) file = request.virtualPath(file)
     const relative = file.startsWith('/') ? file.slice(1) : process.cwd().slice(1) + '/' + file
     const normal = path.normalize(relative.replace(/^\/+/, ''))
     if (normal === '..' || normal.startsWith('../')) check(sqlite, null, c.SQLITE_CANTOPEN)

@@ -314,6 +314,7 @@ private class Session(
                 if (manager != null) put("tlsTrustedRoots", trustedRoots(manager))
                 put("tlsCustomContext", ssl !== SSLContext.getDefault())
                 put("memoryFileSystem", options.memoryFileSystem)
+                options.fileAccess?.exposedRoot?.let { put("fileRoot", it) }
                 put("wasmCodecs", wasmCodecs)
             }
             check(run("$source\ninstallRuntime($projectData, $names, $system)") == "ready") { "Bootstrap failed" }

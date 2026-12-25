@@ -56,6 +56,8 @@ private fun imageVersion(bytes: ByteArray) =
  * 仅授权宿主独占的应用私有目录。写入和删除需要开启 writable。
  * links 允许在授权根内创建、查询和跟随链接。虚拟绝对路径从授权根开始，链接自身操作不跟随末级链接。
  * changeMode 和 changeOwner 分别开放文件权限位与文件归属操作，最终结果由系统文件权限决定。
+ * exposeRealPaths 允许本会话的 realpath 返回授权目录内实际路径，便于与已授权命令交换文件名。
+ * 目录外仍不可访问，默认只提供虚拟路径。此选项不授予写入、子进程或链接权限。
  */
 class FileAccess(
     directory: File,
@@ -63,8 +65,10 @@ class FileAccess(
     private val links: Boolean = false,
     private val changeMode: Boolean = false,
     private val changeOwner: Boolean = false,
+    exposeRealPaths: Boolean = false,
 ) {
     private val root = directory.canonicalFile.toPath()
+    val exposedRoot = if (exposeRealPaths) root.toString() else null
     private val lock = Mutex()
     private val random = SecureRandom()
 
