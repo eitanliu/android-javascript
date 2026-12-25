@@ -1,10 +1,23 @@
-import { Event as BaseEvent, EventTarget as Base, defineEventAttribute } from 'event-target-shim'
+import { Event as BaseEvent, EventTarget as Base, getEventAttributeValue, setEventAttributeValue } from 'event-target-shim'
 
 const registrations = new WeakMap()
 const targets = new WeakMap()
 const protectedAbort = Symbol('protectedAbort')
 const createSignal = Symbol('createSignal')
 const states = new WeakMap()
+const collected = new FinalizationRegistry(({ source, child }) => source.deref()?.dependents.delete(child))
+
+// 组合信号可能只剩监听器，没有脚本变量持有。由仍能触发取消的源保留它，最后一个监听移除时解除。
+function retain(signal) {
+  const state = states.get(signal)
+  if (!state?.sources?.length || state.aborted) return
+  const listening = registrations.get(signal)?.has('abort') || getEventAttributeValue(signal, 'abort') != null
+  for (const { source } of state.sources) {
+    const owner = source.deref()
+    if (listening) owner?.observed.add(signal)
+    else owner?.observed.delete(signal)
+  }
+}
 
 function invalid(name) {
   throw Object.assign(new TypeError('Invalid ' + name), { code: 'ERR_INVALID_ARG_TYPE' })
@@ -49,10 +62,12 @@ export class EventTarget extends Base {
     if (signal) item.abort = addAbortListener(signal, remove)
     list.push(item)
     super.addEventListener(name, invoke, { capture: useCapture, passive: !!options?.passive })
+    if (name === 'abort') retain(this)
   }
 
   removeEventListener(type, listener, options) {
-    const list = registrations.get(this)?.get(String(type))
+    const name = String(type)
+    const list = registrations.get(this)?.get(name)
     if (!list) return
     const useCapture = capture(options)
     const index = list.findIndex(item => item.listener === listener && item.capture === useCapture)
@@ -60,7 +75,8 @@ export class EventTarget extends Base {
     const [item] = list.splice(index, 1)
     super.removeEventListener(type, item.invoke, useCapture)
     item.abort?.[Symbol.dispose]()
-    if (!list.length) registrations.get(this).delete(String(type))
+    if (!list.length) registrations.get(this).delete(name)
+    if (name === 'abort') retain(this)
   }
 
   dispatchEvent(event) {
@@ -109,9 +125,15 @@ function abort(signal, reason = failure('This operation was aborted', 'AbortErro
       const next = ref.deref()
       if (next) pending.push(next)
     }
-    for (const cleanup of state.cleanup) cleanup()
-    state.cleanup.length = 0
+    for (const { source, child } of state.sources ?? []) {
+      const owner = source.deref()
+      owner?.dependents.delete(child)
+      owner?.observed.delete(target)
+      collected.unregister(child)
+    }
+    state.sources = undefined
     state.dependents.clear()
+    state.observed.clear()
   }
   for (const target of changed) target.dispatchEvent(new Event('abort'))
 }
@@ -120,7 +142,7 @@ export class AbortSignal extends EventTarget {
   constructor(token) {
     super()
     if (token !== createSignal) throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
-    states.set(this, { aborted: false, dependents: new Set(), cleanup: [] })
+    states.set(this, { aborted: false, dependents: new Set(), observed: new Set() })
   }
   get [Symbol.toStringTag]() {
     return 'AbortSignal'
@@ -153,21 +175,41 @@ export class AbortSignal extends EventTarget {
     const sources = new Set(signals)
     for (const source of sources) if (!states.has(source)) invalid('signal')
     const result = new AbortSignal(createSignal)
+    const roots = new Set()
     for (const source of sources) {
       if (source.aborted) {
         abort(result, source.reason)
-        break
+        return result
       }
-      const children = states.get(source).dependents
-      const ref = new WeakRef(result)
-      children.add(ref)
-      states.get(result).cleanup.push(() => children.delete(ref))
+      // 直接订阅原始源。中间组合信号即使已被回收，也不会截断后续取消传播。
+      const parent = states.get(source)
+      if (!parent.sources) roots.add(parent)
+      else for (const link of parent.sources) {
+        const root = link.source.deref()
+        if (root) roots.add(root)
+      }
+    }
+    const links = states.get(result).sources = []
+    for (const root of roots) {
+      const child = new WeakRef(result)
+      const link = { source: new WeakRef(root), child }
+      links.push(link)
+      root.dependents.add(child)
+      collected.register(result, link, child)
     }
     return result
   }
 }
 
-defineEventAttribute(AbortSignal.prototype, 'abort')
+Object.defineProperty(AbortSignal.prototype, 'onabort', {
+  configurable: true,
+  enumerable: true,
+  get() { return getEventAttributeValue(this, 'abort') },
+  set(value) {
+    setEventAttributeValue(this, 'abort', value)
+    retain(this)
+  },
+})
 
 export class AbortController {
   #signal = new AbortSignal(createSignal)
