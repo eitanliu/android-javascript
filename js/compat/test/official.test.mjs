@@ -25,6 +25,8 @@ test('officialDiscovery', async t => {
       const {posix: p} = require("node:path")
       p.join("a", "b")
       function local(p) { return p.notFromNode() }
+      function shadow(ReadableStream) { return ReadableStream.local() }
+      ReadableStream.prototype.getReader
     `,
     'parallel/test-unreviewed.mjs': "import {readFile as read} from 'fs'; read('file'); throw Error()",
     'parallel/test-internal.js': "require('internal/test/binding')",
@@ -36,7 +38,7 @@ test('officialDiscovery', async t => {
   const byName = name => catalog.tests.find(item => item.filename.endsWith(name))
   assert.equal(catalog.tests.length, 6)
   const path = byName('test-path-join.js')
-  assert.deepEqual(path.apis, ['node:path.posix.join'])
+  assert.deepEqual(path.apis, ['global.ReadableStream.prototype.getReader', 'node:path.posix.join'])
   assert.deepEqual(catalog.byModule['node:path'], [path.id])
   assert.equal(path.runnable, true)
   assert.deepEqual(byName('test-unreviewed.mjs').apis, ['node:fs.readFile'])

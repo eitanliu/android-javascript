@@ -6,6 +6,24 @@ const contracts = {
   'parity-core-official': ['assert.deepStrictEqual', 'events.EventEmitter.prototype.on', 'util.isDeepStrictEqual'],
   'parity-path-official': ['path.join', 'querystring.escape', 'url.pathToFileURL', 'url.fileURLToPath'],
   'parity-stream-official': ['stream.Readable', 'stream.Writable'],
+  'parity-stream-interop': ['stream.Readable.prototype[Symbol.for("Stream.toAsyncStreamable")]',
+    'stream.Writable.prototype[Symbol.asyncDispose]', 'stream.finished[Symbol.for("nodejs.util.promisify.custom")]',
+    'stream/promises.finished', 'stream.pipeline'],
+  'parity-module-hooks': ['module.wrap', 'module.globalPaths', 'module.constants', 'module.registerHooks', 'module.findPackageJSON'],
+  'parity-os-globals': ['os.arch', 'os.EOL', 'os.userInfo', 'global.Navigator', 'global.navigator', 'global.Performance'],
+  'parity-inspect-web': ['util.inspect', 'util.TextEncoder', 'util.TextDecoder', 'buffer.Blob', 'buffer.File'],
+  'parity-port-events': ['worker_threads.MessagePort.prototype.emit', 'worker_threads.MessageChannel',
+    'worker_threads.BroadcastChannel', 'worker_threads.receiveMessageOnPort', 'events.getMaxListeners'],
+  'parity-file-dispose': ['fs.exists[Symbol.for("nodejs.util.promisify.custom")]', 'fs/promises.opendir',
+    'fs/promises.readFile', 'fs.Utf8Stream.prototype[Symbol.dispose]'],
+  'parity-memory-file-dispose': ['fs.Dir.prototype[Symbol.dispose]', 'fs.Dir.prototype[Symbol.asyncDispose]',
+    'fs.Utf8Stream.prototype[Symbol.dispose]', 'fs/promises.opendir', 'fs.exists'],
+  'parity-test-reporters': ['test/reporters.dot', 'test/reporters.junit', 'test/reporters.spec',
+    'test/reporters.tap', 'test/reporters.lcov'],
+  'parity-socket-dispose': ['net.SocketAddress.parse', 'net.BlockList.prototype.addAddresses',
+    'net.BlockList.prototype.check', 'net.Server.prototype[Symbol.for("nodejs.rejection")]',
+    'tls.Server.prototype[Symbol.asyncDispose]', 'https.Server.prototype[Symbol.asyncDispose]',
+    'http.Server.prototype[Symbol.for("nodejs.rejection")]', 'dgram.Socket.prototype[Symbol.asyncDispose]'],
   'parity-readline-official': ['readline.createInterface', 'readline/promises.createInterface', 'readline/promises.Readline'],
   'parity-timers-official': ['timers.clearTimeout', 'timers.clearImmediate', 'timers/promises.scheduler'],
   'parity-dom-event-options': ['global.Event', 'global.EventTarget', 'global.CustomEvent'],
@@ -31,7 +49,9 @@ export async function differentialCases() {
   const cases = []
   for (const [name, paths] of Object.entries(contracts)) {
     const source = await readFile(new URL('../test/contracts/' + name + '.js', import.meta.url), 'utf8')
-    cases.push(example('behavior', name, paths, source + "\nreturn 'ok'"))
+    const test = example('behavior', name, paths, source + "\nreturn 'ok'")
+    if (name.startsWith('parity-memory-')) test.mode = 'memory'
+    cases.push(test)
   }
   cases.push(example('differential', 'events-order', ['events.EventEmitter.prototype.once', 'events.EventEmitter.prototype.emit'], `
     const { EventEmitter } = require('node:events')

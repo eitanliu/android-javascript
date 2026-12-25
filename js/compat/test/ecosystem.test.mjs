@@ -40,6 +40,11 @@ test('ecosystemReferenceExercisesBehavior', async () => {
   assert.deepEqual(read('platform/denied-child'), Array(4).fill(['ERR_ACCESS_DENIED', 'ChildProcess', 'node-compat-missing-command']))
   assert.deepEqual(read('platform/worker-directory'), ['0080ff0a'])
   assert.deepEqual(read('integration/worker-transfer'), [0, 'Uint8Array', 42, 255])
+  assert.deepEqual(read('integration/loopback-dispose'), [
+    ['net', '127.0.0.1', true, 1, null],
+    ['http', '127.0.0.1', true, 2, 'ERR_SERVER_NOT_RUNNING'],
+    ['dgram', '127.0.0.1', true, 1, null],
+  ])
   assert.deepEqual(read('integration/stream-pipeline'), ['ABÉ', true])
   const rejected = ['rejected', 'AbortError', 'ABORT_ERR']
   assert.deepEqual(read('integration/abort-event-and-timer'), [0, rejected, rejected])

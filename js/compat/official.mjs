@@ -10,6 +10,9 @@ import officialHarness from './common.cjs'
 const portable = new Set(`
   assert-async assert-calltracker-getCalls assert-calltracker-report assert-calltracker-verify
   assert-class assert-class-destructuring assert-deep-with-error assert-fail assert-if-error assert-typedarray-deepequal
+  assert-fail-deprecation
+  async-hooks-enable-disable async-hooks-run-in-async-scope-this-arg asyncresource-bind
+  buffer-constructor-deprecation-error buffer-isutf8 buffer-of-no-deprecation buffer-slow
   buffer-arraybuffer buffer-ascii buffer-badhex buffer-bigint64 buffer-compare-offset buffer-compare
   buffer-copy buffer-equals buffer-failed-alloc-typed-arrays buffer-fakes buffer-generic-methods
   buffer-includes buffer-inheritance buffer-inspect buffer-isascii buffer-isencoding buffer-iterator
@@ -60,6 +63,22 @@ const portable = new Set(`
   whatwg-url-custom-searchparams-stringifier whatwg-url-custom-searchparams-values whatwg-url-custom-tostringtag
   whatwg-url-invalidthis whatwg-url-override-hostname whatwg-url-parse-fast-path whatwg-url-properties
   whatwg-url-searchparams-fast-path whatwg-webstreams-transform-stream-members
+  whatwg-encoding-custom-fatal-streaming whatwg-encoding-custom-textdecoder-fatal
+  whatwg-encoding-custom-textdecoder-utf16-surrogates whatwg-writablestream-close
+  whatwg-transformstream-parked-write-error
+  domexception-cause event-target eventtarget-custom-inspect-does-not-throw eventtarget-once-twice
+  global-domexception global-encoder global-webstreams webstream-string-tag os-constants-signals os-eol tojson-perf_hooks
+  readable-from-web-enqueue-then-close readable-single-end
+  stream-await-drain-writers-in-synchronously-recursion-write stream-big-push stream-catch-rejections stream-decoder-objectmode
+  stream-destroy-event-order stream-duplexpair stream-end-of-streams stream-error-once
+  stream-pipe-await-drain-manual-resume stream-pipe-flow stream-pipe-multiple-pipes
+  stream-readable-data stream-readable-dispose stream-readable-emittedReadable stream-readable-needReadable
+  stream-readable-next-no-null stream-readable-to-web-termination-byob stream-reduce stream-toArray
+  stream-transform-destroy stream-writable-destroy stream-writable-end-multiple stream-writable-write-cb-twice
+  stream2-base64-single-char-read-end stream2-basic stream2-decode-partial stream2-objects
+  stream2-pipe-error-handling stream2-read-correct-num-bytes-in-utf8 stream2-readable-legacy-drain
+  stream2-readable-wrap stream2-readable-wrap-destroy stream2-readable-wrap-empty stream2-readable-wrap-error
+  stream2-set-encoding stream2-transform stream3-cork-end stream3-cork-uncork stream3-pipeline-async-iterator
   stream-duplex-props stream-ispaused stream-objectmode-undefined stream-readable-constructor-set-methods
   stream-readable-default-encoding stream-readable-invalid-chunk stream-readable-setEncoding-null
   stream-transform-constructor-set-methods stream-transform-split-highwatermark
@@ -106,7 +125,7 @@ const portable = new Set(`
 const compatibleImports = new Set([
   'assert', 'assert/strict', 'async_hooks', 'buffer', 'diagnostics_channel', 'domain', 'events',
   'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/web', 'string_decoder',
-  'test', 'url', 'util', 'util/types',
+  'test', 'url', 'util', 'util/types', 'os',
   'timers', 'timers/promises', 'stream/promises', 'readline', 'module', 'perf_hooks', 'sea', 'punycode',
 ])
 const fixtureFiles = new Map([
@@ -118,6 +137,10 @@ const globals = new Set([
   'Buffer', 'URL', 'URLPattern', 'URLSearchParams', 'TextDecoder', 'TextEncoder', 'Event', 'EventTarget',
   'AbortSignal', 'AbortController', 'queueMicrotask', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
   'setImmediate', 'clearImmediate', 'structuredClone', 'fetch', 'Headers', 'Request', 'Response', 'CustomEvent',
+  'DOMException', 'ReadableStream', 'ReadableStreamDefaultReader', 'ReadableStreamBYOBReader', 'ReadableStreamBYOBRequest',
+  'ReadableByteStreamController', 'ReadableStreamDefaultController', 'TransformStream', 'TransformStreamDefaultController',
+  'WritableStream', 'WritableStreamDefaultWriter', 'WritableStreamDefaultController', 'ByteLengthQueuingStrategy',
+  'CountQueuingStrategy',
 ])
 const digest = source => createHash('sha256').update(source).digest('hex')
 const canonical = name => name.startsWith('node:') ? name : 'node:' + name

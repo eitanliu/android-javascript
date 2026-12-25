@@ -96,6 +96,12 @@ class NodeCompatibilityTest {
                 modules = modules,
                 memoryFileSystem = mode == "memory",
                 fileAccess = if (mode == "files" || fixtures.isNotEmpty()) FileAccess(directory, writable = true) else null,
+                socketAccess = if (mode == "loopback") {
+                    SocketAccess(
+                        listeners = setOf(ListenEndpoint(0)),
+                        datagramListeners = setOf(ListenEndpoint(0)),
+                    )
+                } else null,
             )
             val value = withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {
                 runtime.openSession(options).use { it.execute(test.getValue("source").jsonPrimitive.content) }

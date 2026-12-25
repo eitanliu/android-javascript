@@ -187,6 +187,32 @@ export async function ecosystemCases() {
       mode: 'files', fixtures: [binaryFixture],
       platformReason: '独立 Worker 不继承父会话的授权目录，原生 Worker 可读取相同工作目录',
     }),
+    caseOf('integration', 'loopback-dispose', `
+      const { once } = require('node:events')
+      const values = []
+      for (const name of ['net', 'http', 'dgram']) {
+        const udp = name === 'dgram'
+        const api = require('node:' + name)
+        const resource = udp ? api.createSocket('udp4') : api.createServer()
+        const ready = once(resource, 'listening')
+        if (udp) resource.bind(0, '127.0.0.1')
+        else resource.listen(0, '127.0.0.1')
+        await ready
+        const address = resource.address()
+        let closes = 0
+        resource.on('close', () => closes++)
+        await resource[Symbol.asyncDispose]()
+        let again
+        try {
+          await resource[Symbol.asyncDispose]()
+        } catch (error) {
+          again = error.code
+        }
+        values.push([name, address.address, address.port > 0, closes, again ?? null])
+      }
+      return JSON.stringify(values)
+    `, ['node:net.Server.prototype[Symbol.asyncDispose]', 'node:http.Server.prototype[Symbol.asyncDispose]',
+      'node:dgram.Socket.prototype[Symbol.asyncDispose]', 'node:events.once'], { mode: 'loopback' }),
     caseOf('integration', 'worker-transfer', `
       const { Worker } = require('node:worker_threads')
       const { once } = require('node:events')
