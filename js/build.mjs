@@ -6,6 +6,7 @@ import { kStringMaxLength } from 'node:buffer'
 import { getSystemErrorMap, inspect } from 'node:util'
 import { constants as cryptoConstants } from 'node:crypto'
 import { constants as zlibConstants } from 'node:zlib'
+import { constants as sqliteConstants } from 'node:sqlite'
 import constants from 'node:constants'
 import dns from 'node:dns'
 import { rootCertificates } from 'node:tls'
@@ -56,6 +57,7 @@ const result = await build({
     NODE_BINDING_CONSTANTS: JSON.stringify({ trace, internal }),
     NODE_CRYPTO_CONSTANTS: JSON.stringify(cryptoFlags),
     NODE_ZLIB_CONSTANTS: JSON.stringify(zlibConstants),
+    NODE_SQLITE_CONSTANTS: JSON.stringify(sqliteConstants),
     NODE_DNS_CODES: JSON.stringify(dnsCodes),
     NODE_TLS_ROOTS: JSON.stringify(rootCertificates),
     // JavaScriptIsolate 没有 navigator，依赖内部的默认 locale 不从设备读取。

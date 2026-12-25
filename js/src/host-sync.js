@@ -61,6 +61,7 @@ operationTarget.receiver = value => new Proxy(Object.create(null), {
   get(_, key) {
     const method = value[key]
     if (methods.has(method)) return method.bind(value, entry)
+    if (alternates.has(method)) return operationTarget(method).bind(value)
     if (isHostOperation(method)) return operationTarget(method)
     return typeof method === 'function' ? method.bind(value) : method
   },

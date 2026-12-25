@@ -56,6 +56,7 @@ class HostBridge(
     val wasmPaths: Set<String> get() = wasmFiles.keys
     private val random = SecureRandom()
     private val handles = options.fileAccess?.Handles(options.processAccess.identity)
+    private val sqlite = SessionSqlite(options.fileAccess)
     private val watches = options.fileAccess?.watches()
     private val network = options.networkAccess?.Session()
     private val sockets = options.socketAccess?.let { SessionSockets(it, app, options.onConsole) }
@@ -165,6 +166,7 @@ class HostBridge(
                     }
                     "fs" -> checkNotNull(options.fileAccess) { "File access denied" }.perform(args, options.processAccess.identity)
                     "file" -> checkNotNull(handles) { "File access denied" }.perform(args)
+                    "sqlite" -> sqlite.perform(args)
                     "watch" -> checkNotNull(watches) { "File access denied" }.perform(args)
                     "usage" -> options.processAccess.query(args.single().jsonPrimitive.content)
                     "processControl" -> options.processAccess.control(args)
@@ -252,6 +254,7 @@ class HostBridge(
     @Synchronized
     override fun close() {
         scope.cancel()
+        sqlite.close()
         handles?.close()
         watches?.close()
         network?.close()

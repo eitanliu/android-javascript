@@ -100,6 +100,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
     [builtins.dgram, 'dgram'], [builtins.tls, 'tls'], [builtins.assert, 'assert'], [builtins.assert.strict, 'assert'],
   ])
   if (lazyReads) aliases.set(builtins.fs.readFileSync, 'moduleRead')
+  aliases.set(builtins.sqlite, 'sqlite')
+  aliases.set(builtins.sqlite.DatabaseSync, 'sqliteClass')
   for (const key of ['brotliCompressSync', 'brotliDecompressSync', 'zstdCompressSync']) {
     if (builtins.zlib[key]) aliases.set(builtins.zlib[key], 'codec')
   }
@@ -113,14 +115,15 @@ export function createLoader(sources, builtins, memory, resources = false, links
     const value = descriptor.value
     return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
   }
-  const platformCall = text => socketPattern.test(text) || randomPattern.test(text) || processPattern.test(text) || /\b(?:zlib|Atomics)\b/.test(text)
+  const platformCall = text => socketPattern.test(text) || randomPattern.test(text) || processPattern.test(text) ||
+    /\b(?:zlib|Atomics|node:sqlite)\b/.test(text)
   const hasHostCalls = resources || lazyReads || Object.values(sources).some(text =>
     platformCall(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
 
   function prepare(source, directory = '/', module = false, lookup) {
     if (memory && !hasHostCalls && !platformCall(source) && !lookup) return
     function depends(specifier, mode = 'require') {
-      if (!hasHostCalls || Object.hasOwn(builtins, builtinKey(specifier))) return
+      if (!hasHostCalls || Module.isBuiltin(specifier)) return
       try {
         const file = resolve(specifier, directory, mode)
         const target = plan(file)
@@ -410,7 +413,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
 
     static isBuiltin(name) {
-      return typeof name === 'string' && Object.hasOwn(builtins, builtinKey(name))
+      return typeof name === 'string' && name !== 'sqlite' && Object.hasOwn(builtins, builtinKey(name))
     }
 
     static runMain(entry = '.') {
@@ -535,7 +538,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   Module.Module = Module
   Module._cache = cache
   Module._extensions = extensions
-  Module.builtinModules = Object.keys(builtins).flatMap(name => [name, 'node:' + name])
+  Module.builtinModules = Object.keys(builtins).flatMap(name => name === 'sqlite' ? ['node:sqlite'] : [name, 'node:' + name])
   return {
     require: loader('/'),
     prepare: source => prepare(source, '/', false, globalKind),

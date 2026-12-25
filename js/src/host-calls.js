@@ -5,6 +5,11 @@ import { identityChanges, usageQueries } from './process-info'
 const functions = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
 const processCalls = new Set(['chdir', 'loadEnvFile'])
 const atomicCalls = new Set(['load', 'store', 'add', 'sub', 'and', 'or', 'xor', 'exchange', 'compareExchange', 'wait', 'notify'])
+const databaseCalls = new Set([
+  'open', 'exec', 'close', 'enableDefensive', 'serialize', 'deserialize', 'applyChangeset',
+  'function', 'aggregate', 'setAuthorizer', 'dispose',
+])
+const statementCalls = new Set(['run', 'get', 'all', 'iterate', 'close', 'dispose'])
 const arrayCallbacks = new Set([
   'forEach', 'map', 'flatMap', 'filter', 'some', 'every',
   'find', 'findIndex', 'findLast', 'findLastIndex', 'reduce', 'reduceRight', 'sort', 'toSorted',
@@ -25,6 +30,7 @@ function property(node) {
 }
 
 function moduleName(name) {
+  if (name === 'node:sqlite') return 'sqlite'
   if (name === 'fs' || name === 'node:fs') return 'fs'
   if (name === 'fs/promises' || name === 'node:fs/promises') return 'promises'
   if (name === 'dgram' || name === 'node:dgram') return 'dgram'
@@ -37,6 +43,16 @@ function moduleName(name) {
 }
 
 function builtinMember(kind, key) {
+  if (kind === 'sqlite' && key === 'default') return 'sqlite'
+  if (kind === 'sqlite' && key === 'DatabaseSync') return 'sqliteClass'
+  if (kind === 'sqliteDb') {
+    if (key === 'prepare') return 'sqlitePrepare'
+    if (key === 'createSession') return 'sqliteSessionFactory'
+    if (key === 'createTagStore') return 'sqliteTagFactory'
+    if (databaseCalls.has(key)) return 'sqliteCall'
+  }
+  if ((kind === 'sqliteStatement' || kind === 'sqliteTag') && statementCalls.has(key)) return 'sqliteCall'
+  if (kind === 'sqliteSession' && ['changeset', 'patchset', 'close', 'dispose'].includes(key)) return 'sqliteCall'
   if (kind === 'atomics' && atomicCalls.has(key)) return 'atomic'
   if (kind?.codecKeys) {
     if (key === undefined || kind.codecKeys.has(String(key)) || kind.codecKeys.has(undefined)) return 'codec'
@@ -123,9 +139,13 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     ['Array', 'arrayConstructor'], ['Object', 'objectConstructor'], ['Reflect', 'reflect'], ['Atomics', 'atomics'],
   ])
   const assigned = new Map()
+  const databaseFields = new Set()
+  const statementFactories = new Set()
+  let importsSqlite = false
   root.scope = { names: new Map() }
   function dependency(name, mode) {
     if (typeof name !== 'string') return
+    if (name === 'node:sqlite') importsSqlite = true
     return moduleName(name) ?? depends?.(name, mode)
   }
   function expose(key, value) {
@@ -182,6 +202,9 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       const frame = {
         node, callable: !node.generator && (node.async || local), active: false, calls: [],
         start: parent.type === 'Property' && parent.method ? parent.start : node.start,
+        method: parent.type === 'MethodDefinition' ? property(parent) : undefined,
+        delegate: parent.type === 'CallExpression' && parent.arguments.includes(node) &&
+          parent.callee.type === 'MemberExpression' && onThis(parent.callee),
       }
       frames.set(node, frame)
       scope = { parent: scope, names: new Map() }
@@ -223,6 +246,9 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       }
     }
     if (node.type === 'CallExpression' || node.type === 'NewExpression') calls.push({ node, owner })
+    if (node.type === 'TaggedTemplateExpression') {
+      calls.push({ node: { ...node, callee: node.tag, arguments: [] }, owner })
+    }
     if (node.type === 'Identifier') identifiers.push({ node, parent })
     for (const [key, child] of Object.entries(node)) {
       if (key === 'params' || key === 'id' || key === 'param' || key === 'specifiers' ||
@@ -232,6 +258,10 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
         for (const item of child) walk(item, node, scope, owner)
       } else if (child?.type) walk(child, node, scope, owner)
     }
+  }
+  function onThis(node) {
+    while (node?.type === 'MemberExpression') node = node.object
+    return node?.type === 'ThisExpression'
   }
   walk(program, null, root.scope, root)
 
@@ -329,12 +359,17 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (node.type === 'MemberExpression') {
       const owner = kind(node.object)
       const key = methodName(node)
+      if (node.object.type === 'ThisExpression') {
+        if (databaseFields.has(key)) return 'sqliteDb'
+        if (statementFactories.has(key)) return 'sqlitePrepare'
+      }
       if (owner === 'global' && typeof key === 'string') return globalBinding(key, node)
       return member(owner, key)
     }
     if (node.type === 'AssignmentExpression' && node.operator === '=') return kind(node.right)
     if (node.type === 'ChainExpression' || node.type === 'AwaitExpression') return kind(node.expression ?? node.argument)
     if (node.type === 'ImportExpression') return dependency(staticText(node.source), 'import')
+    if (node.type === 'NewExpression' && kind(node.callee) === 'sqliteClass') return 'sqliteDb'
     if (node.type === 'NewExpression' && kind(node.callee) === 'udpFactory') return 'udp'
     if (node.type === 'NewExpression' && kind(node.callee) === 'tlsFactory') return 'tlsSocket'
     if (node.type === 'NewExpression' && kind(node.callee) === 'logClass') {
@@ -357,6 +392,9 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
         if (indirect(target)) return target
       }
       const callee = kind(node.callee)
+      if (callee === 'sqlitePrepare') return 'sqliteStatement'
+      if (callee === 'sqliteTagFactory') return 'sqliteTag'
+      if (callee === 'sqliteSessionFactory') return 'sqliteSession'
       if (callee === 'filesArray' || callee === 'asyncArray') return 'array'
       if (callee === 'udpFactory') return 'udp'
       if (callee === 'tlsFactory') return 'tlsSocket'
@@ -365,6 +403,30 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       if (callee === 'temporary') return 'directory'
     }
     return frames.get(node)
+  }
+
+  // 数据库封装类常把连接保存在字段中，缓存方法同步返回尚未使用的语句。
+  // 只在实际导入内置模块的源码中跟踪成对出现的 prepare 和 exec 调用。
+  if (source.includes('node:sqlite')) {
+    const prepared = new Map()
+    const executed = new Set()
+    for (const { node, owner } of calls) {
+      if (node.callee.type === 'Identifier' && kind(node.callee) === 'require') dependency(staticText(node.arguments[0]))
+      if (node.callee.type !== 'MemberExpression') continue
+      const field = node.callee.object
+      if (field.type !== 'MemberExpression' || field.object.type !== 'ThisExpression') continue
+      const key = methodName(field)
+      if (typeof key !== 'string') continue
+      if (methodName(node.callee) === 'prepare') prepared.set(key, owner.method)
+      if (methodName(node.callee) === 'exec') executed.add(key)
+    }
+    if (importsSqlite) {
+      for (const [field, method] of prepared) {
+        if (!executed.has(field)) continue
+        databaseFields.add(field)
+        if (method) statementFactories.add(method)
+      }
+    }
   }
 
   // 只跟踪可定位的本地函数参数，不执行用户代码，也不改变未知回调的同步边界。
@@ -425,7 +487,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     const { node, owner } = call
     const callee = kind(node.callee)
     if (node.type === 'NewExpression') {
-      if (callee === 'dhClass' || (!memory && kind(node) === 'log')) {
+      if (callee === 'dhClass' || callee === 'sqliteClass' || (!memory && kind(node) === 'log')) {
         call.operation = true
         owner.active = true
       }
@@ -461,8 +523,12 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       }
     }
     const name = callee === 'require' ? staticText(node.arguments[0]) : undefined
-    if (callee === 'hostMethod' && node.callee.type === 'MemberExpression' &&
-        (!memory || ['udp', 'tlsSocket'].includes(kind(node.callee.object)))) {
+    if (node.callee.type === 'MemberExpression' && (['sqliteCall', 'sqlitePrepare', 'sqliteSessionFactory'].includes(callee) ||
+        callee === 'hostMethod' && (!memory || ['udp', 'tlsSocket'].includes(kind(node.callee.object))))) {
+      if (owner.delegate && !owner.node.generator && callee === 'sqliteCall') {
+        owner.callable = true
+        owner.detached = true
+      }
       call.receiver = node.callee.object
       owner.active = true
       continue

@@ -17,6 +17,7 @@ import { structuredClone } from './transfer'
 import { hasExited, sessionProcess } from './session-process'
 import { processInfo } from './process-info'
 import { childProcess } from './child-process'
+import { sqliteModule } from './sqlite'
 import { connect, installTimers, queueCallback } from './bridge'
 import { createLoader } from './modules'
 import { installModuleData } from './module-data'
@@ -163,6 +164,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     },
     buffer, events, process, os, timers, crypto, zlib,
     child_process: childProcess,
+    sqlite: sqliteModule(request, system, fs),
     worker_threads: workerThreads(request, system),
     async_hooks: asyncHooks,
     string_decoder: stringDecoder,

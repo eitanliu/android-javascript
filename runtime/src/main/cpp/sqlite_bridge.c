@@ -66,12 +66,16 @@ static jbyteArray text(JNIEnv *env, const char *value) {
     return value ? bytes(env, value, (sqlite3_int64)strlen(value)) : NULL;
 }
 
+static _Thread_local sqlite3 *deserializing;
+
 static int authorize(void *ctx, int action, const char *a, const char *b, const char *schema, const char *cause) {
-    (void)ctx;
     (void)schema;
     (void)cause;
     // 附加文件和 VACUUM INTO 会绕开会话的目录授权。临时数据由编译选项留在内存中。
-    if (action == SQLITE_ATTACH && (!a || strcmp(a, ":memory:") != 0)) return SQLITE_DENY;
+    if (action == SQLITE_ATTACH && (!a || strcmp(a, ":memory:") != 0)) {
+        // sqlite3_deserialize 内部通过 ATTACH x 重开内存库，仅在该次调用栈上允许。
+        if (!deserializing || ctx != deserializing || !a || strcmp(a, "x") != 0) return SQLITE_DENY;
+    }
     if (action == SQLITE_PRAGMA && b && a &&
         (!sqlite3_stricmp(a, "temp_store_directory") || !sqlite3_stricmp(a, "data_store_directory"))) return SQLITE_DENY;
     return SQLITE_OK;
@@ -111,7 +115,7 @@ JNIEXPORT jlong JNICALL API(nativeOpen)(JNIEnv *env, jobject self, jint fd, jint
     sqlite3_db_config(db, SQLITE_DBCONFIG_DQS_DDL, !!(flags & 4), NULL);
     sqlite3_db_config(db, SQLITE_DBCONFIG_DQS_DML, !!(flags & 4), NULL);
     sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, !!(flags & 8), NULL);
-    sqlite3_set_authorizer(db, authorize, NULL);
+    sqlite3_set_authorizer(db, authorize, db);
     return (jlong)(intptr_t)db;
 }
 
@@ -261,7 +265,9 @@ JNIEXPORT jint JNICALL API(nativeDeserialize)(JNIEnv *env, jobject self, jlong d
     }
     unsigned flags = SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_RESIZEABLE;
     if (read_only) flags |= SQLITE_DESERIALIZE_READONLY;
+    deserializing = DB(db);
     const int rc = sqlite3_deserialize(DB(db), (char *)schema, data, size, size, flags);
+    deserializing = NULL;
     sqlite3_free(schema);
     return rc;
 }
