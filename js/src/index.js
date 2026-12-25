@@ -16,6 +16,7 @@ import { environment } from './environment'
 import { structuredClone } from './transfer'
 import { hasExited, sessionProcess } from './session-process'
 import { processInfo } from './process-info'
+import { childProcess } from './child-process'
 import { connect, installTimers, queueCallback } from './bridge'
 import { createLoader } from './modules'
 import { installModuleData } from './module-data'
@@ -155,6 +156,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
       return dns.promises()
     },
     buffer, events, process, os, timers, crypto, zlib,
+    child_process: childProcess,
     async_hooks: asyncHooks,
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,

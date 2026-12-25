@@ -494,6 +494,15 @@ for (const name of fs.readdirSync(folder).filter(file => file.startsWith('parity
   // 原生进程执行与 Android 测试 APK 相同的断言，避免将本机隔离上下文误当作 Node 基线。
   test(name, async () => {
     const source = fs.readFileSync(path.join(folder, name), 'utf8')
+    if (name === 'parity-child-process.js') {
+      // 只在 Node 权限模型已明确禁用子进程时测试，所有入口都应在创建进程之前抛错。
+      const program = 'if (process.permission.has("child")) process.exit(1); (async () => { ' + source +
+        '\n })().then(() => process.stdout.write("done"))'
+      const result = spawnSync(process.execPath, ['--permission', '-e', program], { encoding: 'utf8', timeout: 5000 })
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(result.stdout, 'done')
+      return
+    }
     if (name === 'parity-platform.js') {
       // 只在禁用扩展的原生 Worker 中调用进程替换接口，主进程绝不执行该脚本。
       const program = '(async () => { ' + source + '\n })().then(() => require("node:worker_threads").parentPort.postMessage("done"))'

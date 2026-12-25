@@ -16,6 +16,8 @@
 - `require` 可加载同步 ES 模块，按原生行为处理默认导出的 `__esModule` 标记与显式 `module.exports`。整个静态依赖图中存在顶层 await 时抛出 `ERR_REQUIRE_ASYNC_MODULE`。模块内部可转换的同步宿主方法仍会等待真实结果。ESM 的 JSON 导入需声明 `with { type: 'json' }`，动态导入使用 `import('./data.json', { with: { type: 'json' } })`。
 - 静态导入按词法作用域读取实时绑定。支持常见循环依赖、具名转导出、命名空间复用和星号导出冲突过滤。动态自等待、混合 CommonJS 循环、自定义加载钩子及复杂跨模块星号转导出仍有限制。复杂项目或 TypeScript 可先预打包。没有设备端安装、生命周期脚本、原生插件或 shell。
 
+在 29 个基线模块之外，`child_process` 提供 [Node.js 权限模型](https://nodejs.org/docs/latest-v24.x/api/permissions.html) 未允许子进程时的调用行为。可以加载依赖该模块的文件工具，`spawn`、`exec`、`execFile`、对应同步方法、`fork` 和 `ChildProcess.spawn` 校验常见参数后同步抛出 `ERR_ACCESS_DENIED`，错误中带有 `permission` 和 `resource`。未提供启动系统命令、IPC 和子进程流的能力。详见[双端断言](../js/test/contracts/parity-child-process.js)。
+
 ## 模块逐项对照
 
 | 模块 | 功能及验证 | 差异与边界 |
