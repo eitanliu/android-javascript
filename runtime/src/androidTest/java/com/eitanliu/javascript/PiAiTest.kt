@@ -9,11 +9,13 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -21,13 +23,18 @@ import java.net.SocketException
 
 class PiAiTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
-    private fun asset(name: String) = context.assets.open("pi-ai/$name").bufferedReader().use { it.readText() }
-    private val modules by lazy { Json.decodeFromString<Map<String, String>>(asset("project.json")) }
+    private fun asset(name: String) = context.assets.open("pi-fixtures/$name").bufferedReader().use { it.readText() }
     private val fixtures by lazy { Json.parseToJsonElement(asset("responses.json")).jsonObject }
 
     // 使用原始 npm 模块比对 Node 实测的模型目录、工具参数、流式结果、错误与取消。
     @Test
     fun comparePiAiWithNode() = runBlocking {
+        val modules = NodeProject.load(context.assets, "pi-ai")
+        assertTrue("node_modules/@earendil-works/pi-ai/dist/providers/data/.manifest.json" in modules)
+        for (sdk in listOf("openai", "@anthropic-ai/sdk")) {
+            assertTrue("node_modules/$sdk/_vendor/partial-json-parser/parser.mjs" in modules)
+        }
+        assertTrue("project.json" !in modules && "NOTICE.txt" !in modules)
         val expected = Json.parseToJsonElement(asset("expected.json"))
         JavaScriptRuntime.connect(context).use { runtime ->
             for (memory in listOf(false, true)) {
@@ -47,6 +54,30 @@ class PiAiTest {
         }
     }
 
+    private fun readRequest(input: BufferedReader, line: String, name: String, userAgent: String? = null): JsonObject {
+        assertEquals("$line HTTP/1.1", input.readLine())
+        val headers = buildMap {
+            while (true) {
+                val line = checkNotNull(input.readLine())
+                if (line.isEmpty()) break
+                put(line.substringBefore(':').lowercase(), line.substringAfter(':').trim())
+            }
+        }
+        if (userAgent != null) {
+            assertEquals(name, headers["x-test-provider"])
+            assertEquals(userAgent, headers["user-agent"])
+        }
+        if (name == "messages") assertEquals("local-fixture", headers["x-api-key"])
+        else assertEquals("Bearer local-fixture", headers["authorization"])
+        val bytes = ByteArray(headers.getValue("content-length").toInt()) {
+            input.read().also { check(it >= 0) }.toByte()
+        }
+        val request = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
+        assertEquals("true", request.getValue("stream").jsonPrimitive.content)
+        assertTrue(request.toString().contains("你好"))
+        return request
+    }
+
     private suspend fun serve(
         peer: Socket,
         name: String,
@@ -58,25 +89,7 @@ class PiAiTest {
         peer.soTimeout = 10000
         val input = peer.getInputStream().bufferedReader(Charsets.ISO_8859_1)
         val path = reply.getValue("path").jsonPrimitive.content
-        assertEquals("POST $path HTTP/1.1", input.readLine())
-        val headers = buildMap {
-            while (true) {
-                val line = checkNotNull(input.readLine())
-                if (line.isEmpty()) break
-                put(line.substringBefore(':').lowercase(), line.substringAfter(':').trim())
-            }
-        }
-        assertEquals(name, headers["x-test-provider"])
-        assertEquals(userAgent, headers["user-agent"])
-        if (name == "messages") assertEquals("local-fixture", headers["x-api-key"])
-        else assertEquals("Bearer local-fixture", headers["authorization"])
-        val bytes = ByteArray(headers.getValue("content-length").toInt()) {
-            input.read().also { check(it >= 0) }.toByte()
-        }
-        val request = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
-        assertEquals("true", request.getValue("stream").jsonPrimitive.content)
-        assertTrue(request.toString().contains("你好"))
-
+        readRequest(input, "POST $path", name, userAgent)
         val output = peer.getOutputStream()
         if (mode == "refused") {
             val error = fixtures.getValue("refusal").jsonPrimitive.content.toByteArray()
@@ -109,6 +122,62 @@ class PiAiTest {
         }
     }
 
+    private fun serveConversation(server: ServerSocket, api: String, sample: JsonObject) {
+        val requests = sample.getValue("requests").jsonArray
+        val replies = sample.getValue("replies").jsonArray
+        assertEquals(3, requests.size)
+        assertEquals(requests.size, replies.size)
+        for ((index, expected) in requests.withIndex()) {
+            server.accept().use { socket ->
+                socket.soTimeout = 10000
+                val input = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                val method = expected.jsonObject.getValue("method").jsonPrimitive.content
+                val path = expected.jsonObject.getValue("path").jsonPrimitive.content
+                val body = readRequest(input, "$method $path", api.substringAfter('-'))
+                assertEquals("$api request $index", expected.jsonObject.getValue("body"), body)
+                val reply = replies[index].jsonObject
+                val output = socket.getOutputStream()
+                val head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+                output.write(head.toByteArray())
+                for (key in listOf("first", "last")) {
+                    output.write(reply.getValue(key).jsonPrimitive.content.toByteArray())
+                    output.flush()
+                }
+            }
+        }
+    }
+
+    // 对照原生 Node 回环服务收到的完整请求和流式事件，覆盖两种协议的历史、工具调用和结果回传。
+    @Test
+    fun compareToolConversationsWithNode() = runBlocking {
+        val modules = NodeProject.load(context.assets, "pi-ai")
+        val conversations = Json.parseToJsonElement(asset("conversations.json")).jsonObject
+        ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 15000
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val options = SessionOptions(
+                modules = modules,
+                networkAccess = NetworkAccess(setOf(origin)),
+                timeoutMillis = 20000,
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    for ((api, sample) in conversations) {
+                        val peer = async(Dispatchers.IO) { serveConversation(server, api, sample.jsonObject) }
+                        val result = session.execute(
+                            """
+                            import { toolConversation } from './test/exchange.mjs'
+                            await toolConversation('$api', '$origin')
+                            """.trimIndent(),
+                        )
+                        peer.await()
+                        assertEquals(api, sample.jsonObject.getValue("result"), Json.parseToJsonElement(result))
+                    }
+                }
+            }
+        }
+    }
+
     // 真实 SDK 逐段读取、取消后断开，鉴权失败时核对各提供程序的错误和用量。
     @Test
     fun streamPiAiProviders() = checkStreams(metadata = false)
@@ -118,6 +187,7 @@ class PiAiTest {
     fun streamWithNodeMetadata() = checkStreams(metadata = true)
 
     private fun checkStreams(metadata: Boolean) = runBlocking {
+        val modules = NodeProject.load(context.assets, "pi-ai")
         val replies = fixtures.getValue("replies").jsonObject
         val manifest = Json.parseToJsonElement(modules.getValue("node_modules/@earendil-works/pi-ai/package.json"))
         val version = manifest.jsonObject.getValue("version").jsonPrimitive.content

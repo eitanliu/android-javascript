@@ -14,6 +14,7 @@ const exchange = require('./http-exchange.cjs')
 const observeStream = require('./http-stream.cjs')
 const upload = require('./http-upload.cjs')
 const fetchFailures = require('./fetch-failures.cjs')
+const encoding = require('./fetch-encoding.cjs')
 const workspace = require('./workspace.cjs')
 const dnsWire = require('./dns-wire.cjs')
 
@@ -236,6 +237,38 @@ test('streamUploads', { timeout: 15000 }, async t => {
     const task = upload(origin, mode, stage => stage === 'headers' ? head.promise : body.promise)
     const [result] = await Promise.all([task, exchange])
     assert.equal(result, mode === 'cancel' ? 'cancelled' : 'ok')
+  }
+})
+
+// 比较自动解压、手动协商、按需读取和中途取消，同时确认 http.get 保留原始字节。
+test('fetchEncoding', { timeout: 15000 }, async t => {
+  const server = require('node:http').createServer()
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const origin = 'http://127.0.0.1:' + server.address().port
+  for (const [name, { bytes, encoding: format, split, accept }] of Object.entries(encoding.samples())) {
+    const first = Promise.withResolvers()
+    const peer = once(server, 'request').then(async ([req, res]) => {
+      assert.equal(req.url, '/' + name)
+      if (name !== 'node') assert.equal(req.headers['accept-encoding'], accept ?? 'gzip, deflate')
+      const closed = once(res, 'close')
+      res.writeHead(200, {
+        'content-encoding': format, 'content-length': bytes.length, connection: 'close',
+        'x-original-encoding': format, 'x-original-length': bytes.length,
+      })
+      if (split) {
+        res.write(bytes.subarray(0, split))
+        await first.promise
+      }
+      if (name === 'cancel' || name === 'discard') await closed
+      else res.end(bytes.subarray(split))
+    })
+    const result = encoding.check(origin, name, first.resolve)
+    assert.equal((await Promise.all([result, peer]))[0], 'ok', name)
   }
 })
 

@@ -62,20 +62,28 @@ async function main() {
     return
   }
   if (!config.model) throw Error('MISSING_MODEL')
-  const first = await chat({ ...config, prompt: '请仅回复以下文字，不加其他内容：Pi AI 流式对话验证成功。' }, () => {})
+  let reply = ''
+  const first = await chat({ ...config, prompt: '请仅回复以下文字，不加其他内容：Pi AI 流式对话验证成功。' }, event => {
+    if (event.type === 'text') reply += event.text
+  })
   if (!first.deltas || first.stop !== 'stop') throw Error('INCOMPLETE_TEXT')
-  console.log('流式对话完成，文本增量', first.deltas)
+  console.log(config.api, '流式对话完成，文本增量', first.deltas, 'Token 用量', first.tokens,
+    '回复匹配', reply.trim() === 'Pi AI 流式对话验证成功。')
   let confirmed = false
   let text = ''
   const next = await chat({
     ...config, history: first.messages, useTool: true,
     prompt: '请调用 multiply 工具计算 37 × 46。必须先调用工具，收到工具结果后只回复数字。',
   }, event => {
-    if (event.type === 'tool') confirmed ||= event.result === '1702'
+    if (event.type === 'tool') {
+      confirmed ||= event.name === 'multiply' && event.result === '1702' &&
+        ((event.a === 37 && event.b === 46) || (event.a === 46 && event.b === 37))
+    }
     if (event.type === 'text') text += event.text
   })
   if (!confirmed || next.stop !== 'stop' || !text.includes('1702')) throw Error('INCOMPLETE_TOOL')
-  console.log('工具执行和结果回传完成，工具调用', next.calls, '次，文本增量', next.deltas)
+  console.log(config.api, '工具执行和结果回传完成，工具调用', next.calls, '次，文本增量', next.deltas,
+    'Token 用量', next.tokens, '回复匹配', text.trim() === '1702')
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

@@ -2,7 +2,6 @@ const delta = 'Pi '
 const tail = '你好'
 const usage = { input_tokens: 5, output_tokens: 3, total_tokens: 8 }
 const item = { type: 'message', role: 'assistant', id: 'msg_1', content: [] }
-const done = { ...item, content: [{ type: 'output_text', text: delta + tail }] }
 
 function event(type, fields) {
   return 'event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n'
@@ -16,8 +15,9 @@ function chat(content, finish = false) {
 }
 
 // 首段之后必须等脚本确认才能发送末段，防止整包缓冲被误判为流式传输。
-export const replies = {
-  responses: {
+function responses(delta, tail) {
+  const done = { ...item, content: [{ type: 'output_text', text: delta + tail }] }
+  return {
     path: '/v1/responses',
     first: event('response.created', { response: { id: 'resp_1' } }) +
       event('response.output_item.added', { output_index: 0, item }) +
@@ -25,13 +25,11 @@ export const replies = {
     last: event('response.output_text.delta', { output_index: 0, delta: tail }) +
       event('response.output_item.done', { output_index: 0, item: done }) +
       event('response.completed', { response: { id: 'resp_1', status: 'completed', output: [done], usage } }),
-  },
-  completions: {
-    path: '/v1/chat/completions',
-    first: chat(delta),
-    last: chat(tail, true) + 'data: [DONE]\n\n',
-  },
-  messages: {
+  }
+}
+
+function anthropic(delta, tail) {
+  return {
     path: '/v1/messages?beta=true',
     first: event('message_start', { message: { ...item, usage: { input_tokens: 5, output_tokens: 0 } } }) +
       event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }) +
@@ -40,7 +38,51 @@ export const replies = {
       event('content_block_stop', { index: 0 }) +
       event('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 3 } }) +
       event('message_stop', {}),
+  }
+}
+
+export const replies = {
+  responses: responses(delta, tail),
+  completions: {
+    path: '/v1/chat/completions',
+    first: chat(delta),
+    last: chat(tail, true) + 'data: [DONE]\n\n',
   },
+  messages: anthropic(delta, tail),
+}
+
+// 两个协议分别在数字中间切开工具参数，调用编号必须沿用到下一次请求。
+const args = ['{"a":3', '7,"b":46}']
+const call = { type: 'function_call', name: 'multiply', id: 'fc_1', call_id: 'call_1', arguments: '' }
+const complete = { ...call, arguments: args.join(''), status: 'completed' }
+const tool = { type: 'tool_use', name: 'multiply', id: 'tool_1', input: {} }
+export const toolReplies = {
+  'openai-responses': [
+    replies.responses,
+    {
+      first: event('response.created', { response: { id: 'resp_2' } }) +
+        event('response.output_item.added', { output_index: 0, item: call }) +
+        event('response.function_call_arguments.delta', { output_index: 0, delta: args[0] }),
+      last: event('response.function_call_arguments.delta', { output_index: 0, delta: args[1] }) +
+        event('response.function_call_arguments.done', { output_index: 0, arguments: complete.arguments }) +
+        event('response.output_item.done', { output_index: 0, item: complete }) +
+        event('response.completed', { response: { id: 'resp_2', status: 'completed', output: [complete], usage } }),
+    },
+    responses('17', '02'),
+  ],
+  'anthropic-messages': [
+    replies.messages,
+    {
+      first: event('message_start', { message: { ...item, usage: { input_tokens: 5, output_tokens: 0 } } }) +
+        event('content_block_start', { index: 0, content_block: tool }) +
+        event('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: args[0] } }),
+      last: event('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: args[1] } }) +
+        event('content_block_stop', { index: 0 }) +
+        event('message_delta', { delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 3 } }) +
+        event('message_stop', {}),
+    },
+    anthropic('17', '02'),
+  ],
 }
 
 const streamed = {

@@ -58,7 +58,9 @@ openai-responses · 128000 tokens
 
 ## 包和加载
 
-[依赖锁](../js/examples/pi-ai/package-lock.json)固定 `@earendil-works/pi-ai` 1.11.0。[准备脚本](../js/examples/pi-ai/prepare.mjs)跟踪构建时 Node.js 加载的文件，原样保留 npm 的包清单、ES 模块和 JSON 目录。Android 在运行时解析 `exports` 的 `import` 条件、子路径、重导出及带类型属性的 JSON。
+[依赖锁](../js/examples/pi-ai/package-lock.json)固定 `@earendil-works/pi-ai` 1.11.0。[准备脚本](../js/examples/pi-ai/prepare.mjs)跟踪构建时 Node.js 加载的文件，逐个复制到 APK 的 `assets/pi-ai/` 下。入口为 `chat.mjs` 和 `lookup.mjs`，依赖按原有 `node_modules/` 路径存放，包括包清单、`.manifest.json` 和 `_vendor/`。Android 使用 `NodeProject.load(context.assets, "pi-ai")` 读取目录，在运行时解析 `exports` 的 `import` 条件、子路径、重导出及带类型属性的 JSON。
+
+Debug 和 Release 各有 630 个原始模块文件。运行库的测试 APK 另有两个测试入口，回环数据单独位于 `assets/pi-fixtures/`。这些测试数据不会作为项目模块加载。
 
 应用声明联网权限，在线会话只授权用户选择的来源。示例包含 OpenAI 7.59.0、Anthropic SDK 0.129.0 及对应依赖。Android 直接运行原始 npm 文件，SDK 通过标准 `fetch` 读写请求。应用包与测试包分别生成 `assets/pi-ai/NOTICE.txt`，包含[对应版本的上游许可](https://github.com/earendil-works/pi/blob/v1.11.0/LICENSE)和实际所用的第三方声明。三个发布 AAR 不包含示例模块。
 
@@ -78,7 +80,29 @@ openai-responses · 128000 tokens
 | 运行时标识 | 默认保留 Android 运行库身份，依赖未发现 `process.versions.node` 时使用 Web 客户端标识。设置 `SessionOptions(useNodeReleaseMetadata = true)` 后请求包含 Android、构建时 Node 版本和设备架构，执行引擎仍是系统沙箱 |
 | [请求和响应](../js/test/contracts/parity-fetch.js) | 表单重复字段、文件名、二进制内容、空正文、克隆、流读取和取消。设备另测实际表单回显与读取中关闭会话 |
 
-### 真实接口
+### 同一模型的两种真实协议
+
+2026-12-25 使用本项目的同一服务和 `deepseek-flash`，分别在 Node.js 24.24.0 和 API 35 的系统 JavaScriptEngine 上执行两次。每次从新对话开始，先要求只回复「Pi AI 流式对话验证成功。」，再携带这一轮历史请求 `multiply(37, 46)`。每组共三次请求，第二回合用量包含模型提出工具调用和收到结果后的两次推理。
+
+| 协议 | 环境 | 初测 Token（首轮 / 工具回合） | 复测 Token（首轮 / 工具回合） | 复测文本增量（首轮 / 工具回合） |
+| --- | --- | ---: | ---: | ---: |
+| Responses | Node.js | 69 / 935 | 82 / 935 | 2 / 1 |
+| Responses | Android | 69 / 923 | 66 / 903 | 3 / 1 |
+| Anthropic Messages | Node.js | 83 / 929 | 102 / 1049 | 2 / 1 |
+| Anthropic Messages | Android | 73 / 927 | 69 / 929 | 3 / 1 |
+
+所有首轮回复均符合提示，每次只调用一次乘法工具，模型在回传后均回复 `1702`。同一环境同一协议重测也会出现不同的分段和用量。表中数字来自本次服务响应，不能据此推算固定开销、价格或性能。
+
+| 对照项 | Responses | Anthropic Messages |
+| --- | --- | --- |
+| 请求 | `POST /v1/responses`，使用 Bearer 认证 | `POST /v1/messages?beta=true`，使用 `x-api-key` |
+| 文本增量 | `response.output_text.delta` | `content_block_delta` 内的 `text_delta` |
+| 参数增量 | `response.function_call_arguments.delta` | `content_block_delta` 内的 `input_json_delta` |
+| 工具回传 | `input` 中用 `call_id` 关联 `function_call` 和 `function_call_output` | 助手消息的 `tool_use.id` 对应后一条用户消息的 `tool_result.tool_use_id` |
+
+协议字段和统计逻辑另用[固定回放](../js/examples/pi-ai/test/record.mjs)验证。原生 Node.js 记录两组各三次回环请求，设备运行相同的原始 npm 文件。两端逐项比对请求方法、路径、完整 JSON 正文、增量文字、工具参数、结果和用量。两种协议在固定响应下的首轮均为 8 个 Token，工具回合均为 16 个 Token，包含拆在数字中间的参数片段。
+
+### Chat Completions 验证记录
 
 2026-12-24 以 Chat Completions 协议和服务返回的 `deepseek-flash` 模型验证。本文不记录实际地址、个人密钥或其他本机参数。
 
@@ -90,7 +114,7 @@ openai-responses · 128000 tokens
 
 本次服务在 Android 的初次 TLS 握手中断开。宿主为这个授权来源显式开启了 `retryDefaultTlsSite`，在请求头发送前用服务端默认站点完成系统 TLS 握手，仍验证证书链与原域名。详见[通用网络能力与限制](NODE_MODULES.md)。未针对 SDK 或模型名称在运行库里选择网络行为。
 
-真实推理仅覆盖上述协议与模型。Responses 和 Anthropic Messages 使用本机回环服务对照，未验证其公网推理、OAuth 登录、费用或所有提供程序。示例和测试都不在 Android 安装 Node.js，也不运行 npm 安装脚本。
+真实推理仅覆盖上述协议与模型，未验证 OAuth 登录、实际费用或所有提供程序。示例和测试都不在 Android 安装 Node.js，也不运行 npm 安装脚本。
 
 ## 复测
 
@@ -100,7 +124,7 @@ openai-responses · 128000 tokens
 ./gradlew testPiAi :runtime:assembleDebugAndroidTest
 adb -s "$ANDROID_SERIAL" install -r runtime/build/outputs/apk/androidTest/debug/runtime-debug-androidTest.apk
 adb -s "$ANDROID_SERIAL" shell am instrument -w \
-  -e class com.eitanliu.javascript.PiAiTest,com.eitanliu.javascript.NetworkTest,com.eitanliu.javascript.HttpStreamTest,com.eitanliu.javascript.HttpUploadTest,com.eitanliu.javascript.HttpsHandshakeTest \
+  -e class com.eitanliu.javascript.PiAiTest,com.eitanliu.javascript.NetworkTest,com.eitanliu.javascript.HttpStreamTest,com.eitanliu.javascript.HttpUploadTest,com.eitanliu.javascript.FetchEncodingTest,com.eitanliu.javascript.HttpsHandshakeTest \
   com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
@@ -125,4 +149,18 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w \
 
 ```sh
 node js/examples/pi-ai/live.mjs --live --model "$MODEL_ID"
+```
+
+在原生 Node.js 中对照两个协议，以下命令各自启动一次新对话并输出两轮的文本增量、用量和回复匹配结果。
+
+```sh
+node js/examples/pi-ai/live.mjs --live --model deepseek-flash --api openai-responses
+node js/examples/pi-ai/live.mjs --live --model deepseek-flash --api anthropic-messages
+```
+
+设备端先设置其中一个协议，保持乘法工具未勾选，发送「请仅回复以下文字，不加其他内容：Pi AI 流式对话验证成功。」。收到完整回复后点击「工具示例」并发送。记录结果后切换协议，以空历史重复上述过程。
+
+```sh
+python3 scripts/save_ai_config.py --serial "$ANDROID_SERIAL" --model deepseek-flash --api openai-responses
+python3 scripts/save_ai_config.py --serial "$ANDROID_SERIAL" --model deepseek-flash --api anthropic-messages
 ```

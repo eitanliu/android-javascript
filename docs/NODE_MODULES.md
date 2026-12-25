@@ -8,6 +8,7 @@
 
 - `runModule()` 从项目根入口启动，支持指定文件、package.json 的 main、目录 index、JSON、作用域包、嵌套 node_modules、包自引用、imports 与条件 exports。包条件按定义顺序匹配 node、module-sync、当前加载方式和 default，支持简单星号映射。
 - `require` 执行 CommonJS，支持 require.main、resolve、resolve.paths、cache、extensions、module.parent、children 和循环引用。初始化失败移除缓存。另提供 module.createRequire、isBuiltin 和 builtinModules。
+- `NodeProject.load(context.assets, "node-demo")` 以 APK 的 `assets/node-demo/` 为根导入项目，保留包清单、依赖目录和源码映射。读取在 IO 调度器完成，不复制到磁盘。与磁盘导入一样默认不限制总字节数，传入正数 `maxBytes` 才检查总量。缺少目录、解码失败和取消均不会返回部分项目。
 - `NodeProject.load` 只登记项目内 `.node` 路径，不加载原生二进制。存在的扩展可通过 require.resolve 查找，加载时与 Node.js 的 `--no-addons` 一致，抛出 `ERR_DLOPEN_DISABLED`。缺失模块仍为 `MODULE_NOT_FOUND`。包可以自行选择纯 JavaScript 实现。
 - `execute` 可直接使用静态 import、动态 import() 和顶层 await。加载 .mjs 或 type 为 module 的 .js 文件时，支持默认导出、具名导出、转导出、import.meta 与异步初始化。入口返回命名空间的 JSON 表示。普通 evaluate 使用引擎自己的脚本语义，发生同步调用转换时按 execute 的尾表达式规则返回。
 - 默认模式可识别的同步文件方法、资源查询和部分套接字调用由执行入口自动等待。支持静态模块引用、别名、局部函数、部分模块导出和数组回调。动态代码、未知高阶函数和依赖同一调用栈的用法仍有差异。详见[转换条件](NODE_API_144.md)。
@@ -36,9 +37,9 @@
 | perf_hooks | 标记、测量、观察器、资源计时、timerify、滑动窗口、直方图互操作、指数加权统计、事件循环延迟和利用率 | 利用率按求值与宿主消息间隔估算。直方图已验证版本 1 的偏移、比例、64 位数值及计数，无完整网络阶段计时 |
 | process | argv、cwd、chdir、loadEnvFile、兼容绑定、nextTick、hrtime、会话信号、退出、异常捕获、致命错误报告、源码映射和 umask。可分别授权用户与组查询、资源计数及身份变更 | env 隔离，pid 为逻辑会话编号，version 默认空，可按会话启用目标发行信息。普通应用请求切换身份受系统调用策略限制。资源统计按宿主应用、主线程或 Java 堆区分 |
 | querystring | 重复键、最大字段数、分隔符、自定义编码、损坏 UTF-8 回退、转义与反转义 | 不把方括号键自动变成嵌套对象 |
-| stream | Readable、Writable、Transform、duplexPair、流状态和可读、可写、双工流的 fromWeb 与 toWeb | 验证字节与对象模式、跨块解码、自带缓冲区读取、写入背压、关闭和报错。未覆盖所有底层文件句柄与并发时序 |
+| stream | Readable、Writable、Transform、duplexPair、流状态和可读、可写、双工流的 fromWeb 与 toWeb | Web 流支持状态查询、finished 和 addAbortSignal。验证字节与对象模式、跨块解码、自带缓冲区读取、写入背压、关闭和报错。未覆盖所有底层文件句柄与并发时序 |
 | stream/consumers | text、json、buffer、bytes、arrayBuffer 和 blob，验证跨块 UTF-8 | 先汇总内存数据，不适合无限流 |
-| stream/promises | pipeline、finished、结束通知 | 依赖 JS 流实现，未覆盖所有原生流选项 |
+| stream/promises | pipeline、finished、结束通知 | 观察 Web 流结束不会获得读写锁。取消 finished 只取消本次等待，绑定到流的中止信号会终止流 |
 | string_decoder | StringDecoder 分块解码，验证跨块中文字符 | 可用编码取决于兼容层的 Buffer |
 | timers | 全局与模块共享 Timeout 和 Immediate，支持取消、刷新、活动引用与回调上下文 | Timeout 支持转换为数字后取消。ref 改变会话的活动资源列表，不影响 Android 进程生命周期 |
 | timers/promises | 延迟值、立即值、间隔计数、scheduler、AbortSignal 取消原因和 ref 选项 | 计时由系统消息驱动，未模拟 libuv 的全部调度阶段 |
@@ -46,7 +47,7 @@
 | trace_events | 多组类别启停、去重、状态与清空 | 仅管理会话内类别，不输出原生跟踪文件 |
 | url | WHATWG URL、URLPattern、域名编码、文件 URL 字节、HTTP 选项和旧式解析 | resolve 返回普通字符串，文件转换按 POSIX 路径 |
 | util | 自定义对象显示及默认选项、格式化、参数与环境解析、MIME、差异比较、防抖、限流、会话内取消信号转移、SIGINT 跟踪和错误查询 | MessageChannel 只在同一会话内传递。不能跨 Worker 或安装进程信号处理器，堆栈依赖引擎 |
-| zlib | gzip、deflate、raw、unzip、Brotli、Zstandard、CRC32、同步、回调和流式刷新 | Brotli 与 Zstandard 压缩需要 WebAssembly 和 ArrayBuffer 传输。中途刷新分别使用字面块或多帧，不保证压缩字节及参数与原生一致。可按调用指定 maxOutputLength |
+| zlib | gzip、deflate、raw、unzip、Brotli、Zstandard、CRC32、同步、回调和流式刷新。一次性调用支持二进制视图、info、maxOutputLength 和尾部检查 | Brotli 和 Zstandard 压缩需要 WebAssembly 和 ArrayBuffer 传输。中途刷新分别使用字面块或多帧，不保证压缩字节及参数与原生一致。Zstandard 允许连续帧 |
 
 ## 发行信息
 
@@ -90,6 +91,9 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 - HTTPS 代理与 HTTPS 目标分别通过系统 TLS 握手和主机名检查。宿主可用 `proxyTlsContext` 和 `tlsTrustManager` 分别指定代理和目标的信任链。代理认证在建立 HTTPS 隧道时交付，直连和隧道内请求不会自动携带代理凭据。显式套接字不代替代理连接。
 - HTTP(S) 客户端接受有效方法名和与目标匹配的 Host，HTTP/1.1 保留原始响应头、重复字段及响应尾部。重复的 Set-Cookie 通过数组或 `Headers.getSetCookie()` 读取，不自动保存到下次请求。默认客户端与显式套接字均可在结束之前读写正文。默认客户端的连接仍由宿主管理，不向脚本暴露原始套接字。
 - `fetch` 支持带 `duplex: 'half'` 的 Web 流和异步迭代器上传。请求结束前可分块写入，返回的正文也可通过 `Readable.fromWeb(response.body)` 交给 Node 流。请求和响应的 `text()`、`json()`、`arrayBuffer()`、`blob()` 与 `formData()` 仍需容纳完整内容。重定向受来源授权限制，不自动跟随。
+- `fetch` 自动协商 gzip、deflate，HTTPS 在可用时加入 br。按响应头逆序解码 gzip、x-gzip、deflate、br 和 zstd，保留原始 `Content-Encoding` 与 `Content-Length`。遇到未知编码时保留整条编码链的原始字节。`http.get` 和 `https.get` 不自动解压。不同实现对损坏数据的详细错误码及分块大小可能有差异。
+- `node:stream/web` 的 18 个导出中有 17 个与全局共享。`ReadableStreamTee(stream, true)` 仅在模块中提供，可按需克隆第二支的对象，字节流保留 BYOB 读取。文本流支持跨块多字节解码与严格模式，已验证 UTF-8、UTF-16BE、GBK、GB18030、Big5、Shift_JIS 和 EUC-KR。
+- `CompressionStream` 和 `DecompressionStream` 支持 gzip、deflate、deflate-raw 和 brotli。Web 解压流要求完整的单帧，普通 gunzip 默认支持多个 gzip 成员。Brotli 需要系统沙箱支持 WebAssembly 和命名二进制传输。
 - 支持 `Response.json()`、`Response.error()`、`Response.redirect()`、请求克隆和 `DOMException`。连接拒绝、响应头前断开和固定长度正文不足在 `fetch` 中分别通过 `cause.code` 区分。证书链诊断、传输分块大小和底层异常文本依赖系统提供程序。
 - `NetworkAccess` 的 `retryDefaultTlsSite` 默认关闭，适用于直连时中断首次握手的服务。启用后仅在发送请求头前重连一次，仍要求证书匹配原始域名。经过代理、指定协商组或显式客户端证书时不启用。见[系统 TLS 边界测试](../runtime/src/androidTest/java/com/eitanliu/javascript/HttpsHandshakeTest.kt)。
 - `SocketAccess` 的 TLS 端点与监听授权仍由宿主确定。客户端可在连接时附带证书，使用自定义 tlsContext 时一并提供原有的 tlsTrustManager。服务端可使用 addContext、setSecureContext 或在 ALPNCallback 中调用 setKeyCert。系统验证证书链和主机名，脚本身份不会覆盖应用默认上下文。

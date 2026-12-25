@@ -77,10 +77,14 @@ abstract class BundleJavaScript : Exec() {
     }
 }
 
+// npm 的 .manifest.json 与 _vendor 是实际依赖。仅在装入 npm 目录的 APK 中放开点文件和下划线目录。
+val npmAssetExcludes = listOf("!.svn", "!.git", "!.ds_store", "!*.scc", "!CVS", "!thumbs.db", "!picasa.ini", "!*~")
+
 subprojects {
     pluginManager.withPlugin("com.android.application") {
         if (project.name != "app") return@withPlugin
         extensions.getByType<ApplicationAndroidComponentsExtension>().onVariants { variant ->
+            variant.androidResources.ignoreAssetsPatterns.set(npmAssetExcludes)
             val bundle = piAiAssets(variant.name.replaceFirstChar { it.uppercase() }, "sample")
             variant.sources.assets?.addGeneratedSourceDirectory(bundle, PiAiAssets::outputDirectory)
         }
@@ -102,6 +106,7 @@ subprojects {
             }
             variant.sources.assets?.addGeneratedSourceDirectory(bundle, BundleJavaScript::outputDirectory)
             if (module == "runtime") {
+                variant.androidTest?.androidResources?.ignoreAssetsPatterns?.set(npmAssetExcludes)
                 variant.androidTest?.sources?.assets?.addGeneratedSourceDirectory(
                     piAiAssets(variantName, "test"),
                     PiAiAssets::outputDirectory,

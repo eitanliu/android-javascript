@@ -1,3 +1,52 @@
+import { ReadableStream as WebReadable, WritableStream as WebWritable } from 'web-streams-polyfill'
+
+const closedPromise = Symbol.for('nodejs.webstream.isClosedPromise')
+const controllerError = Symbol.for('nodejs.webstream.controllerErrorFunction')
+
+// 只桥接当前依赖的流状态。finished 不能为观察关闭而取得读写锁，已释放的 reader.closed 也不能代表流的结束。
+function observeCompletion() {
+  const promise = new Promise((resolve, reject) => {
+    let state = this._state
+    if (state === 'closed') return resolve()
+    if (state === 'errored') return reject(this._storedError)
+    Object.defineProperty(this, '_state', {
+      configurable: true, enumerable: true,
+      get: () => state,
+      set: next => {
+        state = next
+        if (state !== 'closed' && state !== 'errored') return
+        Object.defineProperty(this, '_state', { configurable: true, enumerable: true, writable: true, value: state })
+        if (state === 'closed') resolve()
+        // 可读流先进入 errored，再保存失败原因。
+        else queueMicrotask(() => reject(this._storedError))
+      },
+    })
+  })
+  const completion = { promise }
+  Object.defineProperty(this, closedPromise, { value: completion })
+  return completion
+}
+
+// 与 Node 流模块共享状态和中止信号。仅扩展打包的 Web Streams 实现，不修改系统提供的类。
+for (const Type of [WebReadable, WebWritable]) {
+  const readable = Type === WebReadable
+  const state = readable ? 'readable' : 'writable'
+  Object.defineProperties(Type.prototype, {
+    [Symbol.for('nodejs.stream.' + state)]: { get() { return this._state === state } },
+    [Symbol.for('nodejs.stream.errored')]: { get() { return this._state === 'errored' } },
+    [closedPromise]: { get: observeCompletion },
+    [controllerError]: {
+      value(error) {
+        const controller = readable ? this._readableStreamController : this._writableStreamController
+        controller.error(error)
+      },
+    },
+  })
+}
+Object.defineProperty(WebReadable.prototype, Symbol.for('nodejs.stream.disturbed'), {
+  get() { return this._disturbed },
+})
+
 function invalid(name, value = false) {
   throw Object.assign(new TypeError('Invalid ' + name), {
     code: value ? 'ERR_INVALID_ARG_VALUE' : 'ERR_INVALID_ARG_TYPE',
@@ -8,6 +57,59 @@ function settings(options) {
   if (options === undefined) return {}
   if (!options || typeof options !== 'object' || Array.isArray(options)) invalid('options')
   return options
+}
+
+// 字节流的 tee 已复制缓冲区并保留 BYOB。普通流显式要求克隆时，要在第一支拿到对象前复制第二支。
+export function ReadableStreamTee(source, cloneForBranch2 = false) {
+  if (!(source instanceof ReadableStream)) invalid('stream')
+  if (typeof cloneForBranch2 !== 'boolean') invalid('cloneForBranch2')
+  if (source.locked) {
+    throw Object.assign(new TypeError('Invalid state: ReadableStream is locked'), { code: 'ERR_INVALID_STATE' })
+  }
+  if (!cloneForBranch2 || source._readableStreamController instanceof ReadableByteStreamController) {
+    return ReadableStream.prototype.tee.call(source)
+  }
+  const reader = source.getReader()
+  const branches = []
+  const reasons = []
+  let pending
+  let complete
+  const closed = new Promise(resolve => { complete = resolve })
+  function fail(error) {
+    for (const branch of branches) branch?.error(error)
+    complete()
+  }
+  reader.closed.catch(fail)
+  function pull() {
+    pending ??= reader.read().then(({ done, value }) => {
+      if (done) {
+        for (const branch of branches) branch?.close()
+        complete()
+        return
+      }
+      try {
+        const copy = branches[1] && structuredClone(value)
+        branches[0]?.enqueue(value)
+        branches[1]?.enqueue(copy)
+      } catch (error) {
+        fail(error)
+        reader.cancel(error).catch(() => {})
+      }
+    }, fail).finally(() => { pending = undefined })
+    return pending
+  }
+  return [0, 1].map(index => new ReadableStream({
+    start(controller) {
+      branches[index] = controller
+    },
+    pull,
+    cancel(reason) {
+      branches[index] = null
+      reasons[index] = reason
+      if (!branches[1 - index]) complete(reader.cancel(reasons))
+      return closed
+    },
+  }))
 }
 
 // Node 端的 _read 和写回调分别控制何时向 Web 端取新块、交付下一次写入。
@@ -70,7 +172,7 @@ function fromWeb(Type, readable, writable, options) {
   return node
 }
 
-function readableToWeb(stream, node, options) {
+function readableToWeb(stream, node, options, mapError) {
   if (!node?._readableState) invalid('streamReadable')
   const { type, strategy } = settings(options)
   if (type !== undefined && type !== 'bytes') invalid('options.type', true)
@@ -94,7 +196,7 @@ function readableToWeb(stream, node, options) {
         node.off('data', forward)
         cleanup()
         if (cancelled) return
-        if (error) controller.error(error)
+        if (error) controller.error(mapError ? mapError(error) : error)
         else {
           controller.close()
           controller.byobRequest?.respond(0)
@@ -113,7 +215,7 @@ function readableToWeb(stream, node, options) {
   }, queue)
 }
 
-function writableToWeb(stream, node) {
+function writableToWeb(stream, node, mapError) {
   if (typeof node?.write !== 'function' || typeof node.on !== 'function') invalid('streamWritable')
   if (node.destroyed || !stream.isWritable(node)) {
     const closed = new WritableStream()
@@ -127,8 +229,18 @@ function writableToWeb(stream, node) {
     waiting = undefined
   }
   function write(chunk) {
-    if (!node.writableObjectMode && chunk instanceof ArrayBuffer) chunk = new Uint8Array(chunk)
-    if (node.write(chunk) || !node.writableNeedDrain) return
+    if (!node.writableObjectMode) {
+      if (chunk instanceof ArrayBuffer) chunk = new Uint8Array(chunk)
+      else if (ArrayBuffer.isView(chunk) && !(chunk instanceof Uint8Array)) {
+        chunk = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+      }
+    }
+    try {
+      if (node.write(chunk) || !node.writableNeedDrain) return
+    } catch (error) {
+      if (mapError) node.destroy(error)
+      throw error
+    }
     return new Promise((resolve, reject) => {
       waiting = { resolve, reject }
       node.once('drain', drain)
@@ -140,7 +252,8 @@ function writableToWeb(stream, node) {
         cleanup()
         node.off('drain', drain)
         if (error || !closing) {
-          const reason = error ?? Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
+          const reason = (mapError && error ? mapError(error) : error) ??
+            Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
           waiting?.reject(reason)
           closing?.reject(reason)
           controller.error(reason)
@@ -161,6 +274,48 @@ function writableToWeb(stream, node) {
     highWaterMark: node.writableHighWaterMark,
     size: chunk => node.writableObjectMode ? 1 : chunk?.byteLength ?? chunk?.length ?? 1,
   })
+}
+
+function compressionError(error) {
+  if (error instanceof TypeError || !/^(?:Z_|ERR_BROTLI_)/.test(error.code)) return error
+  return Object.assign(new TypeError('', { cause: error }), { code: error.code })
+}
+
+// Web 压缩流复用 Node 编解码、背压与销毁过程，解压时只接受完整的单个压缩流。
+export function compressionStream(stream, zlib, decode) {
+  const formats = {
+    gzip: decode ? 'Gunzip' : 'Gzip',
+    deflate: decode ? 'Inflate' : 'Deflate',
+    'deflate-raw': decode ? 'InflateRaw' : 'DeflateRaw',
+    brotli: decode ? 'BrotliDecompress' : 'BrotliCompress',
+  }
+  class CodecStream {
+    #readable
+    #writable
+
+    constructor(format) {
+      const key = String(format)
+      if (!Object.hasOwn(formats, key)) {
+        throw Object.assign(new TypeError("Failed to construct '" + CodecStream.name + "': 1st argument '" + key +
+          "' is not a valid enum value of type CompressionFormat."), { code: 'ERR_INVALID_ARG_VALUE' })
+      }
+      const Type = zlib[formats[key]]
+      if (!Type) throw new DOMException('Brotli requires WebAssembly', 'NotSupportedError')
+      const codec = new Type(decode ? { rejectGarbageAfterEnd: true } : {})
+      this.#readable = readableToWeb(stream, codec, undefined, compressionError)
+      this.#writable = writableToWeb(stream, codec, compressionError)
+    }
+
+    get readable() {
+      return this.#readable
+    }
+
+    get writable() {
+      return this.#writable
+    }
+  }
+  for (const name of ['readable', 'writable']) Object.defineProperty(CodecStream.prototype, name, { enumerable: true })
+  return CodecStream
 }
 
 export function installWebAdapters(stream) {

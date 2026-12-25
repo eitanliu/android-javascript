@@ -7,6 +7,14 @@ assert.ok(https.globalAgent instanceof http.Agent)
 assert.equal(new http.Agent().getName({ host: 'localhost', port: 3000 }), 'localhost:3000:')
 assert.equal(new https.Agent().defaultPort, 443)
 assert.equal(http.maxHeaderSize, 16384)
+for (const [client, wrong, expected] of [[http, 'https:', 'http:'], [https, 'http:', 'https:']]) {
+  const error = {
+    name: 'TypeError', code: 'ERR_INVALID_PROTOCOL',
+    message: 'Protocol "' + wrong + '" not supported. Expected "' + expected + '"',
+  }
+  assert.throws(() => client.get(wrong + '//127.0.0.1'), error)
+  assert.throws(() => client.request({ protocol: wrong }), error)
+}
 assert.throws(() => http.setMaxIdleHTTPParsers(0), { code: 'ERR_OUT_OF_RANGE' })
 assert.throws(() => http.setMaxIdleHTTPParsers('3'), { code: 'ERR_INVALID_ARG_TYPE' })
 http.setMaxIdleHTTPParsers(16)

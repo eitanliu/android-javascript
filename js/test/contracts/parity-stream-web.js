@@ -3,6 +3,83 @@ const { once } = require('node:events')
 const { Readable, Writable, Duplex, PassThrough } = require('node:stream')
 const { finished, pipeline } = require('node:stream/promises')
 const { text } = require('node:stream/consumers')
+const web = require('node:stream/web')
+const { ReadableStreamTee } = web
+
+// 核对 stream/web 导出和全局对象的关系，分流函数只从模块提供。
+const globals = [
+  'ByteLengthQueuingStrategy', 'CountQueuingStrategy', 'CompressionStream', 'DecompressionStream',
+  'ReadableByteStreamController', 'ReadableStream', 'ReadableStreamBYOBReader', 'ReadableStreamBYOBRequest',
+  'ReadableStreamDefaultController', 'ReadableStreamDefaultReader', 'TextDecoderStream', 'TextEncoderStream',
+  'TransformStream', 'TransformStreamDefaultController', 'WritableStream', 'WritableStreamDefaultController',
+  'WritableStreamDefaultWriter',
+]
+assert.deepEqual(Object.keys(web).sort(), [...globals, 'ReadableStreamTee'].sort())
+for (const key of globals) {
+  assert.equal(typeof web[key], 'function')
+  assert.equal(web[key], globalThis[key])
+}
+
+// 模块专有的分流函数可以单独克隆第二支，默认保留对象身份；字节流的两支都支持 BYOB。
+assert.equal(ReadableStreamTee.name, 'ReadableStreamTee')
+assert.equal(globalThis.ReadableStreamTee, undefined)
+assert.throws(() => ReadableStreamTee({}), { code: 'ERR_INVALID_ARG_TYPE' })
+assert.throws(() => ReadableStreamTee(new ReadableStream(), 1), { code: 'ERR_INVALID_ARG_TYPE' })
+for (const clone of [true, false]) {
+  const value = { nested: { n: 1 } }
+  const source = ReadableStream.from([value, 'last'])
+  const [left, right] = ReadableStreamTee(source, clone).map(branch => branch.getReader())
+  assert.throws(() => ReadableStreamTee(source), { code: 'ERR_INVALID_STATE' })
+  const first = (await left.read()).value
+  assert.equal(first, value)
+  first.nested.n = 42
+  const second = (await right.read()).value
+  assert.equal(first === second, !clone)
+  assert.equal(second.nested.n, clone ? 1 : 42)
+  for (const reader of [left, right]) {
+    assert.equal((await reader.read()).value, 'last')
+    assert.equal((await reader.read()).done, true)
+  }
+  const branches = ReadableStreamTee(new Blob(['ok']).stream(), clone)
+  for (const branch of branches) {
+    const byob = branch.getReader({ mode: 'byob' })
+    assert.equal(new TextDecoder().decode((await byob.read(new Uint8Array(4))).value), 'ok')
+  }
+  let reason
+  const [a, b] = ReadableStreamTee(new ReadableStream({ cancel(value) { reason = value } }), clone)
+  const pending = b.cancel('second')
+  assert.equal(reason, undefined)
+  await Promise.all([a.cancel('first'), pending])
+  assert.deepEqual(reason, ['first', 'second'])
+}
+
+// 逐字节解码多字节文本，验证跨块 BOM、代理对、无效数据和最终刷新。
+assert.deepEqual(Object.keys(TextEncoderStream.prototype), ['encoding', 'readable', 'writable'])
+assert.deepEqual(Object.keys(TextDecoderStream.prototype), ['encoding', 'fatal', 'ignoreBOM', 'readable', 'writable'])
+for (const [encoding, hex, expected] of [
+  ['utf-8', 'efbbbfe4bda0e5a5bd', '你好'], ['utf-16be', 'feff4e2d6587', '中文'],
+  ['gbk', 'c4e3bac3', '你好'], ['gb18030', 'd6d0cec4', '中文'], ['big5', 'a4a4a4e5', '中文'],
+  ['shift_jis', '82a082a2', 'あい'], ['euc-kr', 'bec8b3e7', '안녕'],
+]) {
+  const data = Buffer.from(hex, 'hex')
+  const decoder = new TextDecoderStream(encoding, { fatal: true })
+  assert.equal(decoder.encoding, encoding)
+  assert.equal(decoder.fatal, true)
+  assert.equal(decoder.ignoreBOM, false)
+  assert.equal(new TextDecoder(encoding, null).decode(data), expected)
+  const pieces = Array.from(data, byte => Uint8Array.of(byte))
+  assert.equal(await text(ReadableStream.from(pieces).pipeThrough(decoder)), expected)
+}
+const strings = ReadableStream.from(['\ud83e', '', '\uddd0', '\ud83e'])
+assert.equal(await text(strings.pipeThrough(new TextEncoderStream())), '🧐�')
+const strict = new TextDecoderStream('utf-8', { fatal: true })
+const lastByte = ReadableStream.from([Uint8Array.of(228)]).pipeThrough(strict)
+await assert.rejects(text(lastByte), { code: 'ERR_ENCODING_INVALID_ENCODED_DATA' })
+const invalid = ReadableStream.from(['not bytes']).pipeThrough(new TextDecoderStream())
+await assert.rejects(text(invalid), { code: 'ERR_INVALID_ARG_TYPE' })
+assert.throws(() => new TextDecoderStream('unknown'), { code: 'ERR_ENCODING_NOT_SUPPORTED' })
+assert.throws(() => new TextDecoder('utf8', 1), { code: 'ERR_INVALID_ARG_TYPE' })
+assert.throws(() => new TextEncoder().encodeInto(123, new Uint8Array(3)), { code: 'ERR_INVALID_ARG_TYPE' })
 
 for (const type of [Readable, Writable, Duplex]) {
   assert.throws(() => type.fromWeb({}), { code: 'ERR_INVALID_ARG_TYPE' })

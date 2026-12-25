@@ -162,7 +162,13 @@ function parseOptions(protocol, input, options) {
     const authority = host.includes(':') && !host.startsWith('[') && host.split(':').length > 2 ? '[' + host + ']' : host
     url = new URL((options.protocol ?? protocol) + '//' + authority)
   }
-  if (url.protocol !== protocol || (options.protocol && options.protocol !== protocol)) throw new TypeError('Incorrect protocol')
+  const requested = options.protocol || url.protocol
+  if (requested !== protocol) {
+    throw Object.assign(new TypeError('Protocol "' + requested + '" not supported. Expected "' + protocol + '"'), {
+      code: 'ERR_INVALID_PROTOCOL',
+    })
+  }
+  if (url.protocol !== protocol) url.protocol = protocol
   if (options.hostname || options.host) url.hostname = options.hostname ?? options.host
   if (options.port !== undefined) url.port = options.port
   if (options.path) {

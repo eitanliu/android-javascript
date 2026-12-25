@@ -1,7 +1,7 @@
 import { Stream as stream } from '@jspm/core/nodelibs/stream'
 import * as web from 'web-streams-polyfill'
 import { installBuffer } from './binary'
-import { installWebAdapters } from './stream-web'
+import { compressionStream, installWebAdapters, ReadableStreamTee } from './stream-web'
 import { constructorNames } from './properties'
 
 function bytes(chunk) {
@@ -61,8 +61,9 @@ class MemoryBlob {
   stream() {
     const chunk = Uint8Array.from(this.#data)
     return new ReadableStream({
+      type: 'bytes',
       start(controller) {
-        controller.enqueue(chunk)
+        if (chunk.length) controller.enqueue(chunk)
         controller.close()
       },
     })
@@ -180,11 +181,11 @@ const consumers = {
   },
 }
 
-export function streamModules(bufferModule) {
+export function streamModules(bufferModule, zlib) {
   installCompletion()
   constructorNames({ Blob: MemoryBlob, File: MemoryFile }, true)
   const { Stream, Readable, Writable, Duplex, Transform, PassThrough } = stream
-  constructorNames({ Stream, Readable, Writable, Duplex, Transform, PassThrough, Buffer: bufferModule.Buffer })
+  constructorNames({ Stream, Readable, Writable, Duplex, Transform, PassThrough, ReadableStreamTee, Buffer: bufferModule.Buffer })
   globalThis.Blob ??= MemoryBlob
   globalThis.File ??= MemoryFile
   installBuffer(bufferModule)
@@ -235,10 +236,13 @@ export function streamModules(bufferModule) {
     },
   })
   installWebAdapters(stream)
+  globalThis.CompressionStream ??= compressionStream(stream, zlib, false)
+  globalThis.DecompressionStream ??= compressionStream(stream, zlib, true)
+  constructorNames({ CompressionStream, DecompressionStream }, true)
   return {
     stream,
     'stream/promises': stream.promises,
     'stream/consumers': consumers,
-    'stream/web': { ...web, TextEncoderStream, TextDecoderStream },
+    'stream/web': { ...web, ReadableStreamTee, TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream },
   }
 }

@@ -1,3 +1,4 @@
+import { Duplex, Readable } from '@jspm/core/nodelibs/stream'
 import { performance } from './diagnostics'
 import { FormData, multipart, parseForm } from './form-data'
 import { isValidHeaderName } from './http-server'
@@ -102,10 +103,20 @@ const uploadReader = Symbol('uploadReader')
 function iterableBody(source) {
   const iterator = source[Symbol.asyncIterator]()
   return new ReadableStream({
+    type: 'bytes',
     async pull(controller) {
-      const { done, value } = await iterator.next()
-      if (done) controller.close()
-      else controller.enqueue(typeof value === 'string' ? new TextEncoder().encode(value) : value)
+      while (true) {
+        const { done, value } = await iterator.next()
+        if (done) {
+          controller.close()
+          controller.byobRequest?.respond(0)
+          return
+        }
+        const chunk = Buffer.from(value)
+        if (!chunk.length) continue
+        controller.enqueue(Uint8Array.from(chunk))
+        return
+      }
     },
     async cancel() {
       await iterator.return?.()
@@ -116,7 +127,7 @@ function iterableBody(source) {
 function bodyStream(body, headers) {
   if (body == null) return null
   if (body instanceof ReadableStream) {
-    if (body.locked) throw new TypeError('Body is locked')
+    if (body.locked || Readable.isDisturbed(body)) throw new TypeError('Response body object should not be disturbed or locked')
     return body
   }
   if (typeof body[Symbol.asyncIterator] === 'function') return iterableBody(body)
@@ -135,70 +146,13 @@ function bodyStream(body, headers) {
   return body instanceof Blob ? body.stream() : new Blob([body]).stream()
 }
 
-// 每个副本独立记录消费状态。字节流在读者请求数据时才向上游读取，锁定读者本身不算消费。
-function track(stream) {
-  if (!stream) return null
-  const state = { used: false }
-  let reader
-  state.stream = new ReadableStream({
-    type: 'bytes',
-    async pull(controller) {
-      state.used = true
-      reader ??= stream.getReader()
-      while (true) {
-        const { value, done } = await reader.read()
-        if (done) {
-          controller.close()
-          controller.byobRequest?.respond(0)
-          return
-        }
-        const bytes = state.encodeText && typeof value === 'string' ? new TextEncoder().encode(value) : value
-        if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected a byte stream')
-        if (bytes.byteLength) {
-          controller.enqueue(bytes)
-          return
-        }
-      }
-    },
-    cancel(reason) {
-      state.used = true
-      return reader ? reader.cancel(reason) : stream.cancel(reason)
-    },
-  })
-  // 流刚创建时 pull 会等启动任务完成。Node 从发起 read 起就视为已消费，即使首个分块尚未到达。
-  let owner
-  Object.defineProperties(state.stream, {
-    [Symbol.for('nodejs.stream.disturbed')]: { get: () => state.used },
-    getReader: {
-      configurable: true, writable: true,
-      value: function getReader(...options) {
-        const result = ReadableStream.prototype.getReader.apply(this, options)
-        if (this !== state.stream || state.used) return result
-        owner = result
-        const next = result.read
-        const byob = result instanceof ReadableStreamBYOBReader
-        Object.defineProperty(result, 'read', {
-          configurable: true, writable: true,
-          value: function read(...args) {
-            const valid = !byob || (ArrayBuffer.isView(args[0]) && args[0].byteLength > 0 && args[1] === undefined)
-            const pending = next.apply(this, args)
-            if (valid && this === owner && state.stream.locked) state.used = true
-            return pending
-          },
-        })
-        return result
-      },
-    },
-  })
-  return state
-}
-
+// 保留调用方传入的流和读写锁，消费状态与 node:stream 使用同一来源。
 class Body {
-  #state
+  #body
   #headers
   constructor(body, headers) {
     this.#headers = new Headers(headers)
-    this.#state = track(bodyStream(body, this.headers))
+    this.#body = bodyStream(body, this.headers)
   }
 
   get headers() {
@@ -206,11 +160,11 @@ class Body {
   }
 
   get body() {
-    return this.#state?.stream ?? null
+    return this.#body
   }
 
   get bodyUsed() {
-    return this.#state?.used ?? false
+    return Readable.isDisturbed(this.#body)
   }
 
   #available() {
@@ -221,28 +175,24 @@ class Body {
     this.#available()
     if (!this.body) return null
     const [original, copy] = this.body.tee()
-    this.#state = track(original)
+    this.#body = original
     return copy
   }
 
   [moveBody]() {
     this.#available()
     if (!this.body) return null
-    this.#state.used = true
     return this.body.pipeThrough(new TransformStream())
   }
 
   [uploadReader]() {
     this.#available()
-    this.#state.used = true
-    this.#state.encodeText = true
     return this.body.getReader()
   }
 
   async [consume](signal) {
     this.#available()
     if (!this.body) return Buffer.alloc(0)
-    this.#state.used = true
     const reader = this.body.getReader()
     const cancel = () => reader.cancel(signal.reason).catch(() => {})
     signal?.addEventListener('abort', cancel, { once: true })
@@ -252,6 +202,7 @@ class Body {
         const { value, done } = await reader.read()
         signal?.throwIfAborted()
         if (done) return Buffer.concat(chunks)
+        if (!(value instanceof Uint8Array)) throw new TypeError('Received non-Uint8Array chunk')
         chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
       }
     } finally {
@@ -400,6 +351,7 @@ function receiveBody(request, id, signal, finish, fields, headers) {
     if (cancelled) return request('fetchClose', [id]).promise
   }
   return new ReadableStream({
+    type: 'bytes',
     start(controller) {
       abort = () => {
         controller.error(signal.reason)
@@ -415,11 +367,12 @@ function receiveBody(request, id, signal, finish, fields, headers) {
         if (part == null || Array.isArray(part)) {
           if (fields && part) fields.trailers = part.flat()
           controller.close()
+          controller.byobRequest?.respond(0)
           end(false)
         } else {
           const chunk = Buffer.from(part, 'base64')
           size += chunk.length
-          controller.enqueue(chunk)
+          controller.enqueue(Uint8Array.from(chunk))
         }
       } catch (error) {
         if (complete) return
@@ -441,16 +394,89 @@ function receiveBody(request, id, signal, finish, fields, headers) {
   }, { highWaterMark: 0 })
 }
 
+function contentDecoders(headers, zlib) {
+  const encoding = headers.get('content-encoding')
+  if (!encoding) return []
+  const decoders = []
+  for (const name of encoding.toLowerCase().split(',').map(value => value.trim())) {
+    if (name === 'gzip' || name === 'x-gzip') decoders.push('Gunzip')
+    else if (name === 'deflate') decoders.push('Inflate')
+    else if (name === 'br' && zlib.createBrotliDecompress) decoders.push('BrotliDecompress')
+    else if (name === 'zstd' && zlib.createZstdDecompress) decoders.push('ZstdDecompress')
+    else return []
+  }
+  return decoders
+}
+
+// 按 Content-Encoding 的逆序逐层解码。仅在读取首块后选定 deflate 格式，原始头部和传输长度保持不变。
+function decodeBody(source, decoders, zlib, signal, finish) {
+  let reader = source.getReader()
+  let size = 0
+  let cancelled = false
+  return new ReadableStream({
+    type: 'bytes',
+    async pull(controller) {
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (cancelled) return
+          if (done) {
+            controller.close()
+            controller.byobRequest?.respond(0)
+            finish(size)
+            return
+          }
+          if (!decoders.length) {
+            size += value.byteLength
+            controller.enqueue(value)
+            return
+          }
+          let name = decoders.pop()
+          if (name === 'Inflate' && (value[0] & 15) !== 8) name = 'InflateRaw'
+          const codec = zlib['create' + name]({
+            flush: zlib.constants.Z_SYNC_FLUSH,
+            finishFlush: name === 'BrotliDecompress' ? zlib.constants.BROTLI_OPERATION_FLUSH : zlib.constants.Z_SYNC_FLUSH,
+          })
+          const pair = Duplex.toWeb(codec)
+          codec.write(value)
+          reader.releaseLock()
+          source = source.pipeThrough(pair)
+          reader = source.getReader()
+        }
+      } catch (error) {
+        if (cancelled) return
+        finish(size)
+        if (signal.aborted) controller.error(signal.reason)
+        else if (error instanceof TypeError && error.message === 'terminated') controller.error(error)
+        else controller.error(new TypeError('terminated', { cause: error }))
+        await reader.cancel(error).catch(() => {})
+      }
+    },
+    cancel(reason) {
+      cancelled = true
+      finish(size)
+      return reader.cancel(reason)
+    },
+  })
+}
+
 async function writeUpload(request, id, reader) {
   while (true) {
     const { done, value } = await reader.read()
-    const data = done ? null : Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64')
+    let data = null
+    if (!done) {
+      const bytes = ArrayBuffer.isView(value)
+        ? Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+        : Buffer.from(value)
+      if (!bytes.length) continue
+      data = bytes.toString('base64')
+    }
     await request('fetchWrite', [id, data]).promise
     if (done) return
   }
 }
 
-export function createFetch(request) {
+export function createFetch(request, zlib) {
   return async function fetch(input, init) {
     const req = new Request(input, init)
     const signal = req.signal
@@ -462,6 +488,13 @@ export function createFetch(request) {
       for (const [key, value] of Object.entries(init.headers)) {
         if (Array.isArray(value)) headers[key] = key === 'cookie' ? value.join('; ') : value.map(String)
       }
+    } else if (req.headers.has('range')) {
+      const requested = req.headers.get('accept-encoding')
+      headers['accept-encoding'] = requested === null ? 'identity' : requested + ', identity'
+    } else if (!req.headers.has('accept-encoding')) {
+      headers['accept-encoding'] = req.url.startsWith('https:') && zlib.createBrotliDecompress
+        ? 'br, gzip, deflate'
+        : 'gzip, deflate'
     }
     const reader = req[streaming] ? req[uploadReader]() : null
     const data = reader ? null : (await req[consume](signal)).toString('base64')
@@ -487,12 +520,17 @@ export function createFetch(request) {
       const fields = init?.[socketOptions]
         ? { headers: result.headers.flat(), trailers: [], version: result.version } : undefined
       const responseHeaders = new Headers(result.headers)
+      let encoded
       const timing = size => performance.markResourceTiming({
-        startTime, postRedirectStartTime: startTime, endTime: performance.now(), decodedBodySize: size,
+        startTime, postRedirectStartTime: startTime, endTime: performance.now(),
+        encodedBodySize: encoded ?? size, decodedBodySize: size,
       }, req.url, 'fetch', globalThis, '', { contentType: responseHeaders.get('content-type') }, result.status)
       let body = null
       if (result.stream != null) {
-        body = receiveBody(request, result.stream, signal, timing, fields, responseHeaders)
+        const decoders = fields ? [] : contentDecoders(responseHeaders, zlib)
+        const received = decoders.length ? size => { encoded = size } : timing
+        body = receiveBody(request, result.stream, signal, received, fields, responseHeaders)
+        if (decoders.length) body = decodeBody(body, decoders, zlib, signal, timing)
       } else {
         if (!empty) body = Buffer.from(result.body, 'base64')
         timing(body?.length ?? 0)

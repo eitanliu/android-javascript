@@ -1,5 +1,6 @@
 package com.eitanliu.javascript
 
+import android.content.res.AssetManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -10,6 +11,9 @@ import java.nio.file.Files
 
 /** 导入项目和已安装的 node_modules，不授予运行期目录访问权限。读取失败或取消时不返回部分模块。 */
 object NodeProject {
+    private val extensions = setOf("js", "cjs", "mjs", "json", "map", "node")
+    private val ignored = setOf(".git", ".bin")
+
     /** 项目内链接与原生扩展名称单独记录。传入原始结果才能区分扩展已禁用和文件不存在。 */
     class Sources(val links: Map<String, String>, val nativeAddons: Set<String> = emptySet()) : LinkedHashMap<String, String>()
 
@@ -21,8 +25,6 @@ object NodeProject {
             val links = mutableMapOf<String, String>()
             val nativeAddons = mutableSetOf<String>()
             val modules = Sources(links, nativeAddons)
-            val extensions = setOf("js", "cjs", "mjs", "json", "map", "node")
-            val ignored = setOf(".git", ".bin")
             fun linked(file: File): Boolean {
                 if (!Files.isSymbolicLink(file.toPath())) return false
                 val target = try {
@@ -56,6 +58,43 @@ object NodeProject {
                 }
                 if (maxBytes > 0) require(file.length() <= maxBytes - total) { "Project too large" }
                 val bytes = file.readBytes()
+                total += bytes.size
+                if (maxBytes > 0) require(total <= maxBytes) { "Project too large" }
+                modules[name] = bytes.decodeToString(throwOnInvalidSequence = true)
+            }
+            modules
+        }
+
+    /**
+     * 以 APK 的指定 assets 目录为项目根，保留包清单、模块和源码映射的相对路径。
+     * 只读取打包资源，不复制到磁盘、不授予文件权限。空目录、读取失败或取消不会交付部分项目。
+     */
+    suspend fun load(assets: AssetManager, directory: String, maxBytes: Int = 0): Map<String, String> =
+        withContext(Dispatchers.IO) {
+            val root = directory.trimEnd('/')
+            require(maxBytes >= 0 && root.split('/').none { it.isEmpty() || it == "." || it == ".." })
+            val addons = mutableSetOf<String>()
+            val modules = Sources(emptyMap(), addons)
+            val pending = ArrayDeque<String>()
+            pending.add(root)
+            var total = 0L
+            while (pending.isNotEmpty()) {
+                ensureActive()
+                val path = pending.removeLast()
+                val entries = assets.list(path) ?: throw IOException("Cannot list asset $path")
+                if (entries.isNotEmpty()) {
+                    for (name in entries) if (name !in ignored) pending.add("$path/$name")
+                    continue
+                }
+                if (path == root) throw IOException("Missing or empty asset directory: $root")
+                val extension = path.substringAfterLast('.', "")
+                if (extension !in extensions) continue
+                val name = path.removePrefix("$root/")
+                if (extension == "node") {
+                    addons.add(name)
+                    continue
+                }
+                val bytes = assets.open(path, AssetManager.ACCESS_STREAMING).use { it.readBytes() }
                 total += bytes.size
                 if (maxBytes > 0) require(total <= maxBytes) { "Project too large" }
                 modules[name] = bytes.decodeToString(throwOnInvalidSequence = true)

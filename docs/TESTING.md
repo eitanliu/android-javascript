@@ -249,3 +249,19 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 | [设置脚本](AI本地代理配置.md) | 5 项脚本测试通过。实测查询模型、调试导入、设备验证、无缺省模型时保留选择界面及拒绝向发布版导入 |
 | 构建 | 工程 check、assembleRelease、示例 Debug、三个测试 APK 编译通过。独立目录不带本机属性文件，关闭构建与配置缓存后重建，示例模块、许可、运行库脚本和三个发布 AAR 的类文件与工作区一致。运行库 Lint 无问题，其余模块保留 9 条既有提示 |
 | 打包 | 两种示例 APK 均含 630 个模块文件，逐项核对 npm 原文件和许可。运行库测试包使用 632 个模块文件，发布 AAR 不含示例。地址与密钥未进入 APK，只有 Debug 包有配置管道 |
+
+## 2026-12-25 npm 目录、流式网络和双协议对照
+
+原生基线为 Node.js 24.24.0。优先试用 API 37 的 apksim，WebView 145 未能绑定沙箱服务，系统 JavaScriptEngine 验证在 API 35 arm64 完整模拟器和 WebView 159.0.8154.107 上完成。
+
+| 检查 | 结果 |
+| --- | --- |
+| [项目目录](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeTest.kt) | APK 按路径导入 npm 项目，覆盖包清单、工作区、源码映射、同步模块、缺失目录和显式大小限制。示例从实际目录加载 `math-demo`，输出 `lib/sum.js` 和 42 |
+| [Web 流](../js/test/contracts/parity-stream-completion.js) | 回调和 Promise 均能观察可读流、可写流的结束或错误。覆盖释放锁、已结束流、取消等待和中止流。请求和响应沿用传入的正文流，直接构造读者时消费状态同步更新 |
+| [分流与编码](../js/test/contracts/parity-stream-web.js) | 对照 `node:stream/web` 的 18 个导出及其全局可见性，验证默认共享、第二支深拷贝、自带缓冲区读取和联合取消。七种文本编码按单字节分段，另验跨块代理对、无效输入和严格模式错误码 |
+| [编解码](../js/test/contracts/parity-compression-web.js) | gzip、deflate、deflate-raw 和 Brotli 与原生字节互通，覆盖分段输入、截断和尾随数据。[zlib](../js/test/contracts/parity-compression.js) 另测二进制视图、异步回调、实际消耗字节数和调用方指定的输出上限 |
+| [压缩响应](../js/test/audit/fetch-encoding.cjs) | 原生 Node.js 与 Android 各验证 HTTP、HTTPS 两种传输，每种 17 个场景。回环服务收到首段回执后才发送后续内容，分别核对中止信号和读者取消时的断开、原始头、链式编码、损坏输入及普通 HTTP 客户端的原始字节 |
+| [协议对照](PI_AI.md) | Responses、Anthropic Messages 统一用 `deepseek-flash`。两个环境分别实测两次，均正常交付文字、执行一次乘法并在回传后得到 `1702`。固定回放逐项比对 6 次请求的路径、方法和 JSON 正文，结果、事件与用量一致 |
+| 回归 | 本机隔离测试 172 项、原生 Node.js 99 项、示例 19 项、设置脚本 5 项通过。设备运行库 251 项、WebView 5 项、示例独立客户端 1 项通过。另验双向 TLS 握手 26 次。设备生成的公开 API 清单与剩余接口复核表无变化 |
+| 构建 | check、assembleRelease、Debug 示例与三个测试 APK 通过。不带本机属性和已有构建产物的独立目录关闭构建及配置缓存后执行 558 个任务，模块、许可、启动脚本及三个 AAR 的 classes.jar 一致。运行库 Lint 无问题，其余模块保留 9 条提示 |
+| 产物 | Debug 和 Release 的 `assets/pi-ai/` 各包含 630 个独立源码和数据文件以及许可，运行库测试 APK 为 632 个文件及许可。逐字节对照 npm 源文件，测试 APK 的其他 npm 项目资源共 1105 个文件。三个发布 AAR 没有示例资源，核查的 APK 和 AAR 均不含本机服务地址和密钥 |

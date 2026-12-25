@@ -94,7 +94,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     global: globalThis,
     self: globalThis,
     URL, URLSearchParams,
-    FormData, Headers, Request, Response, fetch: createFetch(request),
+    FormData, Headers, Request, Response, fetch: createFetch(request, zlib),
     btoa, atob,
     queueMicrotask, structuredClone, process,
     host: Object.freeze(host),
@@ -127,7 +127,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const loadDomain = domains(process)
   const loader = createLoader(sources, {
     ...coreModules(constants),
-    ...streamModules(buffer),
+    ...streamModules(buffer, zlib),
     ...diagnosticModules,
     ...sockets,
     get domain() {

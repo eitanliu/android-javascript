@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
-import { dirname, join, relative, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const output = join(process.argv[2], 'pi-ai')
@@ -53,13 +53,22 @@ if (testing) {
   files.add('test/offline.mjs')
   files.add('test/exchange.mjs')
 }
-const modules = Object.fromEntries(await Promise.all([...files].sort().map(async key => [key, await readFile(key, 'utf8')])))
-await mkdir(output, { recursive: true })
-await writeFile(join(output, 'project.json'), JSON.stringify(modules))
+// 只重建本任务生成的目录，切换测试和示例配置时不能留下已移除的依赖或测试脚本。
+if (resolve(output) === resolve(root)) throw Error('Asset output cannot be the npm source directory')
+const fixtures = join(process.argv[2], 'pi-fixtures')
+await rm(output, { recursive: true, force: true })
+await rm(fixtures, { recursive: true, force: true })
+for (const dir of new Set([...files].map(dirname))) await mkdir(join(output, dir), { recursive: true })
+for (const file of [...files].sort()) await copyFile(join(root, file), join(output, file))
 await writeFile(join(output, 'NOTICE.txt'), notices.join('\n\n'))
 if (testing) {
   const { offline } = await import('./test/offline.mjs')
-  const { replies, expected, refusal } = await import('./test/responses.mjs')
-  await writeFile(join(output, 'expected.json'), JSON.stringify(await offline()))
-  await writeFile(join(output, 'responses.json'), JSON.stringify({ replies, expected, refusal }))
+  const { replies, expected, refusal, toolReplies } = await import('./test/responses.mjs')
+  const { record } = await import('./test/record.mjs')
+  const conversations = {}
+  for (const api of Object.keys(toolReplies)) conversations[api] = await record(api)
+  await mkdir(fixtures, { recursive: true })
+  await writeFile(join(fixtures, 'expected.json'), JSON.stringify(await offline()))
+  await writeFile(join(fixtures, 'responses.json'), JSON.stringify({ replies, expected, refusal }))
+  await writeFile(join(fixtures, 'conversations.json'), JSON.stringify(conversations))
 }

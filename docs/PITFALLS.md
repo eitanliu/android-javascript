@@ -4,6 +4,8 @@
 
 AGP 9.5.3 拒绝把任务 Provider 直接传给 Android SourceSet。使用 Variant API 的 addGeneratedSourceDirectory 将每个变体与生成任务的输出目录关联，保留任务依赖。
 
+生成目录里有完整的 npm 包仍可能在打包时漏文件。默认忽略规则会跳过点文件和下划线开头的目录，本次实际漏掉一个 `.manifest.json` 和两个 `_vendor/` 解析器。只在需要 npm 项目的应用与仪器测试变体调整 `ignoreAssetsPatterns`，核对 APK 中的相对路径和原始字节，并用设备的 AssetManager 读取。
+
 ## Kotlin 与 WebView 排查
 
 - KDoc 中的通配域名或路径可能构成嵌套注释边界，遇到注释未闭合时向前检查示例文字。

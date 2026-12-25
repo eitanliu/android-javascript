@@ -22,13 +22,77 @@ function checkOutput(size, limit) {
   }
 }
 
+function rejectTrailing(options) {
+  const value = options?.rejectGarbageAfterEnd
+  if (value !== undefined && typeof value !== 'boolean') {
+    throw Object.assign(new TypeError('Invalid rejectGarbageAfterEnd'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  return value === true
+}
+
+function trailingData() {
+  return Object.assign(new TypeError('Trailing junk found after the end of the compressed stream'), {
+    code: 'ERR_TRAILING_JUNK_AFTER_STREAM_END',
+  })
+}
+
 function bytes(value) {
   if (typeof value === 'string' || value instanceof ArrayBuffer) return Buffer.from(value)
-  if (!ArrayBuffer.isView(value)) throw new TypeError('Expected string or binary input')
+  if (!ArrayBuffer.isView(value)) {
+    throw Object.assign(new TypeError('Expected string or binary input'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
   return Buffer.from(value.buffer, value.byteOffset, value.byteLength)
 }
 
-function decode(input, store) {
+const processSync = Symbol('processSync')
+
+// 一次性调用与流式入口共用编解码器，info 返回实际使用的实例和它消耗的字节数。
+function installCodec(name, Type) {
+  const key = name[0].toLowerCase() + name.slice(1)
+  Object.defineProperty(Type, 'name', { value: name })
+  zlib[name] = Type
+  zlib['create' + name] = options => new Type(options)
+  zlib[key + 'Sync'] = (input, options) => {
+    const data = bytes(input)
+    const limit = outputLimit(options ?? {})
+    const engine = new Type(options ?? {}, processSync)
+    const buffer = engine[processSync](data)
+    checkOutput(buffer.length, limit)
+    return options?.info ? { buffer, engine } : buffer
+  }
+  zlib[key] = (input, options, callback) => {
+    if (typeof options === 'function') {
+      callback = options
+      options = undefined
+    }
+    if (typeof callback !== 'function') {
+      throw Object.assign(new TypeError('Missing compression callback'), { code: 'ERR_INVALID_ARG_TYPE' })
+    }
+    const data = input == null ? null : bytes(input)
+    const limit = outputLimit(options ?? {})
+    const engine = new Type(options ?? {})
+    const parts = []
+    let size = 0
+    engine.on('data', chunk => {
+      size += chunk.length
+      try {
+        checkOutput(size, limit)
+        parts.push(chunk)
+      } catch (error) {
+        engine.destroy(error)
+      }
+    })
+    engine.once('error', callback)
+    engine.once('end', () => {
+      if (engine.errored) return
+      const buffer = Buffer.concat(parts, size)
+      callback(null, options?.info ? { buffer, engine } : buffer)
+    })
+    engine.end(data)
+  }
+}
+
+function decode(input, store, strict) {
   const stream = new DecompressStream()
   try {
     let offset = 0
@@ -38,7 +102,10 @@ function decode(input, store) {
         const chunk = part.buf
         store(chunk)
         offset += part.input_offset
-        if (part.code === 1) return
+        if (part.code === 1) {
+          if (strict && offset < input.length) throw trailingData()
+          return offset
+        }
         if (part.code !== 3 || (!chunk.length && !part.input_offset)) throw new Error('Invalid Brotli stream')
       } finally {
         part.free()
@@ -49,7 +116,7 @@ function decode(input, store) {
   }
 }
 
-function operation(format, input, options = {}) {
+function operation(format, input, options = {}, consumed) {
   const data = bytes(input)
   const max = outputLimit(options)
   let length = 0
@@ -66,9 +133,11 @@ function operation(format, input, options = {}) {
       store(brotli(data, { quality }))
       break
     }
-    case 'brotliDecompress':
-      decode(data, store)
+    case 'brotliDecompress': {
+      const size = decode(data, store, rejectTrailing(options))
+      consumed?.(size)
       break
+    }
     case 'zstdCompress':
       store(zstd(data, options.params?.[zlib.constants.ZSTD_c_compressionLevel]))
       break
@@ -111,11 +180,17 @@ function register(name) {
     #flushed = false
     #complete = false
     #decoder
+    #strict
     #prefix = Buffer.alloc(0)
     #options
     constructor(options = {}) {
       super(options)
       this.#options = options
+      this.#strict = rejectTrailing(options) && brotliMode && !encode
+    }
+    [processSync](input) {
+      this.#size = input.length
+      return operation(name, input, this.#options, size => { this.#size = size })
     }
     get bytesWritten() {
       return this.#size
@@ -152,7 +227,10 @@ function register(name) {
       if (bytes.length) this.push(Buffer.from(bytes))
     }
     #decode(chunk, final) {
-      if (this.#complete) return
+      if (this.#complete) {
+        if (this.#strict && chunk.length) throw trailingData()
+        return
+      }
       if (!brotliMode) {
         if (this.#prefix.length) {
           chunk = Buffer.concat([this.#prefix, chunk])
@@ -177,6 +255,8 @@ function register(name) {
           offset += result.input_offset
           if (result.code === 1) {
             this.#complete = true
+            this.#size -= chunk.length - offset
+            if (this.#strict && offset < chunk.length) throw trailingData()
             break
           }
           if (result.code === 2) break
@@ -185,7 +265,9 @@ function register(name) {
           result.free()
         }
       }
-      if (final && !this.#complete) throw Object.assign(new Error('Unexpected end of file'), { code: 'Z_BUF_ERROR' })
+      if (final && !this.#complete && this.#options.finishFlush !== zlib.constants.BROTLI_OPERATION_FLUSH) {
+        throw Object.assign(new Error('Unexpected end of file'), { code: 'Z_BUF_ERROR' })
+      }
     }
     #drain(final) {
       if (this.#complete) return
@@ -225,7 +307,7 @@ function register(name) {
           if (this.#complete && encode) {
             throw Object.assign(new Error('Compression failed'), { code: 'ERR_BROTLI_COMPRESSION_FAILED' })
           }
-          this.#size += chunk.length
+          if (!this.#complete || encode) this.#size += chunk.length
           if (encode) this.#parts.push(Buffer.from(chunk))
           else this.#decode(chunk, false)
         }
@@ -257,30 +339,25 @@ function register(name) {
       this.flush(2, callback)
     }
   }
-  Object.defineProperty(Codec, 'name', { value: key })
-  zlib[key] = Codec
-  zlib['create' + key] = options => new Codec(options)
-  zlib[name + 'Sync'] = (input, options) => operation(name, input, options)
-  zlib[name] = (input, options, callback) => {
-    if (typeof options === 'function') {
-      callback = options
-      options = undefined
-    }
-    if (typeof callback !== 'function') throw new TypeError('Missing compression callback')
-    Promise.resolve().then(() => operation(name, input, options)).then(result => callback(null, result), callback)
-  }
+  installCodec(key, Codec)
 }
 
 // 将压缩库的旧式流接入和其他内置模块相同的 Transform、背压及销毁生命周期。
 function legacyStream(name) {
   const Base = zlib[name]
+  const decoding = ['Gunzip', 'Inflate', 'InflateRaw', 'Unzip'].includes(name)
   class CompressionStream extends Transform {
     #codec
     #finished
+    #strict
     bytesWritten = 0
-    constructor(options) {
+    constructor(options, mode) {
       super(options)
+      this.#strict = rejectTrailing(options) && decoding
       this.#codec = new Base(options)
+      // 初始化后的窗口已指定 gzip 头和校验方式。严格模式用单帧处理分支，保留末尾未消费的输入。
+      if (this.#strict && (name === 'Gunzip' || name === 'Unzip')) this.#codec._handle.mode = zlib.constants.INFLATE
+      if (mode === processSync) return
       this.#codec.on('data', chunk => {
         if (!this.push(chunk)) this.#codec.pause()
       })
@@ -290,13 +367,24 @@ function legacyStream(name) {
         this.#finished = null
       })
     }
+    [processSync](input) {
+      const handle = this.#codec._handle
+      const buffer = this.#codec._processChunk(input, this.#codec._finishFlushFlag)
+      const remaining = handle.strm.avail_in
+      this.bytesWritten = input.length - remaining
+      if (this.#strict && remaining) throw trailingData()
+      return buffer
+    }
     _read(size) {
       this.#codec.resume()
       super._read(size)
     }
     _transform(chunk, encoding, done) {
-      this.bytesWritten += chunk.length
-      this.#codec.write(chunk, done)
+      this.#codec.write(chunk, error => {
+        const remaining = decoding ? this.#codec._handle?.strm.avail_in ?? 0 : 0
+        this.bytesWritten += chunk.length - remaining
+        done(this.#strict && remaining ? trailingData() : error)
+      })
     }
     _flush(done) {
       this.#finished = done
@@ -322,9 +410,7 @@ function legacyStream(name) {
       return this.#codec.params(...args)
     }
   }
-  Object.defineProperty(CompressionStream, 'name', { value: name })
-  zlib[name] = CompressionStream
-  zlib['create' + name] = options => new CompressionStream(options)
+  installCodec(name, CompressionStream)
 }
 
 export async function compression(wasmCodecs) {

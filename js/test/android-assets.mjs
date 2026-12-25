@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { cp, mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { cp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { projectFiles } from './npm-project.mjs'
 import packet from 'dns-packet'
 import { createHash, createHmac, generateKeyPairSync, getHashes, sign } from 'node:crypto'
@@ -10,14 +10,26 @@ import { request as signedRequest } from './audit/rsa-fixture.cjs'
 import synchronousModules from './audit/module-sync.cjs'
 import workspace from './audit/workspace.cjs'
 import readRelease from './audit/release.cjs'
+import encoding from './audit/fetch-encoding.cjs'
+
+async function writeProject(directory, entries) {
+  for (const [name, text] of Object.entries(entries)) {
+    const file = join(directory, name)
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, text)
+  }
+}
 
 const root = join(process.argv[2], 'npm-fixture')
+await rm(root, { recursive: true, force: true })
 await mkdir(root, { recursive: true })
 const { modules, notices } = await projectFiles()
-await writeFile(join(root, 'project.json'), JSON.stringify(modules))
-await writeFile(join(root, 'module-sync.json'), JSON.stringify(synchronousModules))
+await writeProject(join(root, 'project'), modules)
+await writeProject(join(root, 'module-sync'), synchronousModules)
+await writeProject(join(root, 'workspace'), workspace.sources)
+await writeFile(join(root, 'links.json'), JSON.stringify(workspace.links))
 await writeFile(join(root, 'NOTICE.txt'), notices.join('\n\n'))
-execFileSync(process.execPath, ['bundle.mjs', 'test/entry.ts', join(root, 'entry.cjs')])
+execFileSync(process.execPath, ['bundle.mjs', 'test/entry.ts', join(root, 'project/entry.cjs')])
 await cp('test/contracts', join(process.argv[2], 'contracts'), { recursive: true })
 await cp('test/host-contracts', join(process.argv[2], 'host-contracts'), { recursive: true })
 await cp('test/process-exit', join(process.argv[2], 'process-exit'), { recursive: true })
@@ -36,9 +48,18 @@ await cp('test/audit/http-exchange.cjs', join(process.argv[2], 'audit/http-excha
 await cp('test/audit/http-stream.cjs', join(process.argv[2], 'audit/http-stream.cjs'))
 await cp('test/audit/http-upload.cjs', join(process.argv[2], 'audit/http-upload.cjs'))
 await cp('test/audit/fetch-failures.cjs', join(process.argv[2], 'audit/fetch-failures.cjs'))
+await cp('test/audit/fetch-encoding.cjs', join(process.argv[2], 'audit/fetch-encoding.cjs'))
+const encoded = join(process.argv[2], 'audit/encoding')
+await mkdir(encoded, { recursive: true })
+const headers = {}
+for (const [name, { bytes, ...fields }] of Object.entries(encoding.samples())) {
+  headers[name] = fields
+  await writeFile(join(encoded, name + '.bin'), bytes)
+}
+await writeFile(join(encoded, 'headers.json'), JSON.stringify(headers))
 await cp('test/audit/dns-wire.cjs', join(process.argv[2], 'audit/dns-wire.cjs'))
 await cp('test/audit/process-control.cjs', join(process.argv[2], 'audit/process-control.cjs'))
-await writeFile(join(process.argv[2], 'audit/workspace.json'), JSON.stringify(workspace))
+await rm(join(process.argv[2], 'audit/workspace.json'), { force: true })
 await writeFile(join(process.argv[2], 'audit/request.json'), JSON.stringify(signedRequest()))
 const fixtures = await exchange(createRequire(import.meta.url))
 await writeFile(join(process.argv[2], 'audit/key-exchange.json'), JSON.stringify(fixtures))

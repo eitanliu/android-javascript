@@ -11,12 +11,28 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
 
 class NodeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    // APK 项目按目录读取，保留子路径和扩展名，只有显式设置的大小限制生效。
+    @Test
+    fun loadAssetProject() = runBlocking {
+        val root = "npm-fixture/module-sync"
+        val assets = context.assets
+        val sources = NodeProject.load(assets, "$root/")
+        assertTrue("loader/check.cjs" in sources)
+        assertTrue("node_modules/module-only/package.json" in sources)
+        val size = sources.values.sumOf { it.toByteArray().size }
+        assertEquals(sources, NodeProject.load(assets, root, size))
+        assertTrue(runCatching { NodeProject.load(assets, root, size - 1) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { NodeProject.load(assets, "$root/missing") }.exceptionOrNull() is IOException)
+        assertTrue(runCatching { NodeProject.load(assets, "$root/..") }.exceptionOrNull() is IllegalArgumentException)
+    }
 
     // 两种文件模式都只登记扩展文件名，验证解析、错误码、失败缓存和依赖的脚本回退。
     @Test
@@ -51,7 +67,7 @@ class NodeTest {
     // 实际导入带链接的工作区包。项目外目标、失效和循环链接不产生模块，也不递归清理目标。
     @Test
     fun linkedWorkspaceAndSourceMaps() = runBlocking {
-        val fixture = context.assets.open("audit/workspace.json").bufferedReader().use {
+        val destinations = context.assets.open("npm-fixture/links.json").bufferedReader().use {
             Json.parseToJsonElement(it.readText()).jsonObject
         }
         val root = Files.createTempDirectory(context.cacheDir.toPath(), "workspace")
@@ -64,13 +80,13 @@ class NodeTest {
             links.add(file.toFile())
         }
         try {
-            val sources = fixture.getValue("sources").jsonObject
+            val sources = NodeProject.load(context.assets, "npm-fixture/workspace")
             for ((name, text) in sources) {
                 val file = root.resolve(name)
                 Files.createDirectories(file.parent)
-                file.toFile().writeText(text.jsonPrimitive.content)
+                file.toFile().writeText(text)
             }
-            for ((name, destination) in fixture.getValue("links").jsonObject) link(name, destination.jsonPrimitive.content)
+            for ((name, destination) in destinations) link(name, destination.jsonPrimitive.content)
             link("node_modules/outside", "..")
             link("missing.js", "absent.js")
             link("loop.js", "loop.js")
@@ -98,9 +114,7 @@ class NodeTest {
     // 复用原生测试项目，验证同步模块条件、导出缓存、异步依赖拒绝和两种文件模式。
     @Test
     fun requireSynchronousModules() = runBlocking {
-        val modules = context.assets.open("npm-fixture/module-sync.json").bufferedReader().use { input ->
-            Json.parseToJsonElement(input.readText()).jsonObject.mapValues { it.value.jsonPrimitive.content }
-        }
+        val modules = NodeProject.load(context.assets, "npm-fixture/module-sync")
         JavaScriptRuntime.connect(context).use { runtime ->
             for (memory in listOf(false, true)) {
                 val options = SessionOptions(modules = modules, memoryFileSystem = memory)
@@ -147,19 +161,15 @@ class NodeTest {
     fun installedNpmAndBundledEsm() = runBlocking {
         val root = Files.createTempDirectory(context.cacheDir.toPath(), "npm").toFile()
         try {
-            val project = context.assets.open("npm-fixture/project.json").bufferedReader().use {
-                Json.parseToJsonElement(it.readText()).jsonObject
-            }
+            val project = NodeProject.load(context.assets, "npm-fixture/project")
             for ((name, source) in project) {
                 val file = File(root, name).canonicalFile
                 require(file.toPath().startsWith(root.canonicalFile.toPath()))
                 file.parentFile?.mkdirs()
-                file.writeText(source.jsonPrimitive.content)
-            }
-            context.assets.open("npm-fixture/entry.cjs").use { source ->
-                File(root, "entry.cjs").outputStream().use { target -> source.copyTo(target) }
+                file.writeText(source)
             }
             val modules = NodeProject.load(root)
+            assertEquals(project, modules)
             JavaScriptRuntime.connect(context).use { runtime ->
                 runtime.openSession(SessionOptions(modules = modules)).use { session ->
                     assertEquals("undefined", session.evaluate("typeof process.mainModule"))

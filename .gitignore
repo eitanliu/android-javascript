@@ -10,3 +10,4 @@ local.properties
 /reference/
 /.agents/skills/
 node_modules/
+!app/src/main/assets/node-demo/node_modules/

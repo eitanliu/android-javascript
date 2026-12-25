@@ -5,7 +5,8 @@ import { json } from 'node:stream/consumers'
 import { test } from 'node:test'
 import { endpoint, listModels, run } from '../chat.mjs'
 import { configuration } from '../live.mjs'
-import { refusal, replies } from './responses.mjs'
+import { record } from './record.mjs'
+import { refusal, replies, toolReplies } from './responses.mjs'
 
 async function service(t, handle) {
   const server = createServer(handle)
@@ -85,6 +86,50 @@ test('customModelToolRoundTrip', { timeout: 15000 }, async t => {
   assert.equal(messages.at(-1).tool_call_id, messages.at(-2).tool_calls[0].id)
   assert.equal(messages.at(-1).content, '42')
 })
+
+for (const api of Object.keys(toolReplies)) {
+  // 按真实 SDK 的协议格式核对历史、增量参数、工具关联、结果和两次推理的合计用量。
+  test('toolConversation ' + api, { timeout: 15000 }, async () => {
+    const { requests, result } = await record(api)
+    assert.deepEqual(result, {
+      events: [
+        { type: 'text', text: 'Pi ' }, { type: 'text', text: '你好' },
+        { type: 'tool', name: 'multiply', a: 37, b: 46, result: '1702' },
+        { type: 'text', text: '17' }, { type: 'text', text: '02' },
+      ],
+      first: { calls: 0, deltas: 2, tokens: 8, stop: 'stop' },
+      second: { calls: 1, deltas: 2, tokens: 16, stop: 'stop' },
+    })
+    assert.equal(requests.length, 3)
+    for (const { method, path, body } of requests) {
+      assert.equal(method, 'POST')
+      assert.equal(path, toolReplies[api][0].path)
+      assert.equal(body.stream, true)
+      assert.equal(body.model, 'deepseek-flash')
+    }
+    const [first, second, third] = requests.map(request => request.body)
+    assert.equal(first.tools, undefined)
+    assert.equal(second.tools[0].name, 'multiply')
+    assert.deepEqual(third.tools, second.tools)
+    if (api === 'openai-responses') {
+      assert.deepEqual(third.input.slice(0, 3), second.input)
+      const [call, answer] = third.input.slice(3)
+      assert.equal(call.type, 'function_call')
+      assert.deepEqual(JSON.parse(call.arguments), { a: 37, b: 46 })
+      assert.equal(call.call_id, 'call_1')
+      assert.deepEqual(answer, { type: 'function_call_output', call_id: call.call_id, output: '1702' })
+    } else {
+      assert.deepEqual(third.messages.slice(0, 2), second.messages.slice(0, 2))
+      const [call, answer] = third.messages.slice(3).map(message => message.content[0])
+      assert.equal(call.type, 'tool_use')
+      assert.deepEqual(call.input, { a: 37, b: 46 })
+      assert.equal(call.id, 'tool_1')
+      assert.equal(answer.type, 'tool_result')
+      assert.equal(answer.tool_use_id, call.id)
+      assert.equal(answer.content, '1702')
+    }
+  })
+}
 
 // 不需要凭据的服务不会收到占位密钥，错误响应不会把远端正文带回界面。
 for (const api of ['openai-completions', 'openai-responses', 'anthropic-messages']) {

@@ -1,4 +1,5 @@
 import { builtinModels } from '@earendil-works/pi-ai/providers/all'
+import { chat } from '../chat.mjs'
 
 const cases = {
   responses: ['openai', 'gpt-4o-mini'],
@@ -35,4 +36,17 @@ export async function exchange(name, origin, received, cancel = false) {
     usage: [result.usage.input, result.usage.output, result.usage.totalTokens],
     ...(result.stopReason === 'error' ? { error: result.errorMessage } : {}),
   }
+}
+
+// 用相同的模型和历史跑完三次请求，排除时间戳等非协议字段，只比较客户端实际交付的结果。
+export async function toolConversation(api, baseUrl) {
+  const settings = { api, baseUrl, model: 'deepseek-flash', apiKey: 'local-fixture' }
+  const events = []
+  const record = event => events.push(event)
+  const first = await chat({ ...settings, prompt: '你好' }, record)
+  const second = await chat({
+    ...settings, prompt: '调用 multiply 计算 37 × 46', history: first.messages, useTool: true,
+  }, record)
+  const summary = ({ calls, deltas, tokens, stop }) => ({ calls, deltas, tokens, stop })
+  return { events, first: summary(first), second: summary(second) }
 }
