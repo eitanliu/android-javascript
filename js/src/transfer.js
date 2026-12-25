@@ -2,6 +2,7 @@ import { copyBlob, isFileBlob } from './blob'
 import { isModule, moduleSource, restoreModule } from './wasm-modules'
 
 const marked = new WeakSet()
+const untransferable = new WeakSet()
 const controllers = new WeakMap()
 const nativeClone = globalThis.structuredClone
 const errorTypes = new Map([Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError]
@@ -16,6 +17,28 @@ function cloneError() {
   throw typeof DOMException === 'function'
     ? new DOMException(message, 'DataCloneError')
     : Object.assign(new Error(message), { code: 25, name: 'DataCloneError' })
+}
+
+export function markAsUntransferable(value) {
+  if (value !== null && (typeof value === 'object' || typeof value === 'function')) untransferable.add(value)
+}
+
+export function isMarkedAsUntransferable(value) {
+  return untransferable.has(value)
+}
+
+// 小 Buffer 共用底层分配，分离任一视图的后备区会同时破坏邻居。
+export function protectTransfers() {
+  for (const name of ['transfer', 'transferToFixedLength']) {
+    const original = ArrayBuffer.prototype[name]
+    if (!original) continue
+    ArrayBuffer.prototype[name] = {
+      [name](...args) {
+        if (untransferable.has(this)) throw new TypeError('ArrayBuffer is not detachable and could not be cloned.')
+        return Reflect.apply(original, this, args)
+      },
+    }[name]
+  }
 }
 
 export function transferableAbortSignal(signal) {
@@ -45,7 +68,7 @@ function clone(input, options) {
   const transfers = new Set()
   for (const item of options?.transfer ?? []) {
     if (item == null || typeof item !== 'object') invalidType()
-    if (transfers.has(item)) cloneError()
+    if (transfers.has(item) || untransferable.has(item)) cloneError()
     if (item instanceof Blob) cloneError()
     if (!marked.has(item) && !(item instanceof ArrayBuffer && typeof item.transfer === 'function' && !item.detached)) cloneError()
     transfers.add(item)
@@ -131,6 +154,7 @@ function clone(input, options) {
 }
 
 export function structuredClone(value, options) {
+  if (options?.transfer?.some?.(isMarkedAsUntransferable)) cloneError()
   if (nativeClone && !marked.has(value) && !options?.transfer?.some?.(item => marked.has(item))) {
     return nativeClone(value, options)
   }

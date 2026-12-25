@@ -23,7 +23,11 @@
 
 授权后支持 `spawn`、`ChildProcess.spawn`、`execFile`、`exec` 的异步调用、管道和忽略标准流。可用逻辑 PID 操作本会话的子进程。Android 14 起使用系统进程组和退出状态区分信号与普通退出，较早系统的 ProcessBuilder 只能请求终止直接子进程，不能保证实际信号或进程组行为。会话关闭会终止仍存活的直接子进程。同步入口、`fork`、IPC 和继承宿主描述符仍不可用。详见[默认权限](../js/test/contracts/parity-child-process.js)和[管道及退出](../js/test/host-contracts/child-commands.js)对照。
 
-`worker_threads` 在 Android 系统引擎中使用独立 isolate，支持字符串、项目路径和文件 URL 入口、`workerData`、`parentPort`、环境数据、双向消息、异常、退出和 `terminate()`。主线程也能使用 `MessageChannel`、`MessagePort`、`receiveMessageOnPort`。普通对象、循环引用、Map、Set、BigInt、日期、正则和二进制视图按值传递。转移 ArrayBuffer 会分离发送方缓冲区，底层传输仍有复制。线程编号用于区分同一父会话的子任务，不是系统线程 ID。
+### Worker
+
+`worker_threads` 在 Android 系统引擎中使用独立 isolate，支持字符串、项目路径和文件 URL 入口、`workerData`、`parentPort`、环境数据、双向消息、异常、退出和 `terminate()`。主线程也能使用 `MessageChannel`、`MessagePort`、`receiveMessageOnPort`。普通对象、循环引用、Map、Set、BigInt、日期、正则和二进制视图按值传递。ArrayBuffer 和 WASM 编译输入通过二进制消息传输，引用表保留多个视图的偏移和别名。转移 ArrayBuffer 会分离发送方缓冲区，底层传输仍有复制。线程编号仅用于区分同一父会话的子任务。
+
+`Buffer.from` 复制小块数据时与 `Buffer.allocUnsafe`、`Buffer.concat` 共用当前 isolate 的分配池。池大小取自构建时的 Node.js，达到半池大小的分配使用独立内存。池内后备区已标为不可转移，克隆时会复制整个池。可用 `markAsUntransferable` 标记其他对象，用 `isMarkedAsUntransferable` 检查。详见[分配与转移](../js/test/contracts/parity-buffer-pool.js)和[大消息往返](../js/test/host-contracts/parity-worker-binary.js)。
 
 `WebAssembly.Module` 可通过 `workerData`、`postMessage` 和结构化克隆传递，但不能列入转移列表。引擎没有导出编译对象的接口，运行库随模块保留原始字节和编译选项，在接收端重新编译。同一条消息的重复引用指向同一模块。流式编译入口会先读取完整的响应体。未经过运行库记录的外部引擎对象无法重建。见[双端往返断言](../js/test/host-contracts/parity-wasm-worker.js)。
 
@@ -52,7 +56,7 @@ WASM 方案只在宿主目录保存合并了已提交 WAL 帧的标准 SQLite �
 | 模块 | 功能及验证 | 差异与边界 |
 | --- | --- | --- |
 | assert | Assert 严格与宽松模式、部分深比较、CallTracker、异常和异步拒绝断言 | 对象原型选项、嵌套集合、跨引擎异常及错误文本仍有差异 |
-| buffer | Base64 和 Base64URL 长度估算、字节复制、编码转换、BigInt 别名、Blob、File、对象 URL、结构化克隆与消息端口传递 | `byteLength` 只扣除末尾填充，含空白或无效字符时可能大于实际解码长度。不共享原生内存池。transcode 限 UTF-8、UTF-16LE、Latin-1 和 ASCII。对象 URL 只在当前会话内解析，普通文件对象可复制但不可转移 |
+| buffer | 小块分配池、Base64 和 Base64URL 长度估算、字节复制、编码转换、BigInt 别名、Blob、File、对象 URL、结构化克隆与消息端口传递 | `byteLength` 只扣除末尾填充，含空白或无效字符时可能大于实际解码长度。transcode 限 UTF-8、UTF-16LE、Latin-1 和 ASCII。对象 URL 只在当前会话内解析，普通文件对象可复制但不可转移 |
 | console | 自定义 Console 输出流、格式化、分组、计数、计时、trace、dirxml 和断言 | 表格以文本呈现，clear 只作用于声明为 TTY 的输出流，无调试器录制 |
 | constants | 兼容标志、优先级、协议常量、默认套件、Android 文件标志、动态加载标志和错误号 | 版本号为已识别的系统 Conscrypt 对应的 AOSP 兼容宏，不表示补丁级别。没有 SIGINFO，不提供动态库加载能力 |
 | crypto | UUID、81 个摘要名称及别名、HMAC、PBKDF2、HKDF、scrypt、Argon2、AES-GCM、AES-KW、KeyObject、JWK、Ed25519、X25519、X448、ECDH、ECDSA、X.509、RSA、PKCS#12、SPKAC、MODP 和已校验的自定义参数、安全素数、DHKEM、RSA-SVE 和 ML-KEM | 大块同步随机数需可转换的调用点。GCM 可分块加密，解密在验证 16 字节标签后交付。算法、格式和用途组合有限。未提供 OpenSSL 引擎切换或 FIPS 提供程序，JS 比较不保证硬件级恒定时间 |

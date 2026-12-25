@@ -51,6 +51,7 @@ const result = await build({
     NODE_DOM_EXCEPTION_CODES: JSON.stringify({ ...DOMException }),
     NODE_TARGET_RELEASE: JSON.stringify(target),
     NODE_MAX_STRING_LENGTH: String(kStringMaxLength),
+    NODE_BUFFER_POOL_SIZE: String(Buffer.poolSize),
     NODE_STYLES: JSON.stringify(inspect.colors),
     NODE_SYSTEM_ERRORS: JSON.stringify([...getSystemErrorMap()]),
     NODE_PORTABLE_CONSTANTS: JSON.stringify(portable),

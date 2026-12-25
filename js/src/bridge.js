@@ -7,26 +7,40 @@ export function connect(port) {
   let nextId = 0
   let terminated = false
   const pending = new Map()
+  let parts = []
   port.onmessage = ({ data }) => {
-    const { id, error, code, result } = JSON.parse(data)
+    if (data instanceof ArrayBuffer) {
+      parts.push(data)
+      return
+    }
+    const buffers = parts
+    parts = []
+    const { id, error, code, result, binary = 0 } = JSON.parse(data)
     const task = pending.get(id)
     if (!task) return
     beginTurn()
     pending.delete(id)
-    if (error !== undefined) {
+    if (binary !== buffers.length) {
+      task.reject(new Error('Incomplete message buffers'))
+    } else if (error !== undefined) {
       const failure = new Error(error)
       if (code) failure.code = code
       task.reject(failure)
-    } else task.resolve(result)
+    } else {
+      if (binary) Object.defineProperty(result, 'buffers', { value: buffers })
+      task.resolve(result)
+    }
     Promise.resolve().then(endTurn)
     request.onIdle?.()
   }
 
-  function request(method, args) {
+  function request(method, args, buffers) {
     const id = ++nextId
     const promise = new Promise((resolve, reject) => {
       if (terminated) throw new Error('Session exited')
-      const data = JSON.stringify({ id, method, args })
+      const data = JSON.stringify({ id, method, args, binary: buffers?.length || undefined })
+      // 同一消息的二进制块和引用表连续交给同一端口，接收端按数量校验后一起交付。
+      if (buffers) for (const bytes of buffers) port.postMessage(bytes)
       port.postMessage(data)
       Promise.resolve().then(endTurn)
       const tracked = method !== 'delay' && (method !== 'socket' || !['read', 'accept'].includes(args[0]))

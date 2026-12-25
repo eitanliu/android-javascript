@@ -18,6 +18,7 @@ export function packWorkerData(value, transfer = [], link) {
   const nodes = []
   const seen = new Map()
   const shared = []
+  const buffers = []
   function pack(item) {
     if (item === null || typeof item === 'string' || typeof item === 'boolean') return item
     if (typeof item === 'number') {
@@ -38,10 +39,10 @@ export function packWorkerData(value, transfer = [], link) {
       nodes[id] = ['shared', state.id, item.byteLength, item.growable ? item.maxByteLength : null]
     } else if (isModule(item)) {
       const { bytes, options } = moduleSource(item)
-      nodes[id] = ['wasm', Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'), options]
+      nodes[id] = ['wasm', buffers.push(bytes.slice().buffer) - 1, options]
     } else if (item instanceof ArrayBuffer) {
       if (item.detached) reject()
-      nodes[id] = ['buffer', Buffer.from(item).toString('base64')]
+      nodes[id] = ['buffer', item.byteLength ? buffers.push(item.slice(0)) - 1 : null]
     } else if (ArrayBuffer.isView(item)) {
       const type = Buffer.isBuffer(item) ? 'Uint8Array' : item.constructor.name
       if (!views.has(type)) reject()
@@ -67,10 +68,11 @@ export function packWorkerData(value, transfer = [], link) {
     structuredClone(null, { transfer })
   }
   const packet = { root, nodes }
+  Object.defineProperty(packet, 'buffers', { value: buffers })
   return link ? link.write(packet, shared) : packet
 }
 
-export function unpackWorkerData(packet, link) {
+export function unpackWorkerData(packet, link, buffers = packet.buffers) {
   const { root, nodes } = packet
   link?.read(packet)
   const seen = new Map()
@@ -88,10 +90,10 @@ export function unpackWorkerData(packet, link) {
         item = link.buffer(a)
         break
       case 'wasm':
-        item = restoreModule({ bytes: Buffer.from(a, 'base64'), options: b })
+        item = restoreModule({ bytes: new Uint8Array(buffers[a]), options: b })
         break
       case 'buffer':
-        item = Uint8Array.from(Buffer.from(a, 'base64')).buffer
+        item = a === null ? new ArrayBuffer(0) : buffers[a]
         break
       case 'view': {
         const Type = views.get(a)

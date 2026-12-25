@@ -1,4 +1,5 @@
 import { createObjectURL, resolveObjectURL, revokeObjectURL } from './local-urls'
+import { markAsUntransferable, protectTransfers } from './transfer'
 
 function view(input) {
   if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
@@ -56,12 +57,44 @@ export function installBuffer(api) {
   }
   prototype[Symbol.for('nodejs.util.inspect.custom')] = prototype.inspect
   const from = Buffer.from
+  const allocate = Buffer.allocUnsafe
+  Buffer.poolSize = NODE_BUFFER_POOL_SIZE
+  protectTransfers()
+  let pool
+  let cursor = 0
+  function pooled(size) {
+    if (size <= 0 || size >= (Buffer.poolSize >>> 1) || !Number.isSafeInteger(size)) return
+    if (!pool || cursor + size > pool.byteLength) {
+      pool = new ArrayBuffer(Buffer.poolSize)
+      markAsUntransferable(pool)
+      cursor = 0
+    }
+    const result = from(pool, cursor, size)
+    cursor += Math.ceil(size / 8) * 8
+    return result
+  }
+  Buffer.allocUnsafe = size => pooled(size) ?? allocate(size)
   const write = prototype.write
   const toString = prototype.toString
   const byteLength = Buffer.byteLength
   const isEncoding = Buffer.isEncoding
   const url64 = encoding => typeof encoding === 'string' && encoding.toLowerCase() === 'base64url'
-  Buffer.from = (input, encoding, length) => from(input, url64(encoding) ? 'base64' : encoding, length)
+  Buffer.from = (input, encoding, length) => {
+    // 从 ArrayBuffer 建立的视图必须继续指向调用者的内存，只有复制输入时才从池内分配。
+    if (input instanceof Uint8Array) {
+      const result = pooled(input.length)
+      if (result) {
+        result.set(input)
+        return result
+      }
+    }
+    const bytes = from(input, url64(encoding) ? 'base64' : encoding, length)
+    if (typeof input !== 'string' && !Array.isArray(input) && !ArrayBuffer.isView(input)) return bytes
+    const result = pooled(bytes.length)
+    if (!result) return bytes
+    result.set(bytes)
+    return result
+  }
   Buffer.isEncoding = encoding => url64(encoding) || isEncoding(encoding)
   Buffer.byteLength = (input, encoding) => {
     // Node 按输入字符数估算 Base64 字节数，只扣除末尾的填充，不执行实际解码。
@@ -79,7 +112,7 @@ export function installBuffer(api) {
     if (!url64(encoding)) return toString.call(this, encoding, start, end)
     return toString.call(this, 'base64', start, end).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
   }
-  Buffer.of = (...values) => Buffer.from(values)
+  Buffer.of = (...values) => from(values)
   Buffer.copyBytesFrom = (array, offset = 0, length) => {
     if (!ArrayBuffer.isView(array) || array instanceof DataView) throw new TypeError('Expected a typed array')
     if (length === undefined) length = Math.max(0, array.length - offset)

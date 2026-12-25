@@ -171,7 +171,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     buffer, events, process, os, timers, crypto, zlib,
     child_process: childProcess,
     sqlite: sqlite.api,
-    worker_threads: workerThreads(request, system),
+    worker_threads: await workerThreads(request, system),
     async_hooks: asyncHooks,
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,

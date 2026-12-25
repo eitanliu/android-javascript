@@ -64,6 +64,7 @@ class HostBridge(
     private val report = TerminationReport(options)
     private var port: MessagePort? = null
     private var lastId = 0L
+    private var parts = mutableListOf<ByteArray>()
     var exitSignal: String? = null
         private set
 
@@ -91,7 +92,12 @@ class HostBridge(
         if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_MESSAGE_PORTS)) {
             port = isolate.createMessageChannel("runtime", dispatcher.asExecutor()) { message ->
                 try {
-                    receive(message.string, provideCodec) { path, key ->
+                    if (message.type == Message.TYPE_ARRAY_BUFFER) {
+                        parts.add(message.arrayBuffer)
+                        return@createMessageChannel
+                    }
+                    val buffers = if (parts.isEmpty()) emptyList() else parts.also { parts = mutableListOf() }
+                    receive(message.string, buffers, provideCodec) { path, key ->
                         if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER)) {
                             val load = checkNotNull(wasmFiles[path]) { "ENOENT" }
                             val bytes = withContext(Dispatchers.IO) { load() }
@@ -112,12 +118,15 @@ class HostBridge(
 
     private fun receive(
         data: String,
+        buffers: List<ByteArray>,
         provideCodec: suspend (String, String) -> Unit,
         provideModule: suspend (String, String) -> Unit,
     ) {
         val request = Json.parseToJsonElement(data).jsonObject
         val id = request.getValue("id").jsonPrimitive.long
         val method = request.getValue("method").jsonPrimitive.content
+        require((request["binary"]?.jsonPrimitive?.int ?: 0) == buffers.size)
+        require(buffers.isEmpty() || method == "worker")
         if (method == "cancel") {
             jobs.remove(id)?.cancel()
             // 响应头可能已发出，脚本此时还没有拿到响应体编号。
@@ -142,6 +151,7 @@ class HostBridge(
         }
         jobs[id] = scope.launch {
             try {
+                var output = emptyList<ByteArray>()
                 val result = when (method) {
                     "delay" -> {
                         delay(args.first().jsonPrimitive.long.coerceIn(1, Int.MAX_VALUE.toLong()))
@@ -175,7 +185,10 @@ class HostBridge(
                         report.configure(args.single() as? JsonObject)
                         null
                     }
-                    "worker" -> checkNotNull(workers).perform(scope, id, args)
+                    "worker" -> checkNotNull(workers).perform(scope, id, args, buffers) { packet ->
+                        output = packet.buffers
+                        packet.value
+                    }
                     "atomic" -> checkNotNull(workers).memory.atomic(args)
                     "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
@@ -212,7 +225,10 @@ class HostBridge(
                 val response = buildJsonObject {
                     put("id", id)
                     if (result != null) put("result", result)
+                    if (output.isNotEmpty()) put("binary", output.size)
                 }
+                // 同一串行调度器内连续发送，不能在二进制块与它们所属的回包之间挂起。
+                for (bytes in output) port?.postMessage(Message.createArrayBufferMessage(bytes))
                 port?.postMessage(Message.createStringMessage(response.toString()))
             } catch (error: Exception) {
                 ensureActive()

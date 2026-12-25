@@ -7,6 +7,7 @@ import { ResourceReference } from './resources'
 import { uncaught } from './session-process'
 import { packWorkerData, unpackWorkerData } from './worker-data'
 import { SharedLink } from './worker-memory'
+import { isMarkedAsUntransferable, markAsUntransferable } from './transfer'
 
 function fileName(file, evaluate) {
   if (evaluate) {
@@ -48,7 +49,7 @@ function workerClass(request, enabled, environment) {
       const data = packWorkerData([options.workerData, environment], options.transferList, this.#shared)
       const start = request('worker', ['start', {
         entry, evaluate: !!options.eval, name: this.#name, env, argv, data, pid: process.pid,
-      }])
+      }], data.buffers)
       this.#id = start.id
       this.#reference.start()
       this.#listen(start.promise).catch(uncaught)
@@ -62,7 +63,7 @@ function workerClass(request, enabled, environment) {
       try {
         await start
         while (true) {
-          const { event, data, memory } = await request('worker', ['read', this.#id]).promise
+          const { event, data, memory, buffers } = await request('worker', ['read', this.#id]).promise
           if (event === 'exit') {
             this.#shared.accept(memory)
             status = data
@@ -70,8 +71,8 @@ function workerClass(request, enabled, environment) {
           }
           try {
             if (event === 'online') this.emit('online')
-            else if (event === 'message') this.emit('message', unpackWorkerData(data, this.#shared))
-            else if (event === 'error') this.emit('error', typeof data === 'string' ? new Error(data) : unpackWorkerData(data))
+            else if (event === 'message') this.emit('message', unpackWorkerData(data, this.#shared, buffers))
+            else if (event === 'error') this.emit('error', typeof data === 'string' ? new Error(data) : unpackWorkerData(data, undefined, buffers))
           } catch (error) {
             uncaught(error)
           }
@@ -90,7 +91,7 @@ function workerClass(request, enabled, environment) {
     postMessage(value, transfer) {
       if (this.#id < 0) return
       const data = packWorkerData(value, transfer, this.#shared)
-      request('worker', ['post', this.#id, data]).promise.then(
+      request('worker', ['post', this.#id, data], data.buffers).promise.then(
         updates => this.#shared.accept(updates),
         error => this.emit('messageerror', error),
       )
@@ -114,7 +115,7 @@ function parentChannel(request, shared) {
   let pending
   port1.postMessage = (value, transfer) => {
     const data = packWorkerData(value, transfer, shared)
-    request('worker', ['send', data]).promise.then(updates => shared.accept(updates)).catch(uncaught)
+    request('worker', ['send', data], data.buffers).promise.then(updates => shared.accept(updates)).catch(uncaught)
     return true
   }
   function receive() {
@@ -130,9 +131,11 @@ function parentChannel(request, shared) {
 
 const upstream = new SharedLink()
 
-export function workerThreads(request, system) {
+export async function workerThreads(request, system) {
   const worker = system.worker
-  const [workerData, environment] = worker ? unpackWorkerData(worker.data, upstream) : [null, new Map()]
+  const [workerData, environment] = worker
+    ? unpackWorkerData(await request('worker', ['startup']).promise, upstream)
+    : [null, new Map()]
   if (worker) {
     process.argv = [process.execPath, worker.evaluate ? '[worker eval]' : worker.entry, ...worker.argv]
     process.env = Object.assign(Object.create(null), worker.env)
@@ -142,6 +145,7 @@ export function workerThreads(request, system) {
     threadId: worker?.threadId ?? 0, threadName: worker?.name ?? '',
     parentPort: worker ? parentChannel(request, upstream) : null, workerData,
     resourceLimits: {}, MessageChannel, MessagePort, receiveMessageOnPort,
+    isMarkedAsUntransferable, markAsUntransferable,
     Worker: workerClass(request, system.workerThreads, environment),
     setEnvironmentData(key, value) {
       if (value === undefined) environment.delete(key)
@@ -185,7 +189,8 @@ export async function startWorker(worker, request, loader) {
   try {
     return await Promise.race([run(), failure.promise])
   } catch (error) {
-    await request('worker', ['failure', packWorkerData(error)]).promise
+    const failure = packWorkerData(error)
+    await request('worker', ['failure', failure], failure.buffers).promise
     return 1
   }
 }

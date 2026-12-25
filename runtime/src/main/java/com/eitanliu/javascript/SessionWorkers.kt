@@ -26,28 +26,38 @@ class SessionWorkers(
 ) {
     val memory = parent?.memory ?: WorkerMemory()
 
-    class Pipe(val memory: WorkerMemory, options: JsonObject) {
+    class Packet(val value: JsonObject, val buffers: List<ByteArray> = emptyList())
+
+    class Pipe(val memory: WorkerMemory, options: JsonObject, buffers: List<ByteArray>) {
         val links = mutableSetOf<String>()
-        val startup = JsonObject(options + ("data" to memory.deliver(options.getValue("data").jsonObject, links)))
-        val input = Channel<JsonElement>(Channel.UNLIMITED)
-        val output = Channel<JsonObject>(Channel.UNLIMITED)
+        val startup = JsonObject(options - "data")
+        var initial: Packet? = Packet(memory.deliver(options.getValue("data").jsonObject, links), buffers)
+        val input = Channel<Packet>(Channel.UNLIMITED)
+        val output = Channel<Packet>(Channel.UNLIMITED)
         lateinit var job: Job
 
-        fun emit(event: String, data: JsonElement = JsonNull) {
-            output.trySend(buildJsonObject {
+        fun emit(event: String, data: JsonElement = JsonNull, buffers: List<ByteArray> = emptyList()) {
+            val value = buildJsonObject {
                 put("event", event)
                 put("data", data)
-            })
+            }
+            output.trySend(Packet(value, buffers))
         }
     }
 
     private val children = mutableMapOf<Long, Pipe>()
 
     // 与 HostBridge 共用串行调度器。通道接收会挂起协程，不阻塞其他会话或 terminate 消息。
-    suspend fun perform(scope: CoroutineScope, id: Long, args: JsonArray): JsonElement {
+    suspend fun perform(
+        scope: CoroutineScope,
+        id: Long,
+        args: JsonArray,
+        buffers: List<ByteArray>,
+        deliver: (Packet) -> JsonElement,
+    ): JsonElement {
         when (args.first().jsonPrimitive.content) {
             "start" -> {
-                val pipe = Pipe(memory, JsonObject(args[1].jsonObject + ("threadId" to JsonPrimitive(id))))
+                val pipe = Pipe(memory, JsonObject(args[1].jsonObject + ("threadId" to JsonPrimitive(id))), buffers)
                 children[id] = pipe
                 var status = 1
                 pipe.job = scope.launch {
@@ -73,27 +83,34 @@ class SessionWorkers(
             "read" -> {
                 val key = args[1].jsonPrimitive.long
                 val pipe = checkNotNull(children[key])
-                val message = pipe.output.receive()
+                val packet = pipe.output.receive()
+                val message = packet.value
                 if (message["event"] == JsonPrimitive("exit")) {
                     children.remove(key)
                     return JsonObject(message + ("memory" to memory.finish(pipe.links)))
                 }
-                return message
+                return deliver(packet)
             }
             "post" -> children[args[1].jsonPrimitive.long]?.let { pipe ->
                 val data = memory.deliver(args[2].jsonObject, pipe.links)
-                pipe.input.trySend(data)
+                pipe.input.trySend(Packet(data, buffers))
                 return data["memory"] ?: JsonNull
             }
             "terminate" -> children[args[1].jsonPrimitive.long]?.job?.cancel()
-            "receive" -> return checkNotNull(parent).input.receive()
+            "startup" -> {
+                val pipe = checkNotNull(parent)
+                val initial = checkNotNull(pipe.initial)
+                pipe.initial = null
+                return deliver(initial)
+            }
+            "receive" -> return deliver(checkNotNull(parent).input.receive())
             "send", "flush" -> {
                 val pipe = checkNotNull(parent)
                 val data = memory.deliver(args[1].jsonObject, pipe.links)
-                if (args.first().jsonPrimitive.content == "send") pipe.emit("message", data)
+                if (args.first().jsonPrimitive.content == "send") pipe.emit("message", data, buffers)
                 return data["memory"] ?: JsonNull
             }
-            "failure" -> checkNotNull(parent).emit("error", args[1])
+            "failure" -> checkNotNull(parent).emit("error", args[1], buffers)
             else -> error("Unknown worker operation")
         }
         return JsonNull
