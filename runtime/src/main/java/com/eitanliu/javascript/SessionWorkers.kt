@@ -22,8 +22,10 @@ import kotlinx.serialization.json.put
  */
 class SessionWorkers(
     val parent: Pipe?,
-    private val open: suspend (Pipe) -> JavaScriptSession,
-) {
+    open: suspend (Pipe) -> JavaScriptSession,
+) : AutoCloseable {
+    @Volatile
+    private var openSession: (suspend (Pipe) -> JavaScriptSession)? = open
     val memory = parent?.memory ?: WorkerMemory()
 
     class Packet(val value: JsonObject, val buffers: List<ByteArray> = emptyList())
@@ -47,6 +49,11 @@ class SessionWorkers(
 
     private val children = mutableMapOf<Long, Pipe>()
 
+    // 启动函数持有完整的项目快照。取消会话协程后立即断开引用，不等待系统释放端口和回调。
+    override fun close() {
+        openSession = null
+    }
+
     // 与 HostBridge 共用串行调度器。通道接收会挂起协程，不阻塞其他会话或 terminate 消息。
     suspend fun perform(
         scope: CoroutineScope,
@@ -62,6 +69,7 @@ class SessionWorkers(
                 var status = 1
                 pipe.job = scope.launch {
                     try {
+                        val open = openSession ?: throw CancellationException("Session closed")
                         open(pipe).use { worker ->
                             pipe.emit("online")
                             status = worker.evaluate("startWorker()").toInt()

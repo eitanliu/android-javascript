@@ -271,6 +271,7 @@ class HostBridge(
     @Synchronized
     override fun close() {
         scope.cancel()
+        workers?.close()
         handles?.close()
         watches?.close()
         children?.close()

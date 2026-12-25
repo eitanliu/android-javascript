@@ -86,6 +86,24 @@ class CapacityTest {
         }
     }
 
+    // 即使调用方保留已关闭的会话句柄，连续加载的大项目也不应累积每次导入的源码快照。
+    @Test
+    fun releaseProjectSnapshotsOnClose() = runBlocking {
+        val modules = mutableMapOf("payload.js" to "//" + "x".repeat(8 * 1024 * 1024))
+        val options = SessionOptions(modules = modules)
+        val closed = mutableListOf<JavaScriptSession>()
+        JavaScriptRuntime.connect(context).use { runtime ->
+            repeat(24) { index ->
+                modules["entry.js"] = "module.exports = $index"
+                runtime.openSession(options).use { session ->
+                    closed.add(session)
+                    assertEquals(index.toString(), session.evaluate("require('./entry')"))
+                }
+            }
+            assertEquals(24, closed.size)
+        }
+    }
+
     // 在同一会话内覆盖超过旧阈值的端口消息、并发、结果和执行时长。
     @Test
     fun automaticEngineCapacity() = runBlocking {
