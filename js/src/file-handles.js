@@ -41,6 +41,8 @@ export function fileHandles(fs, request, filename, ready) {
   async function call(op, fd, ...args) {
     try {
       await ready()
+      const local = op === 'open' ? request.fileViews.lookup(op, fd, args) : request.fileViews.handle(op, fd, args)
+      if (local !== undefined) return local
       return await request('file', [op, fd, ...args]).promise
     } catch (error) {
       error.syscall = op
@@ -86,7 +88,8 @@ export function fileHandles(fs, request, filename, ready) {
       }
       if (offset && typeof offset === 'object') ({ offset, length, position } = offset)
       const target = range(buffer, offset, length)
-      const data = Buffer.from(await call('read', this.fd, target.length, readPosition(position)), 'base64')
+      const value = await call('read', this.fd, target.length, readPosition(position))
+      const data = Buffer.isBuffer(value) ? value : Buffer.from(value, 'base64')
       target.set(data)
       return { bytesRead: data.length, buffer }
     }

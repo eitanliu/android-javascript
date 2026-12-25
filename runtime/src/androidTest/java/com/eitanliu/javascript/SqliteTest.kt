@@ -10,6 +10,60 @@ import java.nio.file.Files
 class SqliteTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 同一个授权目录的两个会话只能看到各自的活动 WAL，宿主主文件仍是可独立读取的已提交映像。
+    @Test
+    fun observeWalWithinItsSession() = runBlocking {
+        val dir = Files.createTempDirectory(context.cacheDir.toPath(), "wal").toFile()
+        val options = SessionOptions(fileAccess = FileAccess(dir, writable = true))
+        val visible = "require('fs').existsSync('shared.db-wal')"
+        try {
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { writer ->
+                    val result = writer.execute(
+                        """
+                        const { DatabaseSync } = require('node:sqlite')
+                        globalThis.openDb = new DatabaseSync('shared.db')
+                        openDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE t(n); INSERT INTO t VALUES(42)')
+                        const fs = require('fs')
+                        const data = fs.readFileSync('shared.db-wal')
+                        const assert = require('node:assert/strict')
+                        const size = data.length
+                        const fd = fs.openSync('shared.db-wal', fs.constants.O_RDONLY)
+                        assert.equal(fs.fstatSync(fd).size, size)
+                        fs.closeSync(fd)
+                        assert.throws(() => fs.openSync('shared.db-wal', 'w'), { code: 'EROFS' })
+                        assert.throws(() => fs.readdirSync('shared.db-wal'), { code: 'ENOTDIR' })
+                        assert.equal(fs.realpathSync('shared.db-wal'), '/shared.db-wal')
+                        const stream = fs.createReadStream('shared.db-wal')
+                        const chunks = []
+                        for await (const chunk of stream) chunks.push(chunk)
+                        data.length > 32 && Buffer.concat(chunks).equals(data)
+                        """.trimIndent(),
+                    )
+                    assertEquals("true", result)
+                    assertEquals("true", writer.execute(visible))
+                    assertEquals(listOf("shared.db"), dir.list().orEmpty().toList())
+                    runtime.openSession(options).use { reader ->
+                        assertEquals("false", reader.execute(visible))
+                        val value = reader.execute(
+                            """
+                            const { DatabaseSync } = require('node:sqlite')
+                            const db = new DatabaseSync('shared.db', { readOnly: true })
+                            const row = db.prepare('SELECT n FROM t').get()
+                            db.close()
+                            row.n
+                            """.trimIndent(),
+                        )
+                        assertEquals("42", value)
+                    }
+                    assertEquals("false", writer.execute("openDb.close(); $visible"))
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     // 只在首次真正打开时编译 SQLite。仅导入、延迟连接和后续打开均不多读一份 WASM。
     @Test
     fun loadOnFirstOpen() = runBlocking {

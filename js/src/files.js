@@ -5,6 +5,7 @@ import { commonFiles, directoryListing } from './volumes'
 import { memoryVolume } from './memory-volume'
 import { pathModules } from './paths'
 import { fileHandles } from './file-handles'
+import { fileViews } from './file-views'
 import { creationMode, fileMode, ownership, statDates, StatFs, timestamp } from './file-metadata'
 import { fileWatches } from './file-watch'
 import { utf8Stream } from './utf8-stream'
@@ -119,6 +120,7 @@ class Stats extends Dirent {
 statDates(Stats)
 
 export function fileSystem(request) {
+  const views = request.fileViews = fileViews()
   let cwd = '/'
   process.cwd = () => cwd
   function filename(value) {
@@ -141,7 +143,10 @@ export function fileSystem(request) {
     try {
       if (request.beforeFile) await request.beforeFile()
       if (op !== 'stat') await watches.ready()
-      return await request('fs', [op, target, ...args]).promise
+      const local = views.lookup(op, target, args)
+      if (local !== undefined) return local
+      const result = await request('fs', [op, target, ...args]).promise
+      return op === 'readdir' ? views.list(target, result, args[0]) : result
     } catch (error) {
       error.syscall = op
       error.path = rawPath(file)
@@ -178,7 +183,8 @@ export function fileSystem(request) {
           await handle.close()
         }
       }
-      const bytes = Buffer.from(await perform('readFile', path), 'base64')
+      const value = await perform('readFile', path)
+      const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value, 'base64')
       return encoding(options) ? bytes.toString(encoding(options)) : bytes
     },
     writeFile: write('writeFile'),

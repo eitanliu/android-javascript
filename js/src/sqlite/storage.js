@@ -5,7 +5,7 @@ import { virtualFiles } from './vfs'
 
 export function sqliteFiles(sqlite, request, memory, fs) {
   const { capi: c } = sqlite
-  const vfs = virtualFiles(sqlite)
+  const vfs = virtualFiles(sqlite, request.fileViews)
   const databases = new Map()
   const dirty = new Set()
   let writing
@@ -96,17 +96,33 @@ export function sqliteFiles(sqlite, request, memory, fs) {
       check(sqlite, null, error.resultCode ?? c.SQLITE_CANTOPEN, error.message)
     }
   }
+  // 内存卷的路径和句柄都归卷管理。只更新和移除本连接组创建的同一个 inode。
+  function syncJournal(entry, wal) {
+    const name = entry.name + '-wal'
+    const current = fs.lstatSync(name, { throwIfNoEntry: false })
+    if (current && current.ino !== entry.journal) return
+    if (!wal) {
+      if (current) fs.unlinkSync(name)
+      entry.journal = undefined
+    } else if (wal.dirty) {
+      fs.writeFileSync(name, wal.bytes.subarray(0, wal.length))
+      entry.journal = fs.statSync(name).ino
+    }
+  }
   function committed(connection) {
     const { entry, db, flags } = connection
     if (!entry || flags.readOnly || !db || !c.sqlite3_get_autocommit(db)) return
     if (entry.failed) state('database snapshot was superseded')
     const wal = vfs.files.get(entry.name + '-wal')
+    if (memory && !wal && entry.journal !== undefined) syncJournal(entry)
     if (!entry.file.dirty && !wal?.dirty) return
     if (c.sqlite3_txn_state(db, 'main') === c.SQLITE_TXN_WRITE) return
     // 通过 SQLite 导出一致视图，已提交的 WAL 帧已经合入映像，不把运行中的共享索引写入宿主目录。
     const bytes = c.sqlite3_js_db_export(db)
-    if (memory) fs.writeFileSync(entry.name, bytes)
-    else {
+    if (memory) {
+      fs.writeFileSync(entry.name, bytes)
+      if (wal?.dirty) syncJournal(entry, wal)
+    } else {
       entry.image = bytes
       dirty.add(entry)
     }
@@ -119,6 +135,7 @@ export function sqliteFiles(sqlite, request, memory, fs) {
     if (!entry || --entry.count > 0) return
     databases.delete(entry.name)
     vfs.drop(entry.name)
+    if (memory && entry.journal !== undefined) syncJournal(entry)
   }
   return { prepare, attach, committed, detach, flush }
 }

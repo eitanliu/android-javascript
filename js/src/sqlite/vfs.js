@@ -1,5 +1,5 @@
 // SQLite 的 VFS 方法必须同步返回。一个 isolate 的连接共用文件页、文件锁和 WAL 索引。
-export function virtualFiles(sqlite) {
+export function virtualFiles(sqlite, views) {
   const { capi: c, wasm: w } = sqlite
   const files = new Map()
   const opened = new Map()
@@ -18,6 +18,10 @@ export function virtualFiles(sqlite) {
     if (path) files.set(path, file)
     return file
   }
+  function remove(key) {
+    files.get(key)?.unlink?.()
+    files.delete(key)
+  }
   function resize(file, size) {
     if (file.bytes.length < size) {
       const bytes = new Uint8Array(Math.max(size, file.bytes.length * 2))
@@ -26,6 +30,7 @@ export function virtualFiles(sqlite) {
     } else if (size > file.length) file.bytes.fill(0, file.length, size)
     file.length = size
     file.dirty = true
+    if (file.unlink) file.modified = Date.now()
   }
   function destroy(file) {
     for (const pointer of file.regions.values()) w.dealloc(pointer)
@@ -45,7 +50,7 @@ export function virtualFiles(sqlite) {
       unmap(file, handle, false)
       file.locks.delete(handle)
       opened.delete(handle)
-      if (flags & c.SQLITE_OPEN_DELETEONCLOSE) files.delete(file.path)
+      if (flags & c.SQLITE_OPEN_DELETEONCLOSE) remove(file.path)
       return 0
     },
     xRead(handle, out, size, at) {
@@ -65,6 +70,7 @@ export function virtualFiles(sqlite) {
       if (offset + size > file.length) resize(file, offset + size)
       file.bytes.set(w.heap8u().subarray(input, input + size), offset)
       file.dirty = true
+      if (file.unlink) file.modified = Date.now()
       return 0
     },
     xTruncate(handle, length) {
@@ -155,7 +161,7 @@ export function virtualFiles(sqlite) {
       return 0
     },
     xDelete(_, file) {
-      files.delete(w.cstrToJs(file))
+      remove(w.cstrToJs(file))
       return 0
     },
     xOpen(_, path, handle, flags, out) {
@@ -165,6 +171,7 @@ export function virtualFiles(sqlite) {
         // 主文件必须已通过文件系统打开。SQLite 自行管理临时文件和日志。
         if (flags & c.SQLITE_OPEN_MAIN_DB || !(flags & c.SQLITE_OPEN_CREATE)) return c.SQLITE_CANTOPEN
         file = add(key)
+        if (key && (flags & c.SQLITE_OPEN_WAL)) file.unlink = views?.attach(key, file)
       }
       opened.set(handle, { file, flags })
       w.pokePtr(handle, io.pointer)
@@ -179,9 +186,9 @@ export function virtualFiles(sqlite) {
     drop(key) {
       const file = files.get(key)
       if (file) destroy(file)
-      files.delete(key)
-      files.delete(key + '-wal')
-      files.delete(key + '-journal')
+      remove(key)
+      remove(key + '-wal')
+      remove(key + '-journal')
     },
   }
 }
