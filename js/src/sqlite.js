@@ -2,7 +2,7 @@ import path from 'path-browserify'
 import { alternateCall } from './host-sync'
 import {
   SQLTagStore, bindings, connectionOptions, fileName, flag, illegal, int64, integer, invalid, options,
-  state, statementFlags,
+  outOfRange, state, statementFlags,
 } from './sqlite/values'
 
 const token = Symbol()
@@ -166,6 +166,7 @@ export function sqliteModule(request, system, fs) {
           const operation = tail.then(async () => {
             const result = reply(await request('sqlite', [action, id, ...args]).promise)
             connection.transaction = !!result.transaction
+            if (result.image != null) fs.writeFileSync(connection.location, Buffer.from(result.image, 'base64'))
             return result.value
           })
           tail = operation.catch(() => {})
@@ -188,7 +189,16 @@ export function sqliteModule(request, system, fs) {
       const { file, flags } = connection
       const limits = limitNames.map(name => flags.limits[name] ?? null)
       const name = !file || file === ':memory:' ? ':memory:' : path.resolve(process.cwd(), file)
-      const data = reply(await request('sqlite', ['open', name, flags, limits]).promise)
+      let image
+      if (system.memoryFileSystem && name !== ':memory:') {
+        try {
+          if (!flags.readOnly && !fs.existsSync(name)) fs.writeFileSync(name, new Uint8Array(), { flag: 'wx' })
+          image = fs.readFileSync(name).toString('base64')
+        } catch {
+          reply({ error: 'unable to open database file', errcode: 14, errstr: 'unable to open database file' })
+        }
+      }
+      const data = reply(await request('sqlite', ['open', name, flags, limits, image]).promise)
       connection.id = data.id
       connection.location = name === ':memory:' ? null : name
       connection.limits = Object.create(Object.prototype)
@@ -251,5 +261,36 @@ export function sqliteModule(request, system, fs) {
   alternateCall(DatabaseSync.prototype.prepare, function (...args) {
     return this.prepare(...args).initialize()
   })
-  return { DatabaseSync, StatementSync, constants: { ...NODE_SQLITE_CONSTANTS } }
+  function backup(sourceDb, file, config = {}) {
+    if (!connections.has(sourceDb)) invalid('sourceDb', 'an object')
+    const source = opened(sourceDb)
+    const target = new DatabaseSync(file, { open: false })
+    options(config)
+    const rate = config.rate === undefined ? 100 : config.rate
+    if (!Number.isInteger(rate) || rate <= 0) outOfRange('The "options.rate" argument must be a positive integer.')
+    for (const key of ['source', 'target']) {
+      if (config[key] !== undefined && typeof config[key] !== 'string') invalid('options.' + key, 'a string')
+    }
+    if (config.progress !== undefined && typeof config.progress !== 'function') invalid('options.progress', 'a function')
+    return copy(source, target, config, rate)
+  }
+  async function copy(source, target, config, rate) {
+    await target.open()
+    const dest = opened(target)
+    try {
+      await dest.send('backupStart', source.id, config.source ?? 'main', config.target ?? 'main')
+      while (true) {
+        const { done, totalPages, remainingPages } = await dest.send('backupStep', rate)
+        if (done) return totalPages
+        config.progress?.({ totalPages, remainingPages })
+      }
+    } finally {
+      try {
+        await dest.send('backupEnd')
+      } finally {
+        await target.close()
+      }
+    }
+  }
+  return { DatabaseSync, StatementSync, constants: { ...NODE_SQLITE_CONSTANTS }, backup }
 }

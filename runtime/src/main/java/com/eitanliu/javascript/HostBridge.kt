@@ -56,7 +56,7 @@ class HostBridge(
     val wasmPaths: Set<String> get() = wasmFiles.keys
     private val random = SecureRandom()
     private val handles = options.fileAccess?.Handles(options.processAccess.identity)
-    private val sqlite = SessionSqlite(options.fileAccess)
+    private val sqlite = SessionSqlite(options.fileAccess, options.memoryFileSystem)
     private val watches = options.fileAccess?.watches()
     private val network = options.networkAccess?.Session()
     private val sockets = options.socketAccess?.let { SessionSockets(it, app, options.onConsole) }

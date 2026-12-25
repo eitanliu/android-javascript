@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "sqlite3.h"
+#include "sqlite_volume.h"
 
 #define API(method) Java_android_jsruntime_platform_NativeSqlite_##method
 #define STMT(ptr) ((sqlite3_stmt *)(intptr_t)(ptr))
@@ -81,7 +82,30 @@ static int authorize(void *ctx, int action, const char *a, const char *b, const 
     return SQLITE_OK;
 }
 
-JNIEXPORT jlong JNICALL API(nativeOpen)(JNIEnv *env, jobject self, jint fd, jint flags, jint timeout) {
+JNIEXPORT jlong JNICALL API(nativeVolume)(JNIEnv *env, jobject self, jlong handle, jint action, jbyteArray image) {
+    (void)self;
+    sqlite3_vfs *vfs = (sqlite3_vfs *)(intptr_t)handle;
+    if (action == 0) {
+        int size;
+        unsigned char *data = read_bytes(env, image, &size);
+        if (!data) return 0;
+        vfs = volume_create(data, size);
+        if (!vfs) {
+            sqlite3_free(data);
+            fail(env, "Unable to create SQLite volume");
+        }
+    } else if (!vfs) {
+        fail(env, "Missing SQLite volume");
+    } else if (action == 1) volume_retain(vfs);
+    else if (action == 2) return volume_changed(vfs);
+    else if (action == 3) {
+        volume_release(vfs);
+        return 0;
+    }
+    return (jlong)(intptr_t)vfs;
+}
+
+JNIEXPORT jlong JNICALL API(nativeOpen)(JNIEnv *env, jobject self, jint fd, jint flags, jint timeout, jlong handle) {
     (void)self;
     struct stat held;
     char path[PATH_MAX + 1] = ":memory:";
@@ -98,7 +122,9 @@ JNIEXPORT jlong JNICALL API(nativeOpen)(JNIEnv *env, jobject self, jint fd, jint
     // SQLite 需要为同一主文件维护 WAL 与 SHM。通过借用的描述符确定目标，禁止跟随链接，并复核文件身份。
     sqlite3 *db = NULL;
     const int mode = (flags & 1) ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE;
-    int rc = sqlite3_open_v2(path, &db, mode | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, NULL);
+    sqlite3_vfs *vfs = (sqlite3_vfs *)(intptr_t)handle;
+    int rc = sqlite3_open_v2(vfs ? "volume.db" : path, &db, mode | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW,
+                             vfs ? vfs->zName : NULL);
     if (fd >= 0 && rc == SQLITE_OK) {
         struct stat actual;
         if (lstat(path, &actual) != 0 || actual.st_dev != held.st_dev || actual.st_ino != held.st_ino)
@@ -270,4 +296,33 @@ JNIEXPORT jint JNICALL API(nativeDeserialize)(JNIEnv *env, jobject self, jlong d
     deserializing = NULL;
     sqlite3_free(schema);
     return rc;
+}
+
+JNIEXPORT jlong JNICALL API(nativeBackupStart)(JNIEnv *env, jobject self, jlong source, jlong target,
+                                               jbyteArray source_name, jbyteArray target_name) {
+    (void)self;
+    unsigned char *from = read_bytes(env, source_name, NULL);
+    if (!from) return 0;
+    unsigned char *to = read_bytes(env, target_name, NULL);
+    if (!to) {
+        sqlite3_free(from);
+        return 0;
+    }
+    sqlite3_backup *job = sqlite3_backup_init(DB(target), (char *)to, DB(source), (char *)from);
+    sqlite3_free(to);
+    sqlite3_free(from);
+    return (jlong)(intptr_t)job;
+}
+
+JNIEXPORT jint JNICALL API(nativeBackup)(JNIEnv *env, jobject self, jlong pointer, jint action, jint rate) {
+    (void)env;
+    (void)self;
+    sqlite3_backup *job = (sqlite3_backup *)(intptr_t)pointer;
+    switch (action) {
+        case 0: return sqlite3_backup_step(job, rate);
+        case 1: return sqlite3_backup_pagecount(job);
+        case 2: return sqlite3_backup_remaining(job);
+        case 3: return sqlite3_backup_finish(job);
+        default: return SQLITE_MISUSE;
+    }
 }

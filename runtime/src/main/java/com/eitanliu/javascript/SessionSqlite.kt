@@ -21,9 +21,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** 会话内串行执行 SQL，连接和语句只使用局部编号。取消会话时中断当前操作并释放资源。 */
-class SessionSqlite(private val access: FileAccess?) : AutoCloseable {
-    private class Connection(val db: NativeSqlite) {
+class SessionSqlite(private val access: FileAccess?, private val memory: Boolean) : AutoCloseable {
+    private class Connection(val db: NativeSqlite, val path: String) {
         val statements = mutableMapOf<Int, NativeSqlite.Statement>()
+        var backup: NativeSqlite.Backup? = null
     }
 
     private val lock = Mutex()
@@ -64,14 +65,21 @@ class SessionSqlite(private val access: FileAccess?) : AutoCloseable {
             val path = args[1].jsonPrimitive.content
             val config = args[2].jsonObject
             val db = try {
-                if (path == ":memory:" || path.isEmpty()) NativeSqlite(null, config)
-                else checkNotNull(access).sqliteDatabase(path, config)
+                when {
+                    path == ":memory:" || path.isEmpty() -> NativeSqlite(null, config)
+                    memory -> {
+                        val peer = connections.values.firstOrNull { it.path == path }
+                        val initial = if (peer == null) Base64.decode(args[4].jsonPrimitive.content, Base64.DEFAULT) else null
+                        NativeSqlite(null, config, initial, peer?.db)
+                    }
+                    else -> checkNotNull(access).sqliteDatabase(path, config)
+                }
             } catch (_: Exception) {
                 throw SqliteFailure(14, "unable to open database file", "unable to open database file")
             }
             running = db
             val key = ++next
-            connections[key] = Connection(db)
+            connections[key] = Connection(db, path)
             return buildJsonObject {
                 put("id", key)
                 put("limits", buildJsonArray {
@@ -88,7 +96,22 @@ class SessionSqlite(private val access: FileAccess?) : AutoCloseable {
         val db = connection.db
         running = db
         val statements = connection.statements
+        if (action == "backupStart") {
+            check(connection.backup == null)
+            val source = connections.getValue(args[2].jsonPrimitive.int).db
+            connection.backup = db.Backup(source, args[3].jsonPrimitive.content, args[4].jsonPrimitive.content)
+            return JsonObject(emptyMap())
+        }
+        if (action == "backupStep") {
+            val progress = checkNotNull(connection.backup).copy(args[2].jsonPrimitive.int)
+            return buildJsonObject { put("value", progress) }
+        }
+        if (action == "backupEnd") {
+            connection.backup?.close()
+            connection.backup = null
+        }
         val value = when (action) {
+            "backupEnd" -> JsonNull
             "close" -> {
                 db.close()
                 connections.remove(id)
@@ -144,6 +167,7 @@ class SessionSqlite(private val access: FileAccess?) : AutoCloseable {
         return buildJsonObject {
             put("value", value)
             put("transaction", db.transaction)
+            db.changedImage()?.let { put("image", Base64.encodeToString(it, Base64.NO_WRAP)) }
         }
     }
 

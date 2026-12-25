@@ -25,14 +25,20 @@ class SqliteFailure(val number: Int, val description: String, message: String) :
  * 同一连接由宿主排队执行，interrupt 可从取消线程调用。数据库关闭后所有语句失效。
  */
 @Keep
-class NativeSqlite(file: ParcelFileDescriptor?, options: JsonObject) : AutoCloseable {
+class NativeSqlite(
+    file: ParcelFileDescriptor?,
+    options: JsonObject,
+    initialImage: ByteArray? = null,
+    sharedVolume: NativeSqlite? = null,
+) : AutoCloseable {
     companion object {
         init {
             System.loadLibrary("android_jsruntime_platform")
         }
     }
 
-    private external fun nativeOpen(fd: Int, flags: Int, timeout: Int): Long
+    private external fun nativeVolume(volume: Long, action: Int, image: ByteArray?): Long
+    private external fun nativeOpen(fd: Int, flags: Int, timeout: Int, volume: Long): Long
     private external fun nativeExec(db: Long, sql: ByteArray): Int
     private external fun nativePrepare(db: Long, sql: ByteArray): Long
     private external fun nativeDbValue(db: Long, op: Int, arg: Int, value: Int): Long
@@ -42,9 +48,13 @@ class NativeSqlite(file: ParcelFileDescriptor?, options: JsonObject) : AutoClose
     private external fun nativeBind(statement: Long, index: Int, type: Int, number: Long, data: ByteArray?): Int
     private external fun nativeSerialize(db: Long, schema: ByteArray): ByteArray?
     private external fun nativeDeserialize(db: Long, schema: ByteArray, data: ByteArray, readOnly: Boolean): Int
+    private external fun nativeBackupStart(source: Long, target: Long, from: ByteArray, to: ByteArray): Long
+    private external fun nativeBackup(job: Long, action: Int, rate: Int): Int
 
     private var database: Long
+    private var volume: Long
     private val statements = mutableSetOf<Statement>()
+    private val backups = mutableSetOf<Backup>()
     private val current: Long get() = database.also { check(it != 0L) { "database is not open" } }
     private val readOnly = options["readOnly"]?.jsonPrimitive?.boolean == true
 
@@ -54,8 +64,20 @@ class NativeSqlite(file: ParcelFileDescriptor?, options: JsonObject) : AutoClose
         if (options["enableDoubleQuotedStringLiterals"]?.jsonPrimitive?.boolean == true) flags = flags or 4
         if (options["defensive"]?.jsonPrimitive?.boolean != false) flags = flags or 8
         val timeout = options["timeout"]?.jsonPrimitive?.int ?: 0
-        database = nativeOpen(file?.fd ?: -1, flags, timeout)
-        check(database != 0L)
+        require(initialImage == null || initialImage.size < Int.MAX_VALUE)
+        require(file == null || (initialImage == null && sharedVolume == null))
+        volume = when {
+            sharedVolume != null -> nativeVolume(sharedVolume.volume, 1, null)
+            initialImage != null -> nativeVolume(0, 0, initialImage)
+            else -> 0L
+        }
+        try {
+            database = nativeOpen(file?.fd ?: -1, flags, timeout, volume)
+            check(database != 0L)
+        } catch (error: Throwable) {
+            if (volume != 0L) nativeVolume(volume, 3, null)
+            throw error
+        }
     }
 
     private fun String.encoded() = encodeToByteArray().also { require(it.size < Int.MAX_VALUE) }
@@ -71,6 +93,9 @@ class NativeSqlite(file: ParcelFileDescriptor?, options: JsonObject) : AutoClose
     val transaction: Boolean get() = nativeDbValue(current, 1, 0, 0) == 0L
     val changes: Long get() = nativeDbValue(current, 2, 0, 0)
     val lastInsertRowid: Long get() = nativeDbValue(current, 3, 0, 0)
+
+    fun changedImage(): ByteArray? =
+        if (volume != 0L && !readOnly && !transaction && nativeVolume(volume, 2, null) != 0L) serialize("main") else null
 
     fun limit(key: Int, value: Int = -1) = nativeDbValue(current, 4, key, value).toInt()
 
@@ -94,9 +119,40 @@ class NativeSqlite(file: ParcelFileDescriptor?, options: JsonObject) : AutoClose
     @Synchronized
     override fun close() {
         if (database == 0L) return
+        backups.toList().forEach { it.close() }
         statements.toList().forEach { it.close() }
         checkCode(nativeDbValue(database, 7, 0, 0).toInt())
         database = 0L
+        if (volume != 0L) volume = nativeVolume(volume, 3, null)
+    }
+
+    inner class Backup(private val source: NativeSqlite, from: String, to: String) : AutoCloseable {
+        private var pointer = nativeBackupStart(source.current, current, from.encoded(), to.encoded())
+
+        init {
+            if (pointer == 0L) checkCode(nativeDbValue(current, 0, 0, 0).toInt())
+            check(pointer != 0L)
+            backups.add(this)
+            source.backups.add(this)
+        }
+
+        fun copy(rate: Int) = buildJsonObject {
+            require(rate > 0)
+            check(pointer != 0L)
+            val rc = nativeBackup(pointer, 0, rate)
+            checkCode(rc)
+            put("done", rc == 101)
+            put("totalPages", nativeBackup(pointer, 1, 0))
+            put("remainingPages", nativeBackup(pointer, 2, 0))
+        }
+
+        override fun close() {
+            if (pointer == 0L) return
+            nativeBackup(pointer, 3, 0)
+            pointer = 0L
+            backups.remove(this)
+            source.backups.remove(this)
+        }
     }
 
     inner class Statement(sql: String) : AutoCloseable {
