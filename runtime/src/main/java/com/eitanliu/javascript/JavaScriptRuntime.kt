@@ -1,6 +1,7 @@
 package com.eitanliu.javascript
 
 import android.content.Context
+import android.jsruntime.platform.RuntimePlatform
 import android.os.Build
 import android.os.Process
 import android.system.OsConstants
@@ -354,6 +355,7 @@ private class Session(
 private val platformConstants by lazy {
     val names = Regex("^(E[A-Z0-9]+|SIG[A-Z0-9]+|O_[A-Z0-9_]+|S_I[A-Z0-9_]+|RTLD_[A-Z]+)$")
     buildJsonObject {
+        put("O_DIRECTORY", RuntimePlatform.directoryFlag)
         // Android NDK dlfcn.h 在 32 位 ABI 上保留旧标志值。这里只公开数值，不提供加载入口。
         put("RTLD_LOCAL", 0)
         put("RTLD_LAZY", 1)

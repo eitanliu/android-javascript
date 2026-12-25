@@ -542,14 +542,21 @@ class FileAccess(
             val flags = openFlags(value)
             val noFollow = !value.isString && value.int and OsConstants.O_NOFOLLOW != 0
             val file = resolve(name, noFollow || flags and OsConstants.O_EXCL != 0)
-            require(!file.exists() || file.isFile || file.isDirectory) { "EINVAL" }
+            // O_DIRECTORY 交给内核判断，普通文件和 FIFO 均返回 ENOTDIR。管道只允许非阻塞打开。
+            val directoryOnly = flags and RuntimePlatform.directoryFlag != 0
+            val nonblocking = flags and OsConstants.O_NONBLOCK != 0
+            if (!directoryOnly && file.exists() && !file.isFile && !file.isDirectory) {
+                require(nonblocking && OsConstants.S_ISFIFO(Os.lstat(file.path).st_mode)) { "EINVAL" }
+            }
             val permissions = mode?.jsonPrimitive?.int ?: (OsConstants.S_IRUSR or OsConstants.S_IWUSR)
             return synchronized(files) {
                 check(!closed) { "EBADF" }
                 val descriptor = Os.open(file.path, flags, permissions)
                 try {
                     val type = Os.fstat(descriptor).st_mode
-                    require(OsConstants.S_ISREG(type) || OsConstants.S_ISDIR(type)) { "EINVAL" }
+                    require(OsConstants.S_ISREG(type) || OsConstants.S_ISDIR(type) ||
+                        nonblocking && OsConstants.S_ISFIFO(type)
+                    ) { "EINVAL" }
                     val birthtime = attributes(file.toPath()).readAttributes().creationTime().toMillis()
                     val id = nextId++
                     files[id] = OpenFile(ParcelFileDescriptor.dup(descriptor), flags and OsConstants.O_APPEND != 0, birthtime)

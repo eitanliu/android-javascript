@@ -101,6 +101,8 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
         }
       }
       _destroy(error, done) {
+        // 打开失败时没有句柄需要等待。和 Node 一样在本次销毁中安排 error 和 close。
+        if (!this.#handle) return done(error)
         this.#release().then(() => done(error), failure => done(error ?? failure))
       }
       close(callback) {

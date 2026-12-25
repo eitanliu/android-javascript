@@ -89,6 +89,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     for (const file of requirements.keys()) if (!completed.has(file)) requirements.delete(file)
   })
   const aliases = new Map([
+    [builtins.child_process, 'child_process'],
     [builtins.zlib, 'zlib'],
     [builtins.fs, 'fs'], [builtins.fs.promises, 'promises'], [builtins.process, 'process'],
     [builtins.process.report, 'report'], [builtins.process.memoryUsage, 'memoryUsage'],
@@ -100,6 +101,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     [builtins.crypto.getRandomValues, 'random'],
     [builtins.dgram, 'dgram'], [builtins.tls, 'tls'], [builtins.assert, 'assert'], [builtins.assert.strict, 'assert'],
   ])
+  for (const name of ['spawnSync', 'execSync', 'execFileSync']) aliases.set(builtins.child_process[name], 'control')
   if (lazyReads) aliases.set(builtins.fs.readFileSync, 'moduleRead')
   aliases.set(builtins.sqlite, 'sqlite')
   aliases.set(builtins.sqlite.DatabaseSync, 'sqliteClass')
@@ -117,7 +119,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
   }
   const platformCall = text => socketPattern.test(text) || randomPattern.test(text) || processPattern.test(text) ||
-    /\b(?:zlib|Atomics|node:sqlite)\b/.test(text)
+    /\b(?:zlib|Atomics|node:sqlite|child_process)\b/.test(text)
   const hasHostCalls = resources || lazyReads || Object.values(sources).some(text =>
     platformCall(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
 

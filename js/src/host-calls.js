@@ -26,6 +26,7 @@ function property(node) {
 
 function moduleName(name) {
   if (name === 'node:sqlite') return 'sqlite'
+  if (name === 'child_process' || name === 'node:child_process') return 'child_process'
   if (name === 'fs' || name === 'node:fs') return 'fs'
   if (name === 'fs/promises' || name === 'node:fs/promises') return 'promises'
   if (name === 'dgram' || name === 'node:dgram') return 'dgram'
@@ -38,6 +39,10 @@ function moduleName(name) {
 }
 
 function builtinMember(kind, key) {
+  if (kind === 'child_process') {
+    if (key === 'default') return kind
+    if (['spawnSync', 'execSync', 'execFileSync'].includes(key)) return 'control'
+  }
   if (kind === 'sqlite' && key === 'default') return 'sqlite'
   if (kind === 'sqlite' && key === 'DatabaseSync') return 'sqliteClass'
   if (kind === 'sqliteDb' && key === 'open') return 'sqliteOpen'

@@ -24,7 +24,7 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                         name.startsWith("parity-memory") -> listOf(true)
                         name.startsWith("parity-") || name in setOf(
                             "bound-socket.js", "process-query.js", "udp-sync.js", "file-streams.js",
-                            "indirect-files.js", "glob.js", "timestamps.js",
+                            "indirect-files.js", "glob.js", "timestamps.js", "child-commands.js",
                         ) ->
                             listOf(false, true)
                         else -> listOf(false)
@@ -43,7 +43,8 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
         val reserved = script == "host-contracts/bound-socket.js"
         val process = script == "host-contracts/process-query.js"
         val datagram = script == "host-contracts/udp-sync.js"
-        val root = if (!memory && !reserved && !process && !datagram && script.startsWith("host-contracts/")) {
+        val commands = script == "host-contracts/child-commands.js"
+        val root = if (commands || !memory && !reserved && !process && !datagram && script.startsWith("host-contracts/")) {
             Files.createTempDirectory(context.cacheDir.toPath(), "contract").toFile()
         } else null
         try {
@@ -51,7 +52,7 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                 val options = SessionOptions(
                     timeoutMillis = if (script.endsWith("parity-x509.js")) 45_000 else 10_000,
                     memoryFileSystem = memory,
-                    fileAccess = root?.let {
+                    fileAccess = root?.takeUnless { memory }?.let {
                         FileAccess(it, writable = true, links = true, changeMode = true, changeOwner = true)
                     },
                     socketAccess = when {
@@ -64,7 +65,7 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                         else -> null
                     },
                     processAccess = ProcessAccess(identity = process, resources = process),
-                    childProcessAccess = if (script == "host-contracts/child-commands.js") {
+                    childProcessAccess = if (commands) {
                         ChildProcessAccess { command ->
                             val allowed = when (command.file) {
                                 "cat" -> command.arguments.isEmpty()

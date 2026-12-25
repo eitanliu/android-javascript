@@ -66,4 +66,24 @@ try {
 assert.throws(() => fs.openSync('log', 'invalid'), { code: 'ERR_INVALID_ARG_VALUE' })
 assert.throws(() => fs.openSync('log', 1.2), { code: 'ERR_OUT_OF_RANGE' })
 assert.throws(() => fs.openSync('missing', 'r'), { code: 'ENOENT', path: 'missing' })
+const directoryFlags = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY
+assert.throws(() => fs.openSync('log', directoryFlags), { code: 'ENOTDIR', path: 'log' })
+const directory = await fs.promises.open('.', directoryFlags)
+assert.equal((await directory.stat()).isDirectory(), true)
+await directory.close()
+
+// 打开失败的流没有待释放的句柄，销毁回调之后的微任务必须已经能观察到错误与关闭。
+const trace = []
+const broken = fs.createWriteStream('missing/log', { flags: 'a' })
+const destroy = broken._destroy
+broken._destroy = function (error, done) {
+  destroy.call(this, error, done)
+  queueMicrotask(() => trace.push('microtask'))
+}
+broken.on('error', error => trace.push(error.code))
+broken.on('close', () => trace.push('close'))
+broken.write('data')
+await new Promise(resolve => broken.once('close', resolve))
+await Promise.resolve()
+assert.deepEqual(trace, ['ENOENT', 'close', 'microtask'])
 'ok'

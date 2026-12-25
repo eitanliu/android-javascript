@@ -135,7 +135,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   accessors(fs, ['promises', 'Utf8Stream'])
   accessors(fs, ['ReadStream', 'WriteStream', 'FileReadStream', 'FileWriteStream'], { writable: true })
   const checkpoint = sessionProcess(process, os, fs, request, system.resources)
-  if (system.childProcesses) installChildProcesses(request, os.constants.signals, system.nativeChildSignals)
+  if (system.childProcesses) installChildProcesses(request, os.constants, system.nativeChildSignals)
   processInfo(process, os, request, system)
   const sockets = socketModules(request, system)
   accessors(sockets.net, ['BlockList', 'SocketAddress'])

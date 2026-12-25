@@ -22,7 +22,9 @@
 
 `child_process` 默认按 [Node.js 权限模型](https://nodejs.org/docs/latest-v24.x/api/permissions.html) 校验参数后同步抛出 `ERR_ACCESS_DENIED`。可选的 [ChildProcessAccess](../runtime/src/main/java/com/eitanliu/javascript/ChildProcessAccess.kt) 只对当前会话生效。每条命令由宿主核对程序、完整参数、环境、工作目录和标准流，明确返回用于本次调用的 ProcessBuilder。返回 null 时向脚本异步发送 `EACCES`。子进程具有应用本身的权限，`FileAccess`、网络来源和当前目录不能约束子进程的系统访问。示例应用不开放此授权。
 
-授权后支持 `spawn`、`ChildProcess.spawn`、`execFile`、`exec` 的异步调用、管道和忽略标准流。可用逻辑 PID 操作本会话的子进程。Android 14 起使用系统进程组和退出状态区分信号与普通退出，较早系统的 ProcessBuilder 只能请求终止直接子进程，不能保证实际信号或进程组行为。会话关闭会终止仍存活的直接子进程。同步入口、`fork`、IPC 和继承宿主描述符仍不可用。详见[默认权限](../js/test/contracts/parity-child-process.js)和[管道及退出](../js/test/host-contracts/child-commands.js)对照。
+授权后支持 `spawn`、`ChildProcess.spawn`、`execFile`、`exec` 的异步调用、管道和忽略标准流。可用逻辑 PID 操作本会话的子进程。Android 14 起使用系统进程组和退出状态区分信号与普通退出，较早系统的 ProcessBuilder 只能请求终止直接子进程，不能保证实际信号或进程组行为。会话关闭会终止仍存活的直接子进程。
+
+同一授权下，可识别的 `spawnSync`、`execFileSync` 和 `execSync` 调用等待真实进程退出并读完管道，交付普通值或抛出错误。覆盖文本和二进制输入、编码、超时、maxBuffer、非零退出及宿主拒绝。等待期间事件循环仍可执行其他任务。动态生成代码和不可转换的同步回调在启动前报 `ERR_SYNC_CALL_UNSUPPORTED`。系统没有随附桌面 Node 可执行文件，`fork`、IPC 和继承宿主描述符仍不可用。详见[默认权限](../js/test/contracts/parity-child-process.js)和[管道及退出](../js/test/host-contracts/child-commands.js)对照。
 
 ### Worker
 
@@ -145,6 +147,7 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 - `FileAccess` 的 writable 允许写入和删除，links、changeMode、changeOwner 分别控制链接、文件权限位和文件归属。授权 links 后允许跟随根目录内的软链接。绝对目标以授权根为起点，循环链接和越界目标会报错。文件归属和硬链接结果由 Android 文件系统决定。
 - `FileAccess(exposeRealPaths = true)` 允许脚本用 `fs.realpath` 取得授权目录内的实际绝对路径，和命令的工作目录对照，也可将路径传回文件接口。默认返回虚拟路径。此选项不改变逻辑工作目录、模块路径、宿主目录范围或子进程权限。
 - 文件句柄使用会话内编号，改名或同名重建后仍指向原对象，关闭会话后失效。实时授权目录支持可转换的同步方法。使用 `SessionOptions(memoryFileSystem = true)` 时直接操作内存卷，不能与宿主目录并用。两种模式的工作目录和环境变化均限当前会话。
+- 授权目录的 `O_DIRECTORY` 使用当前 ABI 的系统标志，打开普通文件或命名管道报 `ENOTDIR`。命名管道只接受非阻塞打开，避免等待尚未连接的另一端。内存卷使用自身的文件标志。
 - `ProcessAccess(identity = true)` 允许访问应用自身的用户名、用户、组、补充组和应用所有文件的归属。`ProcessAccess(resources = true)` 允许按调用读取应用常驻内存、Java 堆、应用进程与应用主线程的资源计数。
 - `ProcessAccess(changeIdentity = true)` 允许请求变更宿主应用用户和组。`ProcessAccess(changePriority = true)` 允许设置应用主线程的 nice 值。四项权限相互独立，默认均关闭。已生效的系统变更会影响宿主，不随会话关闭而撤销。
 - `process.exit()`、`process.reallyExit()`、`process.abort()` 和未处理的终止信号只关闭当前会话。宿主通过 `JavaScriptExitException.exitCode` 和 `signal` 读取退出信息。超时、取消和直接关闭会话不会等待脚本的退出回调。

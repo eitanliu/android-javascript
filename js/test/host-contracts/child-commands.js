@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict')
-const { exec, execFile, spawn } = require('node:child_process')
+const { exec, execFile, spawn, execSync, execFileSync, spawnSync } = require('node:child_process')
 const { once } = require('node:events')
 const { promisify } = require('node:util')
 
@@ -39,4 +39,37 @@ assert.equal(slow.kill(0), true)
 assert.equal(slow.kill('SIGKILL'), true)
 assert.deepEqual(await exited, [null, 'SIGKILL'])
 assert.equal(slow.killed, true)
+
+// 同步形式在可转换的调用点交付普通值，标准流和退出状态与真实命令一致。
+const cat = spawnSync('cat', { input: bytes, env: {} })
+assert.equal(cat.status, 0)
+assert.equal(cat.signal, null)
+assert.ok(cat.pid > 0)
+assert.equal(cat.error, undefined)
+assert.equal(cat.output[0], null)
+assert.equal(cat.output[1], cat.stdout)
+assert.equal(cat.output[2], cat.stderr)
+assert.ok(cat.stdout.equals(bytes))
+assert.equal(cat.stderr.length, 0)
+assert.equal(execFileSync('cat', [], { input: '中文', env: {}, encoding: 'utf8' }), '中文')
+assert.equal(execSync('printf done', { env: {} }).toString(), 'done')
+assert.equal(execSync('printf done', { env: {}, stdio: 'ignore' }), null)
+const result = spawnSync('sh', ['-c', 'printf out; printf err >&2; exit 3'], { env: {}, encoding: 'utf8' })
+assert.deepEqual(result.output, [null, 'out', 'err'])
+assert.equal(result.status, 3)
+assert.equal(result.signal, null)
+assert.throws(() => execFileSync('sh', ['-c', 'printf out; printf err >&2; exit 3'], {
+  env: {}, stdio: 'pipe', encoding: 'utf8',
+}), {
+  status: 3, signal: null, stdout: 'out', stderr: 'err', output: [null, 'out', 'err'],
+  message: 'Command failed: sh -c printf out; printf err >&2; exit 3\nerr',
+})
+const over = spawnSync('sh', ['-c', 'printf done'], { env: {}, maxBuffer: 2 })
+assert.equal(over.error.code, 'ENOBUFS')
+assert.equal(over.stdout.toString(), 'done')
+const expired = spawnSync('sleep', ['5'], { timeout: 100, env: {} })
+assert.equal(expired.error.code, 'ETIMEDOUT')
+assert.equal(expired.status, null)
+assert.equal(expired.signal, 'SIGTERM')
+assert.throws(() => spawnSync('cat', { input: 3, env: {} }), { code: 'ERR_INVALID_ARG_TYPE' })
 'ok'

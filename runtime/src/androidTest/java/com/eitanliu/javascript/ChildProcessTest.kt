@@ -62,6 +62,43 @@ class ChildProcessTest {
         assertEquals(1, calls.get())
     }
 
+    // 同步形式和异步形式向宿主提交同样的授权请求，拒绝时区分返回错误与抛出错误。
+    @Test
+    fun denySynchronousCommands() = runBlocking {
+        val requests = mutableListOf<ChildProcessRequest>()
+        val options = SessionOptions(
+            childProcessAccess = ChildProcessAccess { request ->
+                requests.add(request)
+                null
+            },
+            timeoutMillis = 10000,
+        )
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(options).use { session ->
+                val result = session.execute(
+                    """
+                    import { spawnSync, execFileSync } from 'node:child_process'
+                    const assert = require('node:assert/strict')
+                    const denied = spawnSync('cat', ['hidden'])
+                    assert.equal(denied.error.code, 'EACCES')
+                    assert.equal(denied.error.syscall, 'spawnSync cat')
+                    assert.equal(denied.pid, 0)
+                    assert.equal(denied.output, null)
+                    assert.equal(denied.status, null)
+                    assert.equal(denied.stdout, undefined)
+                    assert.throws(() => execFileSync('cat', ['hidden']), { code: 'EACCES', pid: 0 })
+                    assert.throws(() => Function('fn', 'fn("cat")')(execFileSync), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
+                    'ok'
+                    """.trimIndent(),
+                )
+                assertEquals("ok", result)
+            }
+        }
+        assertEquals(2, requests.size)
+        assertEquals(requests.first(), requests.last())
+        assertEquals(listOf("hidden"), requests.first().arguments)
+    }
+
     // 直接子进程自报系统 PID，关闭所属会话后由测试侧确认它已退出。
     @Test
     fun stopChildOnClose() = runBlocking {

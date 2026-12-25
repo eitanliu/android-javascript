@@ -3,6 +3,7 @@ import { Readable, Writable } from '@jspm/core/nodelibs/stream'
 import EventEmitter from './events'
 import { invalidArgumentType } from './platform-operations'
 import { pathModules } from './paths'
+import { alternateCall } from './host-sync'
 import { ResourceReference } from './resources'
 import { uncaught } from './session-process'
 import { diagnostics } from './channels'
@@ -10,15 +11,20 @@ import { diagnostics } from './channels'
 // 每份引导脚本只属于一个 isolate。未配置授权时沿用 Node --permission 的同步拒绝行为。
 let port
 let signals
+let errno
 let nativeSignals
 const children = new Map()
 const start = Symbol('start')
 const stopProcess = Symbol('stop')
 
-export function installChildProcesses(request, names, native) {
+export function installChildProcesses(request, constants, native) {
   port = request
-  signals = names
+  signals = constants.signals
+  errno = constants.errno
   nativeSignals = native
+  alternateCall(spawnSync, capture)
+  alternateCall(execFileSync, (file, args, options) => execute(file, args, options, false))
+  alternateCall(execSync, (command, options) => execute(command, [], options, true))
   const kill = process.kill
   process.kill = (pid, signal) => {
     const child = children.get(Number(pid))
@@ -97,7 +103,91 @@ function spawn(file, args, options) {
 }
 
 function spawnSync(file, args, options) {
-  deny(validate(file, parameters(args, options)) || file)
+  unsupported('spawnSync', validate(file, parameters(args, options)) || file)
+}
+
+function unsupported(name, file) {
+  if (!port) deny(file)
+  throw Object.assign(new Error(name + ' requires a supported script call site'), {
+    code: 'ERR_SYNC_CALL_UNSUPPORTED', syscall: name,
+  })
+}
+
+// 静态转换的调用等到进程和两条管道都结束才交付结果。宿主仍对每次启动单独授权。
+async function capture(file, args, options) {
+  const config = parameters(args, options)
+  validate(file, config)
+  const { encoding, timeout, killSignal, maxBuffer = 1024 * 1024 } = config
+  let input = config.input
+  if (typeof input === 'string') input = Buffer.from(input, encoding)
+  else if (ArrayBuffer.isView(input)) input = Buffer.from(input.buffer, input.byteOffset, input.byteLength)
+  else if (input != null) {
+    invalidArgumentType('options.stdio[0]', 'of type string or an instance of Buffer, TypedArray, or DataView', input)
+  }
+  const child = spawn(file, Array.isArray(args) ? args : [], { ...config, timeout: 0 })
+  let started = false
+  let failure
+  let timer
+  let size = 0
+  const stop = code => {
+    if (failure) return
+    failure = code
+    child.kill(killSignal)
+  }
+  const collect = stream => {
+    if (!stream) return () => null
+    const chunks = []
+    stream.on('data', chunk => {
+      if (failure) return
+      chunks.push(chunk)
+      size += chunk.length
+      if (maxBuffer && size > maxBuffer) stop('ENOBUFS')
+    })
+    return () => {
+      const value = Buffer.concat(chunks)
+      return encoding && encoding !== 'buffer' ? value.toString(encoding) : value
+    }
+  }
+  const stdout = collect(child.stdout)
+  const stderr = collect(child.stderr)
+  child.on('error', error => { failure ??= error.code })
+  child.stdin?.on('error', error => { failure ??= error.code })
+  child.once('spawn', () => {
+    started = true
+    if (timeout) timer = setTimeout(stop, timeout, 'ETIMEDOUT')
+    child.stdin?.end(input)
+  })
+  await new Promise(resolve => child.once('close', resolve))
+  if (timer) clearTimeout(timer)
+  const output = started ? [null, stdout(), stderr()] : null
+  const result = {
+    status: started ? child.exitCode : null, signal: child.signalCode,
+    output, pid: started ? child.pid : 0, stdout: output?.[1], stderr: output?.[2],
+  }
+  if (failure) {
+    const syscall = 'spawnSync ' + child.spawnfile
+    result.error = Object.assign(new Error(syscall + ' ' + failure), {
+      errno: -(errno[failure] ?? errno.EIO), code: failure, syscall, path: child.spawnfile, spawnargs: child.spawnargs.slice(1),
+    })
+  }
+  return result
+}
+
+async function execute(file, args, options, shell) {
+  if (shell) validateName('command', file)
+  const config = parameters(args, options)
+  const command = Array.isArray(args) ? args : []
+  const result = await capture(file, command, shell
+    ? { ...config, shell: typeof config.shell === 'string' ? config.shell : true }
+    : config)
+  if (!config.stdio && result.stderr) process.stderr.write(result.stderr)
+  if (result.error) throw Object.assign(result.error, result)
+  if (result.status !== 0) {
+    const label = shell ? file : [config.argv0 || file, ...command].join(' ')
+    const error = result.stderr?.length ? '\n' + result.stderr : ''
+    throw Object.assign(new Error('Command failed: ' + label + error), result)
+  }
+  return result.stdout
 }
 
 function execFile(file, args, options, callback) {
@@ -147,7 +237,7 @@ function execFile(file, args, options, callback) {
 }
 
 function execFileSync(file, args, options) {
-  spawnSync(file, args, options)
+  unsupported('execFileSync', validate(file, parameters(args, options)) || file)
 }
 
 function exec(command, options, callback) {
@@ -163,7 +253,7 @@ function exec(command, options, callback) {
 
 function execSync(command, options) {
   validateName('command', command)
-  deny(validate(command, parameters(null, options), true) || command)
+  unsupported('execSync', validate(command, parameters(null, options), true) || command)
 }
 
 // 原生自定义 promisify 包装在构造返回的 Promise 之前创建子进程，权限错误仍同步抛出。

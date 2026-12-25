@@ -23,6 +23,7 @@ object RuntimePlatform {
     private external fun nativeSetGroups(values: IntArray): Int
     private external fun nativeInitGroups(user: String, group: Int): Int
     private external fun nativePathFlags(): Int
+    private external fun nativeDirectoryFlag(): Int
     private external fun nativeType(fd: Int): Long
     private external fun nativeReset(fd: Int)
     private external fun nativeMembership(fd: Int, group: ByteArray, index: Int, source: ByteArray?, join: Boolean): Int
@@ -34,6 +35,9 @@ object RuntimePlatform {
         modifiedSeconds: Long,
         modifiedNanos: Int,
     ): Int
+
+    /** Android 的 ARM 与 x86 使用不同的 O_DIRECTORY 位，按当前进程 ABI 取值。 */
+    val directoryFlag = nativeDirectoryFlag()
 
     fun usage(thread: Boolean) = nativeUsage(thread).also { check(it.size == 16) }
 
