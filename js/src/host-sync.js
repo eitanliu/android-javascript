@@ -35,6 +35,23 @@ export function alternateCall(fn, implementation) {
   alternates.set(fn, implementation)
 }
 
+// 仅标记真正触发的默认构造，不等待调用者显式传入的值。
+operationTarget.defaults = new WeakMap()
+operationTarget.optional = value => {
+  const marker = {}
+  operationTarget.defaults.set(marker, value)
+  return marker
+}
+
+// 无自定义构造器的子类会原样转发所有参数。保留 new.target 和子类自己的字段初始化。
+operationTarget.derived = Type => {
+  const handler = alternates.get(Object.getPrototypeOf(Type))
+  if (!handler) return Type
+  return function (...args) {
+    return Reflect.construct(handler, args, Type)
+  }
+}
+
 export function exposedOperation(fn, receiver) {
   if (typeof fn !== 'function' || operations.has(fn)) return fn
   const operation = hostOperation(fn.name, (...args) => Reflect.apply(fn, receiver, args))

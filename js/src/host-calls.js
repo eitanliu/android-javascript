@@ -117,6 +117,8 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   const frames = new Map()
   const calls = []
   const identifiers = []
+  const awaited = new WeakSet()
+  const defaults = new Map()
   const statements = new Set()
   const exported = new Map()
   const exportReferences = new WeakSet()
@@ -192,7 +194,20 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       frame.scope = scope
       owner = frame
       if (node.id) bind(node.id, scope, node)
-      for (const param of node.params) bind(param, scope)
+      for (const param of node.params) {
+        bind(param, scope)
+        if (param.type === 'Identifier') scope.names.get(param.name).parameter = true
+      }
+      // 形参中不能出现 await。只处理后续形参不会再读取该默认值的直接构造。
+      if (node.body.type === 'BlockStatement') {
+        const param = node.params.findLast(item => item.type !== 'Identifier')
+        if (param?.type === 'AssignmentPattern' && param.left.type === 'Identifier' &&
+            param.right.type === 'NewExpression' && param.right.callee.type === 'Identifier') {
+          scopes.set(param.right.callee, scope)
+          defaults.set(param.right, param.left.name)
+          calls.push({ node: param.right, owner })
+        }
+      }
     } else if (node.type === 'BlockStatement' || node.type === 'CatchClause' || node.type === 'ForStatement' ||
         node.type === 'ForOfStatement' || node.type === 'ForInStatement') {
       scope = { parent: scope, names: new Map() }
@@ -227,6 +242,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       }
     }
     if (node.type === 'CallExpression' || node.type === 'NewExpression') calls.push({ node, owner })
+    if (node.type === 'CallExpression' && parent?.type === 'AwaitExpression') awaited.add(node.callee)
     if (node.type === 'Identifier') identifiers.push({ node, parent })
     for (const [key, child] of Object.entries(node)) {
       if (key === 'params' || key === 'id' || key === 'param' || key === 'specifiers' ||
@@ -298,6 +314,12 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     }
   }
   function resolveKind(node) {
+    if (node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
+      if (kind(node.superClass) === 'sqliteClass' && !node.body.body.some(item => item.kind === 'constructor')) {
+        return 'sqliteDerived'
+      }
+      return
+    }
     if (node.type === 'ObjectExpression' || node.type === 'ArrayExpression') {
       if (codecTables.has(node)) return codecTables.get(node)
       const codecKeys = new Set()
@@ -339,7 +361,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (node.type === 'AssignmentExpression' && node.operator === '=') return kind(node.right)
     if (node.type === 'ChainExpression' || node.type === 'AwaitExpression') return kind(node.expression ?? node.argument)
     if (node.type === 'ImportExpression') return dependency(staticText(node.source), 'import')
-    if (node.type === 'NewExpression' && kind(node.callee) === 'sqliteClass') return 'sqliteDb'
+    if (node.type === 'NewExpression' && ['sqliteClass', 'sqliteDerived'].includes(kind(node.callee))) return 'sqliteDb'
     if (node.type === 'NewExpression' && kind(node.callee) === 'udpFactory') return 'udp'
     if (node.type === 'NewExpression' && kind(node.callee) === 'tlsFactory') return 'tlsSocket'
     if (node.type === 'NewExpression' && kind(node.callee) === 'logClass') {
@@ -372,6 +394,18 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     return frames.get(node)
   }
 
+  // 本地参数的所有读取都必须是 await fn(...)，有其他读取或转交时仍保留原同步边界。
+  for (const { node } of identifiers) {
+    for (let scope = scopes.get(node); scope; scope = scope.parent) {
+      const binding = scope.names.get(node.name)
+      if (!binding) continue
+      if (binding.parameter) {
+        if (awaited.has(node)) binding.waits = true
+        else binding.escapes = true
+      }
+      break
+    }
+  }
   // 只跟踪可定位的本地函数参数，不执行用户代码，也不改变未知回调的同步边界。
   for (const { node } of calls) {
     if (node.type !== 'CallExpression') continue
@@ -381,6 +415,13 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       if (argument.type === 'SpreadElement') break
       const param = frame.node.params[index]
       if (param?.type === 'Identifier' && kind(argument) === 'codec') frame.scope.names.get(param.name).codec = true
+      if (param?.type !== 'Identifier') continue
+      const binding = frame.scope.names.get(param.name)
+      const callback = frames.get(argument)
+      if (binding?.waits && !binding.escapes && callback && !argument.generator) {
+        callback.callable = true
+        callback.detached = true
+      }
     }
   }
   for (const value of exported.values()) {
@@ -430,8 +471,10 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     const { node, owner } = call
     const callee = kind(node.callee)
     if (node.type === 'NewExpression') {
-      if (callee === 'dhClass' || callee === 'sqliteClass' || (!memory && kind(node) === 'log')) {
+      if (defaults.has(node) && callee !== 'sqliteClass' && callee !== 'sqliteDerived') continue
+      if (callee === 'dhClass' || callee === 'sqliteClass' || callee === 'sqliteDerived' || (!memory && kind(node) === 'log')) {
         call.operation = true
+        call.derived = callee === 'sqliteDerived'
         owner.active = true
       }
       continue
@@ -514,14 +557,20 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     const existing = edits.get(index) ?? ''
     edits.set(index, before ? text + existing : existing + text)
   }
-  for (const { node, owner, operation, wait, receiver, adapter, binding, target } of calls) {
+  for (const { node, owner, operation, wait, receiver, adapter, binding, target, derived } of calls) {
     if (binding) {
       insert(binding.start, name + '.binding(')
       insert(binding.end, ')')
       continue
     }
     if (!owner.callable || (!operation && !wait && !receiver)) continue
-    insert(node.start, '(await ')
+    const parameter = defaults.get(node)
+    if (parameter) {
+      insert(node.start, name + '.optional(')
+      const lookup = name + '.defaults'
+      insert(owner.node.body.start + 1, 'if(' + lookup + '.has(' + parameter + '))' +
+        parameter + '=await ' + lookup + '.get(' + parameter + ');')
+    } else insert(node.start, '(await ')
     if (receiver) {
       insert(receiver.start, name + '.' + (adapter ?? 'receiver') + '(')
       insert(receiver.end, ')')
@@ -529,7 +578,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (operation) {
       const construct = node.type === 'NewExpression'
       const fn = target ?? node.callee
-      insert(fn.start, (construct ? '(' : '') + name + '(')
+      insert(fn.start, (construct ? '(' : '') + name + (derived ? '.derived(' : '('))
       insert(fn.end, construct ? '))' : ')')
     }
     insert(node.end, ')', true)

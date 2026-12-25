@@ -4,6 +4,24 @@ const fs = require('node:fs')
 const path = require('node:path')
 const sandbox = require('./sandbox.cjs')
 
+// 默认参数只在省略或显式传 undefined 时求值，已有值和延迟打开不能加载运行库资源。
+test('lazyDatabaseParameter', async t => {
+  const run = await sandbox()
+  t.after(run.close)
+  const source = `
+    const { DatabaseSync } = require('node:sqlite')
+    function select(db = new DatabaseSync(':memory:'), other) {
+      if (other) return db === other
+      try { return db.prepare('SELECT 42 AS n').get().n }
+      finally { db.close() }
+    }
+  `
+  assert.equal(await run(source + 'const value = Promise.resolve(9); select(value, value)', true), 'true')
+  assert.deepEqual(run.runtimeRequests, [])
+  assert.equal(await run(source + '[select(), select(undefined)]', true), '[42,42]')
+  assert.deepEqual(run.runtimeRequests, ['sqlite3.js', 'sqlite3.wasm'])
+})
+
 // 与原生和 Android 授权目录执行相同的 WAL 事务、文件重开与备份检查。
 test('sqliteFileInMemoryVolume', async t => {
   const run = await sandbox({}, {}, { memoryFileSystem: true })

@@ -13,7 +13,7 @@ const limitNames = {
   attach: 'ATTACHED', likePatternLength: 'LIKE_PATTERN_LENGTH', variableNumber: 'VARIABLE_NUMBER',
   triggerDepth: 'TRIGGER_DEPTH',
 }
-const deferred = Symbol()
+const prepared = Symbol()
 const connectionOf = new WeakMap()
 
 function opened(database) {
@@ -80,20 +80,24 @@ export function sqliteModule(request, system, fs) {
     }
   }
 
-  async function open() {
-    const connection = connectionOf.get(this)
-    if (connection.db) state('database is already open')
+  async function ready(file, flags) {
     engine ??= await load()
     storage ??= sqliteFiles(engine, request, system.memoryFileSystem, fs)
     if (!system.memoryFileSystem) request.beforeFile = storage.flush
-    if (connection.file && connection.file !== ':memory:') await storage.prepare(connection.file, !connection.flags.readOnly)
+    if (file && file !== ':memory:') await storage.prepare(file, !flags.readOnly)
+  }
+
+  async function open() {
+    const connection = connectionOf.get(this)
+    if (connection.db) state('database is already open')
+    await ready(connection.file, connection.flags)
     connect(this)
   }
 
   class DatabaseSync {
     constructor(path, settings, token) {
       const file = fileName(path)
-      const flags = connectionOptions(settings)
+      const flags = token === prepared ? settings : connectionOptions(settings)
       const connection = { file, flags, db: 0, handles: new Set(), functions: new Map() }
       connection.commit = () => storage.committed(connection)
       connectionOf.set(this, connection)
@@ -105,7 +109,7 @@ export function sqliteModule(request, system, fs) {
         },
         limits: { get: () => { opened(this); return limits }, enumerable: true },
       })
-      if (flags.open && token !== deferred) connect(this)
+      if (flags.open) connect(this)
     }
     open() { connect(this) }
     close() {
@@ -193,10 +197,12 @@ export function sqliteModule(request, system, fs) {
       check(sqlite, db, c.sqlite3_deserialize(db, name, bytes, size, size, flags))
     }
   }
-  alternateCall(DatabaseSync, function (file, config) {
-    const database = new DatabaseSync(file, config, deferred)
-    if (!connectionOf.get(database).flags.open) return database
-    return open.call(database).then(() => database)
+  alternateCall(DatabaseSync, function construct(path, config) {
+    const Type = new.target === construct ? DatabaseSync : new.target
+    const file = fileName(path)
+    const flags = connectionOptions(config)
+    const create = () => new Type(file, flags, prepared)
+    return flags.open ? ready(file, flags).then(create) : create()
   })
   alternateCall(DatabaseSync.prototype.open, open)
   function backup(sourceDb, path, config = {}) {

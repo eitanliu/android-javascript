@@ -5,6 +5,36 @@ const sandbox = require('./sandbox.cjs')
 // 一个只导出 answer() 并返回 42 的独立 WASM 模块。
 const bytes = Buffer.from('0061736d010000000105016000017f03020100070a0106616e7377657200000a06010400412a0b', 'hex')
 const name = 'node_modules/sample/answer.wasm'
+
+// 本地调度器只等待回调时，嵌套的同步读取可以挂起。原样交给同步消费者的回调仍须报错。
+test('awaitedLocalInitialization', async t => {
+  let reads = 0
+  const run = await sandbox({}, {}, { wasmFiles: { [name]: () => { reads++; return bytes } } })
+  t.after(run.close)
+  const result = await run(`
+    const { readFileSync } = require('node:fs')
+    const steps = []
+    function register(task) {
+      steps.push(async () => { await task() })
+    }
+    let valid = false
+    function initialize() {
+      const source = readFileSync('/${name}')
+      valid = WebAssembly.validate(source)
+    }
+    register(() => { initialize() })
+    const before = valid
+    await steps[0]()
+    ;[before, valid]
+  `, true)
+  assert.equal(result, '[false,true]')
+  await assert.rejects(run(`
+    const { readFileSync } = require('node:fs')
+    function consume(callback) { return callback() }
+    consume(() => readFileSync('/${name}'))
+  `, true), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
+  assert.equal(reads, 1)
+})
 const modules = { 'node_modules/sample/package.json': JSON.stringify({ exports: { './answer': './answer.wasm' } }) }
 
 for (const memoryFileSystem of [false, true]) {
