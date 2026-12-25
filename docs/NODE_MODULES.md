@@ -1,6 +1,6 @@
 # Node.js 模块兼容清单
 
-以 29 个共有模块为基线。每个模块可用普通名称或 `node:` 前缀加载。下表按行为说明适配范围与限制。[公开 API 差异清单](NODE_API_AUDIT.md) 列出与 Node.js 24.24.0 对照时缺少的顶层名称、类成员、属性描述符及常量数值差异。行为用例和计数口径见 [测试记录](TESTING.md)。
+以 29 个共有模块为基线。每个模块可用普通名称或 `node:` 前缀加载。下表按行为说明适配范围与限制。[公开 API 差异清单](NODE_API_AUDIT.md) 保留初始基线的对照结果。包括后续扩展模块在内的公开路径、双端行为样本和当前缺口见 [Node.js 官方兼容性验证](NODE_OFFICIAL.md)。
 
 [顶层逐项复核](NODE_API_144.md)列出初始默认模式 144 项和内存卷 86 项的用途、状态及限制。复核名单中缺少的 71 个名称现已导出 70 个，其中 3 个仅支持原生禁用或不可用时的错误分支。两种模式各缺 SIGINFO 一个顶层常量。成员与命名空间的导出状态见[成员复核](NODE_MEMBER_REVIEW.md)。
 
@@ -42,7 +42,7 @@
 
 [AndroidX 消息端口](https://developer.android.com/reference/androidx/javascriptengine/Message)不能在 V8 实例之间映射同一块内存。[Node.js Worker](https://nodejs.org/docs/latest-v24.x/api/worker_threads.html)的任意时刻可见性无法完全复现。普通数组访问可能读到同步点前的值，同时改写相同字节按宿主收到的顺序合并。无法转换的同步回调读取本地镜像，原子写入先返回本地结果，不能保证竞争时的旧值。此类回调中的阻塞等待报告 `ERR_SYNC_CALL_UNSUPPORTED`。强制终止可能丢弃还未发出的本地改动。
 
-本地 `MessagePort` 不能跨 isolate 转移。未实现共享环境、标准流重定向、跨线程锁、调试及性能采样。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt)。
+Worker 支持共享脚本环境变量、标准流重定向和同一根会话的跨线程锁。独立 Worker 之间不能直接转移本地 `MessagePort`，也没有原生跨线程调试和每线程性能采样。通过 `moveMessagePortToContext` 可将当前会话的端点移入指定的 VM 上下文，移交后的句柄、消息和作用域见[端口迁移契约](../js/test/host-contracts/parity-move-message-port.js)。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt)。
 
 ### SQLite 数据库
 
@@ -122,7 +122,7 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 
 服务创建与端口绑定分开处理。默认拒绝监听，宿主可按本机 IPv4 或 IPv6 地址、端口和传输方式分别授权。未传主机时选用 IPv4 回环。端口 0 仅匹配临时分配请求。明文与 TLS 授权互不替代。通配地址需要单独列入授权，可能让其他设备访问服务。实际接口可用性和网络访问由 Android 决定。
 
-调用 close 会停止接受新连接，既有连接退出后触发关闭回调。会话销毁时同时回收监听器和客户端。HTTP 服务处理 HTTP/1.x，支持提前发送响应头及分块响应。接收头部默认采用 Node.js 的 16 KiB，可通过 maxHeaderSize 调整。不支持长连接复用、协议升级或 HTTP/2。详见 [服务端测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt)。
+调用 close 会停止接受新连接，既有连接退出后触发关闭回调。会话销毁时同时回收监听器和客户端。HTTP 服务处理 HTTP/1.x，支持提前发送响应头及分块响应。接收头部默认采用 Node.js 的 16 KiB，可通过 maxHeaderSize 调整。该入口不支持长连接复用或协议升级。独立的 `node:http2` 入口支持授权套接字上的明文和系统 TLS 传输。详见 [HTTP 服务端测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt) 和 [HTTP/2 互通测试](../runtime/src/androidTest/java/com/eitanliu/javascript/Http2TransportTest.kt)。
 
 ## 宿主授权与运行条件
 

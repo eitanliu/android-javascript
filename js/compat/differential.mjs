@@ -1,10 +1,18 @@
 import { readFile } from 'node:fs/promises'
 import { evidence } from './behavior-evidence.mjs'
+import { cryptoEvidence } from './crypto-evidence.mjs'
+import { inheritedEvidence } from './inherited-evidence.mjs'
 import { runtimeCases } from './runtime-evidence.mjs'
+import { transportEvidence } from './transport-evidence.mjs'
+import { utilEvidence } from './util-behavior-evidence.mjs'
 
 const hostFiles = new Set(['parity-fs-overloads', 'parity-stream-write', 'parity-path-component'])
 const checks = {
   ...evidence,
+  ...cryptoEvidence,
+  ...inheritedEvidence,
+  ...transportEvidence,
+  ...utilEvidence,
   'parity-domain-context': {
     'node:domain.Domain.prototype.members': 'value',
     'node:domain.Domain.prototype.bind': 'call',

@@ -416,11 +416,13 @@ function renderDashboard() {
     if (key !== 'PASS') summaryItems.push(label(key, 'tests') + ' ' + count.length)
   }
   $('#counts').textContent = join(summaryItems)
+  const samples = gapSummary.behaviorBreakdown
   $('#gapNote').textContent = (gapBaseline
     ? '缺口基线 ' + join([gapBaseline.referenceVersion, gapBaseline.generatedAt]) + ' 追踪 ' + fmt(gapSummary.tracked) + ' 项，仍缺失或部分匹配 ' +
       fmt(gapSummary.remaining) + ' 项，另有 ' + fmt(gapSummary.newGaps) + ' 项新进入缺口。'
     : '未提供基线，仅列本次缺失或部分匹配的路径。') +
-    '“仅关联”不能证明实际调用。已核验只表示对应样本双端通过。'
+    '有行为样本的路径共 ' + fmt(gapSummary.withBehaviorSamples) + ' 条，其中仅错误或借用其他接收者的有 ' +
+    fmt(samples.errorOnly + samples.borrowedOnly + samples.errorAndBorrowed) + ' 条。已核验只表示对应样本双端通过。'
 
   const entries = table => Object.entries(table).map(([id, item]) => ({ id, ...item }))
   const views = {

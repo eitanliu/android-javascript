@@ -280,6 +280,30 @@ test('reportTracksGapTransitionsAcrossVersions', async t => {
   assert.deepEqual(data.gapSummary, gaps.summary)
 })
 
+// 错误分支和借用调用单列，同时验证多种接收者时只计一次。
+test('reportDistinguishesBorrowedAndErrorOnlySamples', async t => {
+  const id = 'node:path.join'
+  const old = await run(t)
+  const baseline = await old.parse('compatibility.json')
+  for (const [kind, types] of [
+    ['direct', ['borrowed', 'call']],
+    ['errorOnly', ['error', 'signature']],
+    ['borrowedOnly', ['borrowed', 'prototype']],
+    ['errorAndBorrowed', ['borrowed', 'error']],
+  ]) {
+    const tests = types.map(type => ({
+      id: type, apis: [id], verifiedApis: [id], verificationTypes: { [id]: type }, mode: 'memory',
+    }))
+    const { parse, read } = await run(t, tests, { baseline })
+    const { summary } = await parse('api-gaps.json')
+    assert.equal(summary.withBehaviorSamples, 1)
+    assert.equal(summary.behaviorBreakdown[kind], 1)
+    assert.equal(summary.behaviorBreakdown.none, 1)
+    assert.equal(Object.values(summary.behaviorBreakdown).reduce((a, b) => a + b), summary.tracked)
+    if (types.includes('borrowed')) assert.match(await read('api-gaps.md'), /借用其他接收者调用已核验 · borrowed · PASS · memory/)
+  }
+})
+
 // 静态引用、原型或签名核验和行为样本独立统计，跳过、基准失败和返回值不一致都不能证明双端通过。
 test('reportRequiresExplicitPassingEvidence', async t => {
   const id = 'node:path.join'

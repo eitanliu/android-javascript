@@ -26,6 +26,11 @@ function inspectorEvents(module) {
 }
 
 export const runtimeEvidence = {
+  'parity-worker-delivery': {
+    'node:worker_threads.Worker': 'constructor',
+    'node:worker_threads.Worker.prototype.postMessage': 'event',
+    'node:worker_threads.Worker.prototype.terminate': 'call',
+  },
   'parity-http2-frames': {
     'node:http2.connect': 'call',
     'node:http2.sensitiveHeaders': 'value',
@@ -132,6 +137,7 @@ export const runtimeEvidence = {
 
 // host-contracts 的同名文件验证真正的本地加载，必须与仅验证注册失败的契约分开。
 const hostFiles = new Map([
+  ['parity-worker-delivery', 'parity-worker-delivery'],
   ['parity-module-register', 'parity-module-register'],
   ['parity-memory-module-register-files', 'parity-memory-module-register'],
   ['parity-vm-context', 'parity-vm-context'],

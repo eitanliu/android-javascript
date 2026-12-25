@@ -9,7 +9,7 @@ import { runtimeCases, runtimeEvidence } from '../runtime-evidence.mjs'
 test('runtimeEvidenceSeparatesLoaderCases', async () => {
   const cases = await runtimeCases()
   validateCases(cases)
-  assert.equal(cases.length, 18)
+  assert.equal(cases.length, 19)
   assert.equal(new Set(cases.map(item => item.filename)).size, cases.length)
   for (const item of cases) {
     assert.equal(item.category, item.filename.startsWith('host-contracts/') ? 'integration' : 'behavior')
