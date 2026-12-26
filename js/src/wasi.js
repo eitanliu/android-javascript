@@ -141,8 +141,7 @@ function clock(memory, id, address, resolution) {
 
 // 拒绝没有对应能力的调用。先核实描述符是否存在，不能把未授权路径映射到宿主目录。
 const unsupported = {
-  fd_advise: 4, fd_allocate: 3, fd_datasync: 1, fd_filestat_set_times: 4, fd_sync: 1,
-  path_filestat_set_times: 7, path_link: 7, path_readlink: 6, path_symlink: 5,
+  fd_advise: 4, fd_datasync: 1, fd_sync: 1,
   sock_accept: 3, sock_recv: 6, sock_send: 5, sock_shutdown: 2,
 }
 
@@ -240,8 +239,7 @@ function imports(fds, args, env, getMemory, exit) {
   }
   for (const [name, invoke] of Object.entries(syscalls)) register(name, invoke.length - 1, invoke)
   for (const [name, arity] of Object.entries(unsupported)) {
-    register(name, arity, (memory, ...values) => {
-      const fd = values[name === 'path_symlink' ? 2 : 0]
+    register(name, arity, (memory, fd) => {
       if (!fds.has(fd)) return BADF
       if (name.startsWith('sock_')) return NOTSOCK
       return NOTCAPABLE

@@ -15,9 +15,11 @@ const ISDIR = 31
 const LOOP = 32
 const NOBUFS = 42
 const NOENT = 44
+const NOMEM = 48
 const NOTDIR = 54
 const NOTEMPTY = 55
 const OVERFLOW = 61
+const PERM = 63
 const NOTCAPABLE = 76
 const LOOKUP_FOLLOW = 1
 const CREATE = 1
@@ -30,21 +32,29 @@ const SEEK = 4n
 const SET_FLAGS = 8n
 const TELL = 32n
 const WRITE = 64n
+const ALLOCATE = 256n
 const CREATE_DIRECTORY = 512n
 const CREATE_FILE = 1024n
+const LINK_SOURCE = 2048n
+const LINK_TARGET = 4096n
 const OPEN = 8192n
 const READ_DIRECTORY = 16384n
+const READ_LINK = 32768n
 const RENAME_SOURCE = 65536n
 const RENAME_TARGET = 131072n
 const PATH_STAT = 262144n
 const PATH_SIZE = 524288n
+const PATH_TIMES = 1048576n
 const STAT = 2097152n
 const SET_SIZE = 4194304n
+const SET_TIMES = 8388608n
+const SYMLINK = 16777216n
 const REMOVE_DIRECTORY = 33554432n
 const UNLINK_FILE = 67108864n
-const fileRights = READ | WRITE | SEEK | TELL | SET_FLAGS | STAT | SET_SIZE
-const directoryRights = OPEN | CREATE_FILE | STAT | PATH_STAT | PATH_SIZE |
-  CREATE_DIRECTORY | READ_DIRECTORY | RENAME_SOURCE | RENAME_TARGET | REMOVE_DIRECTORY | UNLINK_FILE
+const fileRights = READ | WRITE | SEEK | TELL | SET_FLAGS | STAT | SET_SIZE | SET_TIMES | ALLOCATE
+const directoryRights = OPEN | CREATE_FILE | STAT | SET_TIMES | PATH_STAT | PATH_SIZE | PATH_TIMES |
+  CREATE_DIRECTORY | READ_DIRECTORY | RENAME_SOURCE | RENAME_TARGET | REMOVE_DIRECTORY | UNLINK_FILE |
+  LINK_SOURCE | LINK_TARGET | READ_LINK | SYMLINK
 const supported = directoryRights | fileRights
 const directory = 3
 const regular = 4
@@ -147,7 +157,7 @@ function resolve(entry, name, { follow, create, noLinks, metadata }) {
     else if (link.getNode().isSymlink()) {
       if (noLinks) throw NOTCAPABLE
       if (!pending.length && !follow) {
-        if (metadata) return { link }
+        if (metadata) return { link, chain }
         throw LOOP
       }
       if (visited.has(link)) throw LOOP
@@ -178,6 +188,28 @@ function directoryEntry(entry, name) {
   const trailing = name.endsWith('/')
   if (trailing && link && !link.getNode().isDirectory()) throw NOTDIR
   return { parent, key, link, trailing, chain }
+}
+
+// 即使目标尚未创建，也不能从链接文本中的上级目录跳出授权范围。
+function checkLinkText(value, depth) {
+  if (value.startsWith('/')) throw NOTCAPABLE
+  for (const key of value.split('/')) {
+    if (!key || key === '.') continue
+    if (key === '..') {
+      if (!depth) throw NOTCAPABLE
+      depth--
+    } else depth++
+  }
+}
+
+function addLink({ parent, key, link, trailing }, node, text) {
+  if (link) return EXIST
+  if (trailing) return NOENT
+  if (node) node.nlink++
+  const created = parent.createChild(key, node)
+  if (!node) created.getNode().makeSymlink(text)
+  store.emit(new FsEvent(0, created.steps, created.getNode(), created))
+  return 0
 }
 
 function remove(link) {
@@ -314,6 +346,21 @@ function stat(memory, node, address) {
   return 0
 }
 
+// 锁定版本的 uvwasi 会把指定时间、当前时间以及未修改的另一侧一起转换为整秒。
+function setTimes(link, access, modified, flags) {
+  if (flags & ~15 || (flags & 3) === 3 || (flags & 12) === 12) return INVAL
+  const node = link.getNode()
+  const now = Date.now()
+  function time(mode, value, prior) {
+    if (mode === 1) return new Date(Number(BigInt.asUintN(64, value) / 1000000000n) * 1000)
+    return new Date(Math.trunc((mode === 2 ? now : prior.getTime()) / 1000) * 1000)
+  }
+  node.atime = time(flags & 3, access, node.atime)
+  node.mtime = time(flags >> 2, modified, node.mtime)
+  store.emit(new FsEvent(3, link.steps, node, link))
+  return 0
+}
+
 export function volumeCalls(fds) {
   function target(memory, fd, start, length, right) {
     const entry = fds.get(fd)
@@ -328,6 +375,46 @@ export function volumeCalls(fds) {
     return entry.name
   }
   return {
+    path_link(memory, oldFd, lookup, oldStart, oldLength, newFd, newStart, newLength) {
+      if (lookup & ~LOOKUP_FOLLOW) return INVAL
+      const source = fds.get(oldFd)
+      requireRight(source, LINK_SOURCE)
+      requireRight(fds.get(newFd), LINK_TARGET)
+      // Darwin 的 link 对源路径的末尾符号链接也取目标节点，两种 lookup 都需要检查目标归属。
+      const { link } = resolve(source, guestPath(memory, oldStart, oldLength), { follow: true })
+      const node = link.getNode()
+      if (node.isDirectory()) return PERM
+      return addLink(target(memory, newFd, newStart, newLength, LINK_TARGET), node)
+    },
+    path_symlink(memory, oldStart, oldLength, fd, start, length) {
+      const destination = target(memory, fd, start, length, SYMLINK)
+      const text = guestPath(memory, oldStart, oldLength)
+      checkLinkText(text, 0)
+      // 从链接所在目录核对已存在的嵌套链接。允许悬空链接，之后每次跟随都要重新核对。
+      try {
+        resolve({ type: directory, link: destination.parent, chain: destination.chain }, text, { follow: true })
+      } catch (error) {
+        if (error !== NOENT) throw error
+      }
+      return addLink(destination, undefined, text)
+    },
+    path_readlink(memory, fd, start, length, address, capacity, result) {
+      const parent = fds.get(fd)
+      requireRight(parent, READ_LINK)
+      memory.check(address, capacity)
+      memory.check(result, 4)
+      const { link, chain } = resolve(parent, guestPath(memory, start, length), { metadata: true })
+      const node = link.getNode()
+      if (!node.isSymlink()) return INVAL
+      checkLinkText(node.symlink, chain.length - parent.chain.length)
+      const text = Buffer.from(node.symlink)
+      // uvwasi 在目标后写入一个 NUL，返回长度不包含该字节。
+      if (capacity <= text.length) return NOBUFS
+      memory.bytes.set(text, address)
+      memory.bytes[address + text.length] = 0
+      memory.view.setUint32(result, text.length, true)
+      return 0
+    },
     fd_readdir(memory, fd, address, capacity, cookie, result) {
       return readDirectory(memory, fds.get(fd), address, capacity, cookie, result)
     },
@@ -389,7 +476,7 @@ export function volumeCalls(fds) {
       if (dir && (rights & WRITE || flags & (TRUNCATE | CREATE))) return ISDIR
       if (!dir && !node.isFile()) return NOTCAPABLE
       if (rights & READ && !node.canRead()) return ACCESS
-      if ((rights & (WRITE | SET_SIZE) || flags & TRUNCATE) && !node.canWrite()) return ACCESS
+      if ((rights & (WRITE | SET_SIZE | ALLOCATE) || flags & TRUNCATE) && !node.canWrite()) return ACCESS
       if (flags & TRUNCATE) {
         node.truncate()
         modified(target)
@@ -421,6 +508,34 @@ export function volumeCalls(fds) {
       entry.file.truncate(offset(size))
       modified(entry)
       return 0
+    },
+    fd_allocate(memory, fd, start, length) {
+      const entry = fds.get(fd)
+      requireRight(entry, ALLOCATE)
+      if (start < 0n || length < 0n) return INVAL
+      const end = offset(start + length)
+      if (end > entry.file.getSize()) {
+        try {
+          entry.file.truncate(end)
+        } catch (error) {
+          if (error instanceof RangeError) return NOMEM
+          throw error
+        }
+        modified(entry)
+      }
+      return 0
+    },
+    fd_filestat_set_times(memory, fd, access, modified, flags) {
+      const entry = fds.get(fd)
+      requireRight(entry, SET_TIMES)
+      return setTimes(entry.link, access, modified, flags)
+    },
+    path_filestat_set_times(memory, fd, lookup, start, length, access, modified, flags) {
+      if (lookup & ~LOOKUP_FOLLOW) return INVAL
+      const parent = fds.get(fd)
+      requireRight(parent, PATH_TIMES)
+      const { link } = resolve(parent, guestPath(memory, start, length), { follow: lookup & LOOKUP_FOLLOW, metadata: true })
+      return setTimes(link, access, modified, flags)
     },
     fd_tell(memory, fd, result) {
       memory.check(result, 8)

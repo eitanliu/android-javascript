@@ -12,6 +12,8 @@ function reactor() {
     fd_filestat_get: 'ii', fd_filestat_set_size: 'ij', path_filestat_get: 'iiiii',
     path_create_directory: 'iii', fd_readdir: 'iiiji', path_rename: 'iiiiii',
     path_unlink_file: 'iii', path_remove_directory: 'iii',
+    path_link: 'iiiiiii', path_symlink: 'iiiii', path_readlink: 'iiiiii',
+    fd_allocate: 'ijj', fd_filestat_set_times: 'ijji', path_filestat_set_times: 'iiiijji',
   })
   const text = value => [value.length, ...Buffer.from(value)]
   function section(id, bytes) {
@@ -214,6 +216,66 @@ try {
   assert.equal(api.fd_close(saved), 0)
   assert.equal(api.fd_close(replacement), 0)
   assert.equal(api.path_unlink_file(3, 112, savedLength), 0)
+
+  // 软链接保留原始 UTF-8 内容，读出的长度不计末尾 NUL。硬链接与源共享数据和元信息。
+  fs.writeFileSync(path.join(root, source), 'abc')
+  const softLength = bytes.write('soft', 112)
+  const hardLength = bytes.write('hard', 144)
+  assert.equal(api.path_symlink(80, sourceLength, 3, 112, softLength), 0)
+  assert.equal(fs.readlinkSync(path.join(root, 'soft')), source)
+  bytes.fill(42, 160, 192)
+  assert.equal(api.path_readlink(3, 112, softLength, 160, sourceLength + 1, 48), 0)
+  assert.equal(u32(48), sourceLength)
+  assert.equal(bytes.toString('utf8', 160, 160 + sourceLength), source)
+  assert.equal(bytes[160 + sourceLength], 0)
+  assert.equal(bytes[161 + sourceLength], 42)
+  assert.equal(api.path_link(3, 1, 112, softLength, 3, 144, hardLength), 0)
+  assert.equal(api.path_open(3, 0, 144, hardLength, 0, rights | 256n | 8388608n, 0n, 0, 24), 0)
+  const linked = u32(24)
+  assert.equal(api.fd_filestat_get(linked, 256), 0)
+  const linkedInode = u64(264)
+  assert.equal(u64(280), 2n)
+  assert.equal(api.path_filestat_get(3, 0, 80, sourceLength, 256), 0)
+  assert.equal(u64(264), linkedInode)
+
+  // 已分配范围不会缩短文件，扩大时补零且保留当前偏移。
+  assert.equal(api.fd_seek(linked, 2n, 0, 56), 0)
+  assert.equal(api.fd_allocate(linked, 0n, 1n), 0)
+  assert.equal(api.fd_filestat_get(linked, 256), 0)
+  assert.equal(u64(288), 3n)
+  assert.equal(api.fd_allocate(linked, 4n, 3n), 0)
+  assert.equal(api.fd_tell(linked, 56), 0)
+  assert.equal(u64(56), 2n)
+  assert.deepEqual([...fs.readFileSync(path.join(root, source))], [97, 98, 99, 0, 0, 0, 0])
+
+  // 精确检查整秒转换、单独更新时间和跟随标志。设置链接本身的时间不影响目标。
+  const access = 1234567890123456789n
+  const change = 1357902468024680246n
+  assert.equal(api.fd_filestat_set_times(linked, access, change, 5), 0)
+  assert.equal(api.path_filestat_get(3, 0, 80, sourceLength, 256), 0)
+  assert.equal(u64(296), 1234567890000000000n)
+  assert.equal(u64(304), 1357902468000000000n)
+  assert.equal(api.path_filestat_set_times(3, 0, 112, softLength, change, access, 5), 0)
+  assert.equal(api.path_filestat_get(3, 0, 112, softLength, 256), 0)
+  assert.equal(u64(304), 1234567890000000000n)
+  assert.equal(api.fd_filestat_get(linked, 256), 0)
+  assert.equal(u64(304), 1357902468000000000n)
+  assert.equal(api.path_filestat_set_times(3, 1, 112, softLength, 0n, access, 4), 0)
+  assert.equal(api.fd_filestat_get(linked, 256), 0)
+  assert.equal(u64(296), 1234567890000000000n)
+  assert.equal(u64(304), 1234567890000000000n)
+  assert.equal(fs.statSync(path.join(root, source)).mtimeMs, 1234567890000)
+  const before = Math.floor(Date.now() / 1000)
+  assert.equal(api.fd_filestat_set_times(linked, 0n, 0n, 10), 0)
+  assert.equal(api.fd_filestat_get(linked, 256), 0)
+  assert.ok(u64(296) / 1000000000n >= BigInt(before))
+  assert.ok(u64(304) / 1000000000n <= BigInt(Math.floor(Date.now() / 1000)))
+  assert.equal(api.path_unlink_file(3, 80, sourceLength), 0)
+  assert.equal(api.fd_filestat_get(linked, 256), 0)
+  assert.equal(u64(280), 1n)
+  assert.equal(api.fd_close(linked), 0)
+  assert.equal(api.path_unlink_file(3, 112, softLength), 0)
+  assert.equal(api.path_unlink_file(3, 144, hardLength), 0)
   assert.deepEqual(fs.readdirSync(root), [])
   assert.equal(api.fd_close(3), 0)
 } finally {
