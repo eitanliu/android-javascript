@@ -358,7 +358,7 @@ private fun Editor(
     val preview = remember { BringIntoViewRequester() }
     val website = example == Example.Dom && pageUrl.isNotBlank()
     // 执行中仍阻止重复操作，保持入口文字和边框的正常外观。
-    val actionColors = ButtonDefaults.textButtonColors(disabledContentColor = colors.primary)
+    val actionColors = ButtonDefaults.textButtonColors().let { it.copy(disabledContentColor = it.contentColor) }
     LaunchedEffect(output, running) {
         if (example.tab == Example.PiAi && !running && output != null) result.bringIntoView()
         if (website && !running && page != null) preview.bringIntoView()
@@ -414,7 +414,7 @@ private fun Editor(
                     ConsoleKind.entries.forEach { kind ->
                         OutlinedButton(
                             enabled = !running,
-                            colors = ButtonDefaults.outlinedButtonColors(disabledContentColor = colors.primary),
+                            colors = ButtonDefaults.outlinedButtonColors().let { it.copy(disabledContentColor = it.contentColor) },
                             border = ButtonDefaults.outlinedButtonBorder(enabled = true),
                             modifier = Modifier.weight(1f),
                             onClick = {

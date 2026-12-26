@@ -46,7 +46,7 @@ fun WorkspaceButton(enabled: Boolean, modifier: Modifier = Modifier) {
     OutlinedButton(
         onClick = { open = true },
         enabled = enabled,
-        colors = ButtonDefaults.outlinedButtonColors(disabledContentColor = MaterialTheme.colorScheme.primary),
+        colors = ButtonDefaults.outlinedButtonColors().let { it.copy(disabledContentColor = it.contentColor) },
         border = ButtonDefaults.outlinedButtonBorder(enabled = true),
         modifier = modifier,
     ) {
