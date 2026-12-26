@@ -1,6 +1,9 @@
 import { Readable } from '@jspm/core/nodelibs/stream'
 import path from 'path-browserify'
 import { inspect } from 'node-inspect-extracted'
+import { parse } from 'acorn'
+import { canonical } from './resolver'
+import { typeScriptLoader, typeScriptFile } from './module-types'
 import { operationTarget } from './host-sync'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
@@ -69,8 +72,7 @@ function validate(options) {
     })
   }
   if (isolation !== 'none') unsupported("Process isolation is unavailable. Specify isolation: 'none'.")
-  if (!files) unsupported('Test discovery is unavailable. Specify options.files.')
-  for (const file of files) {
+  for (const file of files ?? []) {
     if (typeof file !== 'string') invalidArgumentType('path', 'of type string', file)
   }
   if (concurrency != null && concurrency !== false && concurrency !== 1) unsupported('Concurrent test runs are unavailable')
@@ -230,17 +232,130 @@ class TestReport {
   }
 }
 
+// Node 24 的默认匹配规则基于相对 cwd 的路径。只按路径片段排除隐藏条目与 node_modules。
+function isTestFile(name) {
+  const parts = name.split('/')
+  if (parts.some(item => item.startsWith('.') || item === 'node_modules')) return false
+  const file = parts.pop()
+  const ext = path.extname(file)
+  if (!['.js', '.cjs', '.mjs', '.ts', '.cts', '.mts'].includes(ext)) return false
+  const base = file.slice(0, -ext.length)
+  return parts.includes('test') || base === 'test' || base.startsWith('test-') || /[._-]test$/.test(base)
+}
+
+let discover
+
+// 宿主没有同步源码读取入口。只预取 cwd 内已枚举到的相对静态依赖，解析与求值仍交给会话模块加载器。
+function collectImports(file, source, candidates, pending) {
+  let program
+  try {
+    const input = typeScriptFile(file) ? typeScriptLoader()(file, source) : source
+    program = parse(input, { ecmaVersion: 'latest', sourceType: 'module', allowReturnOutsideFunction: true })
+  } catch {
+    // 加载器会将语法错误报告给对应的测试文件。
+    return
+  }
+  const nodes = [program]
+  while (nodes.length) {
+    const node = nodes.pop()
+    const specifier = node.type === 'CallExpression' && node.callee.name === 'require'
+      ? node.arguments[0]?.value : node.source?.value
+    if (typeof specifier === 'string' && /^\.{1,2}\//.test(specifier)) {
+      const base = path.resolve(path.dirname(file), specifier)
+      for (const suffix of ['', '.js', '.json', '.cjs', '.mjs', '/index.js', '/index.json']) {
+        if (candidates.has(base + suffix)) {
+          pending.add(base + suffix)
+          break
+        }
+      }
+    }
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) {
+        for (const item of child) if (item?.type) nodes.push(item)
+      } else if (child?.type) nodes.push(child)
+    }
+  }
+}
+
+export function installTestDiscovery(files, fs, memory, testFileAccess, preload) {
+  const host = !memory && testFileAccess && files instanceof Map && !files.size
+  const read = fs.promises.readFile
+  const readdir = fs.promises.readdir
+  const list = fs.readdirSync
+  discover = async cwd => {
+    const names = []
+    const candidates = new Set()
+    if (memory || host) {
+      const folders = ['']
+      while (folders.length) {
+        const dir = folders.pop()
+        const folder = path.join(cwd, dir)
+        const options = { withFileTypes: true }
+        let children
+        try {
+          children = memory ? list(folder, options) : await readdir(folder, options)
+        } catch (error) {
+          if (error.code === 'ENOENT' || error.code === 'ENOTDIR') continue
+          throw error
+        }
+        for (const child of children) {
+          if (child.name.startsWith('.') || child.name === 'node_modules' || child.isSymbolicLink()) continue
+          const name = path.join(dir, child.name)
+          if (child.isDirectory()) folders.push(name)
+          else if (child.isFile()) {
+            if (host && /\.(?:[cm]?[jt]s|json)$/.test(name)) candidates.add(path.join(cwd, name))
+            if (isTestFile(name)) names.push(name)
+          }
+        }
+      }
+    } else {
+      for (const file of files.keys()) {
+        const name = path.relative(cwd, file)
+        if (isTestFile(name)) names.push(name)
+      }
+    }
+    const entries = names.sort().map(name => ({ name, file: path.join(cwd, name) }))
+    if (!host) return { entries, load: preload }
+    // 仅为本次运行临时提供授权目录内匹配的脚本，不把普通 require 扩展为宿主文件读取。
+    const pending = new Set(entries.map(entry => entry.file))
+    const added = []
+    const release = () => {
+      for (const file of added) files.delete(file)
+    }
+    try {
+      for (const file of pending) {
+        if (files.has(file)) continue
+        const source = (await read(file, 'utf8')).replace(/^\uFEFF/, '')
+        files.set(file, source)
+        added.push(file)
+        if (!file.endsWith('.json')) collectImports(file, source, candidates, pending)
+      }
+      return { entries, load: preload, release }
+    } catch (error) {
+      release()
+      throw error
+    }
+  }
+}
+
 // 仅使用当前会话的模块加载器。显式文件列表不会触发目录扫描，也不会创建额外进程。
 export function runFiles(options, execute) {
   validate(options)
   const report = new TestReport(options)
   const { files, setup, cwd = process.cwd() } = options
-  const entries = files.map(name => ({ name, file: path.resolve(cwd, name) }))
-  const load = operationTarget(globalThis.require)
+  const plan = files == null ? discover(canonical(cwd.startsWith('/') ? cwd : process.cwd() + '/' + cwd)) : {
+    entries: files.map(name => ({ name, file: path.resolve(cwd, name) })),
+    load: operationTarget(globalThis.require),
+  }
   Promise.resolve().then(async () => {
-    if (setup) await setup(report.stream)
-    await execute(report, entries, load)
-    report.finish()
+    const { entries, load, release } = files == null ? await plan : plan
+    try {
+      if (setup) await setup(report.stream)
+      await execute(report, entries, load)
+      report.finish()
+    } finally {
+      release?.()
+    }
   }).catch(error => report.stream.destroy(error))
   return report.stream
 }

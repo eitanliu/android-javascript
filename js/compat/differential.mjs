@@ -11,6 +11,10 @@ import { utilEvidence } from './util-behavior-evidence.mjs'
 const terminalCases = new Set(['parity-tty-loopback', 'parity-tty-cancel'])
 const hostFiles = new Set(['parity-fs-overloads', 'parity-stream-write', 'parity-path-component', ...terminalCases])
 const checks = {
+  'parity-memory-test-discovery': {
+    'node:test.run': 'call',
+    'node:fs.writeFileSync': 'call',
+  },
   'parity-tls-finished-state': {
     'node:tls.TLSSocket.prototype.getFinished': 'call',
     'node:tls.TLSSocket.prototype.getPeerFinished': 'call',
@@ -162,6 +166,33 @@ function example(category, name, paths, source) {
 
 export async function differentialCases() {
   const cases = []
+  // 独立授权目录中的两个测试共享同一依赖。目录之外和排除路径中的脚本一经运行即失败。
+  const discovery = example('integration', 'test-discovery-files', ['test.run'], `
+    const assert = require('node:assert/strict')
+    const { run } = require('node:test')
+    const names = []
+    let summary
+    for await (const { type, data } of run({ isolation: 'none', cwd: 'cases' })) {
+      if (type === 'test:pass') names.push(data.name)
+      if (type === 'test:summary') summary = data
+    }
+    assert.equal(summary.success, true)
+    assert.deepEqual(names, ['first', 'second'])
+    assert.equal(globalThis.discoveryLoads, 1)
+    return names.join(',')
+  `)
+  discovery.mode = 'files'
+  discovery.verifiedApis = ['node:test.run']
+  discovery.verificationTypes = { 'node:test.run': 'call' }
+  discovery.fixtures = Object.entries({
+    'cases/first.test.cjs': "require('./helper'); require('node:test')('first', () => {})",
+    'cases/sub/test/second.mjs': "import '../../helper.js'; import { test } from 'node:test'; test('second', () => {})",
+    'cases/helper.js': 'globalThis.discoveryLoads = (globalThis.discoveryLoads ?? 0) + 1',
+    'cases/ignored.js': "throw Error('not a test')",
+    'cases/node_modules/test.js': "throw Error('dependency')",
+    'outside.test.cjs': "throw Error('outside cwd')",
+  }).map(([path, source]) => ({ path, base64: Buffer.from(source).toString('base64') }))
+  cases.push(discovery)
   for (const [name, paths] of [
     ['worker-locks', ['worker_threads.locks', 'global.navigator']],
     ['worker-share-env', ['worker_threads.SHARE_ENV', 'worker_threads.Worker', 'worker_threads.postMessageToThread',

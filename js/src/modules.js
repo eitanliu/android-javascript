@@ -11,6 +11,7 @@ import { prepareContexts } from './context-calls'
 import { moduleAPI } from './module-api'
 import { typeScriptFile } from './module-types'
 import { markNamespace } from './util-types'
+import { installTestDiscovery } from './test-run'
 
 function moduleFiles(sources, fs, links = {}, nativeAddons = [], moduleData) {
   const resolveLink = projectPaths(links)
@@ -67,7 +68,7 @@ function validateAttributes(file, attributes = {}) {
   }
 }
 
-export function createLoader(sources, builtins, memory, resources = false, links, nativeAddons, moduleData = new Map(), coverage) {
+export function createLoader(sources, builtins, memory, resources = false, links, nativeAddons, moduleData = new Map(), coverage, testFileAccess) {
   const files = moduleFiles(sources, memory ? builtins.fs : null, links, nativeAddons, moduleData)
   const wasmPaths = new Set(moduleData.keys())
   const lazyReads = memory && wasmPaths.size > 0
@@ -748,9 +749,11 @@ export function createLoader(sources, builtins, memory, resources = false, links
     return parent?.paths?.length ? [...parent.paths] : Module._nodeModulePaths(process.cwd())
   }
   Module.builtinModules = Object.freeze(Object.keys(builtins).map(name => prefixOnly.has(name) ? 'node:' + name : name).sort())
+  const preload = specifier => importFile(importPath(specifier, process.cwd()), [])
+  installTestDiscovery(files, builtins.fs, memory, testFileAccess, preload)
   return {
     require: rootRequire,
-    preload: specifier => importFile(importPath(specifier, process.cwd()), []),
+    preload,
     prepare: source => prepare(source, '/', false, globalKind),
     execute: (source, host) => executeModule(source, context('/entry.mjs', {}), true, host),
   }

@@ -48,10 +48,38 @@ test('nodeTestRunProjectFiles', { timeout: 15000 }, async t => {
       const assert = require('node:assert/strict')
       const { run } = require('node:test')
       assert.throws(() => run({ files: ['cases.cjs'] }), { code: 'ERR_NOT_SUPPORTED' })
-      assert.throws(() => run({ isolation: 'none' }), { code: 'ERR_NOT_SUPPORTED' })
+      assert.throws(() => run(), { code: 'ERR_NOT_SUPPORTED' })
       assert.throws(() => run({ files: [], isolation: 'unknown' }), { code: 'ERR_INVALID_ARG_VALUE' })
       'ok'
     `, true), 'ok')
+  }
+})
+
+// 发现只扫描导入项目或当前内存卷。显式列表和空列表都不能回退到自动发现。
+test('nodeTestRunDiscovery', async t => {
+  for (const memoryFileSystem of [false, true]) {
+    const evaluate = await sandbox({
+      'project/test/a.cjs': "require('node:test')('nested', () => {})",
+      'project/unit-test.mjs': "import {test} from 'node:test'; test('module', () => {})",
+      'project/manual.js': "require('node:test')('manual', () => {})",
+      'project/node_modules/test.js': "throw Error('dependency')",
+      'outside.test.js': "throw Error('outside')",
+    }, {}, { memoryFileSystem })
+    t.after(evaluate.close)
+    const result = await evaluate(`
+      const { run } = require('node:test')
+      const names = []
+      for (const options of [{ files: [] }, { files: ['manual.js'] }, {}]) {
+        const current = []
+        for await (const { type, data } of run({ isolation: 'none', cwd: 'project', ...options })) {
+          if (type === 'test:pass') current.push(data.name)
+          if (type === 'test:fail') throw data.details.error
+        }
+        names.push(current)
+      }
+      return names
+    `, true)
+    assert.deepEqual(JSON.parse(result), [[], ['manual'], ['nested', 'module']])
   }
 })
 

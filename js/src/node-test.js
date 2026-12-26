@@ -7,7 +7,7 @@ import { MockTracker } from './test-mock'
 import { runFiles } from './test-run'
 import { finishSnapshots, snapshot, snapshotAssertions } from './test-snapshot'
 
-// 每个 isolate 拥有独立的测试注册表。文件发现和跨进程调度由外部执行器负责。
+// 每个 isolate 拥有独立的测试注册表。仅支持当前会话内发现和执行测试。
 const custom = new Map()
 const assertions = [
   'deepEqual', 'deepStrictEqual', 'doesNotMatch', 'doesNotReject', 'doesNotThrow', 'equal', 'fail', 'ifError',

@@ -238,7 +238,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
       return configureCluster(process, system.childProcesses)
     },
     'timers/promises': timerPromises,
-  }, system.memoryFileSystem, system.resources, system.moduleLinks, system.nativeAddons, moduleData, coverage)
+  }, system.memoryFileSystem, system.resources, system.moduleLinks, system.nativeAddons, moduleData, coverage, system.testFileAccess)
   // 全局绑定可以由脚本替换，模块本身继续持有会话创建时的原对象。
   accessors(globalThis, ['process', 'Buffer'], { enumerable: false, writable: true })
   for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(globalThis))) {
