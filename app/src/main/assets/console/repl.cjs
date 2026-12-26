@@ -10,6 +10,10 @@ module.exports = async function run(terminal) {
   }
   output.setEncoding('utf8')
   output.on('data', print)
+  // 此 isolate 只运行当前 REPL。脚本标准流与表达式结果按写入顺序交给同一页面。
+  for (const name of ['stdout', 'stderr']) {
+    Object.defineProperty(process, name, { value: output, configurable: true, enumerable: true })
+  }
   let reset = false
   const server = require('node:repl').start({
     input, output, prompt: '> ', terminal: false, useColors: false, useGlobal: true,
