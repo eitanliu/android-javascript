@@ -6,6 +6,7 @@ import { attachFileStreams } from './file-streams'
 import { directoryListing } from './volumes'
 import { installGlob } from './glob'
 import { pathModules } from './paths'
+import { bindWasiVolume } from './wasi-volume'
 
 const volumeChanges = new WeakMap()
 
@@ -110,6 +111,7 @@ export function memoryVolume(heapBytes = 0) {
     if (mkdirp(filename, mode) !== undefined) return first
   }
   const volume = new Volume(store)
+  bindWasiVolume(store)
   const fs = createFsFromVolume(volume)
   volumeChanges.set(fs, store.changes)
   const { FileHandle } = fs.promises

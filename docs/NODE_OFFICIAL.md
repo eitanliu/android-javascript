@@ -146,7 +146,8 @@ node "$PROJECT/js/compat/audit.mjs" --report reports/compatibility.json \
 | 路径与源码映射 | `matchesGlob` 分段处理路径、隐藏条目、递归目录和 Windows 盘符。复杂嵌套模式仍受通配符解析器影响。`SourceMap` 支持分区偏移和无源片段，直接构造保留源名称。调用栈中引擎未公开的脚本编号和精确位置仍可能缺失 |
 | `node:v8` | 序列化子集按 Node.js 24 的格式版本 15 对照，覆盖循环引用、集合、基础类型和二进制视图。`startupSnapshot` 按普通启动状态查询和拒绝注册。未覆盖共享或可调整缓冲区、WebAssembly 模块、原生宿主对象和完整历史格式，不提供快照构建、堆快照与引擎计数 |
 | 脚本覆盖率 | `coverageDirectory` 只接受内存卷或宿主可写授权目录。启用后为实际加载的 CommonJS 和 ES 模块记录顶层、函数和部分分支命中，`takeCoverage()` 写出增量，`stopCoverage()` 停止采集。未开启时按原生空闲状态调用。设备还验证了主动停止、退出落盘和写失败恢复。计数基于加载器改写后的可执行脚本，不包括 JIT、原生代码、动态求值或含 `with` 的动态作用域。强制关闭不保证最后一次落盘 |
-| `node:wasi` | 使用实际 WebAssembly 命令和反应器验证 preview1 与 unstable。支持参数、环境、标准流、退出、实时时钟和单调时钟，输入未到达或系统随机池不足可返回 AGAIN。没有目录预打开、宿主文件描述符、套接字、CPU 时钟、进程信号或阻塞轮询 |
+| `node:wasi` | 使用实际 WebAssembly 命令和反应器验证 preview1 与 unstable。支持参数、环境、标准流、退出、实时时钟和单调时钟，输入未到达或系统随机池不足可返回 AGAIN。不提供宿主文件描述符、套接字、CPU 时钟、进程信号或阻塞轮询 |
+| WASI 目录 | `preopens` 仅映射会话私有内存卷。支持文件读写与定位、目录枚举、创建、改名、删除、元数据及权限缩减。描述符按 WASI 实例隔离，关闭不删除卷内文件。不映射已授权的宿主磁盘。通过普通 `node:fs` 删除仍在 WASI 中打开的文件时，底层内存卷可能提前重用 inode |
 | `node:zlib` | 按压缩格式共享 Transform 生命周期，校验构造选项并按需加载编解码器。部分字典、Brotli 和 Zstandard 参数及底层异步调用与原生绑定仍有差异 |
 | `node:module` | 支持实例加载、父子关系、预加载、同步钩子和虚拟模块。`register()` 在独立 Worker 中初始化异步钩子，后续 `import()` 等待就绪并接收初始化错误。同步 `require()` 和 `import.meta.resolve()` 不等待异步钩子。内存卷的钩子依赖取登记时的快照，不跨 Worker 转移端口。全局安装目录、完整导入属性和部分缓存时序尚未覆盖 |
 | 编译缓存 | 系统引擎没有公开字节码缓存接口。`enableCompileCache()` 返回禁用状态，`getCompileCacheDir()` 没有目录，`flushCompileCache()` 不落盘。按 Node.js 禁用缓存时的结果对照 |

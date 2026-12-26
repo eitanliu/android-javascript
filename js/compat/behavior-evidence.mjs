@@ -13,6 +13,10 @@ function members(types, kind, names) {
 const promisify = '[Symbol.for("nodejs.util.promisify.custom")]'
 
 export const evidence = {
+  'parity-memory-wasi-volume': {
+    'node:wasi.WASI': 'constructor',
+    ...paths('wasi.WASI.prototype', 'call', 'initialize getImportObject'),
+  },
   'parity-memory-typescript': {
     'node:module.findPackageJSON': 'call',
   },

@@ -1,7 +1,8 @@
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
+import { closeDescriptor, preopenDirectories, transferFile, volumeCalls } from './wasi-volume'
 
-// WASI preview1 的错误号与宿主 errno 不同。只暴露本次调用拥有的标准流描述符。
+// WASI preview1 的错误号与宿主 errno 不同。标准流和内存卷描述符都只属于当前 WASI 实例。
 const AGAIN = 6
 const BADF = 8
 const INVAL = 28
@@ -97,6 +98,7 @@ function transfer(memory, descriptor, start, count, result, write) {
   if (!(descriptor.rights & (write ? WRITE : READ))) return NOTCAPABLE
   const total = vectors.reduce((n, bytes) => n + bytes.length, 0)
   if (total > 0xffffffff) return OVERFLOW
+  if (descriptor.link) return transferFile(memory, descriptor, vectors, result, write)
   const stream = process[descriptor.stream]
   let transferred = 0
   try {
@@ -139,12 +141,9 @@ function clock(memory, id, address, resolution) {
 
 // 拒绝没有对应能力的调用。先核实描述符是否存在，不能把未授权路径映射到宿主目录。
 const unsupported = {
-  fd_advise: 4, fd_allocate: 3, fd_datasync: 1, fd_filestat_get: 2, fd_filestat_set_size: 2,
-  fd_filestat_set_times: 4, fd_pread: 5, fd_prestat_get: 2, fd_prestat_dir_name: 3, fd_pwrite: 5,
-  fd_readdir: 5, fd_seek: 4, fd_sync: 1, fd_tell: 2,
-  path_create_directory: 3, path_filestat_get: 5, path_filestat_set_times: 7, path_link: 7,
-  path_open: 9, path_readlink: 6, path_remove_directory: 3, path_rename: 6, path_symlink: 5,
-  path_unlink_file: 3, sock_accept: 3, sock_recv: 6, sock_send: 5, sock_shutdown: 2,
+  fd_advise: 4, fd_allocate: 3, fd_datasync: 1, fd_filestat_set_times: 4, fd_sync: 1,
+  path_filestat_set_times: 7, path_link: 7, path_readlink: 6, path_symlink: 5,
+  sock_accept: 3, sock_recv: 6, sock_send: 5, sock_shutdown: 2,
 }
 
 // i64 在 WebAssembly 的 JS 导入边界以 bigint 传入，其余指针和计数按无符号 32 位校验。
@@ -156,6 +155,7 @@ const wideArguments = {
 
 function imports(fds, args, env, getMemory, exit) {
   const syscalls = {
+    ...volumeCalls(fds),
     args_get: args.get,
     args_sizes_get: args.sizes,
     environ_get: env.get,
@@ -164,11 +164,14 @@ function imports(fds, args, env, getMemory, exit) {
     clock_time_get: (memory, id, precision, address) => clock(memory, id, address, false),
     fd_read: (memory, fd, start, count, result) => transfer(memory, fds.get(fd), start, count, result, false),
     fd_write: (memory, fd, start, count, result) => transfer(memory, fds.get(fd), start, count, result, true),
-    fd_close: (memory, fd) => fds.delete(fd) ? 0 : BADF,
+    fd_close: (memory, fd) => closeDescriptor(fds, fd),
     fd_renumber(memory, from, to) {
       if (!fds.has(from) || !fds.has(to)) return BADF
       if (from !== to) {
-        fds.set(to, fds.get(from))
+        const entry = fds.get(from)
+        closeDescriptor(fds, to)
+        if (entry.file) entry.file.fd = to
+        fds.set(to, entry)
         fds.delete(from)
       }
       return 0
@@ -178,24 +181,26 @@ function imports(fds, args, env, getMemory, exit) {
       const entry = fds.get(fd)
       if (!entry) return BADF
       memory.bytes.fill(0, address, address + 24)
-      if (process[entry.stream].isTTY) memory.view.setUint8(address, 2)
+      memory.view.setUint8(address, entry.type ?? (process[entry.stream].isTTY ? 2 : 0))
       memory.view.setUint16(address + 2, entry.flags, true)
       memory.view.setBigUint64(address + 8, entry.rights, true)
+      memory.view.setBigUint64(address + 16, entry.inherited ?? 0n, true)
       return 0
     },
     fd_fdstat_set_flags(memory, fd, flags) {
       const entry = fds.get(fd)
       if (!entry) return BADF
       if (!(entry.rights & SET_FLAGS)) return NOTCAPABLE
-      if (flags & ~4) return NOTSUP
+      if (flags & ~(entry.link ? 5 : 4)) return NOTSUP
       entry.flags = flags
       return 0
     },
     fd_fdstat_set_rights(memory, fd, base, inherited) {
       const entry = fds.get(fd)
       if (!entry) return BADF
-      if ((base & ~entry.rights) || inherited) return NOTCAPABLE
+      if ((base & ~entry.rights) || (inherited & ~(entry.inherited ?? 0n))) return NOTCAPABLE
       entry.rights = base
+      entry.inherited = inherited
       return 0
     },
     random_get(memory, start, length) {
@@ -226,7 +231,7 @@ function imports(fds, args, env, getMemory, exit) {
       try {
         return invoke(new GuestMemory(memory), ...values)
       } catch (error) {
-        if (error === OVERFLOW) return OVERFLOW
+        if (Number.isInteger(error)) return error
         throw error
       }
     }
@@ -239,7 +244,6 @@ function imports(fds, args, env, getMemory, exit) {
       const fd = values[name === 'path_symlink' ? 2 : 0]
       if (!fds.has(fd)) return BADF
       if (name.startsWith('sock_')) return NOTSOCK
-      if (name.startsWith('fd_prestat_')) return INVAL
       return NOTCAPABLE
     })
   }
@@ -264,8 +268,8 @@ class WASI {
     if (!Array.isArray(args)) invalidArgumentType('options.args', 'an instance of Array', args)
     object(env, 'options.env')
     object(preopens, 'options.preopens')
-    if (Object.keys(preopens).length) initError('UVWASI_ENOTCAPABLE', NOTCAPABLE)
     const fds = descriptors(options)
+    preopenDirectories(fds, preopens, initError)
     if (typeof returnOnExit !== 'boolean') invalidArgumentType('options.returnOnExit', 'of type boolean', returnOnExit)
     const environment = []
     for (const [key, value] of Object.entries(env)) {
