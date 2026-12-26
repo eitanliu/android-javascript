@@ -46,7 +46,9 @@
 
 [AndroidX 消息端口](https://developer.android.com/reference/androidx/javascriptengine/Message)不能在 V8 实例之间映射同一块内存。[Node.js Worker](https://nodejs.org/docs/latest-v24.x/api/worker_threads.html)的任意时刻可见性无法完全复现。普通数组访问可能读到同步点前的值，同时改写相同字节按宿主收到的顺序合并。无法转换的同步回调读取本地镜像，原子写入先返回本地结果，不能保证竞争时的旧值。此类回调中的阻塞等待报告 `ERR_SYNC_CALL_UNSUPPORTED`。强制终止可能丢弃还未发出的本地改动。
 
-Worker 支持共享脚本环境变量、标准流重定向和同一根会话的跨线程锁。独立 Worker 之间不能直接转移本地 `MessagePort`，也没有原生跨线程调试和每线程性能采样。通过 `moveMessagePortToContext` 可将当前会话的端点移入指定的 VM 上下文，移交后的句柄、消息和作用域见[端口迁移契约](../js/test/host-contracts/parity-move-message-port.js)。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt)。
+Worker 支持共享脚本环境变量、标准流重定向和同一根会话的跨线程锁。独立 Worker 之间不能直接转移本地 `MessagePort`。通过 `moveMessagePortToContext` 可将当前会话的端点移入指定的 VM 上下文，移交后的句柄、消息和作用域见[端口迁移契约](../js/test/host-contracts/parity-move-message-port.js)。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt)。
+
+`SessionOptions.allowWorkerInspector` 只对根会话直接创建的 Worker 生效。获准后，`Session.connectToMainThread()` 可在父环境中求值，代码将具有父会话权限。授权应核对实际脚本或入口，不能只凭 Worker 名称。详细验证见[主会话检查](../js/test/host-contracts/parity-inspector-worker.js)及[隔离测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerInspectorAccessTest.kt)。系统仍不提供单个 Worker 的堆和 CPU 采样数据。
 
 ### SQLite 数据库
 
