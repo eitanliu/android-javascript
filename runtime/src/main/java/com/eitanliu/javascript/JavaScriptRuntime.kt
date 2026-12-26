@@ -197,6 +197,7 @@ class JavaScriptRuntime private constructor(
         val metadata = if (modules is NodeProject.Sources) {
             NodeProject.Sources(modules.links.toMap(), modules.nativeAddons.toSet()).apply {
                 wasmFiles.putAll(modules.wasmFiles)
+                resourceFiles.putAll(modules.resourceFiles)
             }
         } else emptyMap()
         return openSession(options.copy(modules = metadata), null, snapshot, command, testFileIsolation)
@@ -383,7 +384,7 @@ private class Session(
                 val project = options.modules as? NodeProject.Sources
                 put("moduleLinks", JsonObject(project?.links.orEmpty().mapValues { JsonPrimitive(it.value) }))
                 put("nativeAddons", JsonArray(project?.nativeAddons.orEmpty().map { JsonPrimitive(it) }))
-                put("wasmFiles", JsonArray(bridge.wasmPaths.map { JsonPrimitive(it) }))
+                put("wasmFiles", JsonArray(bridge.resourcePaths.map { JsonPrimitive(it) }))
                 put("udp4", options.socketAccess?.datagramAddress(ipv4 = true))
                 put("udp6", options.socketAccess?.datagramAddress(ipv4 = false))
                 val ssl = options.socketAccess?.tlsContext ?: SSLContext.getDefault()

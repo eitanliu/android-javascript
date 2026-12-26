@@ -15,6 +15,7 @@
 - `execute` 可直接使用静态 import、动态 import() 和顶层 await。加载 .mjs 或 type 为 module 的 .js 文件时，支持默认导出、具名导出、转导出、import.meta 与异步初始化。入口返回命名空间的 JSON 表示。普通 evaluate 使用引擎自己的脚本语义，发生同步调用转换时按 execute 的尾表达式规则返回。
 - 默认模式可识别的同步文件方法、资源查询和部分套接字调用由执行入口自动等待。支持静态模块引用、别名、局部函数、部分模块导出和数组回调。动态代码、未知高阶函数和依赖同一调用栈的用法仍有差异。详见[转换条件](NODE_API_144.md)。
 - `require` 可加载同步 ES 模块，按原生行为处理默认导出的 `__esModule` 标记与显式 `module.exports`。整个静态依赖图中存在顶层 await 时抛出 `ERR_REQUIRE_ASYNC_MODULE`。模块内部可转换的同步宿主方法仍会等待真实结果。ESM 的 JSON 导入需声明 `with { type: 'json' }`，动态导入使用 `import('./data.json', { with: { type: 'json' } })`。
+- 额外项目资源用 `NodeProject.Sources.resourceFiles` 按相对路径登记读取器。首次读取时异步交付字节，不把图片、字体等内容拼入源码。并发读取共享一次加载，内存卷写入后以卷内数据为准。只有 `.wasm` 模块进入 WebAssembly 加载流程。
 - 静态导入按词法作用域读取实时绑定。循环依赖可以提前调用函数声明，词法变量仍需等待初始化。星号转导出按来源绑定消歧，同一绑定经多个别名转出仍可读取，不同绑定即使当前值相同也会被排除。显式导出优先。动态自等待、混合 CommonJS 循环、自定义加载钩子及复杂跨模块星号转导出仍有限制。复杂项目或 TypeScript 可先预打包。没有设备端安装、生命周期脚本或原生插件。
 - `v8.setFlagsFromString` 检查参数并返回 `undefined`。AndroidX 不提供更改 V8 运行标志的接口，非空标志会向标准错误输出诊断，不能用它启用 GC 或改变编译选项。
 - `.js` 未声明明确的包类型时，先检查能否作为 CommonJS 函数体编译，再识别 ES 模块语法，包括静态导入导出、`import.meta`、顶层等待和与包装器参数同名的词法声明。动态 `import()` 可以单独用于 CommonJS。显式类型和 `.mjs`、`.cjs` 优先。

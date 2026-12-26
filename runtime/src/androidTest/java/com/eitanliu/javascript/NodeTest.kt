@@ -21,6 +21,34 @@ import java.util.concurrent.atomic.AtomicInteger
 class NodeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 静态二进制资源按路径懒加载，源码和目录解析不触发读取，内存卷写入后读回新内容。
+    @Test
+    fun readProjectResources() = runBlocking {
+        val reads = AtomicInteger()
+        val modules = NodeProject.Sources(emptyMap())
+        modules.resourceFiles["assets/page.bin"] = {
+            reads.incrementAndGet()
+            byteArrayOf(0, 1, -1)
+        }
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(modules = modules, memoryFileSystem = true)).use { session ->
+                assertEquals("/assets/page.bin", session.evaluate("require.resolve('./assets/page.bin')"))
+                assertEquals(0, reads.get())
+                val result = session.execute(
+                    """
+                    const fs = require('node:fs')
+                    const file = '/assets/page.bin'
+                    const pair = await Promise.all([fs.promises.readFile(file), fs.promises.readFile(file)])
+                    fs.writeFileSync(file, 'changed')
+                    ;[...pair.map(value => [...value]), fs.readFileSync(file, 'utf8')]
+                    """.trimIndent(),
+                )
+                assertEquals("""[[0,1,255],[0,1,255],"changed"]""", result)
+                assertEquals(1, reads.get())
+            }
+        }
+    }
+
     // 独立 WASM 项目只登记路径。两种文件模式都按需读取，首次失败后可重试，导入同一实例只编译一次。
     @Test
     fun loadWasmWhenRequested() = runBlocking {

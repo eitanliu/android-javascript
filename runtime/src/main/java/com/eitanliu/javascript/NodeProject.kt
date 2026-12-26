@@ -20,6 +20,9 @@ object NodeProject {
     class Sources(val links: Map<String, String>, val nativeAddons: Set<String> = emptySet()) : LinkedHashMap<String, String>() {
         /** 以项目相对路径注册。读取器在 IO 调度器运行，交付当前请求独占的字节数组，失败可重试。 */
         val wasmFiles = mutableMapOf<String, () -> ByteArray>()
+
+        /** 额外的只读项目文件。首次 readFile 时在 IO 调度器加载，内存卷内可继续修改。路径不与源码或 WASM 重复。 */
+        val resourceFiles = mutableMapOf<String, () -> ByteArray>()
     }
 
     /** 默认不限制总字节数和文件数量。传入正数 maxBytes 时按调用方设置检查源码总字节数。 */

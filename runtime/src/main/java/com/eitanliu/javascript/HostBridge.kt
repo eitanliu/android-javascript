@@ -56,8 +56,11 @@ class HostBridge(
     private val dispatcher = Dispatchers.Default.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val jobs = mutableMapOf<Long, Job>()
-    private val wasmFiles = (options.modules as? NodeProject.Sources)?.wasmFiles.orEmpty().toMap()
-    val wasmPaths: Set<String> get() = wasmFiles.keys
+    private val binaryFiles = (options.modules as? NodeProject.Sources)?.let { modules ->
+        require(modules.resourceFiles.keys.none { it in modules.wasmFiles }) { "Duplicate project resource" }
+        modules.wasmFiles + modules.resourceFiles
+    }.orEmpty()
+    val resourcePaths: Set<String> get() = binaryFiles.keys
     private val random = SecureRandom()
     private val handles = options.fileAccess?.Handles(options.processAccess.identity)
     private val watches = options.fileAccess?.watches()
@@ -117,7 +120,7 @@ class HostBridge(
                     val buffers = if (parts.isEmpty()) emptyList() else parts.also { parts = mutableListOf() }
                     receive(message.string, buffers, provideCodec) { path, key ->
                         if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER)) {
-                            val load = checkNotNull(wasmFiles[path]) { "ENOENT" }
+                            val load = checkNotNull(binaryFiles[path]) { "ENOENT" }
                             val bytes = withContext(Dispatchers.IO) { load() }
                             isolate.provideNamedData(key, bytes)
                         } else {

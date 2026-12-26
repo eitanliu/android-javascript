@@ -86,8 +86,8 @@ function validateAttributes(file, attributes = {}) {
 
 export function createLoader(sources, builtins, memory, resources = false, links, nativeAddons, moduleData = new Map(), coverage, testFileAccess) {
   const files = moduleFiles(sources, memory ? builtins.fs : null, links, nativeAddons, moduleData)
-  const wasmPaths = new Set(moduleData.keys())
-  const lazyReads = memory && wasmPaths.size > 0
+  const wasmPaths = new Set([...moduleData.keys()].filter(file => file.endsWith('.wasm')))
+  const lazyReads = memory && moduleData.size > 0
   const cache = Object.create(null)
   const namespaces = new Map()
   const completed = new Map()
