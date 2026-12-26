@@ -208,6 +208,27 @@ function distinct(raw) {
   return result
 }
 
+// 输出流的协议错误是普通 Error，错误码同时出现在字符串表示和堆栈首行。
+class OutgoingError extends Error {
+  constructor(code, message) {
+    super(message)
+    this.code = code
+    if (typeof this.stack === 'string') this.stack = this.stack.replace(/^[^\n]*/, () => this.toString())
+  }
+  toString() {
+    return this.name + ' [' + this.code + ']: ' + this.message
+  }
+}
+Object.defineProperty(OutgoingError.prototype, 'constructor', { get: () => Error })
+
+// HTTP 只接受字符串和字节数组。先校验再生成报头，失败时保留后续正常写入的能力。
+function checkChunk(value) {
+  if (value === null) headerError('ERR_STREAM_NULL_VALUES', 'May not write null values to stream')
+  if (typeof value !== 'string' && !(value instanceof Uint8Array)) {
+    invalidArgumentType('chunk', 'of type string or an instance of Buffer or Uint8Array', value)
+  }
+}
+
 // Node 的 HTTP 输出消息本身是 Stream。实际写入沿用会话的 Writable 队列，统一处理背压、回调和收尾。
 export class OutgoingMessage extends Stream {
   _fields = new Map()
@@ -225,8 +246,8 @@ export class OutgoingMessage extends Stream {
     this.#queue = new Stream.Writable({
       autoDestroy: options?.autoDestroy,
       highWaterMark: options?.highWaterMark,
-      write: (data, encoding, done) => this._write(data, encoding, done),
-      final: done => this._final(done),
+      write: (data, encoding, done) => this._write ? this._write(data, encoding, done) : this.#writeDirect(data, done),
+      final: done => this._final ? this._final(done) : this.#writeDirect(Buffer.alloc(0), done),
       destroy: (error, done) => {
         this.destroyed = true
         if (this._destroy) this._destroy(error, done)
@@ -270,14 +291,23 @@ export class OutgoingMessage extends Stream {
   uncork() {
     this.#queue.uncork()
   }
+  // 仅定制隐式报头的派生类可向调用方提供的 Writable 交付正文。
+  #writeDirect(data, done) {
+    if (this.socket) this.socket.write(data, done)
+    else this.once('socket', socket => {
+      if (!this.destroyed) socket.write(data, done)
+    })
+  }
   write(data, encoding, callback) {
-    if (!this._write) this.flushHeaders()
+    checkChunk(data)
+    if (!this._write && !this.destroyed && !this.finished) this._implicitHeader()
     return this.#queue.write(data, encoding, callback)
   }
   end(data, encoding, callback) {
-    if (!this._final) this.flushHeaders()
+    if (data && typeof data !== 'function') checkChunk(data)
+    if (!this._final && !this.finished) this._implicitHeader()
     this.finished = true
-    this.#queue.end(data, encoding, callback)
+    this.#queue.end(data || undefined, encoding, callback)
     return this
   }
   destroy(error) {
@@ -286,7 +316,7 @@ export class OutgoingMessage extends Stream {
     return this
   }
   pipe() {
-    this.emit('error', Object.assign(new Error('Cannot pipe, not readable'), { code: 'ERR_STREAM_CANNOT_PIPE' }))
+    this.emit('error', new OutgoingError('ERR_STREAM_CANNOT_PIPE', 'Cannot pipe, not readable'))
   }
   [Symbol.for('nodejs.rejection')](error, event) {
     this.destroy(error)
@@ -317,7 +347,7 @@ export class OutgoingMessage extends Stream {
   }
 
   setHeader(name, value) {
-    if (this.headersSent) sent('set')
+    if (this._header || this.headersSent) sent('set')
     validateHeaderName(name)
     for (const part of Array.isArray(value) ? value : [value]) validateHeaderValue(name, part)
     this._fields.set(name.toLowerCase(), value)
@@ -390,23 +420,25 @@ export class OutgoingMessage extends Stream {
     const fields = Array.isArray(headers) ? headers : Object.entries(headers)
     const result = []
     for (const [key, value] of fields) {
-      validateHeaderName(key)
+      validateHeaderName(key, 'Trailer name')
       if (['content-length', 'transfer-encoding', 'host', 'connection', 'proxy-authorization'].includes(key.toLowerCase())) {
         throw Object.assign(new Error('Invalid trailer field'), { code: 'ERR_HTTP_TRAILER_INVALID' })
       }
       for (const part of Array.isArray(value) ? value : [value]) {
-        validateHeaderValue(key, part)
-        result.push(key, String(part))
+        const text = '' + part
+        if (!isValidHeaderValue(text)) headerError('ERR_INVALID_CHAR', 'Invalid character in trailer content ["' + key + '"]')
+        result.push(key, text)
       }
     }
     this._trailers = result
   }
 
+  _implicitHeader() {
+    throw new OutgoingError('ERR_METHOD_NOT_IMPLEMENTED', 'The _implicitHeader() method is not implemented')
+  }
   flushHeaders() {
-    if (typeof this._implicitHeader !== 'function') {
-      throw Object.assign(new Error('Missing header implementation'), { code: 'ERR_METHOD_NOT_IMPLEMENTED' })
-    }
     this._implicitHeader()
+    if (!this._write) this.#queue.write(Buffer.alloc(0))
   }
 }
 
@@ -593,7 +625,7 @@ for (const key of ['connection', 'socket', 'errored', 'closed', 'writableFinishe
   'writableLength', 'writableHighWaterMark', 'writableCorked', 'writableEnded', 'writableNeedDrain']) {
   Object.defineProperty(OutgoingMessage.prototype, key, { configurable: false })
 }
-enumerableMethods(OutgoingMessage, ['headersSent', 'cork', 'uncork', 'setTimeout', 'destroy', 'setHeader',
+enumerableMethods(OutgoingMessage, ['headersSent', '_implicitHeader', 'cork', 'uncork', 'setTimeout', 'destroy', 'setHeader',
   'setHeaders', 'appendHeader', 'getHeader', 'getHeaderNames', 'getRawHeaderNames', 'getHeaders',
   'hasHeader', 'removeHeader', 'write', 'addTrailers', 'end', 'flushHeaders', 'pipe', Symbol.for('nodejs.rejection')])
 enumerableMethods(ServerResponse, ['assignSocket', 'detachSocket', 'writeInformation', 'writeContinue',

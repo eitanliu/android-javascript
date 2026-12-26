@@ -1,4 +1,7 @@
 export const positiveEvidence = {
+  'parity-buffer-transcode': {
+    'node:buffer.transcode': 'call',
+  },
   'parity-tty-cancel': {
     'node:tty.ReadStream': 'constructor',
     'node:tty.ReadStream.prototype.setRawMode': 'call',

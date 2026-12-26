@@ -100,8 +100,31 @@ async function observe(require, moduleName, member, check) {
       const [exitCode] = await once(worker, 'exit')
       assert.equal(exitCode, 0)
       assert.equal(worker.threadId, -1)
-      await assert.rejects(Reflect.apply(entry, worker, []), { code: 'ERR_WORKER_NOT_RUNNING' })
-      observation.code = 'ERR_WORKER_NOT_RUNNING'
+      // 校验先于存活检查。全部操作均在 exit 已交付之后进行，不访问运行中的堆或启动采样。
+      if (member === 'Worker.prototype.cpuUsage') {
+        assert.throws(() => entry.call(worker, { user: 0 }), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' })
+        assert.throws(() => entry.call(worker, { user: -1, system: 0 }), { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' })
+      }
+      if (member === 'Worker.prototype.getHeapSnapshot') {
+        for (const options of [null, { exposeInternals: 1 }, { exposeNumericValues: 'yes' }]) {
+          assert.throws(() => entry.call(worker, options), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' })
+        }
+      }
+      const order = []
+      queueMicrotask(() => order.push('before'))
+      const task = entry.call(worker)
+      assert.ok(task instanceof Promise)
+      order.push('return')
+      const checked = task.then(() => assert.fail('Unexpected result after Worker exit'), error => {
+        order.push('reject')
+        assert.equal(error.name, 'Error')
+        assert.equal(error.code, 'ERR_WORKER_NOT_RUNNING')
+        assert.equal(error.message, 'Worker instance not running')
+        return error.code
+      })
+      queueMicrotask(() => order.push('after'))
+      observation.code = await checked
+      assert.deepEqual(order, ['return', 'before', 'reject', 'after'])
       break
     }
     default:

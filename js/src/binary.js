@@ -62,25 +62,68 @@ function invalidSource(value) {
   throw Object.assign(new TypeError(expected + ' Received ' + received), { code: 'ERR_INVALID_ARG_TYPE' })
 }
 
+function transcodeError(code, errno) {
+  throw Object.assign(new Error('Unable to transcode Buffer [' + code + ']'), { code, errno })
+}
+
+function transcodeEncoding(value) {
+  if (value == null || value === '') return 'utf8'
+  if ([4, 5, 6, 7, 8].includes(value.length)) {
+    switch (String.prototype.toLowerCase.call(value)) {
+      case 'utf8':
+      case 'utf-8': return 'utf8'
+      case 'utf16le':
+      case 'utf-16le':
+      case 'ucs2':
+      case 'ucs-2': return 'utf16le'
+      case 'binary':
+      case 'latin1': return 'latin1'
+      case 'ascii': return 'ascii'
+    }
+  }
+  transcodeError('U_ILLEGAL_ARGUMENT_ERROR', 1)
+}
+
+function transcodeText(data, from, to) {
+  if (from === 'ascii' || from === 'latin1') {
+    const value = Buffer.from(data).toString('latin1')
+    // Node 直接把单字节扩展到 UTF-16LE。其他目标使用 ASCII 解码的替代字符，不能截断最高位。
+    return from === 'ascii' && to !== 'utf16le' ? value.replace(/[\x80-\xff]/g, '\uFFFD') : value
+  }
+  // UTF-16LE 转成其他编码时只消费完整码元。两个 Unicode 编码互转使用严格解码。
+  const fatal = from !== to && (to === 'utf8' || to === 'utf16le')
+  if (from === 'utf16le' && to !== from && data.length % 2) data = data.subarray(0, -1)
+  if (fatal && !data.length) transcodeError('U_INVALID_CHAR_FOUND', 10)
+  const decoder = new TextDecoder(from === 'utf8' ? 'utf-8' : 'utf-16le', { ignoreBOM: true, fatal })
+  try {
+    return decoder.decode(data)
+  } catch (error) {
+    if (error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA') transcodeError('U_INVALID_CHAR_FOUND', 10)
+    throw error
+  }
+}
+
 function transcode(input, from, to) {
   if (typedArrayName(input) !== 'Uint8Array') invalidArgumentType('source', 'an instance of Buffer or Uint8Array', input)
-  const aliases = { 'utf-8': 'utf8', 'utf-16le': 'utf16le', 'ucs-2': 'utf16le', ucs2: 'utf16le', binary: 'latin1' }
-  const normalize = value => aliases[value.toLowerCase()] ?? value.toLowerCase()
-  from = normalize(from)
-  to = normalize(to)
-  const supported = ['ascii', 'latin1', 'utf8', 'utf16le']
-  if (!supported.includes(from) || !supported.includes(to)) {
-    throw Object.assign(new Error('Unsupported conversion'), { code: 'U_ILLEGAL_ARGUMENT_ERROR' })
-  }
-  const data = view(input)
-  const text = from === 'utf8' || from === 'utf16le'
-    ? new TextDecoder(from === 'utf8' ? 'utf-8' : 'utf-16le', { ignoreBOM: true }).decode(data)
-    : Buffer.from(data).toString(from)
+  if (!input.length) return Buffer.alloc(0)
+  from = transcodeEncoding(from)
+  to = transcodeEncoding(to)
+  const text = transcodeText(view(input), from, to)
+  // 转码结果独占恰好容纳输出的存储。对于目标编码无法表示的字符，ICU 略过默认可忽略码点，其他按码点替换。
   if (to === 'ascii' || to === 'latin1') {
     const limit = to === 'ascii' ? 127 : 255
-    return Buffer.from(Array.from(text, char => char.codePointAt(0) <= limit ? char.codePointAt(0) : 63))
+    const output = Buffer.alloc(text.length)
+    let size = 0
+    for (const char of text) {
+      const code = char.codePointAt(0)
+      if (code <= limit) output[size++] = code
+      else if (!/\p{Default_Ignorable_Code_Point}/u.test(char)) output[size++] = 63
+    }
+    return size === output.length ? output : Buffer.from(output.buffer.slice(0, size))
   }
-  return Buffer.from(text, to)
+  const result = Buffer.alloc(Buffer.byteLength(text, to))
+  result.write(text, to)
+  return result
 }
 
 export function installBuffer(api) {

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const http = require('node:http')
 const https = require('node:https')
 const { Stream, Readable, Writable, PassThrough } = require('node:stream')
-const { EventEmitter, once } = require('node:events')
+const { EventEmitter, once, errorMonitor } = require('node:events')
 
 // 输出消息是可写的 HTTP 流，不能把它当成通用 Writable 创建或读取。
 for (const [Type, Base] of [
@@ -27,12 +27,50 @@ outgoing.cork()
 assert.equal(outgoing.writableCorked, 1)
 outgoing.uncork()
 assert.equal(outgoing.writableCorked, 0)
-assert.throws(() => outgoing.pipe(), { code: 'ERR_STREAM_CANNOT_PIPE' })
-const errors = []
-outgoing.once('error', error => errors.push(error.code))
-assert.equal(outgoing.pipe(new PassThrough()), undefined)
-assert.deepEqual(errors, ['ERR_STREAM_CANNOT_PIPE'])
-assert.throws(() => outgoing.write('x'), { code: 'ERR_METHOD_NOT_IMPLEMENTED' })
+// 输出消息的 pipe 只向接收者同步派发错误。即使目标可以写，也不读取或修改目标流。
+const destination = new PassThrough()
+const pipe = http.OutgoingMessage.prototype.pipe
+const own = Object.getOwnPropertyDescriptor(http.OutgoingMessage.prototype, 'pipe')
+assert.ok(own.enumerable && own.writable && own.configurable)
+assert.equal(own.value.length, 0)
+function checkPipe(message) {
+  assert.equal(message.pipe, pipe)
+  assert.equal(Object.hasOwn(message, 'pipe'), false)
+  assert.throws(() => message.pipe(destination), {
+    code: 'ERR_STREAM_CANNOT_PIPE', name: 'Error', message: 'Cannot pipe, not readable',
+  })
+  const events = []
+  message.once(errorMonitor, error => events.push(error))
+  message.once('error', function (error) {
+    assert.equal(this, message)
+    events.push(error)
+  })
+  assert.equal(message.pipe(destination), undefined)
+  assert.equal(events.length, 2)
+  assert.equal(events[0], events[1])
+  const error = events[0]
+  assert.equal(error.constructor, Error)
+  assert.equal(String(error), 'Error [ERR_STREAM_CANNOT_PIPE]: Cannot pipe, not readable')
+  assert.equal(error.stack.split('\n')[0], String(error))
+  assert.equal(message.destroyed, false)
+  assert.equal(message.headersSent, false)
+  assert.equal(destination.writableLength, 0)
+  assert.equal(destination.writableEnded, false)
+}
+checkPipe(outgoing)
+const receiver = new EventEmitter()
+let delivered
+receiver.once('error', error => { delivered = error })
+assert.equal(pipe.call(receiver), undefined)
+assert.equal(delivered.code, 'ERR_STREAM_CANNOT_PIPE')
+assert.throws(() => pipe.call({}), TypeError)
+for (const op of ['write', 'end', 'flushHeaders']) {
+  assert.throws(() => outgoing[op]('x'), {
+    code: 'ERR_METHOD_NOT_IMPLEMENTED', message: 'The _implicitHeader() method is not implemented',
+  })
+}
+assert.throws(() => outgoing.write(null), { code: 'ERR_STREAM_NULL_VALUES' })
+assert.throws(() => outgoing.write(1), { code: 'ERR_INVALID_ARG_TYPE' })
 assert.throws(() => outgoing.setHeaders({}), { code: 'ERR_INVALID_ARG_TYPE' })
 const cookies = ['a=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT', 'b=2; Secure']
 const headers = new Headers(cookies.map(value => ['Set-Cookie', value]))
@@ -70,6 +108,11 @@ assert.ok(signal.aborted)
 // 用内存双工流承接真实 HTTP 字节，无需监听端口或访问远程服务。
 const socket = new PassThrough()
 const response = new http.ServerResponse({ method: 'GET', httpVersionMajor: 1, httpVersionMinor: 1 })
+checkPipe(response)
+assert.throws(() => response.write(new Uint16Array(1)), { code: 'ERR_INVALID_ARG_TYPE' })
+assert.throws(() => response.end({}), { code: 'ERR_INVALID_ARG_TYPE' })
+assert.equal(response.headersSent, false)
+assert.equal(response.writableEnded, false)
 const parts = []
 socket.on('data', data => parts.push(data))
 const assigned = once(response, 'socket')
@@ -87,17 +130,40 @@ assert.ok(response.getRawHeaderNames().includes('X-Repeat'))
 assert.throws(() => response.appendHeader('X-Repeat', 'bad\nvalue'), { code: 'ERR_INVALID_CHAR' })
 assert.equal(repeated.length, 3)
 response.writeHead(200)
+assert.equal(response.flushHeaders(), undefined)
+assert.equal(http.OutgoingMessage.prototype.flushHeaders.call(response), undefined)
 assert.throws(() => response.appendHeader('X', 'Y'), { code: 'ERR_HTTP_HEADERS_SENT' })
 const finish = once(response, 'finish')
 assert.equal(response.write, http.OutgoingMessage.prototype.write)
 assert.equal(http.OutgoingMessage.prototype.write.call(response, 'a'), true)
 assert.equal(response.write('b'), true)
-assert.equal(response.end('cd'), response)
+assert.equal(http.OutgoingMessage.prototype.end.call(response, Uint8Array.of(99, 100)), response)
 assert.equal(response.writableEnded, true)
 await finish
 assert.equal(response.writableFinished, true)
 const wire = Buffer.concat(parts).toString()
 assert.match(wire, /^HTTP\/1\.1 200 OK\r\n/)
+assert.equal(wire.match(/HTTP\/1\.1/g).length, 1)
 assert.ok(wire.endsWith('\r\n\r\nabcd'))
 socket.destroy()
+
+// 建连回调由本例控制。请求在套接字交付前可提交报头和正文，但不能提前发出 finish。
+const cancelled = new Error('connection cancelled')
+let connect
+const client = new http.ClientRequest({
+  host: 'unit.invalid', method: 'POST',
+  createConnection(options, callback) { connect = callback },
+})
+checkPipe(client)
+const rejects = once(client, 'error')
+assert.equal(client.flushHeaders(), undefined)
+assert.equal(client.headersSent, true)
+assert.equal(client.write('first'), true)
+assert.equal(client.end('last'), client)
+assert.equal(client.writableEnded, true)
+assert.equal(client.writableFinished, false)
+connect(cancelled)
+assert.equal((await rejects)[0], cancelled)
+client.destroy()
+destination.destroy()
 'ok'

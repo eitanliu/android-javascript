@@ -5,6 +5,7 @@ import { moveMessagePortToContext } from './vm-ports'
 import { pathModules } from './paths'
 import { invalidArgumentType } from './platform-operations'
 import { ResourceReference } from './resources'
+import { diagnostics } from './channels'
 import { uncaught } from './session-process'
 import { packWorkerData, unpackWorkerData } from './worker-data'
 import { SharedLink } from './worker-memory'
@@ -31,6 +32,7 @@ function fileName(file, evaluate) {
 
 function workerClass(request, enabled, environment, owner, variables) {
   let ordinal = 0
+  const created = diagnostics.channel('worker_threads')
   return class Worker extends EventEmitter {
     #id
     #threadId
@@ -44,7 +46,8 @@ function workerClass(request, enabled, environment, owner, variables) {
     constructor(filename, options = {}, origin) {
       super()
       const entry = fileName(filename, options.eval)
-      if (options.name != null && typeof options.name !== 'string') invalidArgumentType('options.name', 'of type string', options.name)
+      const name = options.name
+      if (name && typeof name !== 'string') invalidArgumentType('options.name', 'of type string', name)
       if (options.argv != null && !Array.isArray(options.argv)) invalidArgumentType('options.argv', 'an instance of Array', options.argv)
       const execArgv = workerArguments(process, options.execArgv)
       const scriptEnv = options.env
@@ -57,7 +60,7 @@ function workerClass(request, enabled, environment, owner, variables) {
           code: 'ERR_ACCESS_DENIED', permission: 'WorkerThreads', resource: '',
         })
       }
-      this.#name = options.name?.trim() || 'WorkerThread'
+      this.#name = name ? name.trim() : 'WorkerThread'
       const argv = (options.argv ?? []).map(String)
       const source = shareEnv ? process.env : scriptEnv ?? process.env
       const env = Object.fromEntries(Object.entries(source).map(([key, value]) => [key, String(value)]))
@@ -74,6 +77,11 @@ function workerClass(request, enabled, environment, owner, variables) {
       this.#stdio = workerStdio(request, this.#id, options)
       this.#reference.start()
       this.#listen(start.promise).catch(uncaught)
+      // 公开线程同步发布诊断通知，随后在下一轮发出进程事件。加载器专用端口不能暴露给用户监听器。
+      if (origin !== loaderThread) {
+        process.nextTick(() => process.emit('worker', this))
+        if (created.hasSubscribers) created.publish({ worker: this })
+      }
     }
 
     get threadId() { return this.#id < 0 ? -1 : this.#threadId }
@@ -112,13 +120,23 @@ function workerClass(request, enabled, environment, owner, variables) {
       } catch (error) {
         this.emit('error', error)
       } finally {
-        this.#inspector?.close()
-        this.#stdio.close()
-        this.#shared.close()
-        this.#reference.stop()
-        this.#id = -1
-        this.#done.resolve(status)
-        this.emit('exit', status)
+        // 最后一条消息已经派发。exit 监听器不能再收到消息，退出后也不保留用户闭包。
+        try {
+          this.removeAllListeners('message')
+          this.removeAllListeners('messageerror')
+        } finally {
+          this.#inspector?.close()
+          this.#stdio.close()
+          this.#shared.close()
+          this.#reference.stop()
+          this.#id = -1
+          this.#done.resolve(status)
+          try {
+            this.emit('exit', status)
+          } finally {
+            this.removeAllListeners()
+          }
+        }
       }
     }
 

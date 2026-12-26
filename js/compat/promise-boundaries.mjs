@@ -59,24 +59,53 @@ function workerProbe(operation) {
   const { isMainThread, parentPort } = require('node:worker_threads')
   if (isMainThread || !parentPort) throw Error('Expected a Worker')
   if (process.platform !== 'android' && !process.execArgv.includes('--no-addons')) throw Error('Expected --no-addons')
-  process.on('warning', () => {})
-  try {
-    if (operation === 'dlopen') process.dlopen()
-    else if (operation === 'execve') process.execve(null, null, null)
-    else throw Error('Unknown operation')
-  } catch (error) {
-    parentPort.postMessage({ name: error.name, code: error.code })
-    return
+  const assert = require('node:assert/strict')
+  const warnings = []
+  process.on('warning', value => {
+    if (value.message.startsWith('process.execve')) warnings.push([value.name, value.message])
+  })
+  const expected = operation === 'dlopen'
+    ? { name: 'Error', code: 'ERR_DLOPEN_DISABLED', message: 'Cannot load native addon because loading addons is disabled.' }
+    : { name: 'TypeError', code: 'ERR_WORKER_UNSUPPORTED_OPERATION', message: 'Calling process.execve is not supported in workers' }
+  const unreadable = new Proxy({}, {
+    get() {
+      throw new Error('Arguments must not be read before rejection')
+    },
+  })
+  let rejection
+  function check(error) {
+    rejection = { name: error.name, code: error.code, message: error.message }
+    assert.deepEqual(rejection, expected)
+    return true
   }
-  throw Error('Expected operation to be rejected')
+  if (operation === 'dlopen') {
+    assert.throws(() => process.dlopen(), check)
+    assert.throws(() => process.dlopen(unreadable, null), expected)
+  } else if (operation === 'execve') {
+    assert.throws(() => process.execve(null, null, null), check)
+    assert.throws(() => process.execve(null, unreadable, unreadable), expected)
+  } else throw Error('Unknown operation')
+  setImmediate(() => {
+    assert.deepEqual(warnings, operation === 'execve'
+      ? [['ExperimentalWarning', 'process.execve is an experimental feature and might change at any time']] : [])
+    parentPort.postMessage({ name: rejection.name, code: rejection.code })
+  })
 }
 
 async function observeRejection(require, operation, source) {
   const assert = require('node:assert/strict')
   if (operation === 'setEngine') {
-    // 非字符串 id 在进入底层引擎查找前即被拒绝，不给出任何引擎名称。
+    // 非字符串 id、错误 flags 和不可转换的 0n 均在进入底层引擎查找前被拒绝，不指定任何引擎名称。
     const crypto = require('node:crypto')
-    assert.throws(() => crypto.setEngine(42), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' })
+    assert.throws(() => crypto.setEngine(42, 'wrong'), {
+      name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE',
+      message: 'The "id" argument must be of type string. Received type number (42)',
+    })
+    assert.throws(() => crypto.setEngine('', 'x'.repeat(29)), {
+      name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE',
+      message: 'The "flags" argument must be of type number. Received type string (\'xxxxxxxxxxxxxxxxxxxxxxxxx...\')',
+    })
+    assert.throws(() => crypto.setEngine('', 0n), error => error instanceof TypeError && error.code === undefined)
     return { available: true, check: 'invalidEngineId', code: 'ERR_INVALID_ARG_TYPE' }
   }
   const { Worker } = require('node:worker_threads')
@@ -97,8 +126,8 @@ export function promiseBoundaryCases() {
   return [
     ['v8', 'promiseHooks', '系统引擎未公开 Promise 生命周期钩子。代理无法可靠观察 thenable 的实际完成时刻，附加 then 会改变未处理拒绝的归属。'],
     ['process', 'dlopen', '仅比较禁用扩展的拒绝结果，不传入模块或库路径。'],
-    ['process', 'execve', '仅比较 Worker 拒绝替换进程的错误码，不传入可执行路径或有效参数。'],
-    ['crypto', 'setEngine', '仅比较无效 id 的参数校验，不查找或切换引擎。'],
+    ['process', 'execve', '仅比较 Worker 拒绝替换进程的错误和一次性警告，不传入可执行路径或有效参数。'],
+    ['crypto', 'setEngine', '仅比较无效 id 和 flags 的参数校验，不查找或切换引擎。'],
   ].map(([moduleName, member, platformReason]) => {
     const path = moduleName + '.' + member
     const worker = moduleName === 'process' ? '(' + workerProbe.toString() + ')(' + JSON.stringify(member) + ')' : null

@@ -1,6 +1,6 @@
 import { inspect } from 'node-inspect-extracted'
 
-function failure(Type, code, message) {
+export function failure(Type, code, message) {
   const error = Object.assign(new Type(message), { code })
   Object.defineProperty(error, 'toString', {
     configurable: true, writable: true,
@@ -17,7 +17,11 @@ export function invalidArgumentType(name, expected, value) {
   else if (typeof value === 'function') received = 'function ' + value.name
   else if (typeof value === 'object') {
     const type = value.constructor?.name
-    received = type ? 'an instance of ' + type : inspect(value)
+    received = typeof type === 'string' && type ? 'an instance of ' + type : inspect(value, { depth: -1 })
+  } else if (typeof value === 'string') {
+    // 与 Node 的类型错误一致，先截取原始字符串，再根据单引号选择显示方式。
+    const text = value.length > 28 ? value.slice(0, 25) + '...' : value
+    received = 'type string (' + (text.includes("'") ? JSON.stringify(text) : "'" + text + "'") + ')'
   } else received = 'type ' + typeof value + ' (' + inspect(value) + ')'
   const kind = name.includes('.') ? 'property' : 'argument'
   throw failure(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "' + name + '" ' + kind + ' must be ' + expected + '. Received ' + received)
@@ -45,9 +49,8 @@ export function processOperations() {
     execve(execPath, args = [], env = process.env) {
       if (!warned) {
         warned = true
-        const warning = new Error('process.execve is an experimental feature and might change at any time')
-        warning.name = 'ExperimentalWarning'
-        process.emitWarning(warning)
+        process.emitWarning('process.execve is an experimental feature and might change at any time',
+          'ExperimentalWarning', undefined, undefined)
       }
       throw failure(TypeError, 'ERR_WORKER_UNSUPPORTED_OPERATION', 'Calling process.execve is not supported in workers')
     },

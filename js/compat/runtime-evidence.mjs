@@ -27,6 +27,10 @@ function inspectorEvents(module) {
 }
 
 export const runtimeEvidence = {
+  'parity-platform-arguments': {
+    'node:crypto.setEngine': 'error',
+    'node:util.convertProcessSignalToExitCode': 'call',
+  },
   'parity-repl-context': {
     'node:repl.start': 'call',
     'node:repl.REPLServer': 'constructor',
@@ -45,6 +49,18 @@ export const runtimeEvidence = {
     'node:worker_threads.Worker': 'constructor',
     'node:worker_threads.Worker.prototype.postMessage': 'event',
     'node:worker_threads.Worker.prototype.terminate': 'call',
+  },
+  'parity-worker-lifecycle': {
+    'node:worker_threads.Worker': 'constructor',
+    ...paths('worker_threads.Worker.prototype', 'call', 'eventNames listenerCount terminate'),
+    ...paths('worker_threads.Worker.prototype', 'event', 'on postMessage'),
+    ...paths('worker_threads.Worker.prototype', 'getter', 'threadId threadName'),
+    'node:worker_threads.Worker.prototype[Symbol.asyncDispose]': 'call',
+    'node:diagnostics_channel.channel': 'call',
+    'node:diagnostics_channel.Channel.prototype.subscribe': 'event',
+    'node:diagnostics_channel.Channel.prototype.unsubscribe': 'call',
+    'node:events.once': 'call',
+    'node:process.once': 'event',
   },
   'parity-http2-frames': {
     'node:http2.connect': 'call',
@@ -172,6 +188,7 @@ const hostFiles = new Map([
   ['parity-inspector-worker', 'parity-inspector-worker'],
   ['parity-inspector-protocol', 'parity-inspector-protocol'],
   ['parity-worker-delivery', 'parity-worker-delivery'],
+  ['parity-worker-lifecycle', 'parity-worker-lifecycle'],
   ['parity-module-register', 'parity-module-register'],
   ['parity-memory-module-register-files', 'parity-memory-module-register'],
   ['parity-vm-context', 'parity-vm-context'],

@@ -29,6 +29,7 @@ const portable = new Set(`
   buffer-tojson buffer-tostring-range buffer-tostring buffer-write buffer-writedouble buffer-writefloat
   buffer-writeint buffer-writeuint buffer-zero-fill-reset buffer-zero-fill
   buffer-indexof buffer-over-max-length buffer-stringlength string-decoder
+  icu-transcode
   async-local-storage-bind async-local-storage-exit-does-not-leak async-local-storage-isolation async-local-storage-snapshot
   diagnostics-channel-bind-store diagnostics-channel-safe-subscriber-errors
   diagnostics-channel-tracing-channel-promise-early-exit diagnostics-channel-tracing-channel-promise-error
@@ -166,6 +167,9 @@ const portable = new Set(`
 // 受限模块只运行已审阅的本地操作。HTTP/2 握手使用自带的双工流，Inspector 仅连接当前会话，均不监听端口。
 // 文件名和内容摘要必须同时匹配，上游更改需重新审阅。
 const localOnly = new Map([
+  // 仅构造 HTTP 输出消息或写入内存 Writable，不启动服务器、不拨号。
+  ['test/parallel/test-http-outgoing-proto.js', 'dbe1400a2a32fe8c002ffb7eccb35ae2578ae0eb77150c95dda5d436f163e0ea'],
+  ['test/parallel/test-http-outgoing-message-inheritance.js', '8747ca3f620ec71eac6ebd03d4aa602b9d946721270b991a0078076b293bbfd5'],
   // 只读取 worker_threads.isMainThread，端口 99999 必须在创建监听器之前被拒绝。
   ['test/parallel/test-inspector-open-port-integer-overflow.js', 'a74e9f302f7088e2b9ab3e203416df87ccba401f2ea950b1b037eb2f5e9c9c61'],
   ['test/parallel/test-tty-stdin-pipe.js', '71668ef2ea41ec5fdf0c4b4ea3a3c55fe7dfa0d15a7bc01b781f420534f9b288'],
@@ -228,7 +232,7 @@ for (const name of [
 }
 
 const compatibleImports = new Set([
-  'process', 'fs', 'fs/promises', 'inspector', 'worker_threads',
+  'process', 'fs', 'fs/promises', 'http', 'inspector', 'worker_threads',
   '_stream_duplex', '_stream_passthrough', '_stream_readable', '_stream_transform', '_stream_writable',
   'assert', 'assert/strict', 'async_hooks', 'buffer', 'diagnostics_channel', 'domain', 'events',
   'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/web', 'string_decoder',
@@ -370,8 +374,8 @@ function classify(filename, source, entry) {
     return ['native-addon', '需要原生扩展或嵌入接口']
   }
   const verifiedLocal = localOnly.get(filename) === entry.sha256
-  if (/^test\/internet\//.test(filename) || has(/^(?:net|http|https|tls|dgram|dns)(?:\/|$)/) ||
-      (!verifiedLocal && has(/^http2(?:\/|$)/))) {
+  if (/^test\/internet\//.test(filename) || has(/^(?:net|https|tls|dgram|dns)(?:\/|$)/) ||
+      (!verifiedLocal && has(/^(?:http|http2)(?:\/|$)/))) {
     return ['network', '需要单独控制网络、端口或证书']
   }
   if (/^test\/(?:pseudo-tty|system-ca|overlapped-checker)\//.test(filename) || has(/^tty$/) || /-(?:win32|darwin|linux|windows)-only/.test(filename)) {

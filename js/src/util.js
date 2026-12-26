@@ -6,7 +6,7 @@ import util from '@jspm/core/nodelibs/util'
 import { transferableAbortController, transferableAbortSignal } from './transfer'
 import { setTraceSigInt } from './signals'
 import { addAbortListener } from './event-target'
-import { invalidArgumentType } from './platform-operations'
+import { failure, invalidArgumentType } from './platform-operations'
 import stripAnsi from 'strip-ansi'
 import { constructorNames } from './properties'
 
@@ -387,6 +387,7 @@ function scheduled(fn, interval, limit, options = {}) {
 }
 
 export function utilityMethods(constants) {
+  const signalNames = Object.keys(constants).filter(name => /^SIG[A-Z0-9]+$/.test(name))
   const errors = new Map(NODE_SYSTEM_ERRORS.map(([code, [name, message]]) =>
     [constants[name] != null ? -constants[name] : code, [name, message]]))
   function systemError(code) {
@@ -422,8 +423,12 @@ export function utilityMethods(constants) {
       return scheduled(fn, interval, limit, options)
     },
     convertProcessSignalToExitCode(signal) {
-      if (typeof signal !== 'string' || !signal.startsWith('SIG') || !Object.hasOwn(constants, signal)) {
-        throw Object.assign(new TypeError('Unknown signal'), { code: 'ERR_INVALID_ARG_VALUE' })
+      if (!signalNames.includes(signal)) {
+        const choices = signalNames.map(name => "'" + name + "'").join(', ')
+        const value = inspect(signal)
+        const received = value.length > 128 ? value.slice(0, 128) + '...' : value
+        throw failure(TypeError, 'ERR_INVALID_ARG_VALUE',
+          "The argument 'signalCode' must be one of: " + choices + '. Received ' + received)
       }
       return 128 + constants[signal]
     },
