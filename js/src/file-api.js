@@ -2,6 +2,8 @@ import { invalidArgumentType } from './platform-operations'
 import { fileInteger, fileMode, ownership } from './file-metadata'
 import { pathModules } from './paths'
 import { constructorNames } from './properties'
+import { inspect } from 'node-inspect-extracted'
+import { checkAbort } from './file-writers'
 
 // 同步入口与回调入口共用参数槽。回调版多出最后一个回调，带默认形参的入口只公开默认值之前的长度。
 const signatures = {
@@ -49,24 +51,58 @@ function validatePath(value, label = 'path') {
   }
 }
 
+const flags = new Set([
+  'r', 'rs', 'sr', 'r+', 'rs+', 'sr+', 'w', 'wx', 'xw', 'w+', 'wx+', 'xw+',
+  'a', 'ax', 'xa', 'as', 'sa', 'a+', 'ax+', 'xa+', 'as+', 'sa+',
+])
+
+function validateFlags(value, name = 'flags') {
+  if (typeof value === 'number') fileInteger(name, value, -0x80000000, 0x7fffffff)
+  else if (value != null && !flags.has(value)) {
+    throw Object.assign(new TypeError("The argument 'flags' is invalid. Received " + inspect(value)), {
+      code: 'ERR_INVALID_ARG_VALUE',
+    })
+  }
+}
+
+function validateReadOptions(options) {
+  if (options == null || typeof options === 'function') return
+  if (typeof options !== 'object' && typeof options !== 'string') {
+    invalidArgumentType('options', 'one of type string or object', options)
+  }
+  const { signal, buffer } = options
+  if (signal !== undefined && typeof signal?.aborted !== 'boolean') {
+    invalidArgumentType('options.signal', 'an instance of AbortSignal', signal)
+  }
+  if (buffer !== undefined && typeof buffer !== 'function' && !ArrayBuffer.isView(buffer)) {
+    invalidArgumentType('options.buffer', 'of type function or an instance of Buffer, TypedArray, or DataView', buffer)
+  }
+}
+
 function validateOptions(name, args) {
   const options = args[1]
   if (name === 'open') {
-    if (typeof options === 'number' && (options | 0) !== options) {
-      throw Object.assign(new RangeError('Flags out of range'), { code: 'ERR_OUT_OF_RANGE' })
-    }
     if (args[2] != null) fileMode(args[2])
+    validateFlags(options)
   }
   if (name === 'readFile' || name === 'writeFile' || name === 'appendFile') {
     const config = name === 'readFile' ? options : args[2]
     const encoding = typeof config === 'string' ? config : config?.encoding
     if (encoding && encoding !== 'buffer' && !Buffer.isEncoding(encoding)) {
-      throw Object.assign(new TypeError('Unknown encoding: ' + encoding), { code: 'ERR_INVALID_ARG_VALUE' })
+      throw Object.assign(new TypeError("The argument 'encoding' is invalid encoding. Received " + inspect(encoding)), {
+        code: 'ERR_INVALID_ARG_VALUE',
+      })
     }
+    if (name === 'readFile') validateReadOptions(config)
   }
   if (name === 'access' && options != null) {
-    if (typeof options !== 'number') invalidArgumentType('mode', 'of type number', options)
-    if (!Number.isInteger(options) || options < 0 || options > 7) {
+    if (typeof options !== 'number') {
+      throw Object.assign(new TypeError('mode must be int32 or null/undefined'), { code: 'ERR_INVALID_ARG_TYPE' })
+    }
+    if (!Number.isFinite(options)) {
+      throw Object.assign(new RangeError('mode is out of range'), { code: 'ERR_OUT_OF_RANGE' })
+    }
+    if (Math.trunc(options) < 0 || Math.trunc(options) > 7) {
       throw Object.assign(new RangeError('mode is out of range: >= 0 && <= 7'), { code: 'ERR_OUT_OF_RANGE' })
     }
   }
@@ -76,6 +112,10 @@ function validateOptions(name, args) {
   if (name === 'mkdir' || name === 'rm' || name === 'rmdir' || name === 'readdir') {
     if (options?.recursive !== undefined && typeof options.recursive !== 'boolean') {
       invalidArgumentType('options.recursive', 'of type boolean', options.recursive)
+    }
+    if (name === 'mkdir') {
+      if (typeof options === 'number' || typeof options === 'string') fileMode(options)
+      else if (options?.mode !== undefined) fileMode(options.mode, 'options.mode')
     }
     if (name === 'rm' && options?.force !== undefined && typeof options.force !== 'boolean') {
       invalidArgumentType('options.force', 'of type boolean', options.force)
@@ -120,7 +160,63 @@ function defaultClose(error) {
   if (error) throw error
 }
 
-function callbackApi(name, slots, original) {
+// 路径为空不代表当前工作目录。与文件系统操作一致，路径错误异步交给回调。
+function emptyPath(name, value) {
+  if (value !== '' && !(ArrayBuffer.isView(value) && !value.byteLength)) return
+  const syscall = name === 'readFile' ? 'open' : name
+  return Object.assign(new Error("ENOENT: no such file or directory, " + syscall + " ''"), {
+    code: 'ENOENT', errno: -2, syscall, path: '',
+  })
+}
+
+function validateWrite(args) {
+  const [, data, options] = args
+  if (typeof data === 'string') {
+    if (typeof args[3] === 'string' && args[3].toLowerCase() === 'hex' && data.length % 2) {
+      const message = "The argument 'encoding' is invalid for data of length " + data.length + '. Received ' + inspect(args[3])
+      throw Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_VALUE' })
+    }
+    return
+  }
+  const object = typeof options === 'object'
+  const offset = (object ? options?.offset : options) ?? 0
+  const size = object ? options?.length : args[3]
+  const position = object ? options?.position : args[4]
+  fileInteger('offset', offset, 0, Number.MAX_SAFE_INTEGER)
+  const available = data.byteLength - offset
+  const length = typeof size === 'number' ? size : available
+  function range(name, expected, value) {
+    const message = 'The value of "' + name + '" is out of range. It must be ' + expected + '. Received ' + value
+    throw Object.assign(new RangeError(message), { code: 'ERR_OUT_OF_RANGE' })
+  }
+  if (available < 0) range('offset', '<= ' + data.byteLength, offset)
+  if (length > available) range('length', '<= ' + available, length)
+  if (length < 0) range('length', '>= 0', length)
+  fileInteger('length', length, 0, 0x7fffffff)
+  args[2] = offset
+  args[3] = length
+  args[4] = typeof position === 'number' ? position : null
+}
+
+function readInto(options, bytes) {
+  checkAbort(options.signal)
+  const factory = typeof options.buffer === 'function'
+  const view = factory ? options.buffer(bytes.length) : options.buffer
+  if (!ArrayBuffer.isView(view)) {
+    invalidArgumentType('options.buffer()', 'an instance of Buffer, TypedArray, or DataView', view)
+  }
+  if (bytes.length > view.byteLength) {
+    const name = factory ? 'options.buffer().byteLength' : 'options.buffer.byteLength'
+    const message = "The property '" + name + "' is smaller than the file size of " + bytes.length +
+      ' bytes. Received ' + view.byteLength
+    throw Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_VALUE' })
+  }
+  const buffer = Buffer.from(view.buffer, view.byteOffset, bytes.length)
+  buffer.set(bytes)
+  return options.encoding ? buffer.toString(options.encoding) : buffer
+}
+
+function callbackApi(name, slots, original, memory) {
   if (name === 'opendir') return signature(original, name, slots + 1)
   return signature(function (...args) {
     if (name === 'fchmod' || name === 'fchown') {
@@ -137,12 +233,71 @@ function callbackApi(name, slots, original) {
     }
     if (args.length > slots) args.length = slots
     validateFileCall(name, args)
+    if (name === 'readFile' && typeof args[0] !== 'number') {
+      try {
+        checkAbort(args[1]?.signal)
+      } catch (error) {
+        callback(error)
+        return
+      }
+      validateFlags(args[1]?.flag, 'options.flag')
+    }
+    if (name === 'access' || name === 'readFile' || name === 'open' || name === 'mkdir') {
+      const error = emptyPath(name, args[0])
+      if (error) {
+        setImmediate(callback, error)
+        return
+      }
+    }
+    // 内存卷把回调放入微任务。文件 I/O 完成通知需要等本轮微任务排空。
+    const done = memory ? (...values) => setImmediate(callback, ...values) : callback
+    if (name === 'readFile') {
+      const options = args[1]
+      if (options?.buffer !== undefined) {
+        original(args[0], { flag: options.flag ?? 'r' }, (error, bytes) => {
+          if (error) return done(error)
+          let data
+          try {
+            data = readInto(options, bytes)
+          } catch (error) {
+            return done(error)
+          }
+          done(null, data)
+        })
+      } else original(...args, done)
+      return
+    }
+    if (name === 'open') {
+      args[1] ??= 'r'
+      original(...args, done)
+      return
+    }
+    if (name === 'readv' || name === 'write') {
+      const input = args[1]
+      if (name === 'write') validateWrite(args)
+      else if (!input.length) {
+        const error = Object.assign(new Error('EINVAL: invalid argument, read'), { code: 'EINVAL', errno: -22, syscall: 'read' })
+        callback(error, 0, input)
+        return
+      } else if (typeof args[2] !== 'number') args[2] = null
+      original(...args, (error, count) => done(error, count || 0, input))
+      return
+    }
+    if (name === 'close') {
+      try {
+        original(args[0], error => done(error))
+      } catch (error) {
+        if (!memory || error.code !== 'EBADF') throw error
+        done(error)
+      }
+      return
+    }
     if (name === 'read' && args[1] == null) args[1] = {}
     // access 与没有新建目录路径的 mkdir 只传错误参数，不额外传递 undefined。
     if (name === 'access' || name === 'mkdir') {
       original(...args, (error, first) => {
-        if (name === 'mkdir' && first !== undefined) callback(error, first)
-        else callback(error)
+        if (name === 'mkdir' && first !== undefined) done(error, first)
+        else done(error)
       })
       return
     }
@@ -154,7 +309,7 @@ export function installFileApi(fs, memory) {
   constructorNames({ Dirent: fs.Dirent, Dir: fs.Dir, Utf8Stream: fs.Utf8Stream })
   signature(fs.Dirent, 'Dirent', 3)
   for (const [name, slots] of Object.entries(signatures)) {
-    fs[name] = callbackApi(name, slots, fs[name])
+    fs[name] = callbackApi(name, slots, fs[name], memory)
     // 宿主转译器以函数身份识别同步调用，因此保留原方法，仅还原公开签名。
     const key = name + 'Sync'
     signature(fs[key], key, defaults.has(name) ? 1 : slots)

@@ -8,7 +8,7 @@ import { pathModules } from './paths'
 import { fileHandles } from './file-handles'
 import { fileViews } from './file-views'
 import { creationMode, fileMode, fileStats, ownership, Stats, StatFs, timestamp } from './file-metadata'
-import { fileWatches } from './file-watch'
+import { fileWatches, installStatWatch } from './file-watch'
 import { installVolumeWatch } from './watch-api'
 import { utf8Stream } from './utf8-stream'
 import { hostOperation } from './host-sync'
@@ -17,7 +17,10 @@ import { installFileApi } from './file-api'
 
 // exists 的回调只接收布尔值，不使用普通的 error-first 回调约定。
 function installFilePromises(fs, memory = false) {
-  if (memory) installVolumeWatch(fs, rawPath)
+  if (memory) {
+    installVolumeWatch(fs, rawPath)
+    installStatWatch(fs, rawPath, async (file, bigint) => fs.statSync(file, { bigint }))
+  }
   const custom = Symbol.for('nodejs.util.promisify.custom')
   fs.exists = function exists(file, callback) {
     if (typeof callback !== 'function') invalidArgumentType('cb', 'of type function', callback)
@@ -150,15 +153,20 @@ export function fileSystem(request, root) {
     }
     return '/' + result.join('/') + (result.length && name.endsWith('/') ? '/' : '')
   }
-  const watches = fileWatches(request, filename)
+  const watches = fileWatches(request, filename, async (file, bigint) =>
+    fileStats(await perform('watchFile', file), { bigint }))
   const perform = async (op, file, ...args) => {
+    const polling = op === 'watchFile'
+    if (polling) op = 'stat'
     const target = filename(file)
     try {
       if (request.beforeFile) await request.beforeFile()
       if (op !== 'stat') await watches.ready()
       const local = views.lookup(op, target, args)
       if (local !== undefined) return local
-      const result = await request('fs', [op, target, ...args]).promise
+      const task = request('fs', [op, target, ...args])
+      if (polling) task.unref()
+      const result = await task.promise
       return op === 'readdir' ? views.list(target, result, args[0]) : result
     } catch (error) {
       error.syscall = op

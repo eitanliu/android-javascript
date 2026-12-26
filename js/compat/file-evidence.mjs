@@ -21,7 +21,20 @@ async function fileEntries(require) {
     })
   }
 
-  await io.mkdir(directory)
+  function call(name, ...args) {
+    return new Promise((resolve, reject) => {
+      let ready = false
+      const result = fs[name](...args, (error, ...values) => {
+        if (!ready) return reject(Error('Early callback for ' + name))
+        if (error) reject(error)
+        else resolve(values)
+      })
+      assert.equal(result, undefined)
+      queueMicrotask(() => { ready = true })
+    })
+  }
+
+  assert.deepEqual(await call('mkdir', directory), [])
   try {
     assert.equal(await exists(filename), false)
     const output = fs.createWriteStream(filename)
@@ -30,6 +43,27 @@ async function fileEntries(require) {
     output.end('第二行')
     await finished
     assert.equal(output.bytesWritten, expected.length)
+    assert.deepEqual(await call('access', filename), [])
+    assert.deepEqual(await call('mkdir', directory, { recursive: true }), [])
+    const storage = new Uint8Array(expected.length + 2).fill(0xff)
+    const [view] = await call('readFile', filename, { buffer: storage.subarray(1, -1) })
+    assert.ok(Buffer.isBuffer(view))
+    assert.equal(view.buffer, storage.buffer)
+    assert.equal(view.byteOffset, 1)
+    assert.deepEqual(view, expected)
+    assert.equal(storage[0], 0xff)
+    assert.equal(storage.at(-1), 0xff)
+    let size
+    const [text] = await call('readFile', filename, {
+      encoding: 'utf8',
+      buffer(length) {
+        size = length
+        return Buffer.alloc(length)
+      },
+    })
+    assert.equal(size, expected.length)
+    assert.equal(text, expected.toString())
+    await assert.rejects(call('readFile', filename, { buffer: Buffer.alloc(1) }), { code: 'ERR_INVALID_ARG_VALUE' })
     assert.equal(await exists(filename), true)
     assert.equal(await io.access(filename, fs.constants.R_OK), undefined)
     assert.deepEqual(await io.readdir(directory), ['note.txt'])
@@ -49,13 +83,20 @@ async function fileEntries(require) {
     }
 
     // 回调入口独立打开描述符，避免把 FileHandle.close() 的成功误作 fs.close 的证据。
-    const fd = await new Promise((resolve, reject) => {
-      fs.open(filename, 'r', (error, value) => error ? reject(error) : resolve(value))
-    })
-    await new Promise((resolve, reject) => {
-      const result = fs.close(fd, error => error ? reject(error) : resolve())
-      assert.equal(result, undefined)
-    })
+    const [fd] = await call('open', filename, 'r+')
+    try {
+      const data = Buffer.from('!abc?')
+      const [written, original] = await call('write', fd, data, { offset: 1, length: 3, position: 0 })
+      assert.equal(written, 3)
+      assert.equal(original, data)
+      const buffers = [Buffer.alloc(1), Buffer.alloc(2)]
+      const [count, result] = await call('readv', fd, buffers, 0)
+      assert.equal(count, 3)
+      assert.equal(result, buffers)
+      assert.equal(Buffer.concat(buffers).toString(), 'abc')
+    } finally {
+      assert.deepEqual(await call('close', fd), [])
+    }
     await assert.rejects(new Promise((resolve, reject) => {
       fs.fstat(fd, (error, value) => error ? reject(error) : resolve(value))
     }), { code: 'EBADF' })
@@ -68,6 +109,7 @@ async function fileEntries(require) {
 
 export function fileEvidenceCases() {
   const apis = [
+    'node:fs.access', 'node:fs.mkdir', 'node:fs.readFile', 'node:fs.open', 'node:fs.readv', 'node:fs.write',
     'node:fs.close', 'node:fs.createWriteStream', 'node:fs.exists',
     'node:fs.promises.access', 'node:fs.promises.open', 'node:fs.promises.readdir', 'node:fs.promises.realpath',
   ]

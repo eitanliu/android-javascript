@@ -95,15 +95,16 @@ export function fileInteger(name, value, min, max) {
   return value
 }
 
-export function fileMode(value) {
+export function fileMode(value, name = 'mode') {
   if (typeof value === 'string') {
     if (!/^[0-7]+$/.test(value)) {
-      const message = "The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received " + inspect(value)
+      const key = name.includes('.') ? 'property' : 'argument'
+      const message = "The " + key + " '" + name + "' must be a 32-bit unsigned integer or an octal string. Received " + inspect(value)
       throw Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_VALUE' })
     }
     value = Number.parseInt(value, 8)
   }
-  return fileInteger('mode', value ?? undefined, 0, 0xffffffff) + 0
+  return fileInteger(name, value ?? undefined, 0, 0xffffffff) + 0
 }
 
 // 只影响当前会话后续创建的文件，不调用进程全局的 umask。

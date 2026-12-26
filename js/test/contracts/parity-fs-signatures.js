@@ -42,4 +42,42 @@ assert.throws(() => fs.write(null, 'test', unreachable), { code: 'ERR_INVALID_AR
 assert.throws(() => fs.access('test', 8, unreachable), { code: 'ERR_OUT_OF_RANGE' })
 assert.throws(() => fs.mkdir('test', { recursive: 1 }, unreachable), { code: 'ERR_INVALID_ARG_TYPE' })
 assert.throws(() => fs.close(-1, unreachable), { code: 'ERR_OUT_OF_RANGE' })
+
+// 空路径没有对应文件。错误异步到达，即便在内存卷里也不能把它解释为根目录。
+for (const input of ['', Buffer.alloc(0)]) {
+  assert.equal(await new Promise(resolve => fs.exists(input, resolve)), false)
+  for (const name of ['access', 'readFile', 'open', 'mkdir']) {
+    let afterMicrotask = false
+    const args = await new Promise(resolve => {
+      fs[name](input, (...values) => resolve([afterMicrotask, ...values]))
+      queueMicrotask(() => { afterMicrotask = true })
+    })
+    assert.equal(args.length, 2)
+    assert.equal(args[0], true)
+    assert.equal(args[1].code, 'ENOENT')
+    assert.equal(args[1].errno, -2)
+    assert.equal(args[1].path, '')
+    assert.equal(args[1].syscall, name === 'readFile' ? 'open' : name)
+  }
+}
+
+// 预中止的路径读取和空向量读取同步完成，不提交任何文件请求。
+const signal = AbortSignal.abort('stop')
+let aborted
+fs.readFile('', { signal }, error => { aborted = error })
+assert.equal(aborted.code, 'ABORT_ERR')
+assert.equal(aborted.cause, signal.reason)
+const buffers = []
+let vector
+fs.readv(0x7fffffff, buffers, (...values) => { vector = values })
+assert.equal(vector[0].code, 'EINVAL')
+assert.equal(vector[0].syscall, 'read')
+assert.equal(vector[1], 0)
+assert.equal(vector[2], buffers)
+assert.throws(() => fs.open('', 'wrong', unreachable), { code: 'ERR_INVALID_ARG_VALUE' })
+assert.throws(() => fs.readFile('', { signal: {} }, unreachable), { code: 'ERR_INVALID_ARG_TYPE' })
+assert.throws(() => fs.readFile('', { buffer: {} }, unreachable), { code: 'ERR_INVALID_ARG_TYPE' })
+assert.throws(() => fs.mkdir('', { mode: -1 }, unreachable), { code: 'ERR_OUT_OF_RANGE' })
+assert.throws(() => fs.write(0x7fffffff, Buffer.alloc(1), { length: 2 }, unreachable), { code: 'ERR_OUT_OF_RANGE' })
+assert.throws(() => fs.write(0x7fffffff, 'f', null, 'hex', unreachable), { code: 'ERR_INVALID_ARG_VALUE' })
 'ok'

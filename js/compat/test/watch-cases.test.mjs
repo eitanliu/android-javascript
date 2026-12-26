@@ -17,6 +17,11 @@ test('watchCasesSeparateErrorsFromDelivery', async () => {
       }
     }
   }
+  const poll = cases.filter(item => item.id.startsWith('behavior/watch-poll-'))
+  assert.deepEqual(poll.map(item => item.mode), ['memory', 'files'])
+  for (const item of poll) {
+    assert.deepEqual(item.verifiedApis, ['node:fs.watchFile', 'node:fs.unwatchFile', 'node:process.getActiveResourcesInfo'])
+  }
   for (const row of await executeSuite(new NodeReferenceAdapter(), cases)) {
     assert.equal(row.status, 'pass', row.error?.message)
     assert.equal(row.value, 'ok')
