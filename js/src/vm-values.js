@@ -282,9 +282,14 @@ export function contextValues(root, remote, ports, slots) {
       input = undefined
     }
   }
-  function done(value) {
-    if (value instanceof types.Promise) return value.then(done, failed)
+  function done(value, repl = false) {
+    if (!repl && value instanceof types.Promise) return value.then(done, failed)
     try {
+      // REPL 只显示表达式的直接结果。不能跨 isolate 返回 Promise 本身，也不能让它阻塞后续点命令和 EOF。
+      if (repl && value instanceof types.Promise) {
+        types.Promise.prototype.then.call(value, undefined, () => {})
+        unsupported('a Promise')
+      }
       return stringify({ graph: pack(value) })
     } catch (error) {
       return failed(error)
@@ -305,11 +310,11 @@ export function contextValues(root, remote, ports, slots) {
     thrown = true
     throw new types.Error('Context script failed')
   }
-  function finish() {
+  function finish(repl = false) {
     const value = completion
     const rejected = thrown
     begin()
-    return rejected ? failed(value) : done(value)
+    return rejected ? failed(value) : done(value, repl)
   }
   return {
     pack, unpack, done, failed, begin, finish, trap,

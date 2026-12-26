@@ -1,7 +1,7 @@
 import { parse } from 'acorn'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
-import { hostMethod, hostOperation, operationTarget } from './host-sync'
+import { hostMethod, hostOperation } from './host-sync'
 import { contextValues, prepareRealm } from './vm-values'
 import { contextPorts } from './vm-ports'
 
@@ -337,7 +337,7 @@ function contextSource(script, helper) {
     }
     cursor = node.end
   }
-  parts.push(code.slice(cursor), '\n;', helper, '.finish()')
+  parts.push(code.slice(cursor), '\n;', helper, program.repl ? '.finish(true)' : '.finish()')
   // 系统求值入口会强制严格模式。普通脚本用子上下文自己的间接 eval，顶层词法声明仍留在持久脚本环境。
   const source = parts.join('')
   return globals + (strict || lexical ? source : helper + '.evaluate(' + JSON.stringify(source) + ')')
@@ -504,7 +504,12 @@ export function createVM(request) {
     const slots = new Map()
     const context = initialize(Object.create(null), slots)
     return {
-      context, slots, evaluate: operationTarget(runInContext),
+      context, slots,
+      evaluate(code, sandbox, filename) {
+        const script = new Script(code, { filename })
+        programs.get(script).repl = true
+        return run(script, sandbox)
+      },
       close: () => release(stateFor(context)),
     }
   }

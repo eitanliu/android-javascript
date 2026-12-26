@@ -20,6 +20,46 @@ import org.junit.Test
 class VmContextTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 独立 REPL 无法跨 isolate 显示真实 Promise，明确报告不支持并继续处理退出、清空和输入结束。
+    @Test
+    fun replPromiseDoesNotBlockShutdown() = runBlocking {
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(timeoutMillis = 15000)).use { session ->
+                val result = session.execute(
+                    """
+                    const assert = require('node:assert/strict')
+                    const { once } = require('node:events')
+                    const { PassThrough } = require('node:stream')
+                    const repl = require('node:repl')
+                    const vm = require('node:vm')
+                    for (const suffix of ['', '\n.exit\n', '\n.clear\n40 + 2\n.exit\n']) {
+                      const input = new PassThrough()
+                      const output = new PassThrough()
+                      const server = repl.start({ input, output, terminal: false })
+                      try {
+                        const answer = await vm.runInContext('Promise.resolve(42)', server.context)
+                        assert.equal(answer, 42)
+                        const done = once(server, 'exit')
+                        const source = 'new Promise(() => {})' + suffix
+                        if (suffix) input.write(source)
+                        else input.end(source)
+                        await done
+                        assert.equal(server.lastError.code, 'ERR_VM_UNSUPPORTED_VALUE')
+                        if (suffix.includes('.clear')) assert.equal(server.last, 42)
+                      } finally {
+                        server.close()
+                        input.destroy()
+                        output.destroy()
+                      }
+                    }
+                    'ok'
+                    """.trimIndent(),
+                )
+                assertEquals("ok", result)
+            }
+        }
+    }
+
     private suspend fun SessionContexts.evaluate(
         id: Int,
         source: String,
