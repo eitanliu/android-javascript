@@ -493,10 +493,11 @@ for (const name of fs.readdirSync(exits).filter(file => file.endsWith('.js'))) {
 // 每份契约都从普通 Node 进程开始，并确认最后一个异步断言已经完成。
 async function runContract(name, source) {
   const { NodeReferenceAdapter } = await import('../../compat/node.mjs')
-  const { inspectorEventFlags } = await import('../../compat/protocol.mjs')
+  const { inspectorEventFlags, inspectorResourceFlag } = await import('../../compat/protocol.mjs')
   const adapter = new NodeReferenceAdapter()
   await adapter.initialize()
-  const flags = name === 'parity-inspector-protocol.js' ? inspectorEventFlags : []
+  const flags = name === 'parity-inspector-protocol.js' ? inspectorEventFlags :
+    name === 'parity-inspector-network-resource.js' ? [inspectorResourceFlag] : []
   const terminal = name === 'parity-tty-loopback.js' || name === 'parity-tty-cancel.js'
   const result = await adapter.execute({
     id: terminal ? 'behavior/' + name.slice(0, -3) : name,

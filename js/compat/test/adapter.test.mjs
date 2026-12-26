@@ -8,21 +8,29 @@ function job(id, source, options = {}) {
   return { id, filename: 'cases/' + id + '.cjs', source, ...options }
 }
 
-// 只启用手工事件所需的两个实验选项，不能把其它启动参数转发给原生进程或设备脚本。
+// 协议事件与内存资源开关独立下发，不能把其它启动参数转发给原生进程或设备脚本。
 test('inspectorEventsRequireExplicitFlags', async () => {
   const flags = ['--experimental-network-inspection', '--experimental-storage-inspection']
+  const resource = '--experimental-inspector-network-resource'
   const source = "return process.execArgv.filter(flag => flag !== '--no-warnings')"
   const input = [job('ordinary', source), job('events', source, {
     flags: [...flags, '--experimental-webstorage', '--not-a-node-option'],
-  })]
-  const [ordinary, events] = await executeSuite(new NodeReferenceAdapter(), input)
+  }), job('resources', source, { flags: [resource, '--not-a-node-option', resource] })]
+  const [ordinary, events, resources] = await executeSuite(new NodeReferenceAdapter(), input)
   assert.equal(ordinary.status, 'pass')
   assert.deepEqual(JSON.parse(ordinary.value), [])
   assert.equal(events.status, 'pass')
   assert.deepEqual(JSON.parse(events.value), flags)
+  assert.equal(resources.status, 'pass')
+  assert.deepEqual(JSON.parse(resources.value), [resource])
+  assert.ok(!deviceSource(input[0]).includes(resource))
+  assert.ok(!deviceSource(input[1]).includes(resource))
+  assert.ok(deviceSource(input[2]).includes(resource))
+  assert.doesNotMatch(deviceSource(input[2]), /not-a-node-option/)
   for (const name of flags) {
     assert.ok(!deviceSource(input[0]).includes(name))
     assert.ok(deviceSource(input[1]).includes(name))
+    assert.ok(!deviceSource(input[2]).includes(name))
   }
   assert.doesNotMatch(deviceSource(input[1]), /experimental-webstorage|not-a-node-option/)
 })

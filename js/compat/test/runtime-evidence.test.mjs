@@ -29,6 +29,29 @@ test('runtimeEvidenceSeparatesLoaderCases', async () => {
   assert.ok(cases.some(item => item.modules.includes('node:vm') && item.category === 'integration'))
 })
 
+// 默认告警与实际读取属于不同条件，域对象只关联两份契约共同核验的子方法。
+test('inspectorResourceEvidenceRequiresReadback', async () => {
+  const cases = await runtimeCases()
+  const disabled = cases.find(item => item.id === 'behavior/parity-inspector-events')
+  const enabled = cases.find(item => item.id === 'integration/parity-inspector-network-resource')
+  assert.equal(disabled.flags, undefined)
+  assert.deepEqual(enabled.flags, ['--experimental-inspector-network-resource'])
+  for (const module of ['node:inspector', 'node:inspector/promises']) {
+    const id = module + '.NetworkResources'
+    assert.equal(disabled.verificationTypes[id], 'warning')
+    assert.equal(enabled.verificationTypes[id], 'call')
+    assert.equal(disabled.verifiedBranches[id], 'NetworkResources.put')
+    assert.equal(enabled.verifiedBranches[id], disabled.verifiedBranches[id])
+    assert.equal(enabled.verificationTypes[module + '.Session.prototype.post'], 'call')
+    assert.equal(enabled.verificationTypes[module + '.Network'], undefined)
+    assert.equal(disabled.verifiedBranches[module + '.Network'], 'Network.loadingFinished')
+    assert.equal(disabled.verifiedBranches[module + '.DOMStorage'], 'DOMStorage.domStorageItemsCleared')
+  }
+  assert.match(enabled.source, /Network\.loadNetworkResource/)
+  assert.match(enabled.source, /IO\.read/)
+  assert.match(enabled.source, /IO\.close/)
+})
+
 // 只核对显式用到的继承方法和别名，不用会话构造成功推断其他接口的结果。
 test('runtimeEvidenceLimitsInheritedAndConditionalPaths', () => {
   const inspector = runtimeEvidence['parity-inspector-session']

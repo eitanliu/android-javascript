@@ -10,13 +10,14 @@ const command = (session, method, params) => session instanceof promises.Session
     session.post(method, params, (error, result) => error ? reject(error) : resolve(result))
   })
 
+assert.equal(process.execArgv.includes('--experimental-inspector-network-resource'), false)
 for (const api of [inspector, promises]) {
   const { Session } = api
   assert.equal(api.url(), undefined)
   assert.throws(() => api.waitForDebugger(), { code: 'ERR_INSPECTOR_NOT_ACTIVE' })
   assert.throws(() => api.Network.loadingFinished('invalid'), { code: 'ERR_INVALID_ARG_TYPE' })
   assert.throws(() => api.DOMStorage.domStorageItemsCleared(null), { code: 'ERR_INVALID_ARG_TYPE' })
-  if (!process.execArgv.includes('--experimental-inspector-network-resource')) {
+  {
     let warning
     function observe(value) {
       if (value.message.includes('--experimental-inspector-network-resource')) warning = value
@@ -52,6 +53,10 @@ for (const api of [inspector, promises]) {
   const receive = ({ params }) => resource.emit('record', params.type, params.args[0].value)
   session.connect()
   try {
+    await assert.rejects(command(session, 'Network.loadNetworkResource', { url: 'data:text/plain,local' }), {
+      code: 'ERR_INSPECTOR_COMMAND',
+      message: /Network resource loading is not enabled.*--experimental-inspector-network-resource flag to be set/,
+    })
     await command(session, 'Runtime.discardConsoleEntries')
     await command(session, 'Runtime.enable')
     const order = []

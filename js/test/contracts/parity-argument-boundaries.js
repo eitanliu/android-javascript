@@ -50,6 +50,7 @@ const delayError = {
   message: 'The "delay" argument must be of type number. Received type string (\'1\')',
 }
 await assert.rejects(timers.setTimeout('1', null, null), delayError)
+assert.equal(timers.scheduler, require('node:timers').promises.scheduler)
 await assert.rejects(timers.scheduler.wait('1'), delayError)
 await assert.rejects(timers.setInterval('1').next(), delayError)
 

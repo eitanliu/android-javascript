@@ -3,11 +3,13 @@ import { posix } from 'node:path'
 export const runtimeVersion = 'v24.24.0'
 export const statuses = new Set(['pass', 'fail', 'skip', 'timeout', 'crash', 'error'])
 
-// 两端只接受显式声明的手工协议事件开关。不会将用例提供的任意命令行参数传给运行器。
+// 两端只接受已核验的 Inspector 开关。资源注册不随协议事件自动开启。
 export const inspectorEventFlags = Object.freeze(['--experimental-network-inspection', '--experimental-storage-inspection'])
+export const inspectorResourceFlag = '--experimental-inspector-network-resource'
+const inspectorFlags = [...inspectorEventFlags, inspectorResourceFlag]
 
 export function eventFlags(test) {
-  return Array.isArray(test.flags) ? inspectorEventFlags.filter(flag => test.flags.includes(flag)) : []
+  return Array.isArray(test.flags) ? inspectorFlags.filter(flag => test.flags.includes(flag)) : []
 }
 
 // 同一条用例在各端使用相同 ID 和源码。测试文件及附件只写入该用例的临时目录。

@@ -44,7 +44,8 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
         val process = script == "host-contracts/process-query.js"
         val datagram = script == "host-contracts/udp-sync.js"
         val commands = script == "host-contracts/child-commands.js"
-        val root = if (commands || !memory && !reserved && !process && !datagram && script.startsWith("host-contracts/")) {
+        val inspectorResource = script == "host-contracts/parity-inspector-network-resource.js"
+        val root = if (commands || !memory && !reserved && !process && !datagram && !inspectorResource && script.startsWith("host-contracts/")) {
             Files.createTempDirectory(context.cacheDir.toPath(), "contract").toFile()
         } else null
         try {
@@ -92,6 +93,8 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                 runtime.openSession(options).use { session ->
                     if (script == "host-contracts/parity-inspector-protocol.js") {
                         session.execute("process.execArgv.push('--experimental-network-inspection', '--experimental-storage-inspection')")
+                    } else if (inspectorResource) {
+                        session.execute("process.execArgv.push('--experimental-inspector-network-resource')")
                     }
                     assertEquals(script, "ok", session.execute(source))
                 }

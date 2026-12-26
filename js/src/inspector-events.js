@@ -119,8 +119,24 @@ export const NetworkResources = {
     }
     if (typeof url !== 'string') invalidArgumentType('url', 'of type string', url)
     if (typeof data !== 'string') invalidArgumentType('data', 'of type string', data)
-    resources.set(url, data)
+    resources.set(url, Buffer.from(data, 'utf8'))
   },
+}
+
+function resourceInteger(value, fallback) {
+  if (value === undefined) return fallback
+  if (!Number.isInteger(value) || value < -2147483648 || value > 2147483647) {
+    throw commandError('Invalid parameters', -32602)
+  }
+  return value
+}
+
+// 协议按 UTF-8 字节定位。切片边缘不完整的码点不进入返回字符串，游标仍按请求字节数移动。
+function resourceText(bytes, start, size) {
+  let end = size < 0 ? bytes.length : Math.min(start + size, bytes.length)
+  while (start < end && (bytes[start] & 0xc0) === 0x80) start++
+  while (end > start && end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--
+  return bytes.toString('utf8', start, end)
 }
 
 export class LocalEvents {
@@ -173,24 +189,26 @@ export class LocalEvents {
     if (method === 'Network.loadNetworkResource') {
       const url = parameter(params.url)
       if (!enabled('inspector-network-resource')) {
-        throw commandError('Network resource loading is not enabled. This feature is experimental and requires --experimental-inspector-network-resource')
+        throw commandError('Network resource loading is not enabled. This feature is experimental and requires ' +
+          '--experimental-inspector-network-resource flag to be set.')
       }
-      if (!resources.has(url)) return { resource: { success: false } }
-      this.#offsets.set(url, 0)
+      if (!resources.get(url)?.length) return { resource: { success: false } }
       return { resource: { success: true, stream: url } }
     }
     if (enabled('inspector-network-resource') && (method === 'IO.read' || method === 'IO.close')) {
       const handle = parameter(params.handle)
       if (method === 'IO.close') {
-        this.#offsets.delete(handle)
+        resources.delete(handle)
         return {}
       }
-      if (!this.#offsets.has(handle)) return { data: '', eof: true }
-      const value = resources.get(handle)
-      const start = params.offset ?? this.#offsets.get(handle)
-      const data = value.slice(start, start + (params.size ?? value.length))
-      this.#offsets.set(handle, start + data.length)
-      return { data, eof: !data }
+      // 句柄只在脚本注册表内查找，不把名称解析为路径或网络地址。
+      const start = resourceInteger(params.offset, this.#offsets.get(handle) ?? 0)
+      // Node 的单次默认读取长度不限制资源总长，也不限制显式请求的长度。
+      const size = resourceInteger(params.size, 1 << 20)
+      const bytes = resources.get(handle)
+      if (!bytes || start < 0 || start >= bytes.length) return { data: '', eof: true }
+      if (params.offset === undefined) this.#offsets.set(handle, start + size)
+      return { data: resourceText(bytes, start, size), eof: false }
     }
     if (enabled('storage-inspection')) {
       if (method === 'DOMStorage.enable') {

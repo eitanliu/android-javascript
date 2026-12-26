@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { inspectorEventFlags } from './protocol.mjs'
+import { inspectorEventFlags, inspectorResourceFlag } from './protocol.mjs'
 
 // 只登记脚本实际调用或断言的公开路径。模块别名、未调用的继承方法和未启用的实验分支不随之计入。
 function paths(module, type, names) {
@@ -12,7 +12,8 @@ function inspectorEvents(module) {
   return {
     ...paths(module, 'call', 'url'),
     ...paths(module, 'error', 'waitForDebugger Network DOMStorage'),
-    ...paths(module, 'event', 'console NetworkResources'),
+    ...paths(module, 'event', 'console'),
+    ...paths(module, 'warning', 'NetworkResources'),
     ...paths(module, 'constructor', 'Session'),
     ...paths(session, 'constructor', 'EventEmitterAsyncResource'),
     ...paths(session, 'call', 'init getEventListeners getMaxListeners setMaxListeners listenerCount'),
@@ -121,6 +122,10 @@ export const runtimeEvidence = {
   'parity-inspector-events': {
     ...inspectorEvents('inspector'),
     ...inspectorEvents('inspector/promises'),
+  },
+  'parity-inspector-network-resource': {
+    ...paths('inspector', 'call', 'NetworkResources Session.prototype.connect Session.prototype.post Session.prototype.disconnect'),
+    ...paths('inspector/promises', 'call', 'NetworkResources Session.prototype.connect Session.prototype.post Session.prototype.disconnect'),
   },
   'parity-inspector-protocol': {
     ...paths('inspector', 'event', 'Network DOMStorage'),
@@ -243,6 +248,7 @@ const hostFiles = new Map([
   ['parity-memory-v8-coverage', 'parity-memory-v8-coverage'],
   ['parity-inspector-worker', 'parity-inspector-worker'],
   ['parity-inspector-protocol', 'parity-inspector-protocol'],
+  ['parity-inspector-network-resource', 'parity-inspector-network-resource'],
   ['parity-worker-blob', 'parity-worker-blob'],
   ['parity-worker-delivery', 'parity-worker-delivery'],
   ['parity-worker-lifecycle', 'parity-worker-lifecycle'],
@@ -285,6 +291,23 @@ export async function runtimeCases() {
     }
     if (name === 'parity-inspector-worker') item.mode = 'worker-inspector'
     if (name === 'parity-inspector-protocol') item.flags = [...inspectorEventFlags]
+    if (name === 'parity-inspector-network-resource') item.flags = [inspectorResourceFlag]
+    if (name === 'parity-inspector-events' || name === 'parity-inspector-protocol') {
+      // 清单只收录域对象。按两份用例共同核验的实际成员关联错误和通知，实验开关单独记录。
+      item.verifiedBranches = {
+        'node:inspector.Network': 'Network.loadingFinished',
+        'node:inspector.DOMStorage': 'DOMStorage.domStorageItemsCleared',
+        'node:inspector/promises.Network': 'Network.loadingFinished',
+        'node:inspector/promises.DOMStorage': 'DOMStorage.domStorageItemsCleared',
+      }
+    }
+    if (name === 'parity-inspector-events' || name === 'parity-inspector-network-resource') {
+      item.verifiedBranches = {
+        ...item.verifiedBranches,
+        'node:inspector.NetworkResources': 'NetworkResources.put',
+        'node:inspector/promises.NetworkResources': 'NetworkResources.put',
+      }
+    }
     if (name === 'parity-memory-v8-coverage') {
       item.coverageDirectory = 'coverage'
       item.measurement = { node: 'V8 原生覆盖计数', android: '项目模块源码插桩计数' }
