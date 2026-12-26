@@ -72,6 +72,12 @@ module.exports = {
   'loader/stars.mjs': "export * from './one.mjs'; export * from './two.mjs'",
   // 多条路径指向同一个绑定时仍有唯一导出。不同绑定即使值相同也保持歧义。
   'loader/origin.mjs': 'let a = 1; export { a as left, a as right }; export function bump() { a++ }',
+  'loader/random.mjs': `
+    import { randomBytes } from 'node:crypto'
+    export function bytes(n = 32) { return randomBytes(n) }
+    export const token = n => randomBytes(n).toString('hex')
+  `,
+  'loader/large-random.mjs': "import { bytes } from './random.mjs'; export const size = bytes(131072).length",
   'loader/path-a.mjs': "export { left as shared } from './origin.mjs'; export * as ns from './origin.mjs'",
   'loader/path-b.mjs': "import * as ns from './origin.mjs'; import { right } from './origin.mjs'; export { right as shared, ns }",
   'loader/diamond.mjs': "export * from './path-a.mjs'; export * from './path-b.mjs'",
@@ -193,6 +199,11 @@ module.exports = {
       assert.equal(right.next(), left)
       assert.throws(() => require('./early.mjs'), ReferenceError)
       assert.deepStrictEqual(Object.keys(require('./stars.mjs')), ['first', 'second'])
+      const random = await import('./random.mjs')
+      const invoke = Function('fn', 'size', 'return fn(size)')
+      assert.equal(invoke(random.bytes).length, 32)
+      assert.match(invoke(random.token, 8), /^[a-f0-9]{16}$/)
+      assert.equal((await import('./large-random.mjs')).size, 131072)
       const diamond = require('./diamond.mjs')
       assert.equal(diamond.shared, 1)
       assert.equal('ns' in diamond, false)

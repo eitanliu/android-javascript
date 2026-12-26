@@ -85,6 +85,11 @@ operationTarget.derived = Type => {
 
 export function exposedOperation(fn, receiver) {
   if (typeof fn !== 'function' || operations.has(fn)) return fn
+  if (callbacks.has(fn)) {
+    boundOperations.add(fn)
+    alternateCall(fn, callbacks.get(fn))
+    return fn
+  }
   const operation = hostOperation(fn.name, (...args) => Reflect.apply(fn, receiver, args))
   Object.defineProperty(operation, 'length', { value: fn.length })
   for (const key of Object.keys(fn)) Object.defineProperty(operation, key, Object.getOwnPropertyDescriptor(fn, key))

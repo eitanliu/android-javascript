@@ -615,6 +615,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
         (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(callee)) ||
         (callee === 'require' && typeof name === 'string' && depends?.(name)?.suspends)) {
       call.operation = true
+      call.buffered = callee === 'randomBytes' || callee === 'random'
       owner.active = true
     }
   }
@@ -647,6 +648,20 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   // 注册时可能只保存函数，真正的等待发生在另一处，如队列取出后的 await 或 Promise.race。
   // 不以回调名判断用途。同步路径仍使用原始实现，不把普通返回值变为 Promise。
   const delayed = [...frames.values()].filter(frame => frame.active && !frame.callable)
+  // 随机数等已有同步实现的操作，导出函数也要保留原始调用方式。静态入口另用能等待补充数据的副本。
+  const buffered = new Set()
+  for (const { owner, buffered: ready } of calls) {
+    if (ready && owner.exported && owner.callable && !owner.node.async) buffered.add(owner)
+  }
+  for (const call of calls) {
+    if (!call.buffered && (call.operation || call.receiver || call.wait)) buffered.delete(call.owner)
+  }
+  for (const frame of buffered) {
+    if (frame.node.type === 'FunctionDeclaration' && !frame.node.id) continue
+    frame.deferred = new Map()
+    delayed.push(frame)
+    for (const call of frame.calls) if (!call.adapter) call.deferredCall = true
+  }
   for (const frame of delayed) {
     const { node, parent } = frame
     if (frame.deferred || node.async || node.generator || frame.callable) continue
@@ -741,8 +756,8 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     add(node.end, ')', true)
   }
   if (!edits.size && !delayed.length) return
-  for (const { node, callable, active, start } of frames.values()) {
-    if (!node.async && callable && active) insert(start, 'async ')
+  for (const { node, callable, active, start, deferred } of frames.values()) {
+    if (!node.async && callable && active && !deferred) insert(start, 'async ')
   }
   function render(start, end, changes) {
     const pieces = []
@@ -767,7 +782,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     }
     const body = render(node.start, node.end, deferred)
     if (node.type === 'FunctionDeclaration') {
-      const first = parent.body.find(statement => !statement.directive)
+      const first = (parent.body ?? program.body).find(statement => !statement.directive)
       register(first.start, ';' + name + '.callback("",' + node.id.name + ',async ' + body + ');', true)
     } else if (parent.type === 'Property' && parent.method) {
       const key = JSON.stringify(String(property(parent)))
