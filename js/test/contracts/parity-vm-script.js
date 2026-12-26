@@ -5,6 +5,18 @@ assert.equal(vm.Script, (await import('node:vm')).Script)
 assert.equal(vm.Script.name, 'Script')
 assert.ok(Object.isFrozen(vm.constants))
 assert.equal(Object.getPrototypeOf(vm.constants), null)
+const source = '40 + 2'
+const prepared = new vm.Script(source)
+const cached = prepared.createCachedData()
+assert.ok(Buffer.isBuffer(cached) && cached.length > 0)
+const view = new DataView(cached.buffer, cached.byteOffset, cached.byteLength)
+const restored = new vm.Script(source, { cachedData: view })
+assert.equal(restored.cachedDataRejected, false)
+assert.equal(restored.runInThisContext(), 42)
+const generated = new vm.Script('21 * 2', { produceCachedData: true })
+assert.equal(generated.cachedDataProduced, true)
+assert.ok(Buffer.isBuffer(generated.cachedData))
+assert.equal(new vm.Script('21 * 2', { cachedData: Buffer.from(generated.cachedData) }).cachedDataRejected, false)
 for (const key of ['DONT_CONTEXTIFY', 'USE_MAIN_CONTEXT_DEFAULT_LOADER']) {
   assert.equal(typeof vm.constants[key], 'symbol')
 }

@@ -20,6 +20,44 @@ import org.junit.Test
 class VmContextTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 缓存按源码和会话匹配，不记录求值结果。改动字节、替换源码或换会话都应回退到重新解析。
+    @Test
+    fun cachedScriptScope() = runBlocking {
+        JavaScriptRuntime.connect(context).use { runtime ->
+            val token = runtime.openSession(SessionOptions()).use { session ->
+                session.execute(
+                    """
+                    const assert = require('node:assert/strict')
+                    const { Script } = require('node:vm')
+                    const text = '++globalThis.runs'
+                    globalThis.runs = 0
+                    const first = new Script(text)
+                    const bytes = first.createCachedData()
+                    assert.equal(first.runInThisContext(), 1)
+                    const next = new Script(text, {cachedData: bytes})
+                    assert.equal(next.cachedDataRejected, false)
+                    assert.equal(next.runInThisContext(), 2)
+                    assert.equal(new Script('11 + 31', {cachedData: bytes}).cachedDataRejected, true)
+                    bytes[0] ^= 1
+                    assert.equal(new Script(text, {cachedData: bytes}).cachedDataRejected, true)
+                    first.createCachedData().toString('hex')
+                    """.trimIndent(),
+                )
+            }
+            runtime.openSession(SessionOptions()).use { session ->
+                val result = session.execute(
+                    """
+                    const cachedData = Buffer.from('$token', 'hex')
+                    globalThis.runs = 20
+                    const script = new (require('node:vm').Script)('++globalThis.runs', { cachedData })
+                    ;[script.cachedDataRejected, script.runInThisContext()]
+                    """.trimIndent(),
+                )
+                assertEquals("[true,21]", result)
+            }
+        }
+    }
+
     // 独立 REPL 无法跨 isolate 显示真实 Promise，明确报告不支持并继续处理退出、清空和输入结束。
     @Test
     fun replPromiseDoesNotBlockShutdown() = runBlocking {

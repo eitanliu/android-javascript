@@ -8,6 +8,7 @@ import { contextPorts } from './vm-ports'
 // 仅 runInThisContext 使用当前全局环境。新上下文交给独立的系统 isolate。
 const evaluate = globalThis.eval
 const programs = new WeakMap()
+const parsedScripts = new Map()
 const constants = Object.freeze({
   __proto__: null,
   USE_MAIN_CONTEXT_DEFAULT_LOADER: Symbol('vm_dynamic_import_main_context_default'),
@@ -67,6 +68,27 @@ function runOptions(options) {
   if (options.breakOnSigint) unsupported('SIGINT interruption')
 }
 
+// AndroidX 不导出 V8 字节码。Buffer 标识本会话已解析的源码、声明和注释，不包含可执行代码。
+function cacheBytes(parsed) {
+  if (!parsed.key) {
+    parsed.key = 'AJS1:' + crypto.randomUUID()
+    parsedScripts.set(parsed.key, parsed)
+  }
+  return Buffer.from(parsed.key)
+}
+
+function parseScript(source) {
+  const comments = []
+  const { body } = parse(source, { ecmaVersion: 'latest', sourceType: 'script', onComment: comments })
+  const parsed = { source, statements: body, bindings: globalVariables(body) }
+  for (const item of comments) {
+    if (item.type !== 'Line') continue
+    const match = /^[#@]\s+(sourceURL|sourceMappingURL)=\s*([^\s'"]+)\s*$/.exec(item.value)
+    if (match) parsed[match[1] === 'sourceURL' ? 'sourceURL' : 'sourceMapURL'] = match[2]
+  }
+  return parsed
+}
+
 class Script {
   #source
 
@@ -81,24 +103,34 @@ class Script {
     integer(columnOffset, 'columnOffset', -2147483648, 2147483647)
     validateCache(cachedData, produceCachedData)
     validateImport(importModuleDynamically)
-    const comments = []
-    const tree = parse(source, { ecmaVersion: 'latest', sourceType: 'script', onComment: comments })
-    // 系统引擎不能导入或生成 V8 代码缓存。拒绝外部缓存后仍从源码编译，不提供虚构的缓存字节。
-    if (cachedData !== undefined) this.cachedDataRejected = true
-    this.sourceURL = undefined
-    this.sourceMapURL = undefined
-    for (const item of comments) {
-      if (item.type !== 'Line') continue
-      const match = /^[#@]\s+(sourceURL|sourceMappingURL)=\s*([^\s'"]+)\s*$/.exec(item.value)
-      if (match) this[match[1] === 'sourceURL' ? 'sourceURL' : 'sourceMapURL'] = match[2]
+    let parsed
+    if (cachedData !== undefined) {
+      const bytes = Buffer.from(cachedData.buffer, cachedData.byteOffset, cachedData.byteLength)
+      const entry = parsedScripts.get(bytes.toString('latin1'))
+      if (entry?.source === source) parsed = entry
+      this.cachedDataRejected = !parsed
     }
+    parsed ??= parseScript(source)
+    if (produceCachedData) {
+      this.cachedData = cacheBytes(parsed)
+      this.cachedDataProduced = true
+    }
+    this.sourceURL = parsed.sourceURL
+    this.sourceMapURL = parsed.sourceMapURL
     this.#source = source + (this.sourceURL ? '' : sourceLabel(filename ?? 'evalmachine.<anonymous>'))
     // 入口可能先插入严格模式或全局声明。把首行的解释器指令改成等长注释，保持后续源码位置不变。
     programs.set(this, {
       code: this.#source.replace(/^#!/, '//'),
-      statements: tree.body,
-      bindings: globalVariables(tree.body),
+      parsed,
+      statements: parsed.statements,
+      bindings: parsed.bindings,
     })
+  }
+
+  createCachedData() {
+    const program = programs.get(this)
+    if (!program) invalidArgumentType('this', 'an instance of vm.Script', this)
+    return cacheBytes(program.parsed)
   }
 
   runInThisContext(options) {

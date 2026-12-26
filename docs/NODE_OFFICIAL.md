@@ -169,7 +169,7 @@ ADB 传输中断或输出不完整时，控制端会尽量读回已写入的完�
 | WASI 持久化 | 内存卷没有内核文件缓存策略，`fd_advise` 无对应操作。没有可落盘的数据或元数据，`fd_datasync` 和 `fd_sync` 不能保证持久化。三项均不授予对应权限 |
 | `node:zlib` | 按压缩格式共享 Transform 生命周期，校验构造选项并按需加载编解码器。部分字典、Brotli 和 Zstandard 参数及底层异步调用与原生绑定仍有差异 |
 | `node:module` | 支持实例加载、父子关系、预加载、同步钩子和虚拟模块。`register()` 在独立 Worker 中初始化异步钩子，后续 `import()` 等待就绪并接收初始化错误。同步 `require()` 和 `import.meta.resolve()` 不等待异步钩子。内存卷的钩子依赖取登记时的快照，不跨 Worker 转移端口。全局安装目录、完整导入属性和部分缓存时序尚未覆盖 |
-| 编译缓存 | 系统引擎没有公开字节码缓存接口。`enableCompileCache()` 返回禁用状态，`getCompileCacheDir()` 没有目录，`flushCompileCache()` 不落盘。按 Node.js 禁用缓存时的结果对照 |
+| 编译缓存 | `vm.Script.createCachedData()` 和 `produceCachedData` 返回当前会话的解析缓存标识。复用时按标识及源码查找已解析的语法树和声明，再由系统引擎执行。跨会话、修改标识或源码不符时回退重新解析并标记 `cachedDataRejected`。系统引擎没有公开 V8 字节码，格式不能和原生 Node.js 互换。`enableCompileCache()` 返回禁用状态，`getCompileCacheDir()` 没有目录，`flushCompileCache()` 不落盘。按 Node.js 禁用缓存时的结果对照 |
 | 模块解析 | `findPackageJSON` 区分包名、目录 URL 和普通文件，验证包自引用、作用域包及清单缺失。带 `type: 'json'` 的 `data:` 模块支持静态和动态导入、重导出及加载钩子。相同 URL 和类型共享缓存，片段不同的地址分别求值 |
 | 二进制与类型 | `buffer.constants.MAX_LENGTH` 表示当前架构的长度校验上限，实际分配仍受引擎和设备内存影响。`util.types.isProxy` 只识别当前会话安装代理跟踪后创建的对象。Promise 和迭代器检测不触发 then 或 next，修改或借用内建原型仍可能影响识别 |
 | TypeScript 模块 | 从 APK 资源或目录导入 `.ts`、`.cts`、`.mts`，加载时按语法树擦除类型，保留行列和字节位置。不推断后缀或重写 `.js`，按真实路径拒绝在 node_modules 内擦除。不会自动转换枚举或读取 tsconfig，不支持 JSX |
