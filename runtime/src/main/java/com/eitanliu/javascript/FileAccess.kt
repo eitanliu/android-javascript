@@ -46,6 +46,7 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 
 private val sqliteImages = Mutex()
 
@@ -533,9 +534,11 @@ class FileAccess(
     }
 
     /** 会话编号只映射到本会话已打开的文件。改名或删除不会把操作转移到同名新文件。 */
-    inner class Handles(private val identity: Boolean = false) : AutoCloseable {
+    inner class Handles(
+        private val identity: Boolean = false,
+        private val nextId: AtomicInteger = AtomicInteger(3),
+    ) : AutoCloseable {
         private val files = mutableMapOf<Int, OpenFile>()
-        private var nextId = 3
         private var closed = false
 
         private fun open(name: String, value: JsonPrimitive, mode: JsonElement?): JsonPrimitive {
@@ -558,7 +561,7 @@ class FileAccess(
                         nonblocking && OsConstants.S_ISFIFO(type)
                     ) { "EINVAL" }
                     val birthtime = attributes(file.toPath()).readAttributes().creationTime().toMillis()
-                    val id = nextId++
+                    val id = nextId.getAndIncrement()
                     files[id] = OpenFile(ParcelFileDescriptor.dup(descriptor), flags and OsConstants.O_APPEND != 0, birthtime)
                     JsonPrimitive(id)
                 } finally {

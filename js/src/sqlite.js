@@ -83,7 +83,7 @@ export function sqliteModule(request, system, fs) {
   async function ready(file, flags) {
     engine ??= await load()
     storage ??= sqliteFiles(engine, request, system.memoryFileSystem, fs)
-    if (!system.memoryFileSystem) request.beforeFile = storage.flush
+    if (!system.memoryFileSystem || request.volume) request.beforeFile = storage.flush
     if (file && file !== ':memory:') await storage.prepare(file, !flags.readOnly)
   }
 

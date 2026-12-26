@@ -1,5 +1,5 @@
 import path from 'path-browserify'
-import { socketNode } from './memory-volume'
+import { removeSocket, socketNode } from './memory-volume'
 
 // 接收端一次只有一个未完成的 read 或 accept。半关闭把 EOF 排在所有已提交的数据之后。
 class Inbox {
@@ -79,7 +79,7 @@ export function memoryPipes(fs, errno) {
     if (peer.file) {
       try {
         // libuv 关闭监听时删除最初绑定的路径，即使原套接字已经被重命名。
-        fs.unlinkSync(peer.file)
+        removeSocket(fs, peer.file)
       } catch (error) {
         if (error.code !== 'ENOENT') throw error
       }

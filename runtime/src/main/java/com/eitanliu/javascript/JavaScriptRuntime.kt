@@ -77,6 +77,9 @@ data class WorkerInspectorRequest(
  * 启用后以应用的有效用户和组创建和访问内存文件。文件仍只属于当前会话，关闭后释放，不授予磁盘访问权。
  * fileMount 在内存卷的指定绝对路径挂载 fileAccess 目录。挂载目录必须为空，宿主权限仍由 fileAccess 决定。
  * 路径异步读写直接访问磁盘，Worker 不继承挂载。打开失败、取消或关闭会话时释放句柄，已完成的写入保留。
+ * fileMounts 可分别授权多个不重叠的宿主目录。每个目录保留自己的权限，文件编号在本会话内统一分配。
+ * synchronousDatabases 为已授权挂载中的指定 SQLite 文件保留同步打开所需的卷内视图，用于不能暂停的动态代码。
+ * 首次打开必须在可等待的入口执行。SQL 提交写回磁盘，视图不用于外部文件编辑，关闭会话后释放。
  */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),
@@ -99,6 +102,8 @@ data class SessionOptions(
     val coverageDirectory: String? = null,
     val useProcessFileOwner: Boolean = false,
     val fileMount: String? = null,
+    val fileMounts: Map<String, FileAccess> = emptyMap(),
+    val synchronousDatabases: Set<String> = emptySet(),
 ) {
     init {
         require(timeoutMillis >= 0 && heapBytes >= 0)
@@ -111,9 +116,21 @@ data class SessionOptions(
             require(!memoryFileSystem || fileAccess == null) { "Choose either in-memory files or a host directory" }
         } else {
             require(memoryFileSystem && fileAccess != null) { "A mount requires both volumes" }
-            require(fileMount.startsWith('/') && '\u0000' !in fileMount &&
-                fileMount.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." }
+        }
+        val points = fileMounts.keys.toList() + listOfNotNull(fileMount)
+        for (database in synchronousDatabases) {
+            require(points.any { database.startsWith("$it/") } &&
+                database.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." }
+            ) { "Expected a database in a mounted directory" }
+        }
+        require(memoryFileSystem || points.isEmpty()) { "Mounts require an in-memory volume" }
+        for ((index, point) in points.withIndex()) {
+            require(point.startsWith('/') && '\u0000' !in point &&
+                point.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." }
             ) { "Invalid mount path" }
+            require(points.take(index).none { it == point || it.startsWith("$point/") || point.startsWith("$it/") }) {
+                "Overlapping mounts"
+            }
         }
         require(!useProcessFileOwner || memoryFileSystem && processAccess.identity) {
             "Process file ownership requires an in-memory volume and identity access"
@@ -210,7 +227,12 @@ class JavaScriptRuntime private constructor(
                 resourceFiles.putAll(modules.resourceFiles)
             }
         } else emptyMap()
-        return openSession(options.copy(modules = metadata), null, snapshot, command, testFileIsolation)
+        val prepared = options.copy(
+            modules = metadata,
+            fileMounts = options.fileMounts.toMap(),
+            synchronousDatabases = options.synchronousDatabases.toSet(),
+        )
+        return openSession(prepared, null, snapshot, command, testFileIsolation)
     }
 
     private suspend fun openSession(
@@ -411,6 +433,8 @@ private class Session(
                 put("tlsCustomContext", ssl !== SSLContext.getDefault())
                 put("memoryFileSystem", options.memoryFileSystem)
                 options.fileMount?.let { put("fileMount", it) }
+                put("fileMounts", JsonArray(options.fileMounts.keys.map { JsonPrimitive(it) }))
+                put("synchronousDatabases", JsonArray(options.synchronousDatabases.map { JsonPrimitive(it) }))
                 put("useProcessFileOwner", options.useProcessFileOwner)
                 put("testFileAccess", options.fileAccess != null)
                 options.fileAccess?.exposedRoot?.let { put("fileRoot", it) }

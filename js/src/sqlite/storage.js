@@ -9,6 +9,13 @@ export function sqliteFiles(sqlite, request, memory, fs) {
   const databases = new Map()
   const dirty = new Set()
   let writing
+  let pending
+  function disk(name) {
+    if (!memory) return request
+    const volume = request.volume?.(name)
+    if (!volume) return
+    return (operation, [action, , ...args]) => volume.call(operation, [action, name.slice(volume.point.length), ...args])
+  }
   function fail(error) {
     const busy = error.message === 'SQLITE_BUSY' || error.message === 'SQLITE_BUSY_SNAPSHOT'
     const code = busy ? c[error.message] : c.SQLITE_CANTOPEN
@@ -23,10 +30,11 @@ export function sqliteFiles(sqlite, request, memory, fs) {
   }
   function create(name, image, writable) {
     const entry = {
-      name, count: 0, writable, version: image.version,
+      name, count: 0, writable, version: image.version, disk: disk(name),
       file: vfs.add(name, image.data),
     }
     if (image.wal) vfs.add(name + '-wal', image.wal)
+    request.volume?.(name)?.reflect?.(name, image.data)
     databases.set(name, entry)
     return entry
   }
@@ -41,31 +49,44 @@ export function sqliteFiles(sqlite, request, memory, fs) {
     }
   }
   // 每个已提交数据库只保留最新的待写版本。下一次打开、文件观察和脚本交付都要等待进行中的写入。
-  async function flush() {
+  async function flush(background = false) {
     while (writing || dirty.size) {
       if (!writing) {
         const entry = dirty.values().next().value
         dirty.delete(entry)
         const image = entry.image
         entry.image = undefined
-        writing = request('sqliteImage', ['save', entry.name, entry.version, Buffer.from(image).toString('base64')])
-          .promise.then(version => { entry.version = version }, error => {
+        writing = entry.disk('sqliteImage', ['save', entry.name, entry.version, Buffer.from(image).toString('base64')])
+          .promise.then(version => {
+            entry.version = version
+            writing = undefined
+          }, error => {
             entry.failed = true
+            dirty.delete(entry)
             fail(error)
-          }).finally(() => { writing = undefined })
+          })
       }
-      await writing
+      const current = writing
+      try {
+        await current
+      } catch (error) {
+        // 保留后台失败直到等待者收到错误。失效的是当前连接，其他目录和数据库仍可用。
+        if (background) return
+        if (writing === current) writing = undefined
+        throw error
+      }
     }
   }
   async function prepare(file, writable) {
     const name = filename(file)
-    if (memory) return
+    const host = disk(name)
+    if (!host) return
     await flush()
     const current = databases.get(name)
     if (current && (!writable || current.writable)) return
     let image
     try {
-      image = await request('sqliteImage', ['open', name, !writable]).promise
+      image = await host('sqliteImage', ['open', name, !writable]).promise
     } catch (error) {
       fail(error)
     }
@@ -83,11 +104,11 @@ export function sqliteFiles(sqlite, request, memory, fs) {
   function attach(connection) {
     const name = filename(connection.file)
     const writable = !connection.flags.readOnly
-    const entry = databases.get(name) ?? (memory && memoryEntry(name, writable))
+    const entry = databases.get(name) ?? (!disk(name) && memoryEntry(name, writable))
     if (!entry) {
       throw Object.assign(new Error('File-backed SQLite requires a supported open call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
     }
-    if (!memory && writable && !entry.writable) check(sqlite, null, c.SQLITE_READONLY)
+    if (entry.disk && writable && !entry.writable) check(sqlite, null, c.SQLITE_READONLY)
     entry.count++
     connection.entry = entry
     try {
@@ -115,17 +136,26 @@ export function sqliteFiles(sqlite, request, memory, fs) {
     if (!entry || flags.readOnly || !db || !c.sqlite3_get_autocommit(db)) return
     if (entry.failed) state('database snapshot was superseded')
     const wal = vfs.files.get(entry.name + '-wal')
-    if (memory && !wal && entry.journal !== undefined) syncJournal(entry)
+    if (!entry.disk && !wal && entry.journal !== undefined) syncJournal(entry)
     if (!entry.file.dirty && !wal?.dirty) return
     if (c.sqlite3_txn_state(db, 'main') === c.SQLITE_TXN_WRITE) return
     // 通过 SQLite 导出一致视图，已提交的 WAL 帧已经合入映像，不把运行中的共享索引写入宿主目录。
     const bytes = c.sqlite3_js_db_export(db)
-    if (memory) {
+    if (!entry.disk) {
       fs.writeFileSync(entry.name, bytes)
       if (wal?.dirty) syncJournal(entry, wal)
     } else {
       entry.image = bytes
+      request.volume?.(entry.name)?.reflect?.(entry.name, bytes)
       dirty.add(entry)
+      // 服务的 socket 和 IPC 回调可以在脚本入口返回后继续提交，不能等到下一次求值才开始落盘。
+      if (request.volume && !pending) {
+        pending = true
+        queueMicrotask(() => {
+          pending = false
+          flush(true)
+        })
+      }
     }
     entry.file.dirty = false
     if (wal) wal.dirty = false
@@ -136,7 +166,7 @@ export function sqliteFiles(sqlite, request, memory, fs) {
     if (!entry || --entry.count > 0) return
     databases.delete(entry.name)
     vfs.drop(entry.name)
-    if (memory && entry.journal !== undefined) syncJournal(entry)
+    if (!entry.disk && entry.journal !== undefined) syncJournal(entry)
   }
   return { prepare, attach, committed, detach, flush }
 }

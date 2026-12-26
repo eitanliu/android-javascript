@@ -9,6 +9,7 @@ import { pathModules } from './paths'
 import { bindWasiVolume } from './wasi-volume'
 
 const stores = new WeakMap()
+const volumes = new WeakMap()
 
 // 与卷同生命周期，模块加载器由底层事件获知文件、链接和目录的变化。
 export function onVolumeChange(fs, listener) {
@@ -17,10 +18,24 @@ export function onVolumeChange(fs, listener) {
 
 // 套接字跟随卷内的节点，重命名或硬链接不会改变监听者，删除后复用同一编号也不会接错。
 export function socketNode(fs, file, create = false) {
-  if (create) fs.writeFileSync(file, '', { flag: 'wx', mode: 0o777 })
+  if (create) {
+    const volume = volumes.get(fs)
+    if (volume.mounted?.(file)) volume.mkdirSync(path.dirname(file), { recursive: true })
+    volume.writeFileSync(file, '', { flag: 'wx', mode: 0o777 })
+  }
   const node = stores.get(fs).getResolvedLinkOrThrow(file, create ? 'listen' : 'connect').getNode()
   if (create) node.mode = 0o140000 | node.perm
   return node
+}
+
+// 磁盘目录里的会话套接字没有可保存的文件内容，关闭时也不能删除磁盘上的同名普通文件。
+export function isVolumeSocket(fs, file) {
+  const node = stores.get(fs).getResolvedLink(file)?.getNode()
+  return node && (node.mode & 0o170000) === 0o140000
+}
+
+export function removeSocket(fs, file) {
+  volumes.get(fs).unlinkSync(file)
 }
 
 // 内存卷使用 Date 存储时间。只给本次设置的日期对象保留精度，后续写入替换日期时自动失效。
@@ -94,7 +109,7 @@ function directoryEntries(fs) {
   fs.Dirent.prototype.constructor = fs.Dirent
 }
 
-export function memoryVolume(heapBytes = 0, owner) {
+export function memoryVolume(heapBytes = 0, owner, mounted) {
   const { Volume, createFsFromVolume } = require('memfs')
   let cwd = '/'
   process.cwd = () => cwd
@@ -130,9 +145,11 @@ export function memoryVolume(heapBytes = 0, owner) {
     if (mkdirp(filename, mode) !== undefined) return first
   }
   const volume = new Volume(store)
+  volume.mounted = mounted
   bindWasiVolume(store)
   const fs = createFsFromVolume(volume)
   stores.set(fs, store)
+  volumes.set(fs, volume)
   const { FileHandle } = fs.promises
   const readByPath = fs.promises.readFile
   fs.promises.readFile = async (file, options) => readByPath(file, options)

@@ -38,7 +38,11 @@ export async function startCommand(request, loader, host) {
   let channel
   if (ipc) {
     channel = scriptIpc(process, {
-      child: true, serialization, send: host.ipcSend,
+      child: true, serialization,
+      async send(frame) {
+        if (request.volume && request.beforeFile) await request.beforeFile()
+        return host.ipcSend(frame)
+      },
       receive() {
         const task = request('call', ['ipcReceive', []])
         task.unref()

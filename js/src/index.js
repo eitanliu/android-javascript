@@ -23,7 +23,7 @@ import { connect, installTimers, queueCallback } from './bridge'
 import { createLoader } from './modules'
 import { installTestIsolation } from './test-isolation'
 import { installModuleData } from './module-data'
-import { mountDirectory } from './file-mount'
+import { diskVolumes, mountDirectory } from './file-mount'
 import { fileSystem, memoryFiles } from './files'
 import { createFetch, Headers, Request, Response } from './fetch'
 import { FormData } from './form-data'
@@ -152,20 +152,19 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   if (!globalThis.crypto) {
     Object.defineProperty(globalThis, 'crypto', { get: () => crypto.webcrypto, enumerable: true, configurable: true })
   }
-  const mounted = system.fileMount ? fileSystem(request, system.fileMount, true) : undefined
+  const volumes = diskVolumes(request, system)
   const fs = system.memoryFileSystem
-    ? memoryFiles(sources, system.heapBytes, system.moduleLinks, system.wasmFiles, system.useProcessFileOwner && system.identity)
+    ? memoryFiles(sources, system.heapBytes, system.moduleLinks, system.wasmFiles,
+      system.useProcessFileOwner && system.identity, request.volume)
     : fileSystem(request, system.fileRoot)
   if (process.chdir.length !== 1) Object.defineProperty(process.chdir, 'length', { value: 1 })
   const moduleData = installModuleData(fs, request, system)
-  if (mounted) {
-    request.mountDescriptors = new Set()
-    mountDirectory(fs, mounted, system.fileMount, moduleData, request.mountDescriptors)
-  }
+  for (const volume of volumes) mountDirectory(fs, volume, moduleData)
   for (const [name, value] of Object.entries(constants)) {
     // fs.constants 只包含 Node 公开的打开方式、文件类型和读写执行权限。
     // Android 的描述符控制位和 setuid 等特殊位仍保留在系统常量表中。
-    if (/^(?:O_(?!ACCMODE$|CLOEXEC$)|S_I[FRWX]|UV_FS_|UV_DIRENT_)/.test(name)) fs.constants[name] ??= value
+    if (volumes.length && /^O_(DIRECTORY|NOFOLLOW|DIRECT|LARGEFILE)$/.test(name)) fs.constants[name] = value
+    else if (/^(?:O_(?!ACCMODE$|CLOEXEC$)|S_I[FRWX]|UV_FS_|UV_DIRENT_)/.test(name)) fs.constants[name] ??= value
   }
   for (const resolve of [fs.realpath, fs.realpathSync]) resolve.native ??= resolve.bind(fs)
   let warnedAccess = false
@@ -249,7 +248,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
       return configureCluster(process, system.childProcesses)
     },
     'timers/promises': timerPromises,
-  }, system.memoryFileSystem, system.resources, system.moduleLinks, system.nativeAddons, moduleData, coverage, system.testFileAccess)
+  }, system.memoryFileSystem, system.resources, system.moduleLinks, system.nativeAddons, moduleData, coverage,
+    system.testFileAccess, volumes.length > 0)
   // 全局绑定可以由脚本替换，模块本身继续持有会话创建时的原对象。
   accessors(globalThis, ['process', 'Buffer'], { enumerable: false, writable: true })
   for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(globalThis))) {
@@ -274,10 +274,10 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     } catch (error) {
       if (!hasExited()) throw error
     } finally {
-      const pending = !hasExited() && checkpoint()
-      if (pending) await pending
-      if (!hasExited() && sqlite.flush) await sqlite.flush()
       try {
+        const pending = !hasExited() && checkpoint()
+        if (pending) await pending
+        if (!hasExited() && sqlite.flush) await sqlite.flush()
         if (!hasExited() && coverage) await coverage.flush()
       } finally {
         endTurn()

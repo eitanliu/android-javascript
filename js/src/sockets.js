@@ -359,6 +359,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     async operation(method, ...args) {
       if (!this.pendingConnection) throw new Error('Socket not connected')
       const peer = await this.pendingConnection
+      if (method === 'write' && request.volume && request.beforeFile) await request.beforeFile()
       if (this.destroyed) throw new Error('Socket closed')
       return call(method, peer.id, ...args)
     }

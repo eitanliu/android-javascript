@@ -40,6 +40,7 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
@@ -62,8 +63,12 @@ class HostBridge(
     }.orEmpty()
     val resourcePaths: Set<String> get() = binaryFiles.keys
     private val random = SecureRandom()
-    private val handles = options.fileAccess?.Handles(options.processAccess.identity)
+    private val nextFile = AtomicInteger(3)
+    private val handles = options.fileAccess?.Handles(options.processAccess.identity, nextFile)
     private val watches = options.fileAccess?.watches()
+    private val mounts = options.fileMounts.mapValues { (_, access) ->
+        Triple(access, access.Handles(options.processAccess.identity, nextFile), access.watches())
+    }
     private val children = options.childProcessAccess?.let { SessionChildren(it, scope) }
     private var terminal: SessionTerminal? = null
     private val network = options.networkAccess?.Session()
@@ -199,6 +204,18 @@ class HostBridge(
                     "sqliteImage" -> checkNotNull(options.fileAccess) { "File access denied" }.sqliteImage(args)
                     "file" -> checkNotNull(handles) { "File access denied" }.perform(args)
                     "watch" -> checkNotNull(watches) { "File access denied" }.perform(args)
+                    "mount" -> {
+                        val (access, files, changes) = mounts[args[0].jsonPrimitive.content]
+                            ?: throw SecurityException("File access denied")
+                        val parameters = args[2].jsonArray
+                        when (args[1].jsonPrimitive.content) {
+                            "fs" -> access.perform(parameters, options.processAccess.identity)
+                            "file" -> files.perform(parameters)
+                            "watch" -> changes.perform(parameters)
+                            "sqliteImage" -> access.sqliteImage(parameters)
+                            else -> throw SecurityException("Unknown volume operation")
+                        }
+                    }
                     "usage" -> options.processAccess.query(args.single().jsonPrimitive.content)
                     "processControl" -> options.processAccess.control(args)
                     "child" -> children?.perform(id, args) ?: throw SecurityException("Child process denied")
@@ -303,6 +320,10 @@ class HostBridge(
         workers?.close()
         handles?.close()
         watches?.close()
+        for ((_, files, changes) in mounts.values) {
+            files.close()
+            changes.close()
+        }
         children?.close()
         terminal?.close()
         network?.close()

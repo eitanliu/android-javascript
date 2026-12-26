@@ -28,7 +28,7 @@
 
 `child.pid` 是当前会话的逻辑编号。Android 14 起可通过 `allowSystemPid(request)` 为某条已批准的命令额外接受其直接子进程自报的正 PID。[process.kill](https://nodejs.org/docs/latest-v24.x/api/process.html#processkillpid-signal) 根据本会话的存活句柄发信号，编号冲突时拒绝，进程退出后撤销系统 PID 别名。使用 `detached: true` 时，如果组长已退出而后代仍持有管道，`process.kill(-child.pid, signal)` 仍可终止该组，直至 `close` 释放逻辑编号。此时 `child.kill()` 返回 false，组长原退出码不变。系统进程组与信号退出状态均需要 Android 14。较早系统的 ProcessBuilder 只能请求终止直接子进程，不能保证实际信号或进程组行为。
 
-使用 `runtime.scriptProcesses` 可由宿主检查请求并返回 [ScriptCommand](../runtime/src/main/java/com/eitanliu/javascript/ScriptProcess.kt)，在独立的系统 JavaScriptEngine 会话运行项目入口或 `-e` 脚本。仅注入核准的模块、参数、逻辑目录和环境，支持 `--import`、`--max-heap-size` 和标准流。父会话的目录、网络、宿主函数与命令授权不会传给子脚本。可单独为 `ScriptCommand` 设置 `memoryFileSystem` 创建临时卷，用 `fileAccess` 和 `fileMount` 挂载另行授权的目录。普通脚本命令被拒绝后才检查可选的系统命令授权。
+使用 `runtime.scriptProcesses` 可由宿主检查请求并返回 [ScriptCommand](../runtime/src/main/java/com/eitanliu/javascript/ScriptProcess.kt)，在独立的系统 JavaScriptEngine 会话运行项目入口或 `-e` 脚本。仅注入核准的模块、参数、逻辑目录和环境，支持 `--import`、`--max-heap-size` 和标准流。父会话的目录、网络、宿主函数与命令授权不会传给子脚本。可单独为 `ScriptCommand` 设置 `memoryFileSystem` 创建临时卷，用 `fileAccess` 和 `fileMount` 或 `fileMounts` 挂载另行授权的目录。出站 HTTP 需要另外指定 `networkAccess`。普通脚本命令被拒绝后才检查可选的系统命令授权。
 
 `child_process.fork` 和 `cluster.fork` 需要第四个标准流为 `ipc`，且宿主逐条核准入口、参数、环境、`serialization` 和 `clusterId`，明确返回 `ScriptCommand(ipc = true, ...)`。未获准的 IPC 不会回退为系统命令。父子会话支持 JSON 和 `advanced` 数据传递、双向消息、主动断开和退出清理。高级序列化受当前 V8 序列化子集限制。集群编号只在当前父会话内有效，不共享监听句柄。
 
@@ -60,7 +60,7 @@ Worker 支持共享脚本环境变量、标准流重定向和同一根会话的�
 
 官方 WASM 使用 `OMIT_UTF16` 构建，只支持 UTF-8 数据库。运行库补齐 `PRAGMA encoding` 和只读表值查询 `pragma_encoding()`，均遵守授权回调。设置其他编码不能切换到 UTF-16。反序列化按传入的 Uint8Array 或 Buffer 视图范围读取。
 
-文件数据库支持字符串、Buffer 和文件 URL。默认模式须先通过 `FileAccess` 授权目录，新建和写入需要 `writable = true`。内存卷的同名数据库只属于当前会话。同一 isolate 中的连接共用 SQLite VFS、文件锁和 WAL 索引，支持快照读、写冲突和检查点。可使用异步 `backup()` 逐页备份。见[文件对照](../js/test/host-contracts/parity-sqlite-file.js)。
+文件数据库支持字符串、Buffer 和文件 URL。默认模式须先通过 `FileAccess` 授权目录，新建和写入需要 `writable = true`。独立内存卷的同名数据库只属于当前会话。挂载路径中的 SQLite 主库使用对应的真实目录，提交后开始异步写回，交付脚本结果、IPC 或套接字输出前等待当前写入。同一 isolate 中的连接共用 SQLite VFS、文件锁和 WAL 索引，支持快照读、写冲突和检查点。可使用异步 `backup()` 逐页备份。见[文件对照](../js/test/host-contracts/parity-sqlite-file.js)。
 
 当前会话可通过 `node:fs` 列出和读取 SQLite VFS 创建的 `-wal`。默认模式提供只读视图，日志内容、长度和截断来自实际写入，时间与文件编号归虚拟文件系统。支持路径、只读句柄、读取流及对应的可转换同步调用。最后一个数据库连接关闭后移除路径。内存卷在提交和检查点更新卷内日志。授权目录只接收合并后的主库，宿主和其他会话不能凭这个虚拟路径访问活动 WAL，也不会产生跨进程的 `-shm` 锁。
 
@@ -158,9 +158,10 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 - `SocketAccess(boundSockets = listOf(ListenEndpoint(0)))` 在创建会话时绑定一个回环地址，等待脚本调用 `new net.BoundSocket({ host: '127.0.0.1', port: 0 })` 领取。服务器用 `server.listen(handle)` 或 `server.listen({ handle })` 接管。客户端用 `new net.Socket({ handle })` 接管，连接目标仍需 endpoints 授权。一次预留只能接管一次，关闭会话会释放未使用的预留。
 - `FileAccess` 的 writable 允许写入和删除，links、changeMode、changeOwner 分别控制链接、文件权限位和文件归属。授权 links 后允许跟随根目录内的软链接。绝对目标以授权根为起点，循环链接和越界目标会报错。文件归属和硬链接结果由 Android 文件系统决定。
 - `FileAccess(exposeRealPaths = true)` 允许脚本用 `fs.realpath` 取得授权目录内的实际绝对路径，和命令的工作目录对照，也可将路径传回文件接口。默认返回虚拟路径。此选项不改变逻辑工作目录、模块路径、宿主目录范围或子进程权限。
-- `SessionOptions(memoryFileSystem = true, fileAccess = access, fileMount = "/work")` 将一个宿主目录挂到空的卷内路径。异步路径操作和打开的句柄直接访问宿主文件，其他目录保留在内存。脚本入口支持可识别的同步调用。跨卷重命名与硬链接报 `EXDEV`，不提供跨卷 glob、同步模块搜索或系统进程间文件锁。Worker 和脚本子会话默认不继承挂载。
-- 文件句柄使用会话内编号，改名或同名重建后仍指向原对象，关闭会话后失效。实时授权目录支持可转换的同步方法。使用 `SessionOptions(memoryFileSystem = true)` 时直接操作内存卷，不能与宿主目录并用。两种模式的工作目录和环境变化均限当前会话。
-- 授权目录的 `O_DIRECTORY` 使用当前 ABI 的系统标志，打开普通文件或命名管道报 `ENOTDIR`。命名管道只接受非阻塞打开，避免等待尚未连接的另一端。内存卷使用自身的文件标志。
+- `SessionOptions(memoryFileSystem = true, fileAccess = access, fileMount = "/work")` 将一个宿主目录挂到空的卷内路径。多目录使用 `fileMounts = mapOf("/work" to work, "/state" to data)`，挂载点不得重叠。异步路径操作和打开的句柄直接访问宿主文件，其他目录保留在内存。脚本入口支持可识别的同步调用。跨卷重命名与硬链接报 `EXDEV`，不提供跨卷 glob、同步模块搜索或系统进程间文件锁。Worker 和脚本子会话默认不继承挂载。
+- 文件句柄使用会话内编号，改名或同名重建后仍指向原对象，关闭会话后失效。实时授权目录支持可转换的同步方法。单独使用 `SessionOptions(memoryFileSystem = true)` 时直接操作内存卷。两种模式的工作目录和环境变化均限当前会话。
+- 动态代码需同步打开已加载的数据库时，可显式指定 `synchronousDatabases`。先在可等待的入口打开挂载路径内的数据库，保留该连接供动态代码建立自己的连接。同步文件操作看到的是该库及附属路径的会话视图，只有 SQL 提交经 SQLite 接口写回主库。外部编辑与直接改写视图不会双向同步。
+- 授权目录的 `O_DIRECTORY` 使用当前 ABI 的系统标志，打开普通文件或命名管道报 `ENOTDIR`。命名管道只接受非阻塞打开，避免等待尚未连接的另一端。混合卷按当前设备 ABI 处理目录和不跟随链接的打开标志。
 - `ProcessAccess(identity = true)` 允许访问应用自身的用户名、用户、组、补充组和应用所有文件的归属。`ProcessAccess(resources = true)` 允许按调用读取应用常驻内存、Java 堆、应用进程与应用主线程的资源计数。
 - `ProcessAccess(changeIdentity = true)` 允许请求变更宿主应用用户和组。`ProcessAccess(changePriority = true)` 允许设置应用主线程的 nice 值。四项权限相互独立，默认均关闭。已生效的系统变更会影响宿主，不随会话关闭而撤销。
 - `process.exit()`、`process.reallyExit()`、`process.abort()` 和未处理的终止信号只关闭当前会话。宿主通过 `JavaScriptExitException.exitCode` 和 `signal` 读取退出信息。超时、取消和直接关闭会话不会等待脚本的退出回调。

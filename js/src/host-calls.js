@@ -125,7 +125,7 @@ function builtinMember(kind, key) {
 }
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
-export function prepareCalls(source, depends, module = false, memory = false, globalKind, lazyReads = false) {
+export function prepareCalls(source, depends, module = false, memory = false, globalKind, lazyReads = false, mounted = false) {
   function member(owner, key) {
     if (lazyReads && owner === 'fs' && key === 'readFileSync') return 'moduleRead'
     return builtinMember(owner, key)
@@ -141,7 +141,9 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true,
     })
   } catch (error) {
-    if (!module && /\b(?:import|export)\b/.test(source)) return prepareCalls(source, depends, true, memory, globalKind, lazyReads)
+    if (!module && /\b(?:import|export)\b/.test(source)) {
+      return prepareCalls(source, depends, true, memory, globalKind, lazyReads, mounted)
+    }
     throw error
   }
   const scopes = new WeakMap()
@@ -655,6 +657,14 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   }
   for (const call of calls) {
     if (!call.buffered && (call.operation || call.receiver || call.wait)) buffered.delete(call.owner)
+  }
+  // 混合卷中的同步接口可能只访问内存中的包。动态消费者保留同步实现，
+  // 可等待的调用点沿本地声明链选择同一闭包的异步副本。
+  if (mounted) {
+    for (const frame of frames.values()) {
+      if (frame.active && frame.callable && !frame.node.async && frame.enclosing === root &&
+          frame.node.type === 'FunctionDeclaration' && frame.node.id) buffered.add(frame)
+    }
   }
   for (const frame of buffered) {
     if (frame.node.type === 'FunctionDeclaration' && !frame.node.id) continue
