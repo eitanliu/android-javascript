@@ -25,6 +25,8 @@ node js/compat/run.mjs --device "$ANDROID_SERIAL" --check-latest --strict
 | 追踪版本 | `--check-latest` 检查[版本索引](https://nodejs.org/dist/index.json)中的同系列 LTS 更新，继续执行锁定版本 |
 | 检查回归 | 保留上一份完整双端报告，传入 `--baseline 路径/compatibility.json`，用 `--out 目录` 分开保存本次结果 |
 | 跟踪原始缺口 | 用 `--gap-baseline 路径/compatibility.json` 固定首轮的缺失和部分匹配路径。省略时沿用回归基线，后续可独立更新 `--baseline` |
+| 复核错误分支 | 用 `--audit-baseline 路径/compatibility.json` 固定待复核的结构和调用证据。省略时沿用回归基线，与原始缺口清单分开统计 |
+| 单独观察平台边界 | `--only boundary` 只执行结构探测和边界用例。边界脚本执行失败也会使检查失败，符合预期的错误分支不计入正常调用 |
 
 原生失败、执行器异常、超时、崩溃、结构探测异常以及基线退步会返回非零退出码。`--strict` 另将行为失败与部分通过视为失败。只有双方执行成功、仅返回值有差异且该项声明了平台原因时才记为平台受限。跳过、平台受限和已有结构缺口单列。升级基准时同步审阅锁定版本、摘要、类型依赖、官方文件清单及回归差异。
 
@@ -40,6 +42,8 @@ node js/compat/run.mjs --device "$ANDROID_SERIAL" --check-latest --strict
 | `reference/`、`android/` | 各端 `runtime.json` 结构快照和 `results.json` 原始执行结果 |
 | `compatibility.json`、`missing-api.json`、`behavior-diff.json`、`regression.json` | 总表、缺失、行为差异、基线增删和退步 |
 | `api-gaps.json`、`api-gaps.md` | 对照起始报告逐条列出状态、变化、未对齐原因、证据类型和新增缺口 |
+| `api-audit.json`、`api-audit.md` | 扫描全部公开路径，复核缺失、部分匹配、仅错误、仅借用和特定运行条件。经源码检查另行发现的分支单列 |
+| `api-boundaries.json`、`manifest/boundary-plan.json` | 记录原生和设备侧的能力、参数拒绝、终止状态及运行条件。边界观察独立保存，不计入行为用例和 JUnit 分母 |
 | `structure-evidence.json` | 对照属性读取、描述符、签名与原型操作。结构证据独立计数，静态关联和签名一致不算行为通过 |
 | `junit.xml` | 自动检查结果。平台受限以 skipped 表示，JSON 中保留实际执行值和原因 |
 
@@ -47,7 +51,7 @@ node js/compat/run.mjs --device "$ANDROID_SERIAL" --check-latest --strict
 
 原生端按可用处理器和内存分配进程，每例另建临时工作目录。临时目录不限制进程权限，只有子进程拒绝用例启用 Node 权限模式。Android 每例新开会话，文件用例只授权当次临时目录，内存卷附件直接写入卷。网络专项只授权本次 127.0.0.1 回环端点。用例结束释放会话与临时文件。
 
-`npm --prefix js run test:native` 的普通共享契约也按独立进程执行，防止计时器替身、异步钩子和资源时间线污染后续用例。报告将直接调用、取值或事件，只有错误分支，以及借用其他接收者的调用分开统计。TTY 的十条继承方法在未连接的 Socket 上检查了流行为，没有验证真实终端。
+`npm --prefix js run test:native` 的普通共享契约也按独立进程执行，防止计时器替身、异步钩子和资源时间线污染后续用例。报告将正向调用、取值或事件、仅错误分支和借用其他接收者的调用分开统计。TTY 的十条继承方法除在未连接的 Socket 上借用外，另在两端的独立伪终端上实际收发数据。
 
 | 专项模式 | 实际验证范围 |
 | --- | --- |

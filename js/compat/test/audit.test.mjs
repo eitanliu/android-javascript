@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { Dir, opendir, opendirSync } from 'node:fs'
+import { mkdtemp, opendir as openAsync, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { auditApis, writeAudit } from '../audit.mjs'
 
 const api = (id, status = 'PASS') => ({
@@ -113,4 +116,159 @@ test('auditKeepsBoundaryCasesOutOfPositiveSamples', async t => {
   assert.match(md, /边界未核实/)
   assert.match(md, /useNodeReleaseMetadata/)
   assert.match(md, /Promise/)
+})
+
+// Node.js 24 的公开 opendir 入口传入内部目录句柄。路径作为构造首参可生成对象，但不能据此正常读取和关闭。
+test('dirPublicFactoriesSupplyUsableHandles', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dir-public-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await writeFile(join(directory, 'entry'), 'test')
+  assert.throws(() => new Dir(), { code: 'ERR_MISSING_ARGS' })
+  assert.throws(() => new Dir(null, directory), { code: 'ERR_MISSING_ARGS' })
+  const invalid = new Dir(directory)
+  assert.ok(invalid instanceof Dir)
+  assert.equal(invalid.path, undefined)
+  assert.throws(() => invalid.readSync(), TypeError)
+  assert.throws(() => invalid.closeSync(), TypeError)
+  const callback = file => new Promise((resolve, reject) => {
+    opendir(file, (error, dir) => error ? reject(error) : resolve(dir))
+  })
+  for (const open of [opendirSync, callback, openAsync]) {
+    const dir = await open(directory)
+    try {
+      assert.ok(dir instanceof Dir)
+      assert.equal(dir.path, directory)
+      assert.equal(dir.readSync().name, 'entry')
+      assert.equal(dir.readSync(), null)
+    } finally {
+      dir.closeSync()
+    }
+    assert.throws(() => dir.readSync(), { code: 'ERR_DIR_CLOSED' })
+  }
+})
+
+// 固定复核与回归、原始缺口三份基线互不替代。省略新选项时沿用原先的回归基线。
+test('auditCliSelectsIndependentBaseline', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'audit-versions-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const id = 'node:x.fn'
+  const states = { [id]: 'PASS' }
+  const current = report(states, [check('positive', { [id]: 'call' })])
+  const recent = report(states, [check('other', { [id]: 'value' })])
+  const fixed = report(states, [check('negative', { [id]: 'error' })])
+  const gap = report({ [id]: 'MISSING' })
+  for (const [name, data] of Object.entries({ current, recent, fixed, gap })) {
+    data.schemaVersion = 1
+    data.metadata.generatedAt = name
+    await writeFile(join(directory, name), JSON.stringify(data))
+  }
+  const run = async extra => {
+    execFileSync(process.execPath, [
+      fileURLToPath(new URL('../audit.mjs', import.meta.url)), '--report', 'current', '--baseline', 'recent',
+      '--gap-baseline', 'gap', '--out', '.', ...extra,
+    ], { cwd: directory, env: {} })
+    return JSON.parse(await readFile(join(directory, 'api-audit.json'), 'utf8'))
+  }
+  const result = await run(['--audit-baseline', 'fixed'])
+  assert.equal(result.baseline.generatedAt, 'recent')
+  assert.equal(result.gapBaseline.generatedAt, 'gap')
+  assert.equal(result.auditBaseline.generatedAt, 'fixed')
+  assert.equal(result.summary.gapBaseline, 1)
+  assert.equal(result.summary.gainedDirect, 1)
+  assert.equal(result.rows[0].previous.classification, 'errorOnly')
+  const fallback = await run([])
+  assert.equal(fallback.auditBaseline.generatedAt, 'recent')
+  assert.equal(fallback.summary.reviewed, 0)
+})
+
+// 已恢复导出的路径仍需说明实际测试条件。未通过的监听、关联名称和未运行的检查都不能证明授权能力。
+test('auditUsesPassedScopeAndObservedDifferences', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'audit-scopes-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const inspector = 'node:inspector.open'
+  const peer = 'node:inspector/promises.open'
+  const finished = 'node:tls.TLSSocket.prototype.getFinished'
+  const coverage = 'node:v8.takeCoverage'
+  const stop = 'node:v8.stopCoverage'
+  const ids = [inspector, peer, finished, coverage, stop]
+  const auditBaseline = report(Object.fromEntries(ids.map(id => [id, 'MISSING'])))
+  const tests = [
+    check('behavior/inspector-loopback', { [inspector]: 'call' }, { mode: 'inspector-loopback' }),
+    check('failed', { [peer]: 'call' }, { mode: 'inspector-loopback', status: 'REFERENCE_FAILED', reference: { status: 'fail' } }),
+    check('behavior/parity-tls-finished-state', { [finished]: 'call' }),
+    check('tls-handoff', {}, {
+      mode: 'tls-loopback', apis: [finished], status: 'PLATFORM_LIMITED',
+      platformReason: '握手完成后返回 ENOTSUP。',
+    }),
+    check('integration/parity-memory-v8-coverage', { [coverage]: 'call' }, {
+      mode: 'memory', measurement: { node: 'V8 计数', android: '源码插桩计数' },
+    }),
+    check('linked', {}, { apis: [stop], mode: 'memory' }),
+    check('no-support', { [stop]: 'call' }, {
+      category: 'boundary', platformReason: '仅核对公开名称。', status: 'PLATFORM_LIMITED',
+    }),
+  ]
+  const current = report(Object.fromEntries(ids.map(id => [id, 'PASS'])), tests)
+  const result = await writeAudit(directory, { report: current, auditBaseline })
+  const item = id => result.rows.find(row => row.id === id)
+  assert.equal(result.summary.gainedDirect, 3)
+  assert.equal(result.summary.observedBoundaries, 1)
+  assert.equal(result.summary.scopedSamples, 3)
+  assert.match(item(inspector).condition, /回环/)
+  assert.doesNotMatch(item(peer).condition, /回环/)
+  assert.equal(item(peer).current.classification, 'none')
+  assert.match(item(finished).condition, /握手前.*销毁后.*ENOTSUP/)
+  assert.equal(item(finished).boundaries[0].scenario, true)
+  assert.match(item(coverage).condition, /源码插桩计数/)
+  assert.equal(item(stop).current.classification, 'none')
+  assert.equal(item(stop).notes.length, 0)
+  assert.match(await readFile(join(directory, 'api-audit.md'), 'utf8'), /仅核对公开名称/)
+})
+
+// 导出存在、相邻分支成功、借用、拒绝和单端成功都不能证明人工复核的具体操作可用。
+test('manualBranchesRequireMatchedPassingOperations', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'audit-manual-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const child = 'node:child_process.fork'
+  const cluster = 'node:cluster.fork'
+  const disconnect = 'node:cluster.Worker.prototype.disconnect'
+  const start = 'node:repl.start'
+  const server = 'node:repl.REPLServer'
+  const states = Object.fromEntries([child, cluster, disconnect, start, server].map(id => [id, 'PASS']))
+  states['node:tls.TLSSocket.prototype.getFinished'] = 'MISSING'
+  const auditBaseline = report(states, [
+    check('shared-global', { [start]: 'call' }),
+    check('constructor-identity', { [server]: 'value' }),
+  ])
+  const attempted = (name, id, type, branch, options = {}) =>
+    check(name, { [id]: type }, { verifiedBranches: { [id]: branch }, ...options })
+  const current = report(states, [
+    attempted('denied', child, 'error', 'fork-ipc'),
+    attempted('child', child, 'call', 'fork-ipc', { mode: 'script-command' }),
+    attempted('cluster', cluster, 'call', 'fork-ipc', { reference: { status: 'fail' } }),
+    attempted('detached', disconnect, 'call', 'disconnected'),
+    attempted('borrowed', disconnect, 'borrowed', 'connected-ipc'),
+    attempted('other', start, 'call', 'custom-eval'),
+    attempted('linked', start, 'value', 'isolated-default-eval'),
+    attempted('mismatch', start, 'call', 'isolated-default-eval', { status: 'FAIL' }),
+    attempted('crash', server, 'constructor', 'isolated-default-eval', { target: { status: 'crash' } }),
+    attempted('isolated', server, 'constructor', 'isolated-default-eval'),
+  ])
+  const audit = await writeAudit(directory, { report: current, auditBaseline })
+  assert.equal(audit.summary.scanned, 6)
+  assert.equal(audit.summary.reviewed, 1)
+  assert.deepEqual(audit.summary.manual, { tracked: 5, previouslyVerified: 0, verified: 2 })
+  const find = id => audit.manual.find(row => row.id === id)
+  assert.deepEqual(find(child).current.branchTests, ['child'])
+  assert.deepEqual(find(child).current.tests.map(item => item.type), ['error', 'call'])
+  assert.equal(find(cluster).current.branchVerified, false)
+  assert.equal(find(disconnect).current.branchVerified, false)
+  assert.equal(find(start).current.branchVerified, false)
+  assert.equal(find(server).current.branchVerified, true)
+  assert.deepEqual(find(server).current.unverified, ['crash'])
+  const markdown = await readFile(join(directory, 'api-audit.md'), 'utf8')
+  assert.match(markdown, /人工复核的指定分支（5）/)
+  assert.match(markdown, /复核基线有 0 条具备该分支证据，本次有 2 条/)
+  assert.match(markdown, /js\/src\/cluster\.js:48-54/)
+  assert.match(markdown, /script-command/)
 })

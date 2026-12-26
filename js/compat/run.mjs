@@ -4,9 +4,12 @@ import { parseArgs } from 'node:util'
 import { AndroidAdapter } from './android.mjs'
 import { writeAudit } from './audit.mjs'
 import { ecosystemCases } from './ecosystem.mjs'
+import { engineBoundaryCases } from './engine-boundaries.mjs'
 import { fileEvidenceCases } from './file-evidence.mjs'
 import { inspectorModeCases } from './inspector-modes.mjs'
+import { platformBoundaryCases } from './platform-boundaries.mjs'
 import { processModeCases } from './process-modes.mjs'
+import { promiseBoundaryCases } from './promise-boundaries.mjs'
 import { tlsModeCases } from './tls-modes.mjs'
 import { webSocketModeCases } from './websocket-modes.mjs'
 import { NodeReferenceAdapter } from './node.mjs'
@@ -28,6 +31,7 @@ const { values } = parseArgs({
     cache: { type: 'string', default: join(root, 'upstream') },
     baseline: { type: 'string' },
     'gap-baseline': { type: 'string' },
+    'audit-baseline': { type: 'string' },
     only: { type: 'string' },
     strict: { type: 'boolean' },
     'check-latest': { type: 'boolean' },
@@ -41,6 +45,8 @@ const baseline = values.baseline === undefined ? undefined : JSON.parse(await re
 const { filters, destination } = selectionPlan(values, baseline)
 const gapBaseline = values['gap-baseline'] === undefined ? baseline : JSON.parse(await readFile(values['gap-baseline'], 'utf8'))
 if (gapBaseline !== baseline) selectionPlan(values, gapBaseline)
+const auditBaseline = values['audit-baseline'] === undefined ? baseline : JSON.parse(await readFile(values['audit-baseline'], 'utf8'))
+if (auditBaseline !== baseline) selectionPlan(values, auditBaseline)
 const directory = resolve(values.out ?? join(root, destination))
 const resources = await syncSources(values.cache, { offline: values.offline, checkLatest: values['check-latest'] })
 const { sourceDir, docsPath, typesDir, ...upstream } = resources
@@ -48,14 +54,17 @@ const [sources, catalog, ecosystem, differential] = await Promise.all([
   extractSources(resources), discoverOfficial(sourceDir), ecosystemCases(), differentialCases(),
 ])
 const official = await officialCases(sourceDir, catalog)
-const tests = selectTests([
+const selected = selectTests([
   ...official, ...ecosystem, ...differential, ...fileEvidenceCases(), ...processModeCases(),
   ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
+  ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
 ], filters)
-if (!tests.length) throw Error('No tests selected')
+if (!selected.length) throw Error('No tests selected')
+const tests = selected.filter(test => test.category !== 'boundary')
+const boundaries = selected.filter(test => test.category === 'boundary')
 const probes = reflectionCases()
 const structure = await surfaceCases()
-const plan = [...probes, ...structure, ...tests]
+const plan = [...probes, ...structure, ...tests, ...boundaries]
 const metadata = {
   referenceVersion: runtimeVersion, upstream,
   official: {
@@ -67,7 +76,7 @@ const metadata = {
   selection: filters ?? null,
 }
 console.log('Node.js', process.version, '官方文件', metadata.official.discovered, '纳入', metadata.official.selected,
-  '结构探测', probes.length, '结构操作组', structure.length, '行为用例', tests.length)
+  '结构探测', probes.length, '结构操作组', structure.length, '行为用例', tests.length, '边界观察', boundaries.length)
 if (resources.latest) console.log('同系列 LTS', resources.latest)
 
 async function save(name, data) {
@@ -80,16 +89,20 @@ async function run(adapter) {
   const records = await executeSuite(adapter, plan)
   const snapshot = mergeReflection(records)
   const structureResults = records.slice(probes.length, probes.length + structure.length)
-  const results = records.slice(probes.length + structure.length)
+  const offset = probes.length + structure.length
+  const results = records.slice(offset, offset + tests.length)
+  const boundaryResults = records.slice(offset + tests.length)
   const folder = adapter.name === 'node' ? 'reference' : adapter.name
   await Promise.all([
     save(folder + '/runtime.json', snapshot),
     save(folder + '/structure.json', structureResults),
     save(folder + '/results.json', results),
+    save(folder + '/boundaries.json', boundaryResults),
   ])
-  console.log(adapter.name, '公开路径', Object.keys(snapshot.apis).length, '脚本执行成功',
-    results.filter(row => row.status === 'pass').length + '/' + tests.length)
-  return { snapshot, results, structureResults, metadata: adapter.metadata }
+  const completed = items => items.filter(row => row.status === 'pass').length + '/' + items.length
+  console.log(adapter.name, '公开路径', Object.keys(snapshot.apis).length, '行为脚本执行成功', completed(results),
+    '边界脚本执行成功', completed(boundaryResults))
+  return { snapshot, results, structureResults, boundaryResults, metadata: adapter.metadata }
 }
 
 const [reference, target] = await Promise.all([
@@ -97,6 +110,7 @@ const [reference, target] = await Promise.all([
   values.device ? run(new AndroidAdapter(values.device)) : undefined,
   save('manifest/upstream.json', upstream),
   save('manifest/sources.json', sources),
+  save('manifest/boundary-plan.json', boundaries.map(({ source, ...entry }) => entry)),
   save('manifest/test-mapping.json', catalog),
   save('manifest/plan.json', tests.map(({ source, fixtures, ...test }) => ({
     ...test, fixtures: fixtures?.map(file => file.path),
@@ -125,18 +139,20 @@ if (target) {
     reference: reference.snapshot, target: target.snapshot, sourceApis: sources.apis,
     comparison: compareReflection(reference.snapshot, target.snapshot),
     tests, referenceResults: reference.results, targetResults: target.results, baseline, gapBaseline,
+    boundaries, referenceBoundaries: reference.boundaryResults, targetBoundaries: target.boundaryResults,
     structureSummary: surface.summary, structureEvidence: surface.evidence, metadata: details,
   })
   await writeAudit(directory, {
-    report, baseline, gapBaseline, boundaries: report.tests.filter(test => test.category === 'boundary'),
+    report, baseline, gapBaseline, auditBaseline, boundaries: report.boundaries,
   })
   const { behavior } = report.summary
   console.log(JSON.stringify(report.summary))
   console.log('报告', join(directory, 'dashboard.html'))
-  if (surface.summary.errors || report.regressions.length || behavior.referenceFailed || behavior.errors || behavior.timeout ||
+  const boundaryFailure = report.boundaries.some(test => !['PASS', 'PLATFORM_LIMITED'].includes(test.status))
+  if (boundaryFailure || surface.summary.errors || report.regressions.length || behavior.referenceFailed || behavior.errors || behavior.timeout ||
       behavior.crash || behavior.unknown || behavior.untested || reference.snapshot.errors.length ||
       target.snapshot.errors.length || (values.strict && (behavior.failed || behavior.partial))) process.exitCode = 1
 } else if (reference.snapshot.errors.length || reference.structureResults.some(r => r.status !== 'pass') ||
-    reference.results.some(r => !['pass', 'skip'].includes(r.status))) {
+    reference.results.some(r => !['pass', 'skip'].includes(r.status)) || reference.boundaryResults.some(r => r.status !== 'pass')) {
   process.exitCode = 1
 }

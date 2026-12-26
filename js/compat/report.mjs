@@ -51,6 +51,11 @@ function compareTest(test, reference, target, metadata) {
       Array.isArray(test.verificationTypes) || Object.values(test.verificationTypes).some(type => typeof type !== 'string' || !type))) {
     throw Error('用例的 verificationTypes 须按 API 路径指定核验类型 ' + id)
   }
+  if (test.verifiedBranches !== undefined && (!test.verifiedBranches || typeof test.verifiedBranches !== 'object' ||
+      Array.isArray(test.verifiedBranches) || Object.entries(test.verifiedBranches).some(([path, branch]) =>
+        !test.verifiedApis?.includes(path) || typeof branch !== 'string' || !branch.trim()))) {
+    throw Error('用例的 verifiedBranches 须为已核验路径指定非空分支名称 ' + id)
+  }
   const differences = []
   const result = (status, reason) => ({
     id, category, filename, status, reason, differences, normalize: rules,
@@ -60,6 +65,7 @@ function compareTest(test, reference, target, metadata) {
     ...(test.measurement ? { measurement: test.measurement } : {}),
     ...(test.verifiedApis ? { verifiedApis: [...new Set(test.verifiedApis)] } : {}),
     ...(test.verificationTypes ? { verificationTypes: test.verificationTypes } : {}),
+    ...(test.verifiedBranches ? { verifiedBranches: test.verifiedBranches } : {}),
     modules: [...new Set(test.modules)], apis: [...new Set(test.apis)],
     reference: reference ?? null, target: target ?? null,
   })
@@ -316,7 +322,7 @@ small { display:block; font-size:13px; color:var(--muted); margin-top:5px }
     <div><h1>Node.js 兼容性报告</h1><p id="versions"></p></div>
     <div class="line">
       ${report.structureSummary ? '<a href="structure-evidence.json">结构操作证据</a>' : ''}
-      <a href="api-gaps.md">逐项说明</a><a href="api-gaps.json">缺口 JSON</a><a href="compatibility.json">完整 JSON</a><a href="junit.xml">JUnit XML</a>
+      <a href="api-audit.md">运行条件与人工复核</a><a href="api-gaps.md">逐项说明</a><a href="api-gaps.json">缺口 JSON</a><a href="compatibility.json">完整 JSON</a><a href="junit.xml">JUnit XML</a>
     </div>
   </header>
   <div id="cards"></div>
@@ -362,7 +368,7 @@ function renderDashboard() {
     if (className) element.className = className
     return element
   }
-  const { summary, metadata, apis, modules, tests, regressions, baseline,
+  const { summary, metadata, apis, modules, tests, boundaries, regressions, baseline,
     gaps, gapSummary, gapBaseline, structureSummary } = JSON.parse($('#results').textContent)
   const { behavior } = summary
   const fmt = value => value == null ? '—' : value.toLocaleString('zh-CN')
@@ -395,8 +401,11 @@ function renderDashboard() {
     REFERENCE_FAILED: '基准异常', PLATFORM_LIMITED: '平台受限', UNKNOWN: '未知状态',
     STUB: '占位实现', REMOVED: '已移除', NEW: '基线未列出',
   }
-  const groups = { official: '官方', behavior: '行为', differential: '差异', integration: '集成', platform: '平台', npm: 'npm' }
-  const label = (status, kind) => status === 'PASS' && kind !== 'tests' ? '结构一致' : labels[status] ?? status
+  const groups = { official: '官方', behavior: '行为', differential: '差异', integration: '集成', platform: '平台', npm: 'npm', boundary: '边界观察' }
+  const label = (status, kind) => {
+    if (kind === 'boundaries' && status === 'PASS') return '边界一致'
+    return status === 'PASS' && kind !== 'tests' ? '结构一致' : labels[status] ?? status
+  }
   const categoryName = category => Object.hasOwn(groups, category) ? groups[category] : category
   const badge = (status, kind) => {
     const color = status === 'PASS' ? 'good' : ['UNTESTED', 'SKIP', 'UNSUPPORTED'].includes(status) ? '' :
@@ -413,6 +422,7 @@ function renderDashboard() {
     summaryItems.push('纳入官方测试 ' + ratio(metadata.official.selected, metadata.official.discovered))
   }
   if (structureSummary) summaryItems.push('结构操作一致 ' + ratio(structureSummary.matched, structureSummary.total))
+  if (boundaries.length) summaryItems.push('另行观察边界 ' + fmt(boundaries.length) + ' 项')
   for (const [key, count] of Object.entries(Object.groupBy(tests, row => row.status))) {
     if (key !== 'PASS') summaryItems.push(label(key, 'tests') + ' ' + count.length)
   }
@@ -430,6 +440,7 @@ function renderDashboard() {
     modules: ['模块', entries(modules), ['模块或全局对象', '加载结构', 'API 存在', '结构匹配', '行为通过 / 计划']],
     apis: ['API', entries(apis), ['API 标识', '结构', '参考类型', '目标类型', '关联通过 / 计划']],
     tests: ['行为用例', tests, ['用例', '判定', '类别', '目标耗时', '说明']],
+    boundaries: ['边界观察', boundaries, ['用例', '判定', '类别', '目标耗时', '条件与限制']],
     gaps: ['缺口追踪', gaps, ['API 标识', '本次结构', '基线结构', '本次差异或说明', '用例证据']],
     regressions: ['回归', regressions, ['项目', '范围', '基线', '本次', '说明']],
   }
@@ -487,13 +498,13 @@ function renderDashboard() {
         const samples = create('td', item.samples.length ? null : '未关联')
         for (const sample of item.samples) samples.append(create('small', sample))
         row.append(create('td', item.from ? label(item.from, kind) : '未提供'), create('td', item.reason), samples)
-      } else if (kind === 'tests') {
+      } else if (kind === 'tests' || kind === 'boundaries') {
         if (item.modules.length) cell.append(create('small', item.modules.join('、')))
         const duration = item.target?.durationMs
         const levels = { import: '导入', basic: '基础调用', scenario: '应用场景', suite: '包内测试' }
         const label = categoryName(item.category) + (item.level ? ' · ' + (levels[item.level] ?? item.level) : '')
         row.append(create('td', label),
-          create('td', duration == null ? '—' : fmt(duration) + ' ms'), create('td', item.reason || '—'))
+          create('td', duration == null ? '—' : fmt(duration) + ' ms'), create('td', item.reason || item.platformReason || '—'))
       } else {
         if (item.differences.length) cell.append(create('small', item.differences.join('、')))
         if (kind === 'modules') {
@@ -570,10 +581,15 @@ function renderDashboard() {
 export async function writeReport(directory, {
   reference, target, comparison, tests, referenceResults, targetResults, baseline, metadata = {}, sourceApis,
   structureEvidence, structureSummary, gapBaseline = baseline,
+  boundaries = [], referenceBoundaries = [], targetBoundaries = [],
 }) {
   const refs = byId(referenceResults)
   const targets = byId(targetResults)
   const rows = [...byId(tests).values()].map(test => compareTest(test, refs.get(test.id), targets.get(test.id), metadata))
+  const referenceChecks = byId(referenceBoundaries)
+  const targetChecks = byId(targetBoundaries)
+  const checks = [...byId(boundaries).values()].map(test =>
+    compareTest(test, referenceChecks.get(test.id), targetChecks.get(test.id), metadata))
   const modules = annotate(comparison.modules, evidence(rows, 'modules'), true)
   const apis = annotate(comparison.apis, evidence(rows, 'apis'), false)
   const version = {
@@ -598,6 +614,7 @@ export async function writeReport(directory, {
   const summary = {
     modules: structure(comparison.summary.modules), apis: structure(comparison.summary.apis),
     behavior: behavior(rows),
+    boundaries: behavior(checks),
     categories: Object.fromEntries(Object.entries(Object.groupBy(rows, row => row.category))
       .map(([category, cases]) => [category, behavior(cases)])),
     regressions: regression.regressions.length,
@@ -605,6 +622,7 @@ export async function writeReport(directory, {
   const report = {
     ...version, summary, modules, apis, tests: rows, sources, extra: comparison.extra ?? [], ...regression,
     structureEvidence, structureSummary,
+    boundaries: checks,
     probeErrors: { reference: reference.errors ?? [], target: target.errors ?? [] },
   }
   const missing = entries => Object.keys(entries).filter(id => entries[id].status === 'MISSING')
@@ -612,6 +630,7 @@ export async function writeReport(directory, {
   report.gapBaseline = gaps.baseline
   const files = {
     'compatibility.json': json(report),
+    'api-boundaries.json': json({ ...version, summary: summary.boundaries, tests: checks }),
     'missing-api.json': json({ ...version, modules: missing(modules), apis: missing(apis) }),
     'behavior-diff.json': json({ ...version, summary: summary.behavior, tests: rows.filter(row => row.status !== 'PASS') }),
     'regression.json': json({ ...version, ...regression }),

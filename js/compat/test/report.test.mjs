@@ -39,6 +39,29 @@ async function run(t, tests = [], extra = {}) {
   return { report, read, parse: async name => JSON.parse(await read(name)) }
 }
 
+// 边界探测独立保留两端观测值，名称存在或预期拒绝不能抬高行为通过率。
+test('boundaryResultsStayOutsideBehaviorCounts', async t => {
+  const tests = [entry('ordinary')]
+  const boundaries = [
+    { ...entry('present'), category: 'boundary', platformReason: '引擎没有公开该入口' },
+    { ...entry('rejected'), category: 'boundary' },
+  ]
+  const { parse, read, report } = await run(t, tests, {
+    boundaries,
+    referenceBoundaries: [result('present', 'pass', { value: 'true' }), result('rejected')],
+    targetBoundaries: [result('present', 'pass', { value: 'false' }), result('rejected')],
+  })
+  assert.equal(report.summary.behavior.planned, 1)
+  assert.equal(report.summary.behavior.passed, 1)
+  assert.equal(report.apis['node:path.basename'].behavior.planned, 1)
+  assert.equal(report.summary.boundaries.planned, 2)
+  assert.equal(report.summary.boundaries.platformLimited, 1)
+  assert.equal(report.summary.boundaries.passed, 1)
+  assert.deepEqual((await parse('api-boundaries.json')).tests.map(row => row.status), ['PLATFORM_LIMITED', 'PASS'])
+  assert.equal((await read('junit.xml')).match(/<testcase /g).length, 1)
+  assert.match(await read('dashboard.html'), /边界观察/)
+})
+
 // 存在、形态一致、执行和全量通过各自计数。重复模块关联只计一次，原生未成功不算目标通过。
 test('reportSeparatesDenominators', async t => {
   const statuses = ['pass', 'fail', 'skip', 'error', 'timeout', 'crash', 'partial', 'not-a-state', 'unsupported']
@@ -420,4 +443,19 @@ test('reportKeepsStructureEvidenceAndBaselinesIndependent', async t => {
   assert.match(await read('dashboard.html'), /href="structure-evidence.json"/)
   assert.match(await read('api-gaps.md'), /结构操作证据/)
   assert.doesNotMatch(await read('junit.xml'), /structure\//)
+})
+
+// 分支声明随原始用例保存，只有显式登记的路径才能绑定分支。
+test('reportPreservesBranchDeclarations', async t => {
+  const id = 'node:repl.start'
+  const item = {
+    id: 'isolated', apis: [id], verifiedApis: [id], verificationTypes: { [id]: 'call' },
+    verifiedBranches: { [id]: 'isolated-default-eval' },
+  }
+  const { read, parse } = await run(t, [item])
+  assert.deepEqual((await parse('compatibility.json')).tests[0].verifiedBranches, item.verifiedBranches)
+  assert.match(await read('dashboard.html'), /href="api-audit.md"/)
+  for (const value of [null, [], { [id]: '' }, { unknown: 'fork-ipc' }]) {
+    await assert.rejects(run(t, [{ ...item, verifiedBranches: value }]), /verifiedBranches/)
+  }
 })
