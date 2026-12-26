@@ -158,6 +158,7 @@ node "$PROJECT/js/compat/audit.mjs" --report reports/compatibility.json \
 | `node:test` | 支持函数、方法、访问器、属性和计时器替身，按测试清理。测试上下文区分宽松与严格断言，支持检查模拟函数的调用次数和指定次序的参数。部分替换全局定时器时，已解构的 Promise 计时器和间接调用仍可能使用模拟时钟。Symbol 方法恢复原始描述符，未复现参考版本遗留失效代理的行为 |
 | 测试快照 | 支持内容与文件快照，按 `--test-update-snapshots` 生成。只解析字面量赋值。内存卷同步执行，授权目录的断言在测试结束前等待异步读写，无法保证同步捕获文件错误 |
 | Worker 标准流 | 父子会话使用独立的二进制通道传递标准输入、输出和错误输出。子端写回调不代表父端已消费全部数据，高负载下的背压和回调时点可能不同 |
+| Worker 入口与消息 | 支持以 JavaScript `data:` URL 对象加载 ES 模块、顶层等待和嵌套数据模块。按引用关系复制消息内的内存 Blob 和 File，保留内容、类型、文件名和修改时间。包含文件片段的 Blob 仍拒绝跨会话传递。系统会话的全局 `require` 与原生 ESM 的全局环境不同 |
 | `node:test/reporters` | dot、tap、junit、spec、lcov 使用同一组事件对照。覆盖无颜色输出、层级、失败、跳过和覆盖率样本，未覆盖终端宽度变化、颜色及所有异常格式 |
 | 消息与广播 | 同一会话支持不可克隆标记、端口转移与排队消息交接。同一根会话的线程可通过 `postMessageToThread` 直接发送数据，独立 Worker 间没有共享广播通道或端口转移。引擎不提供 V8 分区上限，Worker 的资源限制对象为空 |
 | VM 端口迁移 | `moveMessagePortToContext` 支持将当前会话 MessageChannel 的一端移入指定 VM，保留待收消息。验证显式启动、双向回包、嵌套端口、关闭和 Promise 等待期间继续收发。跨实例按值复制，不能直接共享函数、宿主对象或 SharedArrayBuffer |

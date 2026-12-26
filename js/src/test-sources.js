@@ -32,7 +32,7 @@ export function* staticImports(file, source) {
 }
 
 // 仅检查候选文件自身和逐级父目录。链接、设备与目录都不能作为源码读取。
-function hostFiles(cwd, lstat) {
+function hostFiles(cwd, lstat, signal) {
   const directories = new Set(['/'])
   async function regular(file) {
     if (!textFile.test(file) || !file.startsWith(cwd === '/' ? '/' : cwd + '/')) return false
@@ -41,6 +41,7 @@ function hostFiles(cwd, lstat) {
       for (const part of file.slice(1).split('/')) {
         current += '/' + part
         if (directories.has(current)) continue
+        signal?.throwIfAborted()
         const stat = await lstat(current)
         if (stat.isSymbolicLink()) return false
         if (current === file) return stat.isFile()
@@ -72,16 +73,17 @@ function hostFiles(cwd, lstat) {
 // 每个文件独立准备快照。键以虚拟项目根为基准，子会话不继承父会话的文件访问能力。
 export function testSources(files, fs, memory, host, lookup) {
   const { readFile, lstat } = fs.promises
-  return async (file, cwd) => {
+  return async (file, cwd, signal) => {
     const sources = Object.create(null)
     file = canonical(file)
-    const disk = !memory && host ? hostFiles(canonical(cwd), lstat) : undefined
+    const disk = !memory && host ? hostFiles(canonical(cwd), lstat, signal) : undefined
     if (disk && !await disk.regular(file)) {
       throw Object.assign(new Error('Test entry is not a regular file in the working directory'), { code: 'EACCES', path: file })
     }
     const pending = new Set([file])
     const manifests = new Set()
     for (const target of pending) {
+      signal?.throwIfAborted()
       if (!textFile.test(target)) continue
       const source = disk ? (await readFile(target, 'utf8')).replace(/^\uFEFF/, '') : files.get(target)
       if (typeof source !== 'string') continue
@@ -97,6 +99,7 @@ export function testSources(files, fs, memory, host, lookup) {
       }
       if (target.endsWith('.json')) continue
       for (const { specifier, mode } of staticImports(target, source)) {
+        signal?.throwIfAborted()
         let dependency
         if (disk) {
           dependency = await disk.resolve(dir, specifier, mode === 'import' && typeScriptFile(target))

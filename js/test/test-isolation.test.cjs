@@ -102,3 +102,39 @@ test('isolatedEntryFailures', async t => {
   ].join('\n'), true)
   assert.deepEqual(JSON.parse(result), [1, 7, 'independent\n', 'last', 2, 3])
 })
+
+// 读取和执行阶段都可取消，迟到的主机响应不会继续读文件、开启新会话或覆盖取消结果。
+test('abortPendingTestFile', { timeout: 5000 }, async t => {
+  for (const reading of [true, false]) {
+    const started = Promise.withResolvers()
+    const pending = Promise.withResolvers()
+    const calls = []
+    const block = () => {
+      calls.push('start')
+      started.resolve()
+      return pending.promise
+    }
+    const run = await sandbox(reading ? {} : { 'test.js': '' }, {
+      lstat: block,
+      readFile() { calls.push('read') },
+      waiting: () => started.promise,
+    }, { testFileAccess: true, testFileTransport: block })
+    t.after(run.close)
+    const result = await run([
+      'const controller = new AbortController()',
+      "const stream = require('node:test').run({ files: ['test.js'], signal: controller.signal })",
+      'await host.waiting()',
+      'controller.abort()',
+      'const events = []',
+      'for await (const { type, data } of stream) {',
+      "  if (type === 'test:fail') events.push(data.details.error.name, data.details.error.failureType)",
+      "  if (type === 'test:summary') events.push(data.counts.cancelled)",
+      '}',
+      'return events',
+    ].join('\n'), true)
+    assert.deepEqual(JSON.parse(result), ['AbortError', 'testAborted', 1])
+    pending.resolve(reading ? { mode: 0o100644 } : { code: 0 })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(calls, ['start'])
+  }
+})

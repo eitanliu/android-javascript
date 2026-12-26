@@ -82,10 +82,31 @@ function partBytes(value, endings, position) {
   return Buffer.from(endings === 'native' ? text.replace(/\r\n?/g, '\n') : text)
 }
 
+export let workerBlob
+let fileInfo
+
 export class MemoryBlob {
   #parts = []
   #size = 0
   #type
+
+  // 仅复制内存片段。切片或复合 Blob 也可能含有宿主文件片段，不能把文件能力交给另一个会话。
+  static {
+    workerBlob = value => {
+      if (fileBacked.has(value) || value.#parts.some(part => part instanceof FilePart)) {
+        throw Object.assign(new TypeError('Invalid state: File-backed Blobs are not cloneable'), {
+          code: 'ERR_INVALID_STATE',
+        })
+      }
+      const bytes = new Uint8Array(value.#size)
+      let offset = 0
+      for (const part of value.#parts) {
+        bytes.set(part, offset)
+        offset += part.length
+      }
+      return { bytes, type: value.#type, file: fileInfo(value) }
+    }
+  }
 
   constructor(parts = [], options = {}) {
     if (options === duplicate) {
@@ -207,6 +228,10 @@ export class MemoryBlob {
 export class MemoryFile extends MemoryBlob {
   #name
   #lastModified
+
+  static {
+    fileInfo = value => #name in value ? [value.#name, value.#lastModified] : null
+  }
 
   constructor(parts, name, options = {}) {
     if (arguments.length < 2) {

@@ -26,9 +26,13 @@ function errorFields(error, seen = new Set()) {
   return fields
 }
 
+const errorTypes = new Map([Error, RangeError, TypeError, EvalError, SyntaxError, URIError, ReferenceError]
+  .map(Type => [Type.name, Type]))
+
 function restoreError(fields) {
   if (fields === null || typeof fields !== 'object') return fields
-  const error = new Error(fields.message)
+  const Type = errorTypes.get(fields.name) ?? Error
+  const error = new Type(fields.message)
   if (Object.hasOwn(fields, 'cause')) fields.cause = restoreError(fields.cause)
   return Object.assign(error, fields)
 }
@@ -80,36 +84,45 @@ function argumentsFor(options, report, entry, worker) {
 }
 
 async function runFile(sources, spec, signal) {
-  if (signal?.aborted) return { cancelled: true }
-  const files = await sources(spec.file, spec.cwd)
-  if (signal?.aborted) return { cancelled: true }
-  const input = JSON.stringify(JSON.stringify(spec))
-  const task = transport('testFile', [files, 'return globalThis.startTestFile(JSON.parse(' + input + '))'])
+  let task
   const stopped = Promise.withResolvers()
   function cancel() {
-    task.cancel()
-    stopped.resolve({ cancelled: true })
+    task?.cancel()
+    const reason = signal.reason
+    const error = reason && typeof reason === 'object' && Object.isExtensible(reason)
+      ? reason : new Error('The test was aborted', { cause: reason })
+    error.failureType = 'testAborted'
+    stopped.resolve({ cancelled: error })
   }
-  signal?.addEventListener('abort', cancel, { once: true })
-  try {
-    const result = await (signal ? Promise.race([task.promise, stopped.promise]) : task.promise)
+  async function execute() {
+    const files = await sources(spec.file, spec.cwd, signal)
+    if (signal?.aborted) return stopped.promise
+    const input = JSON.stringify(JSON.stringify(spec))
+    task = transport('testFile', [files, 'return globalThis.startTestFile(JSON.parse(' + input + '))'])
+    const result = await task.promise
     return result.value === undefined ? result : JSON.parse(result.value)
+  }
+  if (!signal) return execute()
+  if (signal.aborted) {
+    cancel()
+    return stopped.promise
+  }
+  // 预取源码期间也可以中止，不等待主机读完文件，更不能在中止后再启动子会话。
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    return await Promise.race([execute(), stopped.promise])
   } finally {
-    signal?.removeEventListener('abort', cancel)
+    signal.removeEventListener('abort', cancel)
   }
 }
 
 function fileFailure(result, failedTests) {
   const { code, signal, cancelled } = result
-  if (cancelled) {
-    return Object.assign(new Error('test did not finish before its parent and was cancelled'), {
-      code: 'ERR_TEST_FAILURE', failureType: 'cancelledByParent',
-    })
-  }
+  if (cancelled) return cancelled
   if (!code && !signal && !failedTests) return
   return Object.assign(new Error('test failed'), {
     code: 'ERR_TEST_FAILURE', failureType: failedTests ? 'subtestsFailed' : 'testCodeFailure',
-    exitCode: signal ? null : code || 1, signal: signal ?? null,
+    cause: 'test failed', stack: undefined, exitCode: signal ? null : code || 1, signal: signal ?? null,
   })
 }
 
@@ -135,8 +148,7 @@ function fileResult(report, entry, result) {
     else ordered.push({ type, data })
   }
   if (!hasTests || (error && error.failureType !== 'subtestsFailed')) {
-    ordered.push({ type: 'test:start', data: info })
-    ordered.push({ type: error ? 'test:fail' : 'test:pass', data: { ...info, details } })
+    entry.outcome = { type: error ? 'test:fail' : 'test:pass', data: { ...info, details } }
   }
   entry.complete = { ...info, testNumber: info.testId, details: { ...details, passed: !error } }
   entry.ordered = ordered
@@ -156,6 +168,11 @@ export async function runIsolatedFiles(report, entries, options, sources) {
       for (const item of entry.ordered) report.forward(item)
       entry.ordered = undefined
       if (entry.complete) report.send('test:complete', entry.complete)
+      // 普通文件先完成执行，再按报告顺序发出本文件的 start 与 pass/fail。
+      if (entry.outcome) {
+        report.send('test:start', entry.info)
+        report.forward(entry.outcome)
+      }
     }
   }
   async function launch(entry, worker) {

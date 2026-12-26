@@ -1,6 +1,7 @@
 import { checkCloneable, messageTransfers, structuredClone } from './transfer'
 import { isModule, moduleSource, restoreModule } from './wasm-modules'
 import { identify, isShared } from './worker-memory'
+import { MemoryBlob, MemoryFile, workerBlob } from './blob'
 
 const views = new Map([
   Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
@@ -44,6 +45,9 @@ export function packWorkerData(value, transfer = [], link) {
     } else if (isModule(item)) {
       const { bytes, options } = moduleSource(item)
       nodes[id] = ['wasm', buffers.push(bytes.slice().buffer) - 1, options]
+    } else if (item instanceof MemoryBlob) {
+      const { bytes, type, file } = workerBlob(item)
+      nodes[id] = ['blob', bytes.length ? buffers.push(bytes.buffer) - 1 : null, type, file]
     } else if (item instanceof ArrayBuffer) {
       if (item.detached) reject()
       nodes[id] = ['buffer', item.byteLength ? buffers.push(item.slice(0)) - 1 : null]
@@ -58,7 +62,7 @@ export function packWorkerData(value, transfer = [], link) {
     } else if (item instanceof Map) nodes[id] = ['map', Array.from(item, ([k, v]) => [pack(k), pack(v)])]
     else if (item instanceof Set) nodes[id] = ['set', Array.from(item, pack)]
     else {
-      if (item instanceof Promise || item instanceof WeakMap || item instanceof WeakSet || item instanceof Blob ||
+      if (item instanceof Promise || item instanceof WeakMap || item instanceof WeakSet ||
           item instanceof MessagePort || item instanceof URL) reject()
       const props = Object.keys(item).map(key => [key, pack(item[key])])
       nodes[id] = ['properties', props, Array.isArray(item) ? item.length : null]
@@ -96,6 +100,11 @@ export function unpackWorkerData(packet, link, buffers = packet.buffers) {
       case 'buffer':
         item = a === null ? new ArrayBuffer(0) : buffers[a]
         break
+      case 'blob': {
+        const parts = a === null ? [] : [buffers[a]]
+        item = c ? new MemoryFile(parts, c[0], { type: b, lastModified: c[1] }) : new MemoryBlob(parts, { type: b })
+        break
+      }
       case 'view': {
         const Type = views.get(a)
         item = new Type(unpack(b), c, d)

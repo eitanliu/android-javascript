@@ -151,6 +151,20 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
   }
   function lookup(name, dir, mode, parent, loading = true, visited) {
     if (!hooks.length) {
+      if (mode === 'import' && name.startsWith('data:')) {
+        // 用与加载钩子相同的虚拟文件命名空间保留 URL 身份，不把源码映射到宿主目录。
+        const address = new URL(name).href
+        const file = '/@hooks//' + encodeURIComponent(address) + '.js'
+        virtual.set(file, address)
+        if (loading && !sources.has(file)) sources.set(file, { format: 'module', source: dataModule(address) })
+        return file
+      }
+      const origin = virtual.get(parent)
+      if (mode === 'import' && origin?.startsWith('data:') && !name.startsWith('file:') &&
+          !name.startsWith('node:') && !Module.isBuiltin(name)) {
+        invalid('ERR_UNSUPPORTED_RESOLVE_REQUEST', 'Failed to resolve module specifier "' + name + '" from "' +
+          origin + '": Invalid relative URL or base scheme is not hierarchical.')
+      }
       const file = resolve(mode === 'import' ? toFile(name) : name, dir, mode, parent)
       if (loading && !cached(file) && sources.delete(file)) invalidate(file)
       return file
@@ -216,8 +230,14 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
     const { pathname } = new URL(address)
     const comma = pathname.indexOf(',')
     const metadata = pathname.slice(0, comma)
+    if (/^application\/json(?:;|$)/i.test(metadata)) {
+      invalid('ERR_IMPORT_ATTRIBUTE_MISSING', 'Module "' + address + '" needs an import attribute of "type: json"')
+    }
     if (comma < 0 || !/^(?:text|application)\/javascript(?:;|$)/i.test(metadata)) {
-      invalid('ERR_UNKNOWN_MODULE_FORMAT', 'Expected a JavaScript data URL')
+      const mime = comma < 0 ? null : metadata.split(';')[0] || null
+      throw Object.assign(new RangeError('Unknown module format: ' + mime + ' for URL ' + address), {
+        code: 'ERR_UNKNOWN_MODULE_FORMAT',
+      })
     }
     const text = decodeURIComponent(pathname.slice(comma + 1))
     return /;base64$/i.test(metadata) ? Buffer.from(text, 'base64').toString() : text

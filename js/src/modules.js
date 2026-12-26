@@ -240,6 +240,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
 
   function context(file, namespace, chain = [], links, entry = false) {
     const dir = path.dirname(file)
+    const address = lookup.url(file)
     const resolveImport = name => importPath(name, dir, file)
     function link(target) {
       const origin = evaluating.get(file)
@@ -278,10 +279,10 @@ export function createLoader(sources, builtins, memory, resources = false, links
       },
       meta: {
         main: entry,
-        url: lookup.url(file),
-        filename: file,
-        dirname: dir,
+        url: address,
+        ...(address.startsWith('data:') ? {} : { filename: file, dirname: dir }),
         resolve(name) {
+          if (address.startsWith('data:') && /^(?:data|file):/.test(name)) return new URL(name).href
           const target = importPath(name, dir, file, false)
           return lookup.url(target)
         },
@@ -766,6 +767,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   return {
     require: rootRequire,
     preload,
+    runData: address => importFile(importPath(address, '/'), [], undefined, true),
     prepare: source => prepare(source, '/', false, globalKind),
     execute: (source, host) => executeModule(source, context('/entry.mjs', {}), true, host),
   }

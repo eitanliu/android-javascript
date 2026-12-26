@@ -22,7 +22,7 @@ function fileName(file, evaluate) {
     }
     return file
   }
-  if (file instanceof URL) return pathModules.url.fileURLToPath(file)
+  if (file instanceof URL) return file.protocol === 'data:' ? file.href : pathModules.url.fileURLToPath(file)
   if (typeof file !== 'string') invalidArgumentType('filename', 'of type string or an instance of URL', file)
   if (!/^(?:\/|\.\.?\/)/.test(file)) {
     throw Object.assign(new TypeError('Expected an absolute or relative worker path'), { code: 'ERR_WORKER_PATH' })
@@ -112,7 +112,11 @@ function workerClass(request, enabled, environment, owner, variables) {
             }
             else if (event === 'stdout' || event === 'stderr') this.#stdio.accept(event, buffers)
             else if (event === 'message') this.emit('message', unpackWorkerData(data, this.#shared, buffers))
-            else if (event === 'error') this.emit('error', typeof data === 'string' ? new Error(data) : unpackWorkerData(data, undefined, buffers))
+            else if (event === 'error') {
+              const error = typeof data === 'string' ? new Error(data) : unpackWorkerData(data, undefined, buffers)
+              if (typeof data?.code === 'string' && error instanceof Error) error.code = data.code
+              this.emit('error', error)
+            }
           } catch (error) {
             uncaught(error)
           }
@@ -263,7 +267,8 @@ export async function workerThreads(request, system) {
   const variables = workerEnvironment(request, worker?.env ?? process.env)
   if (worker) {
     installWorkerStdio(request, worker.stdin)
-    process.argv = [process.execPath, worker.evaluate ? '[worker eval]' : worker.entry, ...worker.argv]
+    const script = worker.evaluate ? ['[worker eval]'] : worker.entry.startsWith('data:') ? [] : [worker.entry]
+    process.argv = [process.execPath, ...script, ...worker.argv]
     if (worker.shareEnv) {
       variables.apply(initial.environment)
       variables.share()
@@ -311,6 +316,7 @@ export async function startWorker(worker, request, loader) {
   uncaught.onFatal = failure.reject
   async function run() {
     if (worker.evaluate) await globalThis.evaluateScript(worker.entry, true)
+    else if (worker.entry.startsWith('data:')) await loader.runData(worker.entry)
     else await loader.require('node:module').runMain(worker.entry)
     await waitForIdle(request)
     const final = packWorkerData(null, [], upstream)
@@ -321,6 +327,9 @@ export async function startWorker(worker, request, loader) {
     return await Promise.race([run(), failure.promise])
   } catch (error) {
     const failure = packWorkerData(error)
+    // 未捕获的错误要保留公开错误码。普通 postMessage 继续使用结构化克隆的 Error 语义。
+    const code = error instanceof Error && Object.getOwnPropertyDescriptor(error, 'code')?.value
+    if (typeof code === 'string') failure.code = code
     await request('worker', ['failure', failure], failure.buffers).promise
     return 1
   }

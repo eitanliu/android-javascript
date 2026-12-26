@@ -60,6 +60,57 @@ try {
     [files[1], files[1], true, 1],
     [undefined, undefined, true, 2],
   ])
+
+  // 普通脚本的输出早于文件执行完成，执行完成早于按序报告结果。
+  const plain = path.resolve(root, 'plain.cjs')
+  const stopped = path.resolve(root, 'stop.cjs')
+  const errors = path.resolve(root, 'errors.cjs')
+  fs.writeFileSync(plain, 'process.stdout.write(process.env.PROBE + ":" + process.argv[2] + "\\n")')
+  fs.writeFileSync(stopped, 'process.exit(7)')
+  fs.writeFileSync(errors, [
+    "require('node:test')('fails', () => {",
+    "  throw new TypeError('outer', { cause: new RangeError('inner') })",
+    '})',
+  ].join('\n'))
+  const sequence = []
+  const options = {
+    files: [plain, stopped, errors], concurrency: 1, env: { PROBE: 'sample' }, argv: ['arg'],
+    async setup() {
+      await Promise.resolve()
+      sequence.push('ready')
+    },
+  }
+  for await (const { type, data } of run(options)) {
+    if (type === 'test:stdout') sequence.push(data.message)
+    if (data.name === plain || data.name === stopped) sequence.push(type)
+    const error = data.details?.error
+    if (type === 'test:fail' && data.name === stopped) {
+      assert.equal(error.exitCode, 7)
+      assert.equal(error.cause, 'test failed')
+      assert.equal(error.stack, undefined)
+    }
+    if (type === 'test:fail' && data.name === 'fails') {
+      assert.ok(error.cause instanceof TypeError)
+      assert.ok(error.cause.cause instanceof RangeError)
+      sequence.push(error.cause.cause.message)
+    }
+  }
+  assert.deepEqual(sequence, [
+    'ready', 'test:enqueue', 'test:dequeue', 'test:enqueue', 'sample:arg\n',
+    'test:complete', 'test:start', 'test:pass', 'test:dequeue', 'test:complete', 'test:start', 'test:fail', 'inner',
+  ])
+
+  const controller = new AbortController()
+  controller.abort(new RangeError('cancel file'))
+  const cancelled = []
+  for await (const { type, data } of run({ files: [plain], signal: controller.signal })) {
+    if (type === 'test:fail') {
+      assert.equal(data.details.error, controller.signal.reason)
+      cancelled.push(data.details.error.failureType)
+    }
+    if (type === 'test:summary') cancelled.push(data.counts.cancelled)
+  }
+  assert.deepEqual(cancelled, ['testAborted', 1])
 } finally {
   delete globalThis.isolationMarker
   fs.rmSync(root, { recursive: true, force: true })

@@ -51,6 +51,16 @@ export const runtimeEvidence = {
     ...paths('inspector.Session.prototype', 'call', 'connectToMainThread post disconnect'),
     ...paths('inspector/promises.Session.prototype', 'call', 'connectToMainThread post disconnect'),
   },
+  'parity-worker-blob': {
+    'node:worker_threads.Worker': 'constructor',
+    'node:worker_threads.Worker.prototype.postMessage': 'event',
+    'node:worker_threads.Worker.prototype.terminate': 'call',
+    'node:buffer.Blob': 'constructor',
+    'node:buffer.File': 'constructor',
+    ...paths('buffer.Blob.prototype', 'call', 'slice text bytes'),
+    ...paths('buffer.Blob.prototype', 'getter', 'type size'),
+    ...paths('buffer.File.prototype', 'getter', 'name lastModified'),
+  },
   'parity-worker-delivery': {
     'node:worker_threads.Worker': 'constructor',
     'node:worker_threads.Worker.prototype.postMessage': 'event',
@@ -174,6 +184,13 @@ export const runtimeEvidence = {
   'parity-vm-boxed': {
     ...paths('vm', 'call', 'createContext runInContext runInNewContext'),
   },
+  'parity-worker-data-url': {
+    'node:worker_threads.Worker': 'constructor',
+    ...paths('worker_threads.Worker.prototype', 'event', 'once on'),
+    'node:worker_threads.Worker.prototype.terminate': 'call',
+    'node:worker_threads.isMainThread': 'value',
+    'node:worker_threads.workerData': 'value',
+  },
   'parity-vm-scope': {
     'node:vm.Script': 'constructor',
     ...paths('vm', 'call', 'createContext runInContext Script.prototype.runInContext'),
@@ -205,6 +222,7 @@ const hostFiles = new Map([
   ['parity-memory-v8-coverage', 'parity-memory-v8-coverage'],
   ['parity-inspector-worker', 'parity-inspector-worker'],
   ['parity-inspector-protocol', 'parity-inspector-protocol'],
+  ['parity-worker-blob', 'parity-worker-blob'],
   ['parity-worker-delivery', 'parity-worker-delivery'],
   ['parity-worker-lifecycle', 'parity-worker-lifecycle'],
   ['parity-module-register', 'parity-module-register'],
@@ -215,6 +233,7 @@ const hostFiles = new Map([
   ['parity-vm-completion', 'parity-vm-completion'],
   ['parity-vm-descriptors', 'parity-vm-descriptors'],
   ['parity-vm-boxed', 'parity-vm-boxed'],
+  ['parity-worker-data-url', 'parity-worker-data-url'],
   ['parity-vm-scope', 'parity-vm-scope'],
   ['parity-move-message-port', 'parity-move-message-port'],
   ['parity-vm-port-ownership', 'parity-vm-port-ownership'],
