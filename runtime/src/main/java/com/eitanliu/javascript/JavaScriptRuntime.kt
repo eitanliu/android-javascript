@@ -179,7 +179,11 @@ class JavaScriptRuntime private constructor(
     /** Worker 共享本次导入的源码快照和运行库设置，各自使用新会话。不会继承宿主函数、文件、进程或网络授权。 */
     suspend fun openSession(options: SessionOptions = SessionOptions()): JavaScriptSession = createSession(options, false)
 
-    private suspend fun createSession(options: SessionOptions, command: Boolean): JavaScriptSession {
+    private suspend fun createSession(
+        options: SessionOptions,
+        command: Boolean,
+        testFileIsolation: Boolean = true,
+    ): JavaScriptSession {
         val modules = options.modules
         val snapshot = if (modules.isEmpty()) null else withContext(Dispatchers.Default) {
             Json.encodeToString(modules).encodeToByteArray()
@@ -189,7 +193,7 @@ class JavaScriptRuntime private constructor(
                 wasmFiles.putAll(modules.wasmFiles)
             }
         } else emptyMap()
-        return openSession(options.copy(modules = metadata), null, snapshot, command)
+        return openSession(options.copy(modules = metadata), null, snapshot, command, testFileIsolation)
     }
 
     private suspend fun openSession(
@@ -197,6 +201,7 @@ class JavaScriptRuntime private constructor(
         parent: SessionWorkers.Pipe?,
         snapshot: ByteArray?,
         command: Boolean = false,
+        testFileIsolation: Boolean = true,
     ): JavaScriptSession {
         val inspectorPolicy = if (parent == null && !command) options.allowWorkerInspector else null
         val workers = SessionWorkers(parent, inspectorPolicy) { pipe ->
@@ -209,14 +214,17 @@ class JavaScriptRuntime private constructor(
                 useNodeReleaseMetadata = options.useNodeReleaseMetadata,
                 noProcessWarnings = options.noProcessWarnings,
             )
-            openSession(child, pipe, snapshot)
+            openSession(child, pipe, snapshot, testFileIsolation = testFileIsolation)
         }
+        val testFiles = if (testFileIsolation) {
+            SessionTestFiles(options) { child -> createSession(child, command = false, testFileIsolation = false) }
+        } else null
         val heapBytes = options.heapBytes
         val session = synchronized(sessions) {
             check(!closed) { "Runtime closed" }
             val isolate = createIsolate(heapBytes)
             val contexts = SessionContexts(sandbox) { createIsolate(heapBytes) }
-            Session(isolate, options.copy(functions = options.functions.toMap()), app, workers, contexts) {
+            Session(isolate, options.copy(functions = options.functions.toMap()), app, workers, contexts, testFiles) {
                 synchronized(sessions) {
                     sessions.remove(it)
                 }
@@ -262,6 +270,7 @@ private class Session(
     app: Context,
     private val workers: SessionWorkers,
     contexts: SessionContexts,
+    private val testFiles: SessionTestFiles?,
     private val onClose: (Session) -> Unit,
 ) : JavaScriptSession {
     companion object {
@@ -274,7 +283,7 @@ private class Session(
     private class ExitStatus(val code: Int, val signal: String?)
     private val exit = AtomicReference<ExitStatus?>()
     private val stopped = CompletableDeferred<Unit>()
-    private val bridge = HostBridge(options, app, ::recordExit, workers, contexts)
+    private val bridge = HostBridge(options, app, ::recordExit, workers, contexts, testFiles)
 
     private fun recordExit(code: Int) {
         exit.compareAndSet(null, ExitStatus(code, bridge.exitSignal))
@@ -342,6 +351,7 @@ private class Session(
                 put("arch", arch)
                 put("sessionId", id)
                 put("workerThreads", true)
+                put("testFileIsolation", testFiles != null)
                 workers.parent?.let { put("worker", it.startup) }
                 put("identity", options.processAccess.identitySnapshot())
                 put("resources", options.processAccess.resources)

@@ -11,7 +11,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   const codecRequests = []
   const runtimeRequests = []
   const modules = new Map()
-  const { wasmFiles = {}, fetchTransport, inspectorTransport, childTransport, ...features } = system
+  const { wasmFiles = {}, fetchTransport, inspectorTransport, childTransport, testFileTransport, ...features } = system
   let exit
   const termination = new Promise(resolve => { exit = resolve })
   const port = {
@@ -27,6 +27,13 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
         return
       }
       const reply = value => port.onmessage({ data: JSON.stringify({ id, ...value }) })
+      if (method === 'testFile' && testFileTransport) {
+        Promise.resolve().then(() => testFileTransport(...args)).then(
+          result => reply({ result }),
+          error => reply({ error: error.message, code: error.code }),
+        )
+        return
+      }
       if (method === 'fatalReport') {
         queueMicrotask(() => reply({}))
         return
@@ -110,7 +117,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   })
   vm.runInContext(bootstrap, context)
   await context.installRuntime(sources, Object.keys(functions), {
-    wasmCodecs: true, ...features, wasmFiles: Object.keys(wasmFiles),
+    wasmCodecs: true, testFileIsolation: testFileTransport ? true : undefined, ...features, wasmFiles: Object.keys(wasmFiles),
   })
   const run = (...args) => Promise.race([
     context.evaluateScript(...args),

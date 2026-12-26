@@ -2,6 +2,8 @@ import { inspect } from 'node-inspect-extracted'
 import { MockTimers } from './mock-timers'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
+import { assertionFailure } from './assert-details'
+import { same } from './assertions'
 
 function invalidValue(name, reason, value) {
   const kind = name.includes('.') ? 'property' : 'argument'
@@ -48,6 +50,54 @@ function emptyFunction() {
 }
 
 const functions = new WeakMap()
+
+function mockContext(fn) {
+  const context = fn?.mock
+  if (!functions.has(context)) invalidArgumentType('fn', 'mock function', fn)
+  return context
+}
+
+function checkCall(context, number, args, start) {
+  const calls = context.calls
+  if (calls.length < number) {
+    const message = 'Expected mock function to have been called at least ' + number +
+      ' times, but it was called ' + calls.length + ' times'
+    throw assertionFailure(calls.length, number, 'nthCalledWith', message, start)
+  }
+  const actual = calls[number - 1].arguments
+  if (!same(actual, args)) {
+    const message = 'Expected call ' + number + ' of mock function to have been called with:'
+    throw assertionFailure(actual, args, 'deepStrictEqual', message, start)
+  }
+}
+
+export const mockAssertions = {
+  called(fn, message) {
+    if (mockContext(fn).callCount()) return
+    throw assertionFailure(0, undefined, 'called',
+      message ?? 'Expected mock function to have been called', mockAssertions.called)
+  },
+  callCount(fn, times, message) {
+    checkIndex('times', times, 0)
+    const actual = mockContext(fn).callCount()
+    if (actual === times) return
+    message ??= 'Expected mock function to have been called ' + times + ' times, but it was called ' + actual + ' times'
+    throw assertionFailure(actual, times, 'callCount', message, mockAssertions.callCount)
+  },
+  lastCalledWith(fn, ...args) {
+    const context = mockContext(fn)
+    const count = context.callCount()
+    if (!count) {
+      throw assertionFailure(0, undefined, 'lastCalledWith',
+        'Expected mock function to have been called', mockAssertions.lastCalledWith)
+    }
+    checkCall(context, count, args, mockAssertions.lastCalledWith)
+  },
+  nthCalledWith(fn, n, ...args) {
+    checkIndex('n', n, 1)
+    checkCall(mockContext(fn), n, args, mockAssertions.nthCalledWith)
+  },
+}
 
 class MockFunctionContext {
   constructor(implementation, restore, times) {

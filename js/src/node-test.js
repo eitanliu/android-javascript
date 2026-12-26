@@ -3,16 +3,17 @@ import { operationTarget } from './host-sync'
 import { invalidArgumentType } from './platform-operations'
 import { lazy } from './properties'
 import { ResourceReference } from './resources'
-import { MockTracker } from './test-mock'
+import { mockAssertions, MockTracker } from './test-mock'
 import { runFiles } from './test-run'
+import { fileContext } from './test-isolation'
 import { finishSnapshots, snapshot, snapshotAssertions } from './test-snapshot'
 
-// 每个 isolate 拥有独立的测试注册表。仅支持当前会话内发现和执行测试。
+// 每个 isolate 拥有独立的测试注册表。默认隔离的文件在各自的会话中注册。
 const custom = new Map()
 const assertions = [
   'deepEqual', 'deepStrictEqual', 'doesNotMatch', 'doesNotReject', 'doesNotThrow', 'equal', 'fail', 'ifError',
-  'match', 'notDeepEqual', 'notDeepStrictEqual', 'notEqual', 'notStrictEqual', 'ok', 'partialDeepStrictEqual',
-  'rejects', 'strictEqual', 'throws',
+  'match', 'notDeepEqual', 'notDeepStrictEqual', 'notEqual', 'notStrictEqual', 'partialDeepStrictEqual',
+  'rejects', 'strictEqual', 'throws', ...Object.keys(mockAssertions),
 ]
 const hookNames = ['before', 'after', 'beforeEach', 'afterEach']
 let active
@@ -112,10 +113,10 @@ function createContext(group) {
     },
   }
   for (const name of hookNames) context[name] = (fn, options) => registerHook(group, name, fn, options)
-  for (const name of [...assertions, ...Object.keys(snapshotAssertions), ...custom.keys()]) {
+  for (const name of [...assertions, ...Object.keys(snapshotAssertions), ...custom.keys(), 'ok']) {
     methods[name] = (...args) => {
       group.checks++
-      const fn = custom.get(name) ?? snapshotAssertions[name] ?? assert.strict[name]
+      const fn = custom.get(name) ?? snapshotAssertions[name] ?? mockAssertions[name] ?? assert[name]
       const result = Reflect.apply(fn, context, args)
       // 内存卷同步比对；授权目录的回包必须在测试结算前检查，即使调用者未显式等待。
       if (!custom.has(name) && Object.hasOwn(snapshotAssertions, name) && result instanceof Promise) {
@@ -348,7 +349,7 @@ function run(options = {}) {
     scope.context = { name: '<root>', fullName: '<root>', signal: scope.controller.signal }
     scope.report = report
     const worker = process.env.NODE_TEST_WORKER_ID
-    process.env.NODE_TEST_WORKER_ID = '1'
+    process.env.NODE_TEST_WORKER_ID = options[fileContext]?.worker ?? '1'
     running = scope
     try {
       for (const { name, file } of entries) {
@@ -362,6 +363,15 @@ function run(options = {}) {
           if (error?.code === 'MODULE_NOT_FOUND') {
             importError = Object.assign(new Error(error.message), { code: 'ERR_MODULE_NOT_FOUND' })
           }
+        }
+        if (options[fileContext] && (importError || before === scope.children.length)) {
+          const target = options[fileContext]
+          target.standalone = true
+          if (importError) {
+            target.failed = true
+            process.stderr.write((importError.stack ?? String(importError)) + '\n')
+          }
+          continue
         }
         if (importError || before === scope.children.length) {
           register(scope, false, undefined, name, {}, () => {

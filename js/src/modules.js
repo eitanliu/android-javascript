@@ -757,7 +757,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   }
   Module.builtinModules = Object.freeze(Object.keys(builtins).map(name => prefixOnly.has(name) ? 'node:' + name : name).sort())
   const preload = specifier => importFile(importPath(specifier, process.cwd()), [])
-  installTestDiscovery(files, builtins.fs, memory, testFileAccess, preload)
+  installTestDiscovery(files, builtins.fs, memory, testFileAccess, preload, lookup)
   return {
     require: rootRequire,
     preload,

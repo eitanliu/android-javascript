@@ -125,6 +125,9 @@ export const runtimeEvidence = {
   'parity-v8-coverage-idle': {
     ...paths('v8', 'call', 'takeCoverage stopCoverage'),
   },
+  'parity-memory-test-isolation': {
+    'node:test.run': 'call',
+  },
   'parity-memory-v8-coverage': {
     'node:v8.takeCoverage': 'call',
   },
@@ -188,6 +191,7 @@ export const runtimeEvidence = {
 
 // host-contracts 的同名文件验证真正的本地加载，必须与仅验证注册失败的契约分开。
 const hostFiles = new Map([
+  ['parity-memory-test-isolation', 'parity-memory-test-isolation'],
   ['parity-repl-context', 'parity-repl-context'],
   ['parity-repl-history', 'parity-repl-history'],
   ['parity-memory-v8-coverage', 'parity-memory-v8-coverage'],

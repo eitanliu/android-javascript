@@ -21,6 +21,7 @@ import { startCommand } from './script-command'
 import { sqliteModule } from './sqlite'
 import { connect, installTimers, queueCallback } from './bridge'
 import { createLoader } from './modules'
+import { installTestIsolation } from './test-isolation'
 import { installModuleData } from './module-data'
 import { fileSystem, memoryFiles } from './files'
 import { createFetch, Headers, Request, Response } from './fetch'
@@ -249,6 +250,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   }
   lazy(crypto.constants, 'defaultCipherList', () => constants.defaultCoreCipherList, true)
   globalThis.require = loader.require
+  installTestIsolation(system, request)
   if (system.worker) globalThis.startWorker = () => startWorker(system.worker, request, loader)
   if (system.scriptCommand) globalThis.startCommand = () => startCommand(request, loader, host)
   globalThis.evaluateScript = async (source, body = false) => {

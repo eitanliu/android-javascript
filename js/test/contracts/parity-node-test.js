@@ -53,4 +53,32 @@ await tests('outer', async t => {
 })
 strict.equal(completed.passed, true)
 strict.equal(completed.signal.aborted, true)
+
+// 测试上下文保留宽松、严格两种断言，模拟函数断言按从 1 开始的调用编号检查实参。
+let assertionsChecked = false
+await tests('context assertions', t => {
+  t.assert.equal(1, '1')
+  t.assert.deepEqual([1], ['1'])
+  strict.throws(() => t.assert.strictEqual(1, '1'), { code: 'ERR_ASSERTION', operator: 'strictEqual' })
+  strict.throws(() => t.assert.equal(1, 2, 'custom'), { code: 'ERR_ASSERTION', operator: '==', message: 'custom' })
+  const fn = t.mock.fn()
+  strict.throws(() => t.assert.called(fn), { code: 'ERR_ASSERTION', operator: 'called', actual: 0 })
+  strict.throws(() => t.assert.callCount(fn, 1), { code: 'ERR_ASSERTION', actual: 0, expected: 1 })
+  strict.throws(() => t.assert.lastCalledWith(fn), { code: 'ERR_ASSERTION', operator: 'lastCalledWith' })
+  strict.throws(() => t.assert.nthCalledWith(fn, 2), { code: 'ERR_ASSERTION', operator: 'nthCalledWith', expected: 2 })
+  strict.throws(() => t.assert.nthCalledWith(null, 0), { code: 'ERR_OUT_OF_RANGE' })
+  strict.throws(() => t.assert.callCount(fn, '2'), { code: 'ERR_INVALID_ARG_TYPE' })
+  strict.throws(() => t.assert.called(() => {}), { code: 'ERR_INVALID_ARG_TYPE' })
+  fn({ data: 1 }, 2)
+  fn('end')
+  t.assert.called(fn)
+  t.assert.callCount(fn, 2)
+  t.assert.nthCalledWith(fn, 1, { data: 1 }, 2)
+  t.assert.lastCalledWith(fn, 'end')
+  strict.throws(() => t.assert.nthCalledWith(fn, 1, { data: '1' }, 2), {
+    code: 'ERR_ASSERTION', operator: 'deepStrictEqual',
+  })
+  assertionsChecked = true
+})
+strict.ok(assertionsChecked)
 'ok'

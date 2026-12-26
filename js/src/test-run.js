@@ -1,12 +1,12 @@
 import { Readable } from '@jspm/core/nodelibs/stream'
 import path from 'path-browserify'
 import { inspect } from 'node-inspect-extracted'
-import { parse } from 'acorn'
 import { canonical } from './resolver'
-import { typeScriptLoader, typeScriptFile } from './module-types'
 import { operationTarget } from './host-sync'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
+import { canIsolateTests, fileContext, runIsolatedFiles } from './test-isolation'
+import { staticImports, testSources } from './test-sources'
 
 function unsupported(message) {
   throw Object.assign(new Error(message), { code: 'ERR_NOT_SUPPORTED' })
@@ -66,18 +66,32 @@ function validate(options) {
       code: 'ERR_INVALID_ARG_VALUE',
     })
   }
+  if (options.env != null && (typeof options.env !== 'object' || Array.isArray(options.env))) {
+    invalidArgumentType('options.env', 'of type object', options.env)
+  }
   if (isolation === 'none' && options.env != null) {
     throw Object.assign(new TypeError("The property 'options.env' is not supported with isolation='none'"), {
       code: 'ERR_INVALID_ARG_VALUE',
     })
   }
-  if (isolation !== 'none') unsupported("Process isolation is unavailable. Specify isolation: 'none'.")
+  if (isolation === 'process' && !canIsolateTests()) unsupported("Process isolation is unavailable. Specify isolation: 'none'.")
   for (const file of files ?? []) {
     if (typeof file !== 'string') invalidArgumentType('path', 'of type string', file)
   }
-  if (concurrency != null && concurrency !== false && concurrency !== 1) unsupported('Concurrent test runs are unavailable')
+  if (isolation === 'none' && concurrency != null && concurrency !== false && concurrency !== 1) {
+    unsupported('Concurrent test runs are unavailable without isolation')
+  }
   const supported = ['files', 'isolation', 'setup', 'cwd', 'concurrency', 'timeout', 'signal',
     'only', 'testNamePatterns', 'testSkipPatterns']
+  if (isolation === 'process') {
+    supported.push('env', 'argv')
+    if (options.argv !== undefined) {
+      if (!Array.isArray(options.argv)) invalidArgumentType('options.argv', 'an instance of Array', options.argv)
+      for (const [index, value] of options.argv.entries()) {
+        if (typeof value !== 'string') invalidArgumentType('options.argv[' + index + ']', 'of type string', value)
+      }
+    }
+  }
   for (const key of Object.keys(options)) {
     if (!supported.includes(key) && options[key] != null && options[key] !== false) unsupported('Unsupported option: ' + key)
   }
@@ -109,6 +123,7 @@ class TestReport {
     this.include = patterns(options.testNamePatterns, 'testNamePatterns')
     this.exclude = patterns(options.testSkipPatterns, 'testSkipPatterns')
     this.only = options.only === true
+    this.capture = options[fileContext]?.events
   }
 
   // 套件本身、其后代都可能命中。先完成发现，再发出可见用例的排队事件，保留原始 testId。
@@ -141,8 +156,27 @@ class TestReport {
 
   send(type, fields) {
     const data = { __proto__: null, ...fields }
+    this.capture?.push({ type, data })
     this.stream.emit(type, data)
     this.stream.push({ type, data })
+  }
+
+  forward({ type, data }) {
+    if (type === 'test:pass' || type === 'test:fail') {
+      const counts = this.#counts
+      if (data.nesting === 0) data.testNumber = ++counts.topLevel
+      if (data.details.type === 'suite') counts.suites++
+      else {
+        counts.tests++
+        if (data.skip !== undefined) counts.skipped++
+        else if (data.todo !== undefined) counts.todo++
+        else if (type === 'test:pass') counts.passed++
+        else if (['testAborted', 'testTimeoutFailure', 'cancelledByParent'].includes(data.details.error?.failureType)) {
+          counts.cancelled++
+        } else counts.failed++
+      }
+    }
+    this.send(type, data)
   }
 
   register(group) {
@@ -244,23 +278,12 @@ function isTestFile(name) {
 }
 
 let discover
+let sources
 
 // 宿主没有同步源码读取入口。只预取 cwd 内已枚举到的相对静态依赖，解析与求值仍交给会话模块加载器。
 function collectImports(file, source, candidates, pending) {
-  let program
-  try {
-    const input = typeScriptFile(file) ? typeScriptLoader()(file, source) : source
-    program = parse(input, { ecmaVersion: 'latest', sourceType: 'module', allowReturnOutsideFunction: true })
-  } catch {
-    // 加载器会将语法错误报告给对应的测试文件。
-    return
-  }
-  const nodes = [program]
-  while (nodes.length) {
-    const node = nodes.pop()
-    const specifier = node.type === 'CallExpression' && node.callee.name === 'require'
-      ? node.arguments[0]?.value : node.source?.value
-    if (typeof specifier === 'string' && /^\.{1,2}\//.test(specifier)) {
+  for (const { specifier } of staticImports(file, source)) {
+    if (/^\.{1,2}\//.test(specifier)) {
       const base = path.resolve(path.dirname(file), specifier)
       for (const suffix of ['', '.js', '.json', '.cjs', '.mjs', '/index.js', '/index.json']) {
         if (candidates.has(base + suffix)) {
@@ -269,20 +292,16 @@ function collectImports(file, source, candidates, pending) {
         }
       }
     }
-    for (const child of Object.values(node)) {
-      if (Array.isArray(child)) {
-        for (const item of child) if (item?.type) nodes.push(item)
-      } else if (child?.type) nodes.push(child)
-    }
   }
 }
 
-export function installTestDiscovery(files, fs, memory, testFileAccess, preload) {
+export function installTestDiscovery(files, fs, memory, testFileAccess, preload, lookup) {
   const host = !memory && testFileAccess && files instanceof Map && !files.size
+  sources = testSources(files, fs, memory, host, lookup)
   const read = fs.promises.readFile
   const readdir = fs.promises.readdir
   const list = fs.readdirSync
-  discover = async cwd => {
+  discover = async (cwd, isolated) => {
     const names = []
     const candidates = new Set()
     if (memory || host) {
@@ -303,7 +322,7 @@ export function installTestDiscovery(files, fs, memory, testFileAccess, preload)
           const name = path.join(dir, child.name)
           if (child.isDirectory()) folders.push(name)
           else if (child.isFile()) {
-            if (host && /\.(?:[cm]?[jt]s|json)$/.test(name)) candidates.add(path.join(cwd, name))
+            if (!isolated && host && /\.(?:[cm]?[jt]s|json)$/.test(name)) candidates.add(path.join(cwd, name))
             if (isTestFile(name)) names.push(name)
           }
         }
@@ -315,7 +334,7 @@ export function installTestDiscovery(files, fs, memory, testFileAccess, preload)
       }
     }
     const entries = names.sort().map(name => ({ name, file: path.join(cwd, name) }))
-    if (!host) return { entries, load: preload }
+    if (!host || isolated) return { entries, load: preload }
     // 仅为本次运行临时提供授权目录内匹配的脚本，不把普通 require 扩展为宿主文件读取。
     const pending = new Set(entries.map(entry => entry.file))
     const added = []
@@ -338,20 +357,28 @@ export function installTestDiscovery(files, fs, memory, testFileAccess, preload)
   }
 }
 
-// 仅使用当前会话的模块加载器。显式文件列表不会触发目录扫描，也不会创建额外进程。
+// 显式文件列表不触发目录扫描。默认按文件新建系统会话，共享模式沿用当前模块缓存。
 export function runFiles(options, execute) {
   validate(options)
   const report = new TestReport(options)
   const { files, setup, cwd = process.cwd() } = options
-  const plan = files == null ? discover(canonical(cwd.startsWith('/') ? cwd : process.cwd() + '/' + cwd)) : {
-    entries: files.map(name => ({ name, file: path.resolve(cwd, name) })),
-    load: operationTarget(globalThis.require),
+  const isolated = options.isolation !== 'none'
+  if (isolated && process.env.NODE_TEST_CONTEXT !== undefined) {
+    process.emitWarning('node:test run() is being called recursively within a test file. skipping running files.')
+    queueMicrotask(() => report.finish())
+    return report.stream
+  }
+  const root = canonical(cwd.startsWith('/') ? cwd : process.cwd() + '/' + cwd)
+  const plan = files == null ? discover(root, isolated) : {
+    entries: files.map(name => ({ name, file: path.resolve(root, name) })),
+    load: options[fileContext] ? globalThis.require('node:module').runMain : operationTarget(globalThis.require),
   }
   Promise.resolve().then(async () => {
     const { entries, load, release } = files == null ? await plan : plan
     try {
       if (setup) await setup(report.stream)
-      await execute(report, entries, load)
+      if (isolated) await runIsolatedFiles(report, entries, options, sources)
+      else await execute(report, entries, load)
       report.finish()
     } finally {
       release?.()

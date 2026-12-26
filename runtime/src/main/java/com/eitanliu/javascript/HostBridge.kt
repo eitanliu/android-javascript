@@ -51,6 +51,7 @@ class HostBridge(
     private val onExit: (Int) -> Unit = {},
     private val workers: SessionWorkers? = null,
     private val contexts: SessionContexts? = null,
+    private val testFiles: SessionTestFiles? = null,
 ) : AutoCloseable {
     private val dispatcher = Dispatchers.Default.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -208,6 +209,7 @@ class HostBridge(
                         packet.value
                     }
                     "context" -> checkNotNull(contexts).perform(args)
+                    "testFile" -> testFiles?.perform(args) ?: throw SecurityException("Nested test file isolation denied")
                     "atomic" -> checkNotNull(workers).memory.atomic(args)
                     "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
                     "inspectorSocket" -> inspectorSockets?.perform(id, args) ?: throw SecurityException("Inspector access denied")
@@ -293,6 +295,7 @@ class HostBridge(
     @Synchronized
     override fun close() {
         scope.cancel()
+        testFiles?.close()
         contexts?.close()
         workers?.close()
         handles?.close()
