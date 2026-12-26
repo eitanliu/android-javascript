@@ -9,6 +9,7 @@ import { fileHandles } from './file-handles'
 import { fileViews } from './file-views'
 import { creationMode, fileMode, fileStats, ownership, Stats, StatFs, timestamp } from './file-metadata'
 import { fileWatches } from './file-watch'
+import { installVolumeWatch } from './watch-api'
 import { utf8Stream } from './utf8-stream'
 import { hostOperation } from './host-sync'
 import { invalidArgumentType } from './platform-operations'
@@ -16,6 +17,7 @@ import { installFileApi } from './file-api'
 
 // exists 的回调只接收布尔值，不使用普通的 error-first 回调约定。
 function installFilePromises(fs, memory = false) {
+  if (memory) installVolumeWatch(fs, rawPath)
   const custom = Symbol.for('nodejs.util.promisify.custom')
   fs.exists = function exists(file, callback) {
     if (typeof callback !== 'function') invalidArgumentType('cb', 'of type function', callback)

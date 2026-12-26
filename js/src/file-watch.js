@@ -1,6 +1,7 @@
 import events from './events'
 import path from 'path-browserify'
 import { fileStats } from './file-metadata'
+import { installWatch } from './watch-api'
 
 function validateListener(listener) {
   if (typeof listener !== 'function') {
@@ -42,7 +43,9 @@ export function fileWatches(request, filename) {
 
   async function call(...args) {
     try {
-      return await request('watch', args).promise
+      const task = request('watch', args)
+      task.unref()
+      return await task.promise
     } catch (error) {
       error.syscall = 'watch'
       if (/^E[A-Z0-9_]+$/.test(error.message)) error.code = error.message
@@ -51,82 +54,42 @@ export function fileWatches(request, filename) {
     }
   }
 
-  class FSWatcher extends Watcher {
-    #id
-    #signal
-    #abort = () => this.close()
-    constructor(target, options) {
-      super(options)
-      this.#signal = options.signal
-      if (this.#signal?.aborted) {
-        queueMicrotask(this.#abort)
-        return
-      }
-      this.#signal?.addEventListener('abort', this.#abort, { once: true })
-      this.#listen(target, options)
+  function subscribe(target, recursive, change, fail, close) {
+    let id
+    let stopped = false
+    function release() {
+      stopped = true
+      if (id === undefined) return
+      call('close', id).catch(fail)
+      id = undefined
     }
-    async #listen(target, { recursive, encoding = 'utf8' }) {
+    async function listen() {
       try {
-        this.#id = await start(call('start', target, !!recursive))
-        if (this.closed) return
-        while (!this.closed) {
-          const batch = await call('next', this.#id)
-          if (batch == null) break
+        id = await start(call('start', target, recursive))
+        while (!stopped) {
+          const batch = await call('next', id)
+          if (batch == null) {
+            close()
+            break
+          }
           for (const { eventType, filename } of batch) {
-            if (this.closed) break
-            const bytes = Buffer.from(filename)
-            this.emit('change', eventType, encoding === 'buffer' ? bytes : bytes.toString(encoding))
+            if (stopped) break
+            change(eventType, filename)
           }
         }
       } catch (error) {
-        if (!this.closed) this.emit('error', error)
+        if (!stopped) fail(error)
       } finally {
-        this.close()
-        this.#release()
+        // start 尚未返回时也可能发生取消，收到实际编号后仍需关闭宿主监听。
+        release()
       }
     }
-    #release() {
-      if (this.#id == null) return
-      call('close', this.#id).catch(error => this.emit('error', error))
-      this.#id = undefined
-    }
-    close() {
-      if (this.closed) return
-      this.closed = true
-      this.#signal?.removeEventListener('abort', this.#abort)
-      this.#release()
-      queueMicrotask(() => this.emit('close'))
-    }
-    [Symbol.dispose]() {
-      this.close()
-    }
+    listen()
+    return release
   }
 
   function attach(fs) {
-    fs.watch = (target, options, listener) => {
-      if (typeof options === 'function') {
-        listener = options
-        options = undefined
-      }
-      if (listener != null) validateListener(listener)
-      const opts = typeof options === 'string' ? { encoding: options } : options ?? {}
-      if (opts.encoding && opts.encoding !== 'buffer' && !Buffer.isEncoding(opts.encoding)) {
-        throw Object.assign(new TypeError('Unknown encoding'), { code: 'ERR_INVALID_ARG_VALUE' })
-      }
-      const watcher = new FSWatcher(filename(target), opts)
-      if (listener) watcher.on('change', listener)
-      return watcher
-    }
-    fs.promises.watch = async function *(target, options = {}) {
-      const watcher = fs.watch(target, options)
-      try {
-        for await (const [eventType, filename] of events.on(watcher, 'change', { signal: options.signal, close: ['close'] })) {
-          yield { eventType, filename }
-        }
-      } finally {
-        watcher.close()
-      }
-    }
+    installWatch(fs, filename, subscribe)
 
     class StatWatcher extends Watcher {
       #previous

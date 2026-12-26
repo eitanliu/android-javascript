@@ -174,10 +174,6 @@ export function installFileApi(fs, memory) {
         return original(...args)
       }, name, arity)
     }
-    const watch = io.watch
-    io.watch = async function *watchDirectory(file, options = undefined) {
-      yield* watch(file, options)
-    }
   }
   return fs
 }

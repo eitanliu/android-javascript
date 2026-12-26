@@ -1,4 +1,13 @@
 export const positiveEvidence = {
+  // 只使用自定义内存回调，不从该样本推断已获得宿主文件权限。
+  'parity-custom-file-streams': {
+    'node:fs.createReadStream': 'call',
+    'node:fs.createWriteStream': 'call',
+    'node:fs.ReadStream': 'constructor',
+    'node:fs.WriteStream': 'constructor',
+    'node:fs.ReadStream.prototype.pending': 'getter',
+    'node:fs.WriteStream.prototype.pending': 'getter',
+  },
   'parity-buffer-transcode': {
     'node:buffer.transcode': 'call',
   },

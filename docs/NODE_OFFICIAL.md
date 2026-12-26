@@ -165,6 +165,9 @@ node "$PROJECT/js/compat/audit.mjs" --report reports/compatibility.json \
 | 进程启动条件 | `useNodeReleaseMetadata` 开启后对照 `release.lts`、`sourceUrl` 和 `headersUrl`。独立脚本命令验证 `--no-warnings` 下的 `noProcessWarnings`、警告事件和 CommonJS 入口的 `mainModule`。Android 直接求值保留值为 `undefined` 的自有键，而 Node.js 的 `-e` 和 ESM 入口可没有这个键 |
 | Web 接口 | 支持 Web Crypto 的构造器与接收者检查。流的检查输出由实际读写状态推导，无法同步读取任意 Promise 状态或还原引擎内部错误栈 |
 | 流与文件 | 支持流、目录和日志的释放协议。批量迭代按 Node.js 默认启动方式返回缺少实验开关的错误。目录正向释放和带缓存日志销毁用内存卷复测 |
+| 目录句柄 | 通过 `opendir`、`opendirSync` 或 Promise 入口获得 `Dir`，验证回调、分批读取、递归、迭代和关闭时的并发错误。内存卷使用卷内游标，授权目录在打开时取快照，后续并发更改的可见性不同。公开构造器无法直接把路径变成可用句柄 |
+| 文件监听 | 内存卷和授权目录均验证异步迭代、过滤、`maxQueue`、`overflow`、取消和释放。宿主监听通过端口注册，打开失败由事件异步交付。同一写入可能合并或触发多次系统通知 |
+| 自定义文件流 | `options.fs` 支持调用方的打开、读写、向量写入、同步和关闭回调。仅提供 `writev` 时单块写入也交给该回调，短写重试位置按实际写入字节数推进。此处与 Node.js 24.24.0 单块报错及部分异步重试位置不同 |
 | 跨线程锁 | `navigator.locks` 与 `worker_threads.locks` 指向同一管理器，按根会话协调竞争，查询只返回当前线程的记录。同步回调抛错仍释放锁，不复现参考版本残留持锁的情况 |
 | 共享环境变量 | `SHARE_ENV` 只共享脚本变量，普通 Worker 仍持有私有副本。宿主在消息和退出边界同步修改及删除，不读取 Android 进程环境。同步忙循环无法保证即时可见 |
 | 系统信息 | `Navigator` 默认采用 Android 身份，语言来自引擎。文本解码器检查结果没有原生 ICU 句柄 |

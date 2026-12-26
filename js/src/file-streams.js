@@ -12,11 +12,70 @@ function position(name, value) {
   }
 }
 
+function requireMethod(io, name) {
+  const value = io[name]
+  if (typeof value !== 'function') invalidArgumentType('options.fs.' + name, 'of type function', value)
+}
+
+function verifyOperations(io, writing, autoClose) {
+  if (!writing) requireMethod(io, 'read')
+  else {
+    if (io.write || !io.writev) requireMethod(io, 'write')
+    if (io.writev) requireMethod(io, 'writev')
+  }
+  if (autoClose) requireMethod(io, 'close')
+}
+
+// 自定义文件系统只调用其自身的回调方法。保留 this 和返回的缓冲区，不回退到会话目录。
+function invoke(io, method, ...args) {
+  return new Promise((resolve, reject) => {
+    io[method](...args, (error, size, data) => error ? reject(error) : resolve([size, data]))
+  })
+}
+
+async function writeCustom(stream, io, data, vector) {
+  const method = vector ? 'writev' : 'write'
+  let remaining = vector ? data.reduce((size, chunk) => size + chunk.length, 0) : data.length
+  let position = stream.pos
+  let retries = 0
+  do {
+    let size
+    let output
+    try {
+      const operation = vector
+        ? invoke(io, method, stream.fd, data, position)
+        : invoke(io, method, stream.fd, data, 0, remaining, position)
+      ;[size, output] = await operation
+    } catch (error) {
+      if (error?.code !== 'EAGAIN') throw error
+      size = 0
+    }
+    if (stream.destroyed) {
+      throw Object.assign(new Error('Cannot call ' + method + ' after a stream was destroyed'), { code: 'ERR_STREAM_DESTROYED' })
+    }
+    if (!Number.isInteger(size) || size < 0 || size > remaining) {
+      throw Object.assign(new RangeError('Invalid bytesWritten'), { code: 'ERR_OUT_OF_RANGE' })
+    }
+    stream.bytesWritten += size
+    remaining -= size
+    if (!remaining) return
+    // Node 在连续六次没有写入进展后停止重试。短写时只重发未写入的字节。
+    retries = size ? 0 : retries + 1
+    if (retries > 5) {
+      throw Object.assign(new Error(method + ' failed'), { name: 'SystemError', code: 'ERR_SYSTEM_ERROR' })
+    }
+    if (position !== undefined) position += size
+    const buffer = output ?? data
+    data = vector ? [Buffer.concat(buffer).subarray(size)] : buffer.subarray(size)
+  } while (remaining)
+}
+
 // 路径流异步打开一次，读取和写入使用同一会话句柄。显式关闭要等当前 I/O 完成。
 export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new FileHandle(fd)) {
   attachFileReaders(FileHandle)
   attachFileWriters(fs, FileHandle)
   const operation = Symbol('fileOperation')
+  const custom = new WeakMap()
   function stream(Base, writing, name) {
     class FileStream extends Base {
       #opening
@@ -28,8 +87,9 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
         options ??= {}
         if (typeof options === 'string') options = { encoding: options }
         if (typeof options !== 'object') invalidArgumentType('options', 'of type object', options)
-        const { start, end, autoClose = true, flags = writing ? 'w' : 'r', mode = 0o666, fd } = options
+        const { start, end, autoClose = true, flags = writing ? 'w' : 'r', mode = 0o666, fd, fs: io } = options
         if (fd == null) {
+          if (io) requireMethod(io, 'open')
           const normalized = rawPath(file)
           if (file instanceof URL) file = normalized
         } else if (typeof fd === 'number') {
@@ -38,10 +98,14 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
           }
         } else if (!(fd instanceof FileHandle)) {
           invalidArgumentType('options.fd', 'of type number or an instance of FileHandle', fd)
+        } else if (io) {
+          throw Object.assign(new Error('The FileHandle with fs method is not implemented'), { code: 'ERR_METHOD_NOT_IMPLEMENTED' })
         }
+        if (io) verifyOperations(io, writing, autoClose)
         if (writing && options.flush != null && typeof options.flush !== 'boolean') {
           invalidArgumentType('options.flush', 'of type boolean', options.flush)
         }
+        if (io && writing && options.flush != null) requireMethod(io, 'fsync')
         position('start', start)
         if (!writing && end !== Infinity) position('end', end)
         if (!writing && start > end) {
@@ -54,12 +118,17 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
           decodeStrings: true,
           defaultEncoding: options.encoding ?? options.defaultEncoding,
         })
+        if (io) {
+          custom.set(this, io)
+          if (writing && !io.writev) this._writev = null
+        }
         this.fd = null
         if (fd == null) {
           this.path = file
           this.flags = flags
           this.mode = mode
-        } else this.#attach(fd instanceof FileHandle ? fd : fromDescriptor(fd))
+        } else if (io) this.fd = fd
+        else this.#attach(fd instanceof FileHandle ? fd : fromDescriptor(fd))
         if (writing) this.flush = options.flush ?? false
         this.start = start
         this.pos = start
@@ -87,10 +156,16 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
         handle.once('close', this.#close)
       }
       #start() {
-        if (this.#handle) return Promise.resolve()
-        this.#opening ??= fs.promises.open(this.path, this.flags, this.mode).then(handle => {
-          this.#attach(handle)
-          this.emit('open', handle.fd)
+        if (this.#handle || custom.has(this) && this.fd != null) return Promise.resolve()
+        if (this.#opening) return this.#opening
+        const io = custom.get(this)
+        const pending = io
+          ? invoke(io, 'open', this.path, this.flags, this.mode)
+          : fs.promises.open(this.path, this.flags, this.mode)
+        this.#opening = pending.then(result => {
+          if (io) this.fd = result[0]
+          else this.#attach(result)
+          this.emit('open', this.fd)
           this.emit('ready')
         })
         return this.#opening
@@ -102,8 +177,41 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
         this.#start().then(() => done(), done)
       }
       [operation](fn) {
+        if (custom.has(this)) {
+          // 回调可以在返回之前同步调用 destroy()，必须先登记再发起 I/O。
+          const work = Promise.withResolvers()
+          this.#work = work.promise
+          const clear = () => {
+            if (this.#work === work.promise) this.#work = undefined
+          }
+          work.promise.then(clear, clear)
+          try {
+            work.resolve(fn())
+          } catch (error) {
+            work.reject(error)
+          }
+          return work.promise
+        }
         this.#work = fn(this.#handle)
         return this.#work
+      }
+      async #releaseCustom(io, error) {
+        try {
+          await this.#work
+        } catch (failure) {
+          error ??= failure
+        }
+        if (writing && this.flush) {
+          try {
+            await invoke(io, 'fsync', this.fd)
+          } catch (failure) {
+            error ??= failure
+          }
+        }
+        const closing = invoke(io, 'close', this.fd)
+        this.fd = null
+        await closing
+        return error
       }
       async #release() {
         const handle = this.#handle
@@ -118,6 +226,11 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
         }
       }
       _destroy(error, done) {
+        const io = custom.get(this)
+        if (io && this.fd != null) {
+          this.#releaseCustom(io, error).then(done, done)
+          return
+        }
         // 打开失败时没有句柄需要等待。和 Node 一样在本次销毁中安排 error 和 close。
         if (!this.#handle) return done(error)
         this.#release().then(() => done(error), failure => done(error ?? failure))
@@ -166,15 +279,37 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
       this.push(null)
       return
     }
-    this[operation](handle => handle.read(Buffer.alloc(length), 0, length, this.pos)).then(({ bytesRead, buffer }) => {
+    const io = custom.get(this)
+    this[operation](handle => {
+      const target = Buffer.alloc(length)
+      if (!io) return handle.read(target, 0, length, this.pos)
+      return invoke(io, 'read', this.fd, target, 0, length, this.pos).then(([bytesRead, buffer = target]) => {
+        if (!Number.isInteger(bytesRead) || bytesRead < 0 || bytesRead > length) {
+          throw Object.assign(new RangeError('Invalid bytesRead'), { code: 'ERR_OUT_OF_RANGE' })
+        }
+        return { bytesRead, buffer }
+      })
+    }).then(({ bytesRead, buffer }) => {
       if (this.destroyed) return
       if (this.pos !== undefined) this.pos += bytesRead
       this.bytesRead += bytesRead
-      this.push(bytesRead ? buffer.subarray(0, bytesRead) : null)
-    }, error => this.destroy(error))
+      if (!bytesRead) this.push(null)
+      else if (io && bytesRead !== buffer.length) this.push(Buffer.from(buffer.subarray(0, bytesRead)))
+      else this.push(buffer.subarray(0, bytesRead))
+    }, error => {
+      if (io && !this.autoClose && !this.destroyed) this.emit('error', error)
+      else this.destroy(error)
+    })
   }
 
   function write(bytes, encoding, done) {
+    const io = custom.get(this)
+    if (io) {
+      const vector = !io.write
+      this[operation](() => writeCustom(this, io, vector ? [bytes] : bytes, vector)).then(() => done(), done)
+      if (this.pos !== undefined) this.pos += bytes.length
+      return
+    }
     const start = this.pos
     if (start !== undefined) this.pos += bytes.length
     this[operation](async handle => {
@@ -189,7 +324,13 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
     }).then(() => done(), done)
   }
   function writev(entries, done) {
-    write.call(this, Buffer.concat(entries.map(entry => entry.chunk)), 'buffer', done)
+    const chunks = entries.map(entry => entry.chunk)
+    const io = custom.get(this)
+    if (!io) return write.call(this, Buffer.concat(chunks), 'buffer', done)
+    this[operation](() => writeCustom(this, io, chunks, true)).then(() => done(), done)
+    if (this.pos !== undefined) {
+      for (const chunk of chunks) this.pos += chunk.length
+    }
   }
 
   // 文件模块先于流适配器初始化。在首次取用时继承当前会话实际公开的读写构造器。
