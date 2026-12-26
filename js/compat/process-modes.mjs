@@ -251,8 +251,9 @@ const probe = fixture('process-probe.cjs', `
 const observeChild = `
   const assert = require('node:assert/strict')
   const cp = require('node:child_process')
-  const events = []
+  let events
   function observe(child) {
+    events = []
     assert.ok(child instanceof cp.ChildProcess)
     assert.ok(Number.isInteger(child.pid) && child.pid > 0)
     child.once('spawn', () => events.push('spawn'))
@@ -276,38 +277,63 @@ const spawnInstance = observeChild + `
   assert.equal(status, 0)
   assert.equal(child.spawnfile, process.execPath)
   assert.deepEqual(child.spawnargs, argv)
-  observe(child)
-  const stdout = []
-  const stderr = []
-  child.stdout.on('data', bytes => stdout.push(bytes))
-  child.stderr.on('data', bytes => stderr.push(bytes))
-  const closed = require('node:events').once(child, 'close')
-  child.stdin.end()
-  await closed
-  return verify(child, 'spawn', Buffer.concat(stdout), Buffer.concat(stderr))
+  async function collect(processChild) {
+    observe(processChild)
+    const stdout = []
+    const stderr = []
+    processChild.stdout.on('data', bytes => stdout.push(bytes))
+    processChild.stderr.on('data', bytes => stderr.push(bytes))
+    const closed = require('node:events').once(processChild, 'close')
+    processChild.stdin.end()
+    await closed
+    return verify(processChild, 'spawn', Buffer.concat(stdout), Buffer.concat(stderr))
+  }
+  const result = await collect(child)
+  const launched = cp.spawn(process.execPath, ['process-probe.cjs', 'spawn'], { env: {}, stdio: 'pipe' })
+  assert.equal(launched.spawnfile, process.execPath)
+  assert.deepEqual(launched.spawnargs, argv)
+  assert.deepEqual(await collect(launched), result)
+  return result
 `
 
 // exec 在原生端只用当前 Node 所在目录查找程序，Android 按完整参数匹配后直接运行同一脚本。
 function promisifiedCommand(method) {
   const shell = method === 'exec'
-  const invocation = shell
-    ? "run('node process-probe.cjs exec', { env: { PATH: require('node:path').dirname(process.execPath) } })"
-    : "run(process.execPath, ['process-probe.cjs', 'execFile'], { encoding: 'buffer', env: {} })"
+  const args = shell
+    ? "'node process-probe.cjs exec', { env: { PATH: require('node:path').dirname(process.execPath) } }"
+    : "process.execPath, ['process-probe.cjs', 'execFile'], { encoding: 'buffer', env: {} }"
   const key = 'node:child_process.' + method + '[Symbol.for("nodejs.util.promisify.custom")]'
   return example(shell ? 'process-promisified-exec' : 'process-promisified-exec-file', 'script-command', {
     [key]: 'call',
+    ['node:child_process.' + method]: 'call',
   }, observeChild + `
     const { promisify } = require('node:util')
     const run = cp.${method}[promisify.custom]
     assert.equal(run, promisify(cp.${method}))
-    const pending = ${invocation}
+    const pending = run(${args})
     const child = pending.child
     observe(child)
     const { stdout, stderr } = await pending
     assert.equal(pending.child, child)
     assert.equal(Buffer.isBuffer(stdout), ${!shell})
     assert.equal(Buffer.isBuffer(stderr), ${!shell})
-    return verify(child, '${method}', stdout, stderr)
+    const result = verify(child, '${method}', stdout, stderr)
+    // 直接调用回调入口，独立检查返回的 ChildProcess 与回调交付的两条输出。
+    const completed = Promise.withResolvers()
+    let calls = 0
+    const direct = cp.${method}(${args}, (error, out, err) => {
+      calls++
+      if (error) completed.reject(error)
+      else completed.resolve({ out, err })
+    })
+    observe(direct)
+    assert.equal(calls, 0)
+    const { out, err } = await completed.promise
+    assert.equal(calls, 1)
+    assert.equal(Buffer.isBuffer(out), ${!shell})
+    assert.equal(Buffer.isBuffer(err), ${!shell})
+    assert.deepEqual(verify(direct, '${method}', out, err), result)
+    return result
   `, [probe])
 }
 
@@ -403,6 +429,7 @@ export function processModeCases() {
     ]),
     example('process-child-spawn', 'script-command', {
       'node:child_process.ChildProcess.prototype.spawn': 'call',
+      'node:child_process.spawn': 'call',
     }, spawnInstance, [probe]),
     promisifiedCommand('exec'),
     promisifiedCommand('execFile'),

@@ -70,6 +70,7 @@ test('authorizedCasesUseSeparateModes', async () => {
     ['process-child-spawn', 'spawn'], ['process-promisified-exec', 'exec'], ['process-promisified-exec-file', 'execFile'],
   ]) {
     assert.equal(sample(name).mode, 'script-command')
+    assert.equal(sample(name).verificationTypes['node:child_process.' + label], 'call')
     assert.deepEqual(read(name), {
       events: ['spawn', ['exit', 0, null], ['close', 0, null]],
       stdout: 'stdout:' + label + ':完成', stderr: 'stderr:' + label,
