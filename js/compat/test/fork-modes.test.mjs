@@ -19,6 +19,7 @@ test('forkCasesRequireIpcAndPreserveDisconnectOrder', async () => {
     assert.equal(item.mode, 'fork')
     assert.equal(item.fixtures.length, 1)
     assert.equal(item.fixtures[0].path, item.id.slice('integration/fork-'.length) + '.cjs')
+    if (item.id === 'integration/fork-tail') assert.equal(item.verifiedBranches['node:child_process.fork'], 'fork-tail')
     for (const id of Object.keys(item.verifiedBranches)) {
       assert.equal(item.verificationTypes[id], 'call')
       assert.ok(item.verifiedApis.includes(id))

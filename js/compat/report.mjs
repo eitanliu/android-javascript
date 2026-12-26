@@ -322,7 +322,9 @@ small { display:block; font-size:13px; color:var(--muted); margin-top:5px }
     <div><h1>Node.js 兼容性报告</h1><p id="versions"></p></div>
     <div class="line">
       ${report.structureSummary ? '<a href="structure-evidence.json">结构操作证据</a>' : ''}
-      <a href="api-audit.md">运行条件与人工复核</a><a href="api-gaps.md">逐项说明</a><a href="api-gaps.json">缺口 JSON</a><a href="compatibility.json">完整 JSON</a><a href="junit.xml">JUnit XML</a>
+      <a href="api-audit.md">运行条件与人工复核</a><a href="api-gaps.md">逐项说明</a>
+      <a href="api-boundaries.json">边界记录</a><a href="api-gaps.json">缺口 JSON</a>
+      <a href="compatibility.json">完整 JSON</a><a href="junit.xml">JUnit XML</a>
     </div>
   </header>
   <div id="cards"></div>
@@ -524,7 +526,7 @@ function renderDashboard() {
       if (prior.value && item.from !== prior.value) return false
       if (category.value && item.category !== category.value) return false
       if (group.value && !(item.modules ?? [item.module ?? item.id]).includes(group.value)) return false
-      return !needle || [item.id, item.reason, item.filename, ...(item.differences ?? []), ...(item.apis ?? []),
+      return !needle || [item.id, item.reason, item.platformReason, item.filename, ...(item.differences ?? []), ...(item.apis ?? []),
         ...(item.samples ?? []), ...(item.verifiedApis ?? [])]
         .some(text => text?.toLowerCase().includes(needle))
     })

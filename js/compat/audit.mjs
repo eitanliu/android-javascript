@@ -373,8 +373,9 @@ if (import.meta.main) {
   const report = await load(values.report)
   const auditBaseline = await load(values['audit-baseline'])
   if (auditBaseline !== undefined) selectionPlan({ only: report.metadata?.selection?.join(',') || undefined }, auditBaseline)
+  const observed = new Map([...report.tests, ...(report.boundaries ?? [])].map(item => [item.id, item]))
   const boundaries = values.boundary.map(id => {
-    const item = report.tests.find(test => test.id === id)
+    const item = observed.get(id)
     if (!item) throw Error('未知边界用例 ' + id)
     return item
   })

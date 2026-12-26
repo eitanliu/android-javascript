@@ -11,7 +11,7 @@ function sample(name, source, verificationTypes, script) {
     item.mode = 'fork'
     item.verifiedBranches = name === 'cluster'
       ? { 'node:cluster.fork': 'fork-ipc', 'node:cluster.Worker.prototype.disconnect': 'connected-ipc' }
-      : { 'node:child_process.fork': 'fork-ipc' }
+      : { 'node:child_process.fork': name === 'tail' ? 'fork-tail' : 'fork-ipc' }
     item.fixtures = [{ path: name + '.cjs', base64: Buffer.from(script).toString('base64') }]
   } else item.denyChildren = true
   return item

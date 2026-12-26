@@ -179,6 +179,12 @@ test('auditCliSelectsIndependentBaseline', async t => {
   const fallback = await run([])
   assert.equal(fallback.auditBaseline.generatedAt, 'recent')
   assert.equal(fallback.summary.reviewed, 0)
+  // 独立记录的边界与旧版内嵌用例都能按 ID 重算，重复选择不重复计入。
+  current.boundaries = [check('boundary/new', { [id]: 'error' }, { category: 'boundary' })]
+  await writeFile(join(directory, 'current'), JSON.stringify(current))
+  const separate = await run(['--boundary', 'boundary/new'])
+  assert.equal(separate.rows[0].boundaries.length, 1)
+  assert.equal(separate.rows[0].current.classification, 'direct')
 })
 
 // 已恢复导出的路径仍需说明实际测试条件。未通过的监听、关联名称和未运行的检查都不能证明授权能力。

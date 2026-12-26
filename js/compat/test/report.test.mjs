@@ -60,6 +60,7 @@ test('boundaryResultsStayOutsideBehaviorCounts', async t => {
   assert.deepEqual((await parse('api-boundaries.json')).tests.map(row => row.status), ['PLATFORM_LIMITED', 'PASS'])
   assert.equal((await read('junit.xml')).match(/<testcase /g).length, 1)
   assert.match(await read('dashboard.html'), /边界观察/)
+  assert.match(await read('dashboard.html'), /href="api-boundaries.json"/)
 })
 
 // 存在、形态一致、执行和全量通过各自计数。重复模块关联只计一次，原生未成功不算目标通过。

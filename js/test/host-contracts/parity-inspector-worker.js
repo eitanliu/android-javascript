@@ -74,17 +74,22 @@ const source = `
 
     const closing = []
     const pending = new Promise(resolve => {
-      client.post('Runtime.evaluate', { expression: 'new Promise(() => {})', awaitPromise: true }, error => {
+      client.post('Runtime.evaluate', {
+        expression: 'new Promise(resolve => { inspectorWorkerFixture.first = resolve })', awaitPromise: true,
+      }, error => {
         closing.push(error?.code)
         resolve()
       })
     })
+    // 先观察主线程已经开始求值，避免把尚未送达的请求当成正在等待的请求。
+    const started = await command('Runtime.evaluate', { expression: 'typeof inspectorWorkerFixture.first' })
+    assert.equal(started.result.value, 'function')
     client.disconnect()
     closing.push('disconnected')
     client.disconnect()
     assert.throws(() => client.post('Runtime.enable'), { code: 'ERR_INSPECTOR_NOT_CONNECTED' })
-    client.connectToMainThread()
     await pending
+    client.connectToMainThread()
     await assert.rejects(command('Runtime.getProperties', { objectId }), { code: 'ERR_INSPECTOR_COMMAND' })
     const read = { expression: 'globalThis.inspectorWorkerFixture.count' }
     assert.equal((await command('Runtime.evaluate', read)).result.value, 42)
@@ -100,20 +105,36 @@ const source = `
       expression: 'Promise.resolve(globalThis.inspectorWorkerFixture.count + 1)', awaitPromise: true,
     })
     assert.equal(value.result.value, 43)
-    const remaining = asyncClient.post('Runtime.evaluate', { expression: 'new Promise(() => {})', awaitPromise: true })
+    const remaining = asyncClient.post('Runtime.evaluate', {
+      expression: 'new Promise(resolve => { inspectorWorkerFixture.second = resolve })', awaitPromise: true,
+    })
+    const waiting = await asyncClient.post('Runtime.evaluate', { expression: 'typeof inspectorWorkerFixture.second' })
+    assert.equal(waiting.result.value, 'function')
     asyncClient.disconnect()
     await assert.rejects(remaining, { code: 'ERR_INSPECTOR_CLOSED' })
     asyncClient.connectToMainThread()
     assert.equal((await asyncClient.post('Runtime.evaluate', read)).result.value, 42)
   }
-  // Inspector 的等待队列本身不保持 Worker 存活，测试期间显式保留通信端口。
+  // 退出前由父端确认最后一次断开。Inspector 的等待队列本身不保持 Worker 存活。
   parentPort.ref()
-  check().then(() => parentPort.postMessage('ok'), error => parentPort.postMessage(error.stack || String(error)))
-    .finally(() => {
+  async function complete() {
+    try {
+      await check()
+      client.disconnect()
+      asyncClient.disconnect()
+      const acknowledged = require('node:events').once(parentPort, 'message')
+      parentPort.postMessage('detached')
+      assert.deepEqual(await acknowledged, ['released'])
+      parentPort.postMessage('ok')
+    } catch (error) {
+      parentPort.postMessage(error.stack || String(error))
+    } finally {
       client.disconnect()
       asyncClient.disconnect()
       parentPort.unref()
-    })
+    }
+  }
+  complete()
 `
 globalThis.inspectorWorkerFixture = {
   count: 40,
@@ -123,7 +144,13 @@ try {
   const worker = new Worker(source, { eval: true })
   const exit = once(worker, 'exit')
   try {
-    assert.deepEqual(await once(worker, 'message'), ['ok'])
+    assert.deepEqual(await once(worker, 'message'), ['detached'])
+    const completed = once(worker, 'message')
+    await new Promise(resolve => setImmediate(resolve))
+    globalThis.inspectorWorkerFixture.first()
+    globalThis.inspectorWorkerFixture.second()
+    worker.postMessage('released')
+    assert.deepEqual(await completed, ['ok'])
     assert.equal(globalThis.inspectorWorkerFixture.count, 42)
     assert.deepEqual(await exit, [0])
   } finally {
