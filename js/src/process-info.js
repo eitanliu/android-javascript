@@ -1,5 +1,6 @@
 import { alternateCall, hostOperation } from './host-sync'
-import { invalidArgumentType } from './platform-operations'
+import { failure, invalidArgumentType } from './platform-operations'
+import { inspect } from 'node-inspect-extracted'
 
 export const usageQueries = new Set(['availableMemory', 'resourceUsage', 'cpuUsage', 'threadCpuUsage'])
 export const identityChanges = new Set(['setuid', 'seteuid', 'setgid', 'setegid', 'setgroups', 'initgroups'])
@@ -17,10 +18,11 @@ function previousUsage(value) {
       invalidArgumentType('prevValue', 'of type object', value)
     }
     const field = 'prevValue.' + key
-    if (typeof sample !== 'number') invalidArgumentType(field, 'of type number', sample)
-    throw Object.assign(new RangeError("The property '" + field + "' is invalid. Received " + sample), {
-      code: 'ERR_INVALID_ARG_VALUE',
-    })
+    // Node 先检查范围，校验失败时重新取值检查类型，再读取构造范围错误所需的值。
+    const checked = value[key]
+    if (typeof checked !== 'number') invalidArgumentType(field, 'of type number', checked)
+    throw failure(RangeError, 'ERR_INVALID_ARG_VALUE',
+      "The property '" + field + "' is invalid. Received " + inspect(value[key]))
   }
 }
 

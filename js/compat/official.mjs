@@ -59,6 +59,7 @@ const portable = new Set(`
   url-revokeobjecturl url-urltooptions urlpattern-invalidthis urlpattern-types urlpattern
   util-deprecate-invalid-code util-format util-inherits util-inspect-getters-accessing-this
   util-isDeepStrictEqual util-isPartialDeepStrictEqual util-stripvtcontrolcharacters util-text-decoder util-types-exists
+  mime-whatwg
   whatwg-encoding-custom-api-basics whatwg-encoding-custom-textdecoder-api-invalid-label
   whatwg-encoding-custom-textdecoder-ignorebom whatwg-encoding-custom-textdecoder-invalid-arg
   whatwg-encoding-custom-textdecoder-streaming whatwg-events-add-event-listener-options-passive
@@ -179,6 +180,8 @@ const localOnly = new Map([
   ['test/es-module/test-vm-compile-function-lineoffset.js', '7710e74914890da09aa1f9fcd6a22dd064b82d2362e7bb7335e9032c40b98c69'],
   ['test/parallel/test-runner-aliases.js', '91f19b133af9743b885dbbdf1adc5c3dc9e9dd8b9acdac0ab2aa7cfb75ea22d7'],
   ['test/parallel/test-repl-recoverable.js', 'c8501a61753976815f7f3611b14bea7180f9515209fe249b18e1a784042af3b1'],
+  ['test/parallel/test-repl-colors.js', '8d6aa82f2569d3c3cac9e17452a692f5461523d8e93f6ac48c384b12181a002a'],
+  ['test/parallel/test-vm-not-strict.js', 'fd900984f1d49b591c8728d0886af5a328419ed6a297a4deca3969bdd14741ed'],
   ['test/parallel/test-vm-set-property-proxy.js', '7f08c015f799f030dc4cfdbbc921e8477ef7b0acff9c6c0b4eff341c28618ef6'],
   // 仅构造 HTTP 输出消息或写入内存 Writable，不启动服务器、不拨号。
   ['test/parallel/test-http-outgoing-proto.js', 'dbe1400a2a32fe8c002ffb7eccb35ae2578ae0eb77150c95dda5d436f163e0ea'],
@@ -253,6 +256,7 @@ const compatibleImports = new Set([
   'timers', 'timers/promises', 'stream/promises', 'readline', 'module', 'perf_hooks', 'sea', 'punycode',
 ])
 const fixtureFiles = new Map([
+  ['test/parallel/test-mime-whatwg.js', ['mime-whatwg.js', 'mime-whatwg-generated.js']],
   ['test/parallel/test-whatwg-url-custom-parsing.js', ['wpt/url/resources/urltestdata.json', 'url-tests-additional.js']],
   ['test/parallel/test-whatwg-url-custom-searchparams.js', ['url-searchparams.js']],
   ['test/parallel/test-whatwg-url-custom-setters.js', ['url-setter-tests-additional.js']],
@@ -484,6 +488,17 @@ function mountedSource(run, file) {
   }
 }
 
+// REPL 在独立引擎完成最后一行后才退出。按实际在途请求等待，不用固定延迟猜测执行时间。
+function waitForContext(run) {
+  return async (...args) => {
+    await run(...args)
+    await new Promise(resolve => setImmediate(resolve))
+    while (process.getActiveResourcesInfo().includes('HostFunction')) {
+      await new Promise(resolve => setImmediate(resolve))
+    }
+  }
+}
+
 // 只提取实际依赖的纯函数。上游断言留在原文件中，不修改预期、不把整个 test/common 的进程副作用带入应用。
 export async function officialCases(sourceDir, catalog) {
   const source = await readFile(join(sourceDir, 'test/common/index.js'), 'utf8')
@@ -560,6 +575,7 @@ export async function officialCases(sourceDir, catalog) {
     }
     if (prelude.length) body = prelude.join('\n') + '\n' + body
     let execute = 'async function(' + loader + ',__filename,__dirname,' + observe + '){\n' + body + '\n}'
+    if (filename === 'test/parallel/test-repl-colors.js') execute = '(' + waitForContext.toString() + ')(' + execute + ')'
     const files = {}
     if (watchFiles.has(filename)) {
       const path = 'upstream/' + filename

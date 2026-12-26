@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util'
 import { AndroidAdapter } from './android.mjs'
 import { writeAudit } from './audit.mjs'
 import { directoryCases } from './directory-cases.mjs'
+import { linkCases } from './link-cases.mjs'
 import { watchCases } from './watch-cases.mjs'
 import { isolatedTestCases } from './isolated-test-cases.mjs'
 import { ecosystemCases } from './ecosystem.mjs'
@@ -59,7 +60,7 @@ const [sources, catalog, ecosystem, differential] = await Promise.all([
 const official = await officialCases(sourceDir, catalog)
 const selected = selectTests([
   ...official, ...ecosystem, ...differential, ...fileEvidenceCases(), ...directoryCases(), ...isolatedTestCases(),
-  ...watchCases(), ...processModeCases(),
+  ...linkCases(), ...watchCases(), ...processModeCases(),
   ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
   ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
 ], filters)

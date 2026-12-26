@@ -351,6 +351,16 @@ export function contextValues(root, remote, ports, slots, compileBody) {
     installPorts(group) {
       ports = group
     },
+    // 在 REPL 自己的引擎内装入纯格式化函数，不能向子上下文传递父端模块或调用权限。
+    installUtil(create) {
+      if (hasOwn(root, 'util')) return
+      const { inspect, format, formatWithOptions, stripVTControlCharacters } = create()
+      defineProperty(root, 'util', {
+        configurable: true, writable: true,
+        value: { inspect, format, formatWithOptions, stripVTControlCharacters },
+      })
+      original.add('util')
+    },
     evaluate: remote ? root.eval : undefined,
     capture(value) { completion = value },
     save(key) {

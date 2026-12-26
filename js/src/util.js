@@ -109,34 +109,35 @@ promisify.custom = customPromise
 
 function mimeError(field, value, offset) {
   const suffix = offset >= 0 ? ' at ' + offset : ''
-  throw Object.assign(new TypeError('The MIME syntax for a ' + field + ' in "' + value + '" is invalid' + suffix), {
-    code: 'ERR_INVALID_MIME_SYNTAX',
-  })
+  throw failure(TypeError, 'ERR_INVALID_MIME_SYNTAX', 'The MIME syntax for a ' + field + ' in "' + value + '" is invalid' + suffix)
 }
 
 const invalidToken = /[^!#$%&'*+\-.^_\x60|~\w]/
 
+const mimeOwner = Symbol()
+
 class MIMEParams {
   #mime
-  constructor(mime = new Mime('text/plain')) {
-    this.#mime = mime
+  constructor(token = undefined, mime) {
+    this.#mime = token === mimeOwner ? mime : new Mime('text/plain')
   }
   delete(key) {
-    this.#mime.parameters.delete(key)
+    this.#mime.parameters.delete(''.concat(key))
   }
   get(key) {
-    return this.#mime.parameters.get(key) ?? null
+    return this.#mime.parameters.get(''.concat(key)) ?? null
   }
   has(key) {
-    return this.#mime.parameters.has(key)
+    return this.#mime.parameters.has(''.concat(key))
   }
   set(key, value) {
-    key = ''.concat(key)
+    const params = this.#mime.parameters
+    key = ''.concat(key).replace(/[A-Z]/g, letter => letter.toLowerCase())
     value = ''.concat(value)
     if (!key || invalidToken.test(key)) mimeError('parameter name', key, key.search(invalidToken))
     const invalid = value.search(/[^\t\x20-\x7e\x80-\xff]/)
     if (invalid !== -1) mimeError('parameter value', value, invalid)
-    this.#mime.parameters.set(key, value)
+    params.set(key, value)
   }
   entries() {
     return this.#mime.parameters.entries()
@@ -164,7 +165,7 @@ class MIMEType {
       if (!type || !subtype && !text.includes('/') || invalidToken.test(type)) mimeError('type', text, type.search(invalidToken))
       mimeError('subtype', text, subtype?.split(';', 1)[0].trimEnd().search(invalidToken))
     }
-    this.#params = new MIMEParams(this.#mime)
+    this.#params = new MIMEParams(mimeOwner, this.#mime)
   }
   static parse(input) {
     try {

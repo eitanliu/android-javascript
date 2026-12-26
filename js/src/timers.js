@@ -1,36 +1,62 @@
 import { addAbortListener } from './event-target'
 import { constructorNames } from './properties'
+import { invalidArgumentType } from './platform-operations'
 
-function abortError(signal) {
-  return Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR', cause: signal.reason })
+class AbortError extends Error {
+  constructor(signal) {
+    super('The operation was aborted', { cause: signal.reason })
+    this.code = 'ABORT_ERR'
+    this.name = 'AbortError'
+  }
 }
 
-function validate(options) {
-  if (!options || typeof options !== 'object' || Array.isArray(options) ||
-      (options.ref !== undefined && typeof options.ref !== 'boolean') ||
-      (options.signal !== undefined && typeof options.signal?.aborted !== 'boolean')) {
-    throw Object.assign(new TypeError('Invalid timer options'), { code: 'ERR_INVALID_ARG_TYPE' })
+// 校验顺序及属性读取次数对传入 getter 的调用者可见。信号的实际取消状态在校验后读取。
+function validate(delay, options) {
+  if (delay !== undefined && typeof delay !== 'number') invalidArgumentType('delay', 'of type number', delay)
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    invalidArgumentType('options', 'of type object', options)
   }
-  if (options.signal?.aborted) throw abortError(options.signal)
+  if (options.signal !== undefined) {
+    const signal = options.signal
+    if (signal !== undefined && (!signal || typeof signal !== 'object' || !('aborted' in signal))) {
+      invalidArgumentType('options.signal', 'an instance of AbortSignal', signal)
+    }
+  }
+  if (options.ref !== undefined) {
+    const ref = options.ref
+    if (typeof ref !== 'boolean') invalidArgumentType('options.ref', 'of type boolean', ref)
+  }
+}
+
+function listen(signal, cancel, once) {
+  if (signal instanceof AbortSignal) addAbortListener(signal, cancel)
+  else signal.addEventListener('abort', cancel, { once })
 }
 
 function wait(delay, value, options = {}, immediate = false) {
-  return new Promise((resolve, reject) => {
-    validate(options)
-    const { signal, ref = true } = options
-    function complete() {
-      signal?.removeEventListener('abort', cancel)
-      resolve(value)
-    }
-    const timer = immediate ? setImmediate(complete) : setTimeout(complete, delay)
-    if (!ref) timer.unref()
-    function cancel() {
-      if (immediate) clearImmediate(timer)
-      else clearTimeout(timer)
-      reject(abortError(signal))
-    }
-    if (signal) addAbortListener(signal, cancel)
-  })
+  try {
+    validate(delay, options)
+  } catch (error) {
+    return Promise.reject(error)
+  }
+  const { signal, ref = true } = options
+  if (signal?.aborted) return Promise.reject(new AbortError(signal))
+  const { promise, resolve, reject } = Promise.withResolvers()
+  const timer = immediate ? setImmediate(resolve, value) : setTimeout(resolve, delay, value)
+  const clear = immediate ? clearImmediate : clearTimeout
+  if (!ref) timer.unref()
+  if (!signal) return promise
+  function cancel() {
+    clear(timer)
+    reject(new AbortError(signal))
+  }
+  try {
+    listen(signal, cancel, false)
+  } catch (error) {
+    clear(timer)
+    throw error
+  }
+  return promise.finally(() => signal.removeEventListener('abort', cancel))
 }
 
 const schedulerKey = Symbol('kScheduler')
@@ -57,7 +83,7 @@ class Scheduler {
   }
 }
 
-constructorNames({ Scheduler })
+constructorNames({ Scheduler, AbortError })
 const scheduler = Object.create(Scheduler.prototype)
 scheduler[schedulerKey] = true
 
@@ -65,8 +91,9 @@ export const timerPromises = {
   setTimeout: (delay, value, options = {}) => wait(delay, value, options),
   setImmediate: (value, options = {}) => wait(0, value, options, true),
   async *setInterval(delay, value, options = {}) {
-    validate(options)
+    validate(delay, options)
     const { signal, ref = true } = options
+    if (signal?.aborted) throw new AbortError(signal)
     let ticks = 0
     let wake
     const timer = setInterval(() => {
@@ -78,8 +105,8 @@ export const timerPromises = {
       clearInterval(timer)
       wake?.()
     }
-    if (signal) addAbortListener(signal, cancel)
     try {
+      if (signal) listen(signal, cancel, true)
       while (!signal?.aborted || ticks) {
         if (!ticks) await new Promise(resolve => { wake = resolve })
         wake = undefined
@@ -88,7 +115,7 @@ export const timerPromises = {
           yield value
         }
       }
-      throw abortError(signal)
+      throw new AbortError(signal)
     } finally {
       clearInterval(timer)
       signal?.removeEventListener('abort', cancel)

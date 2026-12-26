@@ -27,7 +27,7 @@ export const sea = {
 }
 
 let warned = false
-function getColorDepth(env = process.env) {
+export function getColorDepth(env = process.env) {
   const disabled = ['NODE_DISABLE_COLORS', 'NO_COLOR'].filter(key => env[key] !== undefined && env[key] !== '')
   if (env.FORCE_COLOR !== undefined) {
     const level = new Map([['', 4], ['1', 4], ['true', 4], ['2', 8], ['3', 24]]).get(env.FORCE_COLOR)

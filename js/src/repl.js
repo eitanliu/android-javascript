@@ -1,5 +1,6 @@
 import { parse } from 'acorn'
-import { inspect } from 'node-inspect-extracted'
+import { createInspect, inspect } from 'node-inspect-extracted'
+import { getColorDepth } from './non-terminal'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 import { clearOnEOF, readline } from './readline'
@@ -41,6 +42,11 @@ function writer(value) {
   return inspect(value, writer.options)
 }
 writer.options = { ...inspect.defaultOptions, showProxy: true, colors: false }
+
+function shouldColorize(stream) {
+  if (process.env.FORCE_COLOR !== undefined) return getColorDepth() > 2
+  return stream?.isTTY && (typeof stream.getColorDepth !== 'function' || stream.getColorDepth() > 2)
+}
 
 function evaluate(code, context, filename, callback) {
   const local = localContexts.get(context)
@@ -171,13 +177,14 @@ class Server extends readline.Interface {
     this.useGlobal = !!options.useGlobal
     this.#isolated = !this.useGlobal && !options.eval
     this.ignoreUndefined = !!options.ignoreUndefined
-    this.useColors = !!options.useColors
+    this.useColors = !!(this.terminal && options.useColors === undefined ? shouldColorize(output) : options.useColors)
     this.allowBlockingCompletions = !!options.allowBlockingCompletions
     this.breakEvalOnSigint = false
     this.editorMode = false
     this.replMode = options.replMode || REPL_MODE_SLOPPY
     this.eval = options.eval ?? evaluate
-    this.writer = options.writer ?? (this.useColors ? value => inspect(value, { ...writer.options, colors: true }) : writer)
+    this.writer = options.writer || repl.writer
+    if (this.writer === writer) writer.options.colors = this.useColors
     this.commands = Object.create(null)
     for (const key of ['input', 'output']) {
       Object.defineProperty(this, key + 'Stream', {
@@ -262,7 +269,7 @@ class Server extends readline.Interface {
   createContext() {
     if (this.useGlobal) return globalThis
     if (!this.#isolated) return Object.create(null)
-    const local = createReplContext()
+    const local = createReplContext(createInspect)
     localContexts.set(local.context, local)
     return local.context
   }

@@ -33,8 +33,20 @@ const result = await build({
   bundle: true,
   // 沙箱没有浏览器内建对象，选择可以独立运行的入口。
   platform: 'neutral',
-  // 流库内建的浏览器 nextTick 依赖定时器。导出它实际导入的调度对象，交给会话安装统一的微任务顺序。
   plugins: [{
+    // 让默认会话与 REPL 子上下文共用同一份纯 JS 实现，各自在自己的全局环境初始化。
+    name: 'inspect-realm',
+    setup(builder) {
+      builder.onLoad({ filter: /[\\/]node-inspect-extracted[\\/]dist[\\/]inspect\.js$/ }, async ({ path }) => ({
+        contents: 'export function createInspect() { const module = { exports: {} }, exports = module.exports;\n' +
+          await readFile(path, 'utf8') + '\nreturn module.exports }\nexport default createInspect()',
+      }))
+      builder.onLoad({ filter: /[\\/]node-inspect-extracted[\\/]index\.mjs$/ }, async ({ path }) => ({
+        contents: await readFile(path, 'utf8') + '\nexport { createInspect } from "./dist/inspect.js"\n',
+      }))
+    },
+  }, {
+    // 流库内建的浏览器 nextTick 依赖定时器。导出它实际导入的调度对象，交给会话安装统一的微任务顺序。
     name: 'stream-scheduler',
     setup(builder) {
       builder.onLoad({ filter: /[\\/]@jspm[\\/]core[\\/]nodelibs[\\/]browser[\\/]stream\.js$/ }, async ({ path }) => ({

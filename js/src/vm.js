@@ -104,6 +104,17 @@ class Script {
   runInThisContext(options) {
     runOptions(options)
     if (options?.timeout !== undefined) unsupported('per-script interruption')
+    const { code, statements, bindings } = programs.get(this)
+    if (bindings.length && !statements.some(node => node.directive === 'use strict')) {
+      // 让引擎先完成整段语法检查与声明实例化，再锁定本次新建的全局属性。
+      // 语法早错误不留下绑定，原已存在的可配置属性和局部声明保持不变。
+      const fresh = bindings.filter(name => !Object.hasOwn(globalThis, name))
+      if (fresh.length) {
+        const properties = fresh.map(name =>
+          '[' + JSON.stringify(name) + ']:{__proto__:null,writable:true,enumerable:true,configurable:false}')
+        return evaluate('void ({}).constructor.defineProperties(this,{' + properties.join(',') + '});' + code)
+      }
+    }
     return evaluate(this.#source)
   }
 }
@@ -488,11 +499,14 @@ export function createVM(request) {
       // 归还已经离开父端作用域的函数编号，复用原有串行通道，不在终结回调里发消息。
       const stale = state.stale?.size ? Array.from(state.stale) : undefined
       const cleanup = stale ? helper + '.forget(' + JSON.stringify(stale) + ');' : ''
-      const setup = init + (ports?.install(helper, binding) ?? '') + cleanup + helper + '.begin(' + initial + ');' +
+      const inspect = state.inspect && /\butil\b/.test(programs.get(script)?.code)
+        ? helper + '.installUtil(' + state.inspect.toString() + ');' : ''
+      const setup = init + (ports?.install(helper, binding) ?? '') + cleanup + inspect + helper + '.begin(' + initial + ');' +
         (command ? '' : helper + '.unpack(' + input + ',' + JSON.stringify(bindings) + ');') + ' ""'
       await invoke(setup, state.ready ? timeout : 0)
       checkOpen(state)
       if (stale) for (const value of stale) state.stale.delete(value)
+      if (inspect) state.inspect = undefined
       if (!state.ready) registry?.register(sandbox, id, state)
       state.ready = true
       ports?.activate()
@@ -588,9 +602,10 @@ export function createVM(request) {
     if (typeof options === 'string') options = { filename: options }
     return fresh(new Script(code, options), sandbox, options)
   })
-  createReplContext = () => {
+  createReplContext = inspect => {
     const slots = new Map()
     const context = initialize(Object.create(null), slots)
+    stateFor(context).inspect = inspect
     return {
       context, slots,
       evaluate(code, sandbox, filename) {

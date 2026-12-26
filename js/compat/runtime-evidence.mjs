@@ -27,6 +27,14 @@ function inspectorEvents(module) {
 }
 
 export const runtimeEvidence = {
+  'parity-argument-boundaries': {
+    ...paths('timers/promises', 'call', 'setImmediate setTimeout'),
+    'node:timers/promises.scheduler': 'value',
+    'node:timers/promises.setInterval': 'error',
+    ...paths('process', 'error', 'cpuUsage threadCpuUsage'),
+    ...paths('util', 'constructor', 'MIMEParams MIMEType'),
+    ...paths('util', 'call', 'MIMEParams.prototype.set MIMEParams.prototype.get MIMEParams.prototype.toString'),
+  },
   'parity-call-sites': {
     'node:util.getCallSites': 'call',
     'node:sys.getCallSites': 'call',
