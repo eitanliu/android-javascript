@@ -21,7 +21,7 @@ import { NodeReferenceAdapter } from './node.mjs'
 import { discoverOfficial, officialCases } from './official.mjs'
 import { executeSuite, runtimeVersion } from './protocol.mjs'
 import { compareReflection, mergeReflection, reflectionCases } from './reflect.mjs'
-import { writeReport } from './report.mjs'
+import { writeInterruptedRun, writeReport } from './report.mjs'
 import { selectionPlan, selectTests } from './selection.mjs'
 import { extractSources, syncSources } from './sources.mjs'
 import { differentialCases } from './differential.mjs'
@@ -92,7 +92,16 @@ async function save(name, data) {
 }
 
 async function run(adapter) {
-  const records = await executeSuite(adapter, plan)
+  let records
+  try {
+    records = await executeSuite(adapter, plan)
+  } catch (error) {
+    if (adapter.name === 'android') {
+      const file = await writeInterruptedRun(directory, plan, error)
+      console.error('Android 中断记录', file)
+    }
+    throw error
+  }
   const snapshot = mergeReflection(records)
   const structureResults = records.slice(probes.length, probes.length + structure.length)
   const offset = probes.length + structure.length

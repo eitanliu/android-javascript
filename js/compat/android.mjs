@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { posix } from 'node:path'
-import { eventFlags, unavailable, validateCases } from './protocol.mjs'
+import { isDeepStrictEqual } from 'node:util'
+import { eventFlags, statuses, unavailable, validateCases } from './protocol.mjs'
 
 const application = 'com.eitanliu.javascript.test'
 const component = application + '/androidx.test.runner.AndroidJUnitRunner'
@@ -81,7 +82,11 @@ function invoke(serial, args, input, timeout = 60000) {
     child.on('error', reject)
     child.on('close', (status, signal) => {
       if (status === 0) resolve(Buffer.concat(out).toString())
-      else reject(Error(Buffer.concat(err).toString().trim() || 'adb exited ' + (signal ?? status)))
+      else {
+        const error = Error(Buffer.concat(err).toString().trim() || 'adb exited ' + (signal ?? status))
+        Object.defineProperty(error, 'stdout', { value: Buffer.concat(out).toString() })
+        reject(error)
+      }
     })
     child.stdin.on('error', error => {
       if (error.code !== 'EPIPE') reject(error)
@@ -90,19 +95,80 @@ function invoke(serial, args, input, timeout = 60000) {
   })
 }
 
+// 每批使用独立的系统沙箱连接，单条用例仍有自己的 isolate 和原定超时。
+// 保留已结束和中途退出的记录，切换连接时只交付尚未开始的用例。
+export async function runAndroidBatches(tests, execute) {
+  validateCases(tests)
+  const results = []
+  let metadata
+  let activeId = null
+  let transportError
+  try {
+    while (results.length < tests.length) {
+      const pending = tests.slice(results.length, results.length + 128)
+      const { status, output = '', failure } = await execute(pending)
+      transportError = failure
+      const [header, ...lines] = output.split('\n')
+      if (!header || !lines.length) throw Error('No Android runtime metadata: ' + status)
+      const engine = JSON.parse(header)
+      if (!engine || engine.platform !== 'android') throw Error('Invalid Android runtime metadata')
+      if (metadata && !isDeepStrictEqual(engine, metadata)) throw Error('Android runtime changed between batches')
+      metadata = engine
+      let index = 0
+      // 设备端逐条写入换行符并 flush。末尾半行不参与状态推断。
+      const tail = lines.pop()
+      for (const line of lines) {
+        const row = JSON.parse(line)
+        const started = row.started === true
+        if (!pending[index] || row.id !== pending[index].id || (started ? activeId !== null : activeId !== row.id)) {
+          throw Error('Out-of-order Android result: ' + row.id)
+        }
+        if (started) activeId = row.id
+        else {
+          if (!statuses.has(row.status)) throw Error('Invalid Android result: ' + row.id)
+          results.push({ ...engine, ...row })
+          index++
+          activeId = null
+        }
+      }
+      if (failure) throw failure
+      if (tail) throw Error('Truncated Android result')
+      if (activeId && /\bProcess (?:exited|crashed|died)\b/i.test(status)) {
+        results.push(unavailable(pending[index], engine, 'crash', status.trim()))
+        activeId = null
+        continue
+      }
+      const broken = ['timeout', 'crash', 'error'].includes(results.at(-1)?.status)
+      if (activeId || !/^\s*OK \(1 test\)\s*$/m.test(status) || !index || (index !== pending.length && !broken)) {
+        throw Error('Incomplete instrumentation: ' + status)
+      }
+    }
+  } catch (error) {
+    // 未收到开始记录不代表一定没有执行，传输故障时不能自动重发。
+    const cause = transportError ?? error
+    const rest = results.length + (activeId === null ? 0 : 1)
+    throw Object.assign(Error(cause?.message ?? String(cause), { cause }), {
+      metadata: metadata ?? null, results, activeId, unconfirmedIds: tests.slice(rest).map(test => test.id),
+    })
+  }
+  return { metadata, results }
+}
+
 export class AndroidAdapter {
+  #adb
   name = 'android'
   metadata = { platform: 'android' }
 
-  constructor(serial) {
+  constructor(serial, adb = invoke) {
     if (!serial?.trim()) throw Error('Specify an Android device serial')
     this.serial = serial
+    this.#adb = adb
   }
 
   async initialize() {
-    const state = await invoke(this.serial, ['get-state'])
+    const state = await this.#adb(this.serial, ['get-state'])
     if (state.trim() !== 'device') throw Error('Android device unavailable')
-    await invoke(this.serial, ['exec-out', 'run-as', application, 'pwd'])
+    await this.#adb(this.serial, ['exec-out', 'run-as', application, 'pwd'])
   }
 
   async execute(test) {
@@ -110,10 +176,7 @@ export class AndroidAdapter {
   }
 
   async executeBatch(tests) {
-    validateCases(tests)
-    const results = []
-    while (results.length < tests.length) {
-      const pending = tests.slice(results.length)
+    const { metadata, results } = await runAndroidBatches(tests, async pending => {
       const ticket = randomUUID()
       const path = 'cache/node-compat-' + ticket
       const input = pending.map(test => JSON.stringify({
@@ -121,36 +184,30 @@ export class AndroidAdapter {
         mode: test.mode ?? 'default', npm: !!test.npm, expectedExit: test.expectedExit,
         fixtures: test.mode === 'memory' ? undefined : test.fixtures,
       })).join('\n') + '\n'
-      const shell = (command, data) => invoke(this.serial, ['shell', '-T', "run-as " + application + " sh -c '" + command + "'"], data)
-      try {
-        await shell('cat > ' + path, input)
-        const status = await invoke(this.serial, [
-          'shell', 'am', 'instrument', '-w', '-e', 'class', method, '-e', 'nodeCompatibility', ticket, component,
-        ], undefined, 60000 + pending.reduce((sum, test) => sum + (test.timeoutMs ?? 15000), 0))
-        const output = await shell('cat ' + path + '.out')
-        const [header, ...lines] = output.trimEnd().split('\n')
-        if (!header) throw Error('No Android runtime metadata: ' + status)
-        this.metadata = JSON.parse(header)
-        let current
-        for (const line of lines) {
-          const row = JSON.parse(line)
-          if (row.id !== tests[results.length]?.id) throw Error('Out-of-order Android result: ' + row.id)
-          if (row.started) {
-            current = row.id
-            continue
-          }
-          results.push({ ...this.metadata, ...row })
-          current = undefined
+      const shell = (command, data) => this.#adb(this.serial, ['shell', '-T', "run-as " + application + " sh -c '" + command + "'"], data)
+      const batch = {}
+      async function attempt(action) {
+        try {
+          return await action()
+        } catch (failure) {
+          batch.failure ??= failure
+          return failure.stdout
         }
-        if (current) {
-          results.push(unavailable(tests[results.length], this.metadata, 'crash', status.trim()))
-        } else if (!/OK \(1 test\)/.test(status) || results.length !== tests.length) {
-          throw Error('Incomplete instrumentation: ' + status)
-        }
-      } finally {
-        await shell('rm -f ' + path + ' ' + path + '.out')
       }
-    }
+      try {
+        await attempt(() => shell('cat > ' + path, input))
+        if (batch.failure) return batch
+        batch.status = await attempt(() => this.#adb(this.serial, [
+          'shell', 'am', 'instrument', '-w', '-e', 'class', method, '-e', 'nodeCompatibility', ticket, component,
+        ], undefined, 60000 + pending.reduce((sum, test) => sum + (test.timeoutMs ?? 15000), 0)))
+        // 即使仪器命令超时或异常退出，也尽量在清理前取回已经落盘的完整记录。
+        batch.output = await attempt(() => shell('cat ' + path + '.out'))
+      } finally {
+        await attempt(() => shell('rm -f ' + path + ' ' + path + '.out'))
+      }
+      return batch
+    })
+    if (metadata) this.metadata = metadata
     return results
   }
 

@@ -16,6 +16,26 @@ const percentage = (count, total) => total ? Math.round(count * 10000 / total) /
 const outcome = result => typeof result?.status === 'string' ? result.status.toUpperCase() : undefined
 const json = value => JSON.stringify(value, null, 2) + '\n'
 
+// 控制通道中断时单独保存已确认的记录。未确认的项不进入正常报告，也不推定为通过或失败。
+export async function writeInterruptedRun(directory, tests, error) {
+  const results = error.results ?? []
+  const activeId = error.activeId ?? null
+  const offset = results.length + Number(activeId !== null)
+  const unconfirmedIds = error.unconfirmedIds ?? tests.slice(offset).map(test => test.id)
+  const expected = tests.map(test => test.id)
+  const received = [...results.map(result => result.id), ...(activeId !== null ? [activeId] : []), ...unconfirmedIds]
+  if (!isDeepStrictEqual(received, expected)) throw Error('Interrupted result IDs do not match the plan')
+  const archive = join(directory, 'android', 'interrupted')
+  const at = new Date().toISOString()
+  const file = join(archive, at.replaceAll(':', '-') + '.json')
+  await mkdir(archive, { recursive: true })
+  await writeFile(file, json({
+    interruptedAt: at, planned: tests.length, metadata: error.metadata ?? null,
+    error: { name: error.name, message: error.message }, results, activeId, unconfirmedIds,
+  }))
+  return file
+}
+
 function byId(rows) {
   const entries = new Map()
   for (const row of rows) {
@@ -43,6 +63,10 @@ function compareTest(test, reference, target, metadata) {
   if (!Array.isArray(rules) || rules.some(rule => !['cwd', 'eol'].includes(rule))) {
     throw Error('用例包含未知的规范化规则 ' + id)
   }
+  if (test.flags !== undefined && (!Array.isArray(test.flags) ||
+      test.flags.some(flag => typeof flag !== 'string' || !flag.trim()))) {
+    throw Error('用例的 flags 须为启动参数数组 ' + id)
+  }
   if (test.verifiedApis !== undefined && (!Array.isArray(test.verifiedApis) ||
       test.verifiedApis.some(path => typeof path !== 'string' || !path))) {
     throw Error('用例的 verifiedApis 须为 API 路径数组 ' + id)
@@ -62,6 +86,9 @@ function compareTest(test, reference, target, metadata) {
     ...(platformReason ? { platformReason } : {}),
     ...(test.packageName ? { packageName: test.packageName, packageVersion: test.packageVersion, level: test.level } : {}),
     ...(test.mode ? { mode: test.mode } : {}),
+    ...(test.flags?.length ? { flags: [...test.flags] } : {}),
+    ...(test.referenceEntry ? { referenceEntry: test.referenceEntry } : {}),
+    ...(test.referenceWarnings ? { referenceWarnings: test.referenceWarnings } : {}),
     ...(test.measurement ? { measurement: test.measurement } : {}),
     ...(test.verifiedApis ? { verifiedApis: [...new Set(test.verifiedApis)] } : {}),
     ...(test.verificationTypes ? { verificationTypes: test.verificationTypes } : {}),
@@ -322,7 +349,7 @@ small { display:block; font-size:13px; color:var(--muted); margin-top:5px }
     <div><h1>Node.js 兼容性报告</h1><p id="versions"></p></div>
     <div class="line">
       ${report.structureSummary ? '<a href="structure-evidence.json">结构操作证据</a>' : ''}
-      <a href="api-audit.md">运行条件与人工复核</a><a href="api-gaps.md">逐项说明</a>
+      <a href="api-audit.md">运行条件与人工复核</a><a href="error-branches.md">错误分支</a><a href="api-gaps.md">逐项说明</a>
       <a href="api-boundaries.json">边界记录</a><a href="api-gaps.json">缺口 JSON</a>
       <a href="compatibility.json">完整 JSON</a><a href="junit.xml">JUnit XML</a>
     </div>

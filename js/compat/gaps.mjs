@@ -12,7 +12,7 @@ const names = {
 }
 const checks = {
   behavior: '行为样本', call: '调用', getter: '读取', setter: '写入', constructor: '构造',
-  borrowed: '借用其他接收者调用',
+  borrowed: '借用其他接收者调用', warning: '警告',
   error: '错误路径', event: '事件', value: '值', prototype: '原型', signature: '签名', descriptor: '描述符',
 }
 const structureOnly = new Set(['prototype', 'signature', 'descriptor'])
@@ -37,6 +37,8 @@ function indexEvidence(tests) {
       if (!linked.has(id)) linked.set(id, [])
       linked.get(id).push({
         id: test.id, status: test.status, category: test.category, mode: test.mode,
+        ...(test.flags?.length ? { flags: test.flags } : {}),
+        ...(test.verifiedBranches?.[id] ? { branch: test.verifiedBranches[id] } : {}),
         ...(test.measurement ? { measurement: test.measurement } : {}),
         linked: paths.has(id), type, reference, target, verified,
       })
@@ -66,14 +68,15 @@ function sampleCounts(rows) {
 
 // 同一路径可能先借用方法验证，再用真实接收者调用。只按已通过且可说明的最完整样本计一次。
 function behaviorBreakdown(rows) {
-  const counts = { direct: 0, errorOnly: 0, borrowedOnly: 0, errorAndBorrowed: 0, none: 0 }
+  const counts = { direct: 0, errorOnly: 0, warningOnly: 0, borrowedOnly: 0, errorAndBorrowed: 0, none: 0 }
   for (const { after } of rows) {
     const types = after.evidence.verifiedTypes.filter(type => !structureOnly.has(type))
     if (!types.length) counts.none++
-    else if (types.some(type => type !== 'error' && type !== 'borrowed')) counts.direct++
-    else if (types.length > 1) counts.errorAndBorrowed++
-    else if (types[0] === 'error') counts.errorOnly++
-    else counts.borrowedOnly++
+    else if (types.some(type => !['error', 'warning', 'borrowed'].includes(type))) counts.direct++
+    else if (types.includes('error') && types.includes('borrowed')) counts.errorAndBorrowed++
+    else if (types.includes('error')) counts.errorOnly++
+    else if (types.includes('borrowed')) counts.borrowedOnly++
+    else counts.warningOnly++
   }
   return counts
 }
@@ -255,7 +258,8 @@ export function evidenceText(evidence) {
   return evidence.cases.map(entry => {
     const type = entry.type ? (get(checks, entry.type) ?? entry.type) + (entry.verified ? '已核验' : '未核验') : '仅关联'
     const source = entry.measurement ? ' · ' + entry.measurement.node + ' / ' + entry.measurement.android : ''
-    return type + ' · ' + entry.id + ' · ' + entry.status + (entry.mode ? ' · ' + entry.mode : '') + source
+    const scope = [entry.mode, entry.branch, ...(entry.flags ?? [])].filter(Boolean)
+    return [type, entry.id, entry.status, ...scope].join(' · ') + source
   })
 }
 
@@ -303,7 +307,7 @@ export function gapsMarkdown({ baseline, metadata, summary, rows, newGaps, struc
     '追踪集合中，' + summary.withBehaviorSamples + ' 条路径有双端通过的显式行为样本，' +
       summary.withStructureSamples + ' 条有原型、签名或描述符样本。两类可以重叠。', '',
     '按路径只计一次。直接调用、事件或取值 ' + coverage.direct + ' 条，仅错误分支 ' + coverage.errorOnly +
-      ' 条，仅借用其他接收者调用 ' + coverage.borrowedOnly + ' 条，仅错误与借用两类 ' + coverage.errorAndBorrowed +
+      ' 条，仅警告 ' + coverage.warningOnly + ' 条，仅借用其他接收者调用 ' + coverage.borrowedOnly + ' 条，仅错误与借用两类 ' + coverage.errorAndBorrowed +
       ' 条，尚无通过的行为样本 ' + coverage.none + ' 条。各样本的执行模式见证据列。', '',
     ...(types.length ? ['按核验类型分别对路径去重，' + types.join('、') + '。', ''] : []),
     '“仅关联”表示用例引用或登记了该路径，不能证明发生调用。显式核验只覆盖该样本，错误分支不代表正常调用成功。完整的前后字段和两端用例状态见逐项数据。', '',

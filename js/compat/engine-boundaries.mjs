@@ -9,14 +9,14 @@ const cases = [
   ['v8', 'writeHeapSnapshot', 'invalidPath', '仅验证非法路径参数，不写入堆快照'],
   ['v8', 'setHeapSnapshotNearHeapLimit', 'invalidLimit', '仅验证零值拒绝，不注册临界回调'],
   ['v8', 'queryObjects', 'invalidConstructor', '仅验证无效构造器，不查询堆内对象'],
-  ['v8', 'setFlagsFromString', 'presence', '仅检查导出，不修改引擎标志'],
+  ['v8', 'setFlagsFromString', 'invalidFlags', '锁定版 Node.js 在 JS 参数校验时拒绝 null，不调用原生设置接口。系统未公开引擎标志设置。'],
   ['v8', 'isStringOneByteRepresentation', 'stringType', '底层字符存储格式不能从字符内容推断'],
   ['v8', 'startCpuProfile', 'presence', '仅检查导出，不启动 CPU 采样'],
   ['v8', 'GCProfiler', 'idleProfiler', '仅构造未启动的垃圾回收分析器'],
   ['v8', 'GCProfiler.prototype.start', 'presence', '仅检查方法，不启动垃圾回收采样'],
   ['v8', 'GCProfiler.prototype.stop', 'stopIdle', '仅停止未启动的分析器，不读取回收记录'],
   ['v8', 'GCProfiler.prototype[Symbol.dispose]', 'disposeIdle', '仅释放未启动的分析器'],
-  ['vm', 'Script.prototype.createCachedData', 'presence', '仅检查方法，不生成编译缓存'],
+  ['vm', 'Script.prototype.createCachedData', 'cacheRoundTrip', '原生在内存中生成并复用固定表达式的编译缓存。系统未公开 V8 缓存导出接口。'],
   ['vm', 'measureMemory', 'invalidMode', '仅验证不支持的统计模式，不读取上下文内存'],
   ...['getHeapSnapshot', 'getHeapStatistics', 'cpuUsage', 'startCpuProfile', 'startHeapProfile'].map(name => [
     'worker_threads', 'Worker.prototype.' + name, 'exitedWorker', '仅验证已退出 Worker 的拒绝路径，不采集存活实例的数据',
@@ -49,6 +49,25 @@ async function observe(require, moduleName, member, check) {
   switch (check) {
     case 'presence':
       break
+    case 'invalidFlags': {
+      // 该版本 lib/v8.js 的 validateString 在原生设置调用之前。未复核的新版本只观察导出。
+      const runtime = require('node:process')
+      if (runtime.version !== 'v24.24.0' || runtime.release.name !== 'node' || runtime.platform === 'android') {
+        return { available: true, check: 'presence' }
+      }
+      invalid(null, 'ERR_INVALID_ARG_TYPE')
+      break
+    }
+    case 'cacheRoundTrip': {
+      const code = '37 + 5'
+      const compiled = new api.Script(code)
+      const cache = Reflect.apply(entry, compiled, [])
+      assert.ok(Buffer.isBuffer(cache) && cache.length > 0)
+      const restored = new api.Script(code, { cachedData: cache })
+      assert.equal(restored.cachedDataRejected, false)
+      assert.equal(restored.runInThisContext(), 42)
+      break
+    }
     case 'versionTag':
       assert.ok(Number.isInteger(entry()))
       break

@@ -32,7 +32,7 @@ test('engineBoundaryChecksLockedNode', async () => {
     assert.equal(value.available, true, row.id)
     assert.ok(Object.keys(value).every(key => ['available', 'check', 'code'].includes(key)))
     if (cases[index].modules[0] === 'node:worker_threads') assert.equal(value.code, 'ERR_WORKER_NOT_RUNNING')
-    if (['invalidOptions', 'invalidPath', 'invalidConstructor'].includes(value.check)) {
+    if (['invalidOptions', 'invalidPath', 'invalidConstructor', 'invalidFlags'].includes(value.check)) {
       assert.equal(value.code, 'ERR_INVALID_ARG_TYPE')
     }
     if (value.check === 'invalidLimit') assert.equal(value.code, 'ERR_OUT_OF_RANGE')
@@ -54,12 +54,45 @@ test('engineBoundaryDoesNotCallMissingOrSensitiveEntries', async () => {
   }
   const script = cases.find(item => item.apis[0] === 'node:vm.Script.prototype.createCachedData')
   const execute = new AsyncFunction('require', script.source)
-  class Base { createCachedData() { trap() } }
+  class Base { get createCachedData() { return trap() } }
   class Script extends Base {}
   const exposed = await execute(name => name === 'node:vm' ? { Script } : assert)
-  assert.equal(exposed.available, true)
+  assert.deepEqual(exposed, { available: true, kind: 'accessor', check: 'presence' })
   const accessor = await execute(() => ({ get Script() { trap() } }))
   assert.equal(accessor.kind, 'accessor')
+})
+
+// 两条边界独立复核。未锁定的版本不调用设置函数，结果中不保留源码或缓存字节。
+test('engineBoundaryUsesOnlyInvalidFlagsAndLocalCache', async () => {
+  const selected = ['node:v8.setFlagsFromString', 'node:vm.Script.prototype.createCachedData']
+    .map(id => cases.find(item => item.apis[0] === id))
+  const execute = new AsyncFunction('require', selected[0].source)
+  const attempts = []
+  function simulate(version) {
+    const flags = value => {
+      attempts.push(value)
+      throw Object.assign(new TypeError('Invalid flags'), { code: 'ERR_INVALID_ARG_TYPE' })
+    }
+    return execute(name => {
+      if (name === 'node:process') return { version, release: { name: 'node' }, platform: 'linux' }
+      if (name === 'node:v8') return { setFlagsFromString: flags }
+      return assert
+    })
+  }
+  assert.equal((await simulate('unreviewed')).check, 'presence')
+  assert.deepEqual(attempts, [])
+  assert.equal((await simulate('v24.24.0')).check, 'invalidFlags')
+  assert.deepEqual(attempts, [null])
+  const results = await executeSuite(new NodeReferenceAdapter(), selected)
+  for (const result of results) {
+    assert.equal(result.status, 'pass', result.error?.message)
+    assert.equal(result.stdout, '')
+    assert.equal(result.stderr, '')
+  }
+  assert.deepEqual(results.map(row => JSON.parse(row.value)), [
+    { available: true, check: 'invalidFlags', code: 'ERR_INVALID_ARG_TYPE' },
+    { available: true, check: 'cacheRoundTrip' },
+  ])
 })
 
 // 边界实测能解释运行条件，不能改变已缺失路径或改变审计的正向调用分母。

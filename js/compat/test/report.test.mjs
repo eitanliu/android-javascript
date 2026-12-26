@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Script } from 'node:vm'
 import { compareReflection } from '../reflect.mjs'
-import { writeReport } from '../report.mjs'
+import { writeInterruptedRun, writeReport } from '../report.mjs'
 
 const info = { available: true, kind: 'object', cjs: true, esm: true }
 const method = { module: 'node:path', kind: 'function', arity: 1 }
@@ -38,6 +38,28 @@ async function run(t, tests = [], extra = {}) {
   const read = name => readFile(join(directory, name), 'utf8')
   return { report, read, parse: async name => JSON.parse(await read(name)) }
 }
+
+// 中断时保留完整前缀及未完成项，独立文件不能混进正常报告，且只存用例编号与结果。
+test('interruptedRunRetainsTheConfirmedPrefix', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'compat-interruption-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const tests = ['done', 'running', 'waiting'].map(id => ({ ...entry(id), source: 'not archived' }))
+  const failure = Object.assign(Error('Connection lost'), {
+    metadata: { sdk: 35 }, results: [result('done')], activeId: 'running', unconfirmedIds: ['waiting'],
+  })
+  const file = await writeInterruptedRun(directory, tests, failure)
+  const content = await readFile(file, 'utf8')
+  const data = JSON.parse(content)
+  assert.equal(data.planned, 3)
+  assert.deepEqual(data.results, failure.results)
+  assert.equal(data.activeId, 'running')
+  assert.deepEqual(data.unconfirmedIds, ['waiting'])
+  assert.equal(data.error.message, failure.message)
+  assert.doesNotMatch(content, /not archived/)
+  await assert.rejects(readFile(join(directory, 'compatibility.json')), { code: 'ENOENT' })
+  failure.unconfirmedIds = ['done']
+  await assert.rejects(writeInterruptedRun(directory, tests, failure), /do not match/)
+})
 
 // 边界探测独立保留两端观测值，名称存在或预期拒绝不能抬高行为通过率。
 test('boundaryResultsStayOutsideBehaviorCounts', async t => {
@@ -311,6 +333,8 @@ test('reportDistinguishesBorrowedAndErrorOnlySamples', async t => {
   const baseline = await old.parse('compatibility.json')
   for (const [kind, types] of [
     ['direct', ['borrowed', 'call']],
+    ['direct', ['warning', 'call']],
+    ['warningOnly', ['warning', 'descriptor']],
     ['errorOnly', ['error', 'signature']],
     ['borrowedOnly', ['borrowed', 'prototype']],
     ['errorAndBorrowed', ['borrowed', 'error']],
@@ -444,6 +468,22 @@ test('reportKeepsStructureEvidenceAndBaselinesIndependent', async t => {
   assert.match(await read('dashboard.html'), /href="structure-evidence.json"/)
   assert.match(await read('api-gaps.md'), /结构操作证据/)
   assert.doesNotMatch(await read('junit.xml'), /structure\//)
+})
+
+// 记录用例声明的实验开关和原生入口，不向普通用例补写未指定的运行条件。
+test('reportPreservesExecutionConditions', async t => {
+  const flags = ['--experimental-network-inspection', '--experimental-storage-inspection']
+  const settings = { flags, referenceEntry: 'module', referenceWarnings: 'default' }
+  const { read, parse } = await run(t, [{ ...entry('configured'), ...settings }, entry('ordinary')])
+  const [configured, ordinary] = (await parse('compatibility.json')).tests
+  for (const [name, value] of Object.entries(settings)) {
+    assert.deepEqual(configured[name], value)
+    assert.equal(Object.hasOwn(ordinary, name), false)
+  }
+  assert.match(await read('dashboard.html'), /href="error-branches.md"/)
+  for (const invalid of [null, '--no-warnings', [1], ['']]) {
+    await assert.rejects(run(t, [{ ...entry('invalid'), flags: invalid }]), /flags/)
+  }
 })
 
 // 分支声明随原始用例保存，只有显式登记的路径才能绑定分支。

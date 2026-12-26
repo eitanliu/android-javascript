@@ -72,6 +72,10 @@ class NodeCompatibilityTest {
                             put("durationMs", SystemClock.elapsedRealtime() - started)
                             for ((key, value) in result) put(key, value)
                         })
+                        // 引擎异常可能使整个连接失效。先交付当前失败，剩余用例由控制端使用独立连接执行。
+                        when (result["status"]?.jsonPrimitive?.content) {
+                            "timeout", "crash", "error" -> break
+                        }
                     }
                 }
             }

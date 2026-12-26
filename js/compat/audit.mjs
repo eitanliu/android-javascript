@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
+import { errorBranches, renderErrorBranches } from './error-branches.mjs'
 import { compareGaps } from './gaps.mjs'
 import { selectionPlan } from './selection.mjs'
 
@@ -43,9 +44,9 @@ const manualChecks = new Map([
 
 const shape = new Set(['signature', 'prototype', 'descriptor'])
 const actions = new Set(['call', 'constructor', 'event', 'getter', 'setter'])
-const limited = new Set(['errorOnly', 'borrowedOnly', 'errorAndBorrowed', 'errorWithValue', 'borrowedWithValue'])
+const limited = new Set(['errorOnly', 'warningOnly', 'borrowedOnly', 'errorAndBorrowed', 'errorWithValue', 'borrowedWithValue'])
 const labels = {
-  direct: '有正向操作', value: '仅值或身份', errorOnly: '仅错误', borrowedOnly: '仅借用',
+  direct: '有正向操作', value: '仅值或身份', errorOnly: '仅错误', warningOnly: '仅警告', borrowedOnly: '仅借用',
   errorAndBorrowed: '错误与借用', errorWithValue: '错误及值或身份', borrowedWithValue: '借用及值或身份',
   none: '无明确行为证据', absent: '不在本次清单',
 }
@@ -78,6 +79,8 @@ const reasons = {
   'node:fs.promises.realpath': '需解析存在的路径。默认授权目录只返回虚拟路径。',
   'node:fs.Dir': 'Node.js 24 的公开创建入口为 fs.opendir、fs.opendirSync 和 fs.promises.opendir。直接构造需要内部句柄。只传路径虽能得到对象，但不能读目录或正常关闭。',
   'node:http.OutgoingMessage.prototype.pipe': '输出流不提供读取端。原生对此操作也拒绝建立读取管道。',
+  'node:http.ServerResponse.prototype.pipe': '服务端响应继承只写的 OutgoingMessage.pipe。只有收到的请求体才提供读取端。',
+  'node:http.ClientRequest.prototype.pipe': '客户端请求继承只写的 OutgoingMessage.pipe。可读取的是收到的响应体。',
   'node:http.OutgoingMessage.prototype.write': '独立的 OutgoingMessage 无具体报头生成器。派生响应对象的写入需另列。',
   'node:http.OutgoingMessage.prototype.setHeaders': '需使用有效的 Map 或 Headers，并核对更新后的报头。',
   'node:http.ServerResponse.prototype.appendHeader': '须在发送报头前追加，检查重复值或实际响应。',
@@ -113,6 +116,7 @@ function compact(test, type) {
   const bothPassed = reference === 'PASS' && target === 'PASS'
   return {
     id: test.id, type, mode: test.mode ?? 'default', status, reference, target,
+    ...(Array.isArray(test.flags) && test.flags.length ? { flags: test.flags } : {}),
     ...(test.measurement ? { measurement: test.measurement } : {}),
     verified: bothPassed && status === 'PASS' && type !== 'boundary',
     ...(type === 'boundary' ? {
@@ -145,6 +149,7 @@ function scopeOf(item) {
   if (item.mode !== 'default') {
     notes.push(Object.hasOwn(modes, item.mode) ? modes[item.mode] : '测试模式 ' + item.mode)
   }
+  if (item.flags?.length) notes.push('启动参数 ' + item.flags.join(' '))
   const source = item.measurement
   if (source?.node && source?.android) {
     notes.push('两端数据来源分别为 ' + source.node + ' 和 ' + source.android + (source.unit ? '（' + source.unit + '）' : ''))
@@ -185,6 +190,7 @@ function describe(api, tests = []) {
   else if (types.has('error')) classification = types.has('value') ? 'errorWithValue' : 'errorOnly'
   else if (types.has('borrowed')) classification = types.has('value') ? 'borrowedWithValue' : 'borrowedOnly'
   else if (types.has('value')) classification = 'value'
+  else if (types.has('warning')) classification = 'warningOnly'
   return {
     status: api.status, classification, tests,
     directModes: [...new Set(direct.map(item => item.mode))],
@@ -208,7 +214,7 @@ function branchResult(item, check, api) {
 }
 
 // 结构、正常调用、值核对和平台边界分列。历史记录与本轮按路径取并集，防止样本取消后被误计为解决。
-export function auditApis({ report, baseline, gapBaseline, auditBaseline = baseline, boundaries = [] }) {
+function collectAudit({ report, baseline, gapBaseline, auditBaseline = baseline, boundaries = [] }) {
   const scope = compareGaps(gapBaseline, report)
   const original = new Set(gapBaseline ? scope.rows.map(item => item.id) : [])
   const gaps = new Map([...scope.rows, ...scope.newGaps].map(row => [row.id, row]))
@@ -253,13 +259,15 @@ export function auditApis({ report, baseline, gapBaseline, auditBaseline = basel
       })
       continue
     }
-    const reviewed = watch(previous) || watch(current) || legacy.has(id) || boundaryCases.some(item => !item.scenario)
+    const previouslyReviewed = watch(previous) || (previous.status !== 'NOT_LISTED' && legacy.has(id))
+    const reviewed = previouslyReviewed || watch(current) || legacy.has(id) || boundaryCases.some(item => !item.scenario)
     if (!reviewed && !current.tests.length) continue
     const { notes, condition } = describeScope(id, current, gaps.get(id), boundaryCases)
     if (!reviewed && !notes.length) continue
     const target = reviewed ? rows : scoped
     target.push({
       id, inGapBaseline: original.has(id), previous, current,
+      ...(auditBaseline && reviewed ? { previouslyReviewed } : {}),
       legacy: legacy.has(id) ? 'docs/NODE_API_144.md #' + legacy.get(id)[0] : undefined,
       condition, notes,
       boundaries: boundaryCases,
@@ -271,6 +279,7 @@ export function auditApis({ report, baseline, gapBaseline, auditBaseline = basel
   const summary = {
     scanned: all.length, shape: tally(all, row => row.status), evidence: tally(all, row => row.classification),
     gapBaseline: original.size, reviewed: rows.length, outsideGapBaseline: rows.filter(row => !row.inGapBaseline).length,
+    ...(auditBaseline ? { reviewedBaseline: rows.filter(row => row.previouslyReviewed).length } : {}),
     legacy: rows.filter(row => row.legacy).length,
     scopedSamples: rows.filter(row => row.notes.length).length + scoped.length,
     gainedDirect: rows.filter(row => row.gainedDirect).length,
@@ -281,11 +290,20 @@ export function auditApis({ report, baseline, gapBaseline, auditBaseline = basel
       verified: manual.filter(row => row.current.branchVerified).length,
     },
   }
-  return {
+  const audit = {
     schemaVersion: 1, metadata: version(report), baseline: version(baseline),
     gapBaseline: version(gapBaseline), auditBaseline: version(auditBaseline),
     summary, modes, inventory, rows, scoped, manualRevision, manual,
   }
+  return { audit, report, auditBaseline, before, now }
+}
+
+export function auditApis(input) {
+  return collectAudit(input).audit
+}
+
+function sampleMode(item) {
+  return item.flags?.length ? item.mode + ' · 启动参数 ' + item.flags.join(' ') : item.mode
 }
 
 const text = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -294,13 +312,15 @@ const text = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&l
 function render({ metadata, baseline, auditBaseline, gapBaseline, summary, rows, scoped, manualRevision, manual }) {
   const lines = [
     '# Node.js API 错误分支与运行条件复核', '',
-    '[全量分类](api-audit.json) · [原始清单追踪](api-gaps.md) · [双端结果](compatibility.json)', '',
+    '[全量分类](api-audit.json) · [错误分支](error-branches.md) · [原始清单追踪](api-gaps.md) · [双端结果](compatibility.json)', '',
     '本次 ' + text(metadata.generatedAt ?? '时间未知') + '，参考端 ' + text(metadata.referenceVersion ?? '未记录版本') +
       '，共检查 ' + summary.scanned + ' 条公开路径。' +
       (auditBaseline ? '复核基线为 ' + text(auditBaseline.generatedAt ?? '时间未知') + ' 的 ' + auditBaseline.tests + ' 项用例。' : ''), '',
     ...(baseline ? ['回归基线为 ' + text(baseline.generatedAt ?? '时间未知') + ' 的 ' + baseline.tests + ' 项用例。', ''] : []),
     '逐项列出本次与复核基线中缺失、部分匹配、仅验证错误或借用方法的路径，以及旧文档中的拒绝分支和有运行条件的样本。' +
       (gapBaseline ? '本表不更改原始 ' + summary.gapBaseline + ' 条缺口的分母。' : ''), '',
+    ...(auditBaseline ? ['复核基线保留 ' + summary.reviewedBaseline + ' 条路径，本次另有 ' +
+      (summary.reviewed - summary.reviewedBaseline) + ' 条新进入复核范围。', ''] : []),
     '有 ' + summary.scopedSamples + ' 条路径的通过样本注明了运行条件。其中 ' + scoped.length +
       ' 条在复核集合之外，单列于附表。条件仅说明该样本如何执行，不推定其他模式也通过或不可用。边界记录仅说明关联用例观察到的结果。', '',
     '正向操作包括调用、构造、读写访问器或事件。仅比较值与身份、核对结构、检查平台边界均不算正常调用成功。' +
@@ -321,7 +341,7 @@ function render({ metadata, baseline, auditBaseline, gapBaseline, summary, rows,
     }
     const samples = [...row.current.tests, ...row.boundaries].map(item => {
       const result = item.scenario ? '关联场景差异' : item.type === 'boundary' ? (item.observed ? '边界已观察' : '边界未核实') : item.type
-      return text([item.id, item.mode, result, item.status].join(' · '))
+      return text([item.id, sampleMode(item), item.branch, result, item.status].filter(Boolean).join(' · '))
     })
     const condition = row.condition + (row.legacy ? ' ' + row.legacy : '')
     lines.push('| ' + [text(row.id), state(row.previous), state(row.current), text(condition), samples.join('<br>') || '未登记'].join(' | ') + ' |')
@@ -338,7 +358,7 @@ function render({ metadata, baseline, auditBaseline, gapBaseline, summary, rows,
     for (const row of manual) {
       const samples = [...row.current.tests, ...row.boundaries].map(item => {
         const scope = row.current.branchTests.includes(item.id) ? '指定分支已核验' : '未提供指定分支通过证据'
-        return text([item.id, item.mode, item.type, item.status, scope].join(' · '))
+        return text([item.id, sampleMode(item), item.branch, item.type, item.status, scope].filter(Boolean).join(' · '))
       })
       for (const id of row.current.linkedOnly) samples.push(text(id) + ' · 仅关联')
       const transition = branch(row.previous) + ' → ' + branch(row.current)
@@ -353,11 +373,15 @@ function render({ metadata, baseline, auditBaseline, gapBaseline, summary, rows,
 }
 
 export async function writeAudit(directory, input) {
-  const audit = auditApis(input)
+  const collected = collectAudit(input)
+  const { audit } = collected
+  const branches = errorBranches(collected, actions)
   await mkdir(directory, { recursive: true })
   await Promise.all([
     writeFile(join(directory, 'api-audit.json'), JSON.stringify(audit, null, 2) + '\n'),
     writeFile(join(directory, 'api-audit.md'), render(audit)),
+    writeFile(join(directory, 'error-branches.json'), JSON.stringify(branches, null, 2) + '\n'),
+    writeFile(join(directory, 'error-branches.md'), renderErrorBranches(branches, text, sampleMode)),
   ])
   return audit
 }
