@@ -764,7 +764,11 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     let cursor = start
     for (const [index, value] of [...changes].sort(([a], [b]) => a - b)) {
       // 新括号不能与上一条依赖自动分号插入的语句拼成一次函数调用。
-      pieces.push(source.slice(cursor, index), statements.has(index) && value.startsWith('(') ? ';' + value : value)
+      pieces.push(source.slice(cursor, index))
+      if (statements.has(index) && value.startsWith('(')) pieces.push(';')
+      // 压缩源码可以紧跟关键字写括号。插入标识符时须保留 return、void、await 等的词法边界。
+      if (index > start && /[\w$]/.test(source[index - 1]) && /^[a-zA-Z_$]/.test(value)) pieces.push(' ')
+      pieces.push(value)
       cursor = index
     }
     pieces.push(source.slice(cursor, end))

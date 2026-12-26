@@ -78,6 +78,8 @@ module.exports = {
     export const token = n => randomBytes(n).toString('hex')
   `,
   'loader/large-random.mjs': "import { bytes } from './random.mjs'; export const size = bytes(131072).length",
+  // 压缩脚本在关键字后紧接括号。转换回调后仍须分开关键字和新标识符。
+  'loader/compact.mjs': 'export function read(){return(async()=>41)().then(v=>v+1)}',
   'loader/path-a.mjs': "export { left as shared } from './origin.mjs'; export * as ns from './origin.mjs'",
   'loader/path-b.mjs': "import * as ns from './origin.mjs'; import { right } from './origin.mjs'; export { right as shared, ns }",
   'loader/diamond.mjs': "export * from './path-a.mjs'; export * from './path-b.mjs'",
@@ -204,6 +206,7 @@ module.exports = {
       assert.equal(invoke(random.bytes).length, 32)
       assert.match(invoke(random.token, 8), /^[a-f0-9]{16}$/)
       assert.equal((await import('./large-random.mjs')).size, 131072)
+      assert.equal(await (await import('./compact.mjs')).read(), 42)
       const diamond = require('./diamond.mjs')
       assert.equal(diamond.shared, 1)
       assert.equal('ns' in diamond, false)
