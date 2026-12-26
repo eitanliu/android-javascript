@@ -175,6 +175,7 @@ class NodeApiTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val manifest = File(context.filesDir, "node-api-info.json")
         if (manifest.exists()) check(manifest.delete())
+        val finishedState = context.assets.open("contracts/parity-tls-finished-state.js").bufferedReader().use { it.readText() }
         val scripts = listOf("snapshot.cjs", "supplement.cjs", "release.cjs").associateWith { name ->
             context.assets.open("audit/$name").bufferedReader().use { it.readText() }
         }
@@ -192,6 +193,7 @@ class NodeApiTest {
                     val result = session.execute(capture)
                     val modules = Json.parseToJsonElement(result).jsonObject
                     assertEquals(29, modules.size)
+                    assertEquals("ok", session.execute(finishedState))
                     File(context.filesDir, "node-api-$mode.json").writeText(result)
                     val extra = session.execute(supplement)
                     File(context.filesDir, "node-api-$mode-extra.json").writeText(extra)
@@ -202,6 +204,7 @@ class NodeApiTest {
                         assertEquals(target, Json.parseToJsonElement(value))
                         File(context.filesDir, "node-api-$mode-release.json").writeText(value)
                         assertEquals(modules, Json.parseToJsonElement(compatible.execute(capture)))
+                        assertEquals("ok", compatible.execute(finishedState))
                         val enabled = compatible.execute(supplement)
                         File(context.filesDir, "node-api-$mode-release-extra.json").writeText(enabled)
                         compatible.execute("delete process.release.sourceUrl")

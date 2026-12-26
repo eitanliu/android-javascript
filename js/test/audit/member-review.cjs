@@ -18,6 +18,13 @@ module.exports = function memberReview(native, host, memory) {
   }
   const members = Object.entries(previous.members).flatMap(([module, keys]) => keys.map(key => module + '.' + key))
   register('members', '原始成员', members, 178)
+  // 名称存在不足以证明可调用，两个受限方法在原生和两种文件模式下都必须是函数。
+  for (const method of ['getFinished', 'getPeerFinished']) {
+    const key = 'TLSSocket.prototype.' + method
+    for (const [mode, snapshot] of Object.entries({ native, host, memory })) {
+      assert.equal(snapshot.modules.tls[key], 'function', mode + ' tls.' + key)
+    }
+  }
   register('functions', '函数属性', supplement.functions, 9)
   register('namespaces', '命名空间', supplement.namespaces, 39)
   function present(snapshot, group, name) {

@@ -166,6 +166,9 @@ const portable = new Set(`
 // 受限模块只运行已审阅的本地操作。HTTP/2 握手使用自带的双工流，Inspector 仅连接当前会话，均不监听端口。
 // 文件名和内容摘要必须同时匹配，上游更改需重新审阅。
 const localOnly = new Map([
+  // 只读取 worker_threads.isMainThread，端口 99999 必须在创建监听器之前被拒绝。
+  ['test/parallel/test-inspector-open-port-integer-overflow.js', 'a74e9f302f7088e2b9ab3e203416df87ccba401f2ea950b1b037eb2f5e9c9c61'],
+  ['test/parallel/test-tty-stdin-pipe.js', '71668ef2ea41ec5fdf0c4b4ea3a3c55fe7dfa0d15a7bc01b781f420534f9b288'],
   ['test/parallel/test-buffer-bytelength.js', '490471f924089357484db16e594bf11c5316a34a3abc145d6d561eb2bd34afd2'],
   ['test/parallel/test-buffer-from.js', '57a051541f292810da965a6ba608007de9c141b01c86cfc571adff82725bd160'],
   ['test/parallel/test-intl-v8BreakIterator.js', '76b6b1cfe553c19da8fa43ece331d3309c5a0d134c3dd398efa8c2997da18e2b'],
@@ -225,7 +228,7 @@ for (const name of [
 }
 
 const compatibleImports = new Set([
-  'process', 'fs', 'fs/promises', 'inspector',
+  'process', 'fs', 'fs/promises', 'inspector', 'worker_threads',
   '_stream_duplex', '_stream_passthrough', '_stream_readable', '_stream_transform', '_stream_writable',
   'assert', 'assert/strict', 'async_hooks', 'buffer', 'diagnostics_channel', 'domain', 'events',
   'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/web', 'string_decoder',
@@ -381,8 +384,8 @@ function classify(filename, source, entry) {
   if (has(/^internal(?:\/|$)/) || /\binternalBinding\s*\(|\bprocess\.(?:binding|_linkedBinding)\s*\(/.test(source)) {
     return ['internal', '依赖 Node 内部接口']
   }
-  if (has(/^(?:child_process|worker_threads)(?:\/|$)/) || /test-permission-/.test(filename) ||
-      (!verifiedLocal && has(/^(?:cluster|fs)(?:\/|$)/))) {
+  if (has(/^child_process(?:\/|$)/) || /test-permission-/.test(filename) ||
+      (!verifiedLocal && has(/^(?:worker_threads|cluster|fs)(?:\/|$)/))) {
     return ['permission', '需要授权目录、进程或专用隔离配置']
   }
   if (entry.flags.some(flag => !['--no-warnings', '--pending-deprecation'].includes(flag))) {

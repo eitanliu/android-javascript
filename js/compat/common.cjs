@@ -165,7 +165,8 @@ module.exports = function officialHarness(load, file, usesThreadPool, observesRe
   /* official helpers */
   return async function execute(run) {
     try {
-      if (file === 'test/parallel/test-inspector-module.js' && process.platform === 'android') {
+      if (process.platform === 'android' && (file === 'test/parallel/test-inspector-module.js' ||
+          file === 'test/parallel/test-inspector-open-port-integer-overflow.js')) {
         hasInspector = await supportsLocalInspector()
       }
       // 只对显式使用上游 allowGlobals 的用例记录基线，避免枚举时触发全局惰性 getter。

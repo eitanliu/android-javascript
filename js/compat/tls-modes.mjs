@@ -1,6 +1,7 @@
 import { once } from 'node:events'
 import { createHash, parsePKCS12 } from 'node:crypto'
 import { createServer } from 'node:tls'
+import { finishedCases } from './tls-finished.mjs'
 
 // 原生端复用回环测试的一次性证书。只在客户端当前连接信任该证书，连接和监听都限定在 IPv4 回环。
 export async function openReferencePeer(version) {
@@ -103,5 +104,5 @@ export function tlsModeCases() {
       source: contract(version), modules: ['node:https', 'node:tls'],
       apis, verifiedApis: apis, verificationTypes,
     }
-  })
+  }).concat(finishedCases())
 }

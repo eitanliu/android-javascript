@@ -26,6 +26,8 @@ import javax.net.ssl.SSLSocket
 // 每例单独生成证书，脚本只得到本次回环 TLS 端点。平台缺少导出接口时保留跳过状态。
 suspend fun runTlsLoopback(runtime: JavaScriptRuntime, test: JsonObject): JsonObject {
     val version = when (test.getValue("id").jsonPrimitive.content) {
+        "integration/tls-finished-12" -> return runFinishedLoopback(runtime, test, "TLSv1.2")
+        "integration/tls-finished-13" -> return runFinishedLoopback(runtime, test, "TLSv1.3")
         "integration/tls-agent-export-12" -> "TLSv1.2"
         "integration/tls-agent-export-13" -> "TLSv1.3"
         else -> error("Unknown TLS loopback case")
@@ -79,6 +81,69 @@ suspend fun runTlsLoopback(runtime: JavaScriptRuntime, test: JsonObject): JsonOb
                 connected.get()?.close()
             }
         }
+    }
+}
+
+// 两个脚本会话各自持有真实的系统 TLS 套接字。服务端只提供状态，客户端只获准连接本次回环端口。
+private suspend fun runFinishedLoopback(runtime: JavaScriptRuntime, test: JsonObject, version: String): JsonObject {
+    val host = "127.0.0.1"
+    val cert = HeldCertificate.Builder().commonName("loopback").addSubjectAlternativeName(host).build()
+    val service = HandshakeCertificates.Builder().heldCertificate(cert).build().sslContext()
+    val trust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+    if (version !in service.supportedSSLParameters.protocols) {
+        return buildJsonObject {
+            put("status", "skip")
+            put("reason", "System TLS provider does not support $version")
+            put("stdout", "")
+            put("stderr", "")
+            put("exitCode", 0)
+        }
+    }
+    val endpoint = ListenEndpoint(0, host, tlsContext = service)
+    val serverOptions = SessionOptions(socketAccess = SocketAccess(listeners = setOf(endpoint)))
+    return runtime.openSession(serverOptions).use { server ->
+        val port = server.execute(
+            """
+            const { once } = require('node:events')
+            const server = require('node:tls').createServer({
+              pauseOnConnect: true, minVersion: '$version', maxVersion: '$version',
+            })
+            server.listen(0, '$host')
+            await once(server, 'listening')
+            globalThis.accepted = once(server, 'secureConnection')
+            return server.address().port
+            """.trimIndent(),
+        ).toInt()
+        val options = SessionOptions(
+            functions = mapOf(
+                "tlsFinishedPort" to { JsonPrimitive(port) },
+                "tlsFinishedState" to {
+                    val result = server.execute(
+                        """
+                        const [peer] = await globalThis.accepted
+                        if (peer.getProtocol() !== '$version') throw Error('Unexpected TLS version')
+                        return ['getFinished', 'getPeerFinished'].map(name => {
+                          try {
+                            peer[name]()
+                            throw Error('Expected the platform limitation')
+                          } catch (error) {
+                            if (error.code !== 'ENOTSUP') throw error
+                            return error.code
+                          }
+                        })
+                        """.trimIndent(),
+                    )
+                    Json.parseToJsonElement(result)
+                },
+            ),
+            socketAccess = SocketAccess(
+                endpoints = setOf(SocketEndpoint(host, port, Transport.TLS)),
+                tlsContext = trust.sslContext(),
+                tlsTrustManager = trust.trustManager,
+            ),
+        )
+        val report = runtime.openSession(options).use { it.execute(test.getValue("source").jsonPrimitive.content) }
+        Json.parseToJsonElement(report).jsonObject
     }
 }
 

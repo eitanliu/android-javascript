@@ -85,8 +85,8 @@ function platformReview(results, release) {
       name + '.Server.prototype.' + method)), script('ticket-keys'), audit('ticket-rotation'), android('TlsServerSession')],
     ['会话内复用', ['tls.TLSSocket.prototype.getSession', 'tls.TLSSocket.prototype.setSession'],
       audit('tls-resume'), android('TlsSession'), audit('tls-peer')],
-    ['系统未公开', ['tls.TLSSocket.prototype.getFinished', 'tls.TLSSocket.prototype.getPeerFinished'],
-      audit('native'), android('NodeApi')],
+    ['仅生命周期状态', ['tls.TLSSocket.prototype.getFinished', 'tls.TLSSocket.prototype.getPeerFinished'],
+      script('tls-finished-state'), audit('native'), android('NodeApi'), 'js/compat/tls-finished.mjs', device + 'NodeTlsLoopback.kt'],
     ['可选发行信息', ['headersUrl', 'lts', 'sourceUrl'].map(key => 'process.release.' + key),
       audit('release'), android('NodeApi'), android('Node')],
   ]
@@ -114,7 +114,7 @@ function platformReview(results, release) {
       const standard = item.status !== '缺少'
       const enabled = key === 'namespaces' ? !release.host.missing.includes(name) : standard
       if (key === 'namespaces') assert.equal(enabled, !release.memory.missing.includes(name), name)
-      assert.equal(standard, !['系统无此信号', '系统未公开', '可选发行信息'].includes(behavior), name)
+      assert.equal(standard, !['系统无此信号', '可选发行信息'].includes(behavior), name)
       assert.equal(enabled, standard || behavior === '可选发行信息', name)
       if (standard) restored++
       else if (enabled) optional++
@@ -131,7 +131,7 @@ function platformReview(results, release) {
     '按[本轮起始名单](../js/test/audit/platform-initial.json)复核。默认和内存卷两种文件模式的名称结果一致。顶层与子命名空间分别计数，同一系统差异可能出现两次。', '',
     '| 分类 | 起点缺少 | 默认新增 | 默认仍缺 | 开启发行信息后另增 | 开启后仍缺 |',
     '| --- | ---: | ---: | ---: | ---: | ---: |', ...totals, '',
-    '默认新增中有 3 项仅支持平台禁用时的错误行为。客户端 Buffer 和服务端 48 字节标识只在当前脚本会话内生效，不能与桌面 Node.js 交换或跨进程使用。系统保管真实票据密钥。', '',
+    '默认新增中有 3 项仅支持平台禁用时的错误行为，另有 2 个 TLS Finished 方法只对齐未握手和销毁后的状态。握手成功后客户端与服务端均报告 ENOTSUP。客户端会话 Buffer 和服务端 48 字节标识只在当前脚本会话内生效，不能与桌面 Node.js 交换或跨进程使用。系统保管真实票据密钥。', '',
     '发行字段只在 `SessionOptions(useNodeReleaseMetadata = true)` 时按目标版本提供。实测值、信号别名和两种配置的清点见[设备快照](NODE_API_AUDIT.md)，双向握手见[测试记录](TESTING.md)。', '',
     '| API | 实际支持 | 支持条件或未对齐原因 | 主要用例 |', '| --- | --- | --- | --- |', ...rows,
   ]

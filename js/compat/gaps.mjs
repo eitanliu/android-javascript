@@ -163,6 +163,11 @@ function detail(row, status, tests) {
 function explain(id, item, report, referenceChanged, targetChanged) {
   const { status, differences } = item
   if (status === 'PASS') {
+    if (report.metadata?.platform === 'android' && [
+      'node:tls.TLSSocket.prototype.getFinished', 'node:tls.TLSSocket.prototype.getPeerFinished',
+    ].includes(id)) {
+      return '结构一致。未握手返回 undefined，销毁后返回 null。握手完成后 Android 系统不公开 Finished，调用报告 ENOTSUP。'
+    }
     if (referenceChanged && !targetChanged) return '参考结构已变化，目标结构未变。本次字段一致。'
     return referenceChanged ? '两端结构均有变化，本次字段一致。' : '本次采集的结构字段一致。'
   }

@@ -8,7 +8,7 @@
 
 | 清单 | 范围 | 原缺项 | 已补齐名称 | 仍缺少 |
 | --- | --- | ---: | ---: | ---: |
-| 原始成员 | 11 个模块的原缺失路径 | 178 | 176 | 2 |
+| 原始成员 | 11 个模块的原缺失路径 | 178 | 178 | 0 |
 | 函数属性 | 58 个普通函数属性 | 9 | 9 | 0 |
 | 命名空间 | 517 个成员 | 39 | 35 | 4 |
 
@@ -16,7 +16,7 @@
 
 “已导出”表示设备快照中有此名称，并在说明中列出实际支持范围。“缺少”表示没有足够的系统接口或对应数据。两种文件模式在以上清单中的名称状态一致。对行为的判断结合[通用脚本](../js/test/contracts/)、[授权目录及网络脚本](../js/test/host-contracts/)和[Android 测试](../runtime/src/androidTest/java/com/eitanliu/javascript/)，不会把名称存在当作全部参数、时间顺序和错误都已通过测试。
 
-内存卷初始共有 327 条缺失成员路径，其中 178 条属于文件模块。复用读写流、时间属性和目录读取逻辑后，文件模块缺失成员降至 0。两种模式各缺少 2 条原型成员，均为读取 TLS Finished 的方法。动态创建的 FileHandle 另测资源编号、按行读取、字节流和取消，这些实例方法不计入 178 条基线。
+内存卷初始共有 327 条缺失成员路径，其中 178 条属于文件模块。复用读写流、时间属性和目录读取逻辑后，文件模块缺失成员降至 0。两种模式均导出两个 TLS Finished 方法，[生命周期契约](../js/test/contracts/parity-tls-finished-state.js)与[握手后的平台差异](../js/compat/tls-finished.mjs)分别核验。动态创建的 FileHandle 另测资源编号、按行读取、字节流和取消，这些实例方法不计入 178 条基线。
 
 ## 原始成员
 
@@ -219,8 +219,8 @@
 | 148 | `tls.TLSSocket.prototype.enableTrace` | 已导出 | 对当前套接字启用记录跟踪。系统经过底层连接的记录会向 onConsole 交付方向、协议版本、类型与长度。不输出正文、私钥及完整的 OpenSSL 诊断文本。 |
 | 149 | `tls.TLSSocket.prototype.exportKeyingMaterial` | 已导出 | API 31 起通过系统接口按标签、长度和可选上下文导出应用协议数据。标签使用 ASCII，具体格式和支持范围由系统提供程序决定。已用 TLS 1.2 和 1.3 对照。 |
 | 150 | `tls.TLSSocket.prototype.getEphemeralKeyInfo` | 已导出 | 在客户端按系统连接公开的 ServerHello 或 ServerKeyExchange 读取协商组，已核对 TLS 1.2 和 1.3。服务端返回 null，未知组不推测参数。 |
-| 151 | `tls.TLSSocket.prototype.getFinished` | 缺少 | Node 握手前返回 undefined，握手成功后返回本端 Finished 验证数据的 Buffer 副本，关闭后为 null。Android 公开接口没有本端数据，应用协议导出值不能替代。 |
-| 152 | `tls.TLSSocket.prototype.getPeerFinished` | 缺少 | Node 握手后可读到与对端 getFinished 一致的 Buffer，握手前为 undefined，关闭后为 null。Android 由系统完成验证，不公开对端的验证数据。 |
+| 151 | `tls.TLSSocket.prototype.getFinished` | 已导出 | 未握手返回 undefined，销毁后返回 null。握手成功后 Node.js 返回本端 Finished 的 Buffer 副本，Android 系统不公开这些字节，调用抛出 ENOTSUP。 |
+| 152 | `tls.TLSSocket.prototype.getPeerFinished` | 已导出 | 未握手返回 undefined，销毁后返回 null。握手成功后 Node.js 返回对端 Finished 的 Buffer 副本，Android 系统不公开这些字节，调用抛出 ENOTSUP。 |
 | 153 | `tls.TLSSocket.prototype.getSession` | 已导出 | 返回当前脚本会话持有的系统 TLS 上下文引用副本。握手前为 undefined，关闭后为 null。TLS 1.3 完整握手后须等系统接收票据。服务端引用只标识本连接。不能跨会话、跨进程或交给桌面 Node 解码。 |
 | 154 | `tls.TLSSocket.prototype.getSharedSigalgs` | 已导出 | 当 ExtendedSSLSession 公开双方签名算法时取交集，不能查询时返回空列表。名称和顺序受提供程序影响。 |
 | 155 | `tls.TLSSocket.prototype.getTLSTicket` | 已导出 | 返回已验证连接实际收到的 TLS 1.2 NewSessionTicket 内容副本。没有票据时为 undefined。系统未公开 TLS 1.3 加密握手后的票据。 |

@@ -10,6 +10,10 @@ import { utilEvidence } from './util-behavior-evidence.mjs'
 const terminalCases = new Set(['parity-tty-loopback', 'parity-tty-cancel'])
 const hostFiles = new Set(['parity-fs-overloads', 'parity-stream-write', 'parity-path-component', ...terminalCases])
 const checks = {
+  'parity-tls-finished-state': {
+    'node:tls.TLSSocket.prototype.getFinished': 'call',
+    'node:tls.TLSSocket.prototype.getPeerFinished': 'call',
+  },
   ...evidence,
   ...cryptoEvidence,
   ...inheritedEvidence,
@@ -87,6 +91,7 @@ const contracts = {
     'crypto.createSign', 'crypto.createVerify', 'crypto.createHash', 'crypto.createHmac'],
   'parity-memory-test-run': ['test.run', 'test.test.run', 'test/reporters.tap', 'stream.Readable'],
   'parity-url-inspect': ['util.inspect', 'url.URL', 'url.URLSearchParams'],
+  'parity-tls-finished-state': ['tls.TLSSocket.prototype.getFinished', 'tls.TLSSocket.prototype.getPeerFinished'],
   'parity-socket-properties': ['net.Socket', 'net.Socket.prototype.address', 'net.Socket.prototype.setNoDelay',
     'net.Socket.prototype.setKeepAlive', 'tls.TLSSocket'],
   'parity-http-stream-shape': ['http.OutgoingMessage', 'http.ClientRequest', 'http.ServerResponse',
@@ -181,6 +186,12 @@ export async function differentialCases() {
     if (name === 'parity-memory' || name.startsWith('parity-memory-')) test.mode = 'memory'
     if (host) test.mode = name === 'parity-path-component' ? 'links' : 'files'
     if (terminalCases.has(name)) test.mode = 'pty'
+    if (name === 'parity-tls-finished-state') {
+      test.measurement = {
+        node: '未握手返回 undefined，销毁后返回 null',
+        android: '未握手返回 undefined，销毁后返回 null',
+      }
+    }
     if (verification) {
       test.verifiedApis = Object.keys(verification)
       test.verificationTypes = verification

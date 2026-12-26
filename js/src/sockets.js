@@ -500,6 +500,12 @@ export function socketModules(request, system, channel = 'socket') {
       if (group >= 256 && group <= 260) return { type: 'DH', name: undefined, size: [2048, 3072, 4096, 6144, 8192][group - 256] }
       return { type: undefined, name: undefined, size: undefined }
     }
+    getFinished() {
+      return finishedState(this, 'getFinished')
+    }
+    getPeerFinished() {
+      return finishedState(this, 'getPeerFinished')
+    }
     getTLSTicket() {
       if (this.destroyed) return null
       const ticket = this.peer?.tls?.ticket
@@ -559,6 +565,13 @@ export function socketModules(request, system, channel = 'socket') {
       const raw = this.peer?.tls?.localCertificate
       return raw ? new X509Certificate(Buffer.from(raw, 'base64')) : undefined
     }
+  }
+
+  // 按系统握手回执区分状态，未请求客户端证书的服务端也可能已经完成握手。
+  function finishedState(socket, method) {
+    if (socket.destroyed) return null
+    if (!socket.peer?.tls) return undefined
+    throw Object.assign(new Error(method + ' is unavailable after an Android system TLS handshake'), { code: 'ENOTSUP' })
   }
 
   TLSSocket.prototype.exportKeyingMaterial = hostMethod('exportKeyingMaterial', async function (length, label, context) {
@@ -936,7 +949,7 @@ export function socketModules(request, system, channel = 'socket') {
   enumerableMethods(TLSSocket, ['disableRenegotiation', 'renegotiate', 'exportKeyingMaterial', 'setMaxSendFragment',
     'setServername', 'setSession', 'getSession', 'getPeerCertificate', 'getCertificate', 'getPeerX509Certificate',
     'getX509Certificate', 'setKeyCert', 'getCipher', 'getSharedSigalgs', 'getEphemeralKeyInfo',
-    'getProtocol', 'getTLSTicket', 'isSessionReused', 'enableTrace'])
+    'getProtocol', 'getFinished', 'getPeerFinished', 'getTLSTicket', 'isSessionReused', 'enableTrace'])
   const connect = (...args) => new Socket(typeof args[0] === 'object' ? args[0] : {}).connect(...args)
   const servers = createServerTypes(call, Socket, TLSSocket, system.boundSockets)
   return {

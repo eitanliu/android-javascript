@@ -7,10 +7,10 @@
 | 分类 | 起点缺少 | 默认新增 | 默认仍缺 | 开启发行信息后另增 | 开启后仍缺 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 顶层名称 | 5 | 4 | 1 | 0 | 1 |
-| 成员路径 | 8 | 6 | 2 | 0 | 2 |
+| 成员路径 | 8 | 8 | 0 | 0 | 0 |
 | 子命名空间 | 5 | 1 | 4 | 3 | 1 |
 
-默认新增中有 3 项仅支持平台禁用时的错误行为。客户端 Buffer 和服务端 48 字节标识只在当前脚本会话内生效，不能与桌面 Node.js 交换或跨进程使用。系统保管真实票据密钥。
+默认新增中有 3 项仅支持平台禁用时的错误行为，另有 2 个 TLS Finished 方法只对齐未握手和销毁后的状态。握手成功后客户端与服务端均报告 ENOTSUP。客户端会话 Buffer 和服务端 48 字节标识只在当前脚本会话内生效，不能与桌面 Node.js 交换或跨进程使用。系统保管真实票据密钥。
 
 发行字段只在 `SessionOptions(useNodeReleaseMetadata = true)` 时按目标版本提供。实测值、信号别名和两种配置的清点见[设备快照](NODE_API_AUDIT.md)，双向握手见[测试记录](TESTING.md)。
 
@@ -25,8 +25,8 @@
 | `https.Server.prototype.setTicketKeys` | 会话内轮换 | HTTPS 请求使用对应的 TLS 上下文。在同一授权监听端点和相同认证配置下，为后续握手切换或恢复上下文。需脚本证书和密钥或宿主工厂，仅有固定宿主上下文时报告 ERR_TLS_TICKET_KEYS_UNSUPPORTED。 | [parity-ticket-keys](../js/test/contracts/parity-ticket-keys.js)、[ticket-rotation](../js/test/audit/ticket-rotation.cjs)、[TlsServerSessionTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsServerSessionTest.kt) |
 | `tls.Server.prototype.getTicketKeys` | 会话内轮换 | 每次返回 48 字节 Buffer 副本，在当前脚本会话内标识服务端 TLS 上下文。Android 保管实际票据密钥，标识不能导出密钥或跨进程使用。 | [parity-ticket-keys](../js/test/contracts/parity-ticket-keys.js)、[ticket-rotation](../js/test/audit/ticket-rotation.cjs)、[TlsServerSessionTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsServerSessionTest.kt) |
 | `tls.Server.prototype.setTicketKeys` | 会话内轮换 | 在同一授权监听端点和相同认证配置下，为后续握手切换或恢复上下文。需脚本证书和密钥或宿主工厂，仅有固定宿主上下文时报告 ERR_TLS_TICKET_KEYS_UNSUPPORTED。 | [parity-ticket-keys](../js/test/contracts/parity-ticket-keys.js)、[ticket-rotation](../js/test/audit/ticket-rotation.cjs)、[TlsServerSessionTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsServerSessionTest.kt) |
-| `tls.TLSSocket.prototype.getFinished` | 系统未公开 | Node 握手前返回 undefined，握手成功后返回本端 Finished 验证数据的 Buffer 副本，关闭后为 null。Android 公开接口没有本端数据，应用协议导出值不能替代。 | [native](../js/test/audit/native.cjs)、[NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt) |
-| `tls.TLSSocket.prototype.getPeerFinished` | 系统未公开 | Node 握手后可读到与对端 getFinished 一致的 Buffer，握手前为 undefined，关闭后为 null。Android 由系统完成验证，不公开对端的验证数据。 | [native](../js/test/audit/native.cjs)、[NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt) |
+| `tls.TLSSocket.prototype.getFinished` | 仅生命周期状态 | 未握手返回 undefined，销毁后返回 null。握手成功后 Node.js 返回本端 Finished 的 Buffer 副本，Android 系统不公开这些字节，调用抛出 ENOTSUP。 | [parity-tls-finished-state](../js/test/contracts/parity-tls-finished-state.js)、[native](../js/test/audit/native.cjs)、[NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt)、[tls-finished](../js/compat/tls-finished.mjs)、[NodeTlsLoopback](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeTlsLoopback.kt) |
+| `tls.TLSSocket.prototype.getPeerFinished` | 仅生命周期状态 | 未握手返回 undefined，销毁后返回 null。握手成功后 Node.js 返回对端 Finished 的 Buffer 副本，Android 系统不公开这些字节，调用抛出 ENOTSUP。 | [parity-tls-finished-state](../js/test/contracts/parity-tls-finished-state.js)、[native](../js/test/audit/native.cjs)、[NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt)、[tls-finished](../js/compat/tls-finished.mjs)、[NodeTlsLoopback](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeTlsLoopback.kt) |
 | `tls.TLSSocket.prototype.getSession` | 会话内复用 | 返回当前脚本会话持有的系统 TLS 上下文引用副本。握手前为 undefined，关闭后为 null。TLS 1.3 完整握手后须等系统接收票据。服务端引用只标识本连接。不能跨会话、跨进程或交给桌面 Node 解码。 | [tls-resume](../js/test/audit/tls-resume.cjs)、[TlsSessionTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsSessionTest.kt)、[tls-peer](../js/test/audit/tls-peer.cjs) |
 | `tls.TLSSocket.prototype.setSession` | 会话内复用 | 握手前可传 Buffer、字节视图或 latin1 字符串，tls.connect 和 TLSSocket 的 session 选项也接受凭据。直接传 null 报 ERR_INVALID_ARG_TYPE。只复用同一脚本会话、目标、服务名和认证策略下的系统状态，最终以握手结果为准。 | [tls-resume](../js/test/audit/tls-resume.cjs)、[TlsSessionTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsSessionTest.kt)、[tls-peer](../js/test/audit/tls-peer.cjs) |
 | `crypto.constants.OPENSSL_VERSION_NUMBER` | 平台兼容宏 | 与 constants.OPENSSL_VERSION_NUMBER 使用同一平台兼容宏。两个入口及 constants 绑定均为只读数值，不代表设备安全补丁版本。 | [NodeApiTest](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt) |
@@ -42,7 +42,7 @@
 | 分类 | 起点缺少 | 累计新增导出 | 默认仍缺 |
 | --- | ---: | ---: | ---: |
 | 顶层名称 | 12 | 11 | 1 |
-| 成员路径 | 13 | 11 | 2 |
+| 成员路径 | 13 | 13 | 0 |
 | 子命名空间 | 6 | 2 | 4 |
 
 新增导出包含受限实现。身份与调度的验证见 [process-control](../js/test/audit/process-control.cjs)、[ProcessAccessTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ProcessAccessTest.kt)，握手见 [SocketTest](../runtime/src/androidTest/java/com/eitanliu/javascript/SocketTest.kt)、[ServerTest](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt)、[TlsTransportTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsTransportTest.kt)，异常终止见 [TerminationReportTest](../runtime/src/androidTest/java/com/eitanliu/javascript/TerminationReportTest.kt)。

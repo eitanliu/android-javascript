@@ -39,6 +39,9 @@ test('officialDiscovery', async t => {
     'parallel/test-http2-getpackedsettings.js': "require('node:http2').getPackedSettings()",
     'parallel/test-http2-perform-server-handshake.js': "require('node:http2').performServerHandshake",
     'parallel/test-inspector-module.js': "require('inspector').Session",
+    'parallel/test-inspector-open-port-integer-overflow.js': "require('node:inspector').open",
+    'parallel/test-tty-stdin-pipe.js': "require('node:worker_threads').Worker",
+    'parallel/test-unreviewed-worker.js': "require('worker_threads').isMainThread",
     'parallel/test-unreviewed-inspector.js': "require('node:inspector/promises').Session",
     'parallel/test-v8-startup-snapshot-api.js': "require('node:v8').startupSnapshot",
     'parallel/test-cluster-setup-primary-emit.js': "require('node:cluster').setupPrimary()",
@@ -51,7 +54,7 @@ test('officialDiscovery', async t => {
     'fixtures/test-other.js': "throw Error()",
   })
   const byName = name => catalog.tests.find(item => item.filename.endsWith(name))
-  assert.equal(catalog.tests.length, 18)
+  assert.equal(catalog.tests.length, 21)
   const path = byName('test-path-join.js')
   assert.deepEqual(path.apis, ['global.ReadableStream.prototype.getReader', 'node:path.posix.join'])
   assert.deepEqual(catalog.byModule['node:path'], [path.id])
@@ -65,6 +68,9 @@ test('officialDiscovery', async t => {
   assert.equal(byName('test-http2-getpackedsettings.js').category, 'network')
   assert.equal(byName('test-http2-perform-server-handshake.js').category, 'network')
   assert.equal(byName('test-inspector-module.js').category, 'v8-specific')
+  assert.equal(byName('test-inspector-open-port-integer-overflow.js').category, 'v8-specific')
+  assert.equal(byName('test-tty-stdin-pipe.js').category, 'permission')
+  assert.equal(byName('test-unreviewed-worker.js').category, 'permission')
   assert.equal(byName('test-unreviewed-inspector.js').category, 'v8-specific')
   assert.equal(byName('test-v8-startup-snapshot-api.js').category, 'v8-specific')
   assert.equal(byName('test-cluster-setup-primary-emit.js').category, 'permission')
@@ -99,10 +105,13 @@ test('officialInspectorProbeFailure', async () => {
     if (name === 'node:inspector') return { Session: BrokenSession }
     return require(name)
   }
-  const run = harness(load, 'test/parallel/test-inspector-module.js')
-  await assert.rejects(run(() => events.push('test')), { code: 'ERR_ASSERTION', actual: 3, expected: 2 })
-  assert.deepEqual(events, ['connect', 'Runtime.evaluate', 'disconnect'])
-  assert.equal(environment.features.inspector, false)
+  for (const file of ['test-inspector-module.js', 'test-inspector-open-port-integer-overflow.js']) {
+    events.length = 0
+    const run = harness(load, 'test/parallel/' + file)
+    await assert.rejects(run(() => events.push('test')), { code: 'ERR_ASSERTION', actual: 3, expected: 2 })
+    assert.deepEqual(events, ['connect', 'Runtime.evaluate', 'disconnect'])
+    assert.equal(environment.features.inspector, false)
+  }
 })
 
 // 域处理器必须实际接收监视器看到的异常，不能因为安装了处理器就放过错误或缺失的断言。

@@ -8,7 +8,7 @@ import { tlsModeCases } from '../tls-modes.mjs'
 test('tlsAgentMatchesLoopbackPeer', async () => {
   const cases = tlsModeCases()
   const rows = await executeSuite(new NodeReferenceAdapter(), cases)
-  assert.equal(rows.length, 2)
+  assert.equal(rows.length, 4)
   for (const [index, version] of ['TLSv1.2', 'TLSv1.3'].entries()) {
     const row = rows[index]
     assert.equal(row.status, 'pass')
@@ -18,5 +18,12 @@ test('tlsAgentMatchesLoopbackPeer', async () => {
       'node:https.Agent.prototype.createConnection': 'call',
       'node:tls.TLSSocket.prototype.exportKeyingMaterial': 'call',
     })
+    const state = rows[index + 2]
+    assert.equal(state.status, 'pass', state.error?.message)
+    assert.equal(state.stdout, '')
+    assert.equal(state.stderr, '')
+    assert.deepEqual(JSON.parse(state.value), { version, client: ['Buffer', 'Buffer'], peer: ['Buffer', 'Buffer'] })
+    assert.equal(cases[index + 2].verifiedApis, undefined)
+    assert.ok(cases[index + 2].platformReason)
   }
 })
