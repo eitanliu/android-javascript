@@ -85,20 +85,21 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val chat by viewModels<PiChatViewModel>()
+    private val console by viewModels<ConsoleViewModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             SampleTheme {
-                Playground(chat)
+                Playground(chat, console)
             }
         }
     }
 }
 
 @Composable
-private fun Playground(chat: PiChatViewModel) {
+private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val resources = LocalResources.current
@@ -211,6 +212,19 @@ private fun Playground(chat: PiChatViewModel) {
         }.takeIf { it.isActive }
     }
 
+    console.state?.let { screen ->
+        key(screen) {
+            ConsolePage(
+                screen,
+                onBack = console::close,
+                onRestart = { console.start(screen.kind) },
+                onSend = console::send,
+                onInterrupt = console::interrupt,
+                onEnd = console::end,
+            )
+        }
+        return
+    }
     if (chatting) {
         PiChatPage(
             state = if (example == Example.PiAi) chat.state else chat.durable,
@@ -225,6 +239,7 @@ private fun Playground(chat: PiChatViewModel) {
         gecko = geckoActive || (example == Example.Dom && pageOnly),
         pending = kernel.needsRestart(),
         onKernel = { choosing = true },
+        onConsole = console::start,
         example = example,
         code = currentScript(),
         pageUrl = pageUrl,
@@ -329,6 +344,7 @@ private fun Editor(
     pageUrl: String = "",
     onPageUrl: (String) -> Unit = {},
     onKernel: () -> Unit = {},
+    onConsole: (ConsoleKind) -> Unit = {},
     onSelect: (Example) -> Unit = {},
     onReset: () -> Unit = {},
     onRun: () -> Unit = {},
@@ -388,6 +404,20 @@ private fun Editor(
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
                             style = type.titleSmall,
                         )
+                    }
+                }
+            }
+            if (example == Example.Node) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ConsoleKind.entries.forEach { kind ->
+                        OutlinedButton(
+                            enabled = !running,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                focus.clearFocus()
+                                onConsole(kind)
+                            },
+                        ) { Text(stringResource(kind.title)) }
                     }
                 }
             }

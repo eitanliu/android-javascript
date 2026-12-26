@@ -92,3 +92,8 @@ Java_android_jsruntime_platform_NativeChild_status(JNIEnv *env, jobject self, ji
     if (rc < 0) return INT32_MIN;
     return info.si_code == CLD_EXITED ? info.si_status : -info.si_status;
 }
+
+JNIEXPORT jint JNICALL
+Java_android_jsruntime_platform_ShellTerminal_status(JNIEnv *env, jobject self, jint pid, jboolean reap) {
+    return Java_android_jsruntime_platform_NativeChild_status(env, self, pid, reap);
+}

@@ -68,6 +68,11 @@ JavaScriptRuntime.connect(context).use { runtime ->
 
 ### Node.js 与 npm
 
+示例的代码编辑区只按手动换行分行，长行可横向滚动。进入「Node.js」可选择两种交互示例。
+
+- **REPL** 使用 `node:repl`。输入 `let n = 6` 再输入 `n * 7` 得到 42。支持多行输入、历史、`_`、`.help`、`.clear` 和 `.exit`，独立上下文的限制见[模块验证](docs/NODE_OFFICIAL.md)。
+- **终端** 使用真实 PTY 启动 `/system/bin/sh`，可用 `tty`、`pwd` 和 `id` 检查终端、工作目录和身份。命令具有示例应用自身的权限，起始目录为应用私有目录。采用按行交互，支持 Ctrl+C 和 Ctrl+D，不提供全屏终端仿真。旋转保留会话，返回或重启时关闭会话。
+
 在开发机安装项目依赖后，将所需的纯 JavaScript 项目放入应用私有目录。只导入明确要交给脚本的代码与 JSON，目录中的配置文件也可能被脚本读取。
 
 ```kotlin
