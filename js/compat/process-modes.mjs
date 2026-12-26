@@ -20,6 +20,21 @@ const releaseMetadata = `
     assert.equal(Reflect.set(release, key, 'replacement'), false)
     assert.equal(release[key], descriptor.value)
   }
+  // 子线程读取同一构建版本的元数据，不继承父线程在本地覆盖的发行字段。
+  const { Worker } = require('node:worker_threads')
+  const { once } = require('node:events')
+  const baseline = { ...release }
+  Object.defineProperty(release, 'lts', { value: 'session-only' })
+  try {
+    const worker = new Worker("require('node:worker_threads').parentPort.postMessage(process.release)", {
+      eval: true, execArgv: [],
+    })
+    const exited = once(worker, 'exit')
+    assert.deepEqual(await once(worker, 'message'), [baseline])
+    assert.deepEqual(await exited, [0])
+  } finally {
+    Object.defineProperty(release, 'lts', { value: baseline.lts })
+  }
   return { version, lts: release.lts, sourceUrl: release.sourceUrl, headersUrl: release.headersUrl }
 `
 
@@ -78,11 +93,13 @@ const silentSession = `
   process.execArgv.push('--trace-warnings')
   const repeated = ['--trace-warnings', '--no-warnings', '--no-warnings']
   const reset = ['--no-warnings', '--warnings']
+  const resetValue = ['--no-warnings', '--warnings=false']
   return [
     await observe(undefined, ['--no-warnings'], true),
     await observe([], [], false),
     await observe(repeated, repeated, true),
     await observe(reset, reset, false),
+    await observe(resetValue, resetValue, false),
   ]
 `
 
@@ -134,6 +151,53 @@ const commonJsState = `
   assert.equal(process.mainModule.loaded, false)
   assert.equal(load.cache[failed], undefined)
   return 'ok'
+`
+
+// 真实 ESM 入口没有 CommonJS 主模块，随后加载 CJS 入口会改变默认导出，但不扩大已创建的命名空间。
+const entryTransition = `
+  const assert = require('node:assert/strict')
+  const { runMain, syncBuiltinESMExports } = require('node:module')
+  const { resolve } = require('node:path')
+  const ready = Promise.withResolvers()
+  globalThis.reportEntry = ready.resolve
+  try {
+    await runMain(resolve('entry.mjs'))
+    const observed = await ready.promise
+    assert.deepEqual(observed, [true, false, false, false, false, false])
+    const ns = await import('node:process')
+    runMain(resolve('entry.cjs'))
+    const entry = process.mainModule
+    assert.equal(entry.id, '.')
+    assert.equal(entry.exports.direct, true)
+    assert.equal(entry.exports.loaded, false)
+    assert.equal(entry.loaded, true)
+    assert.equal(ns.default.mainModule, entry)
+    syncBuiltinESMExports()
+    assert.equal(Object.hasOwn(ns, 'mainModule'), false)
+    return { observed, cjs: entry.id }
+  } finally {
+    delete globalThis.reportEntry
+  }
+`
+
+const workerEntry = `
+  const assert = require('node:assert/strict')
+  const { Worker } = require('node:worker_threads')
+  const { once } = require('node:events')
+  const code = "const { parentPort } = require('node:worker_threads');" +
+    "import('node:process').then(ns => parentPort.postMessage(['mainModule','noProcessWarnings'].map(key => " +
+    "[Object.hasOwn(process,key),Object.hasOwn(ns,key),typeof ns[key]])))"
+  const results = []
+  for (const execArgv of [[], ['--no-warnings'], ['--no-warnings', '--warnings=false']]) {
+    const worker = new Worker(code, { eval: true, execArgv })
+    const exited = once(worker, 'exit')
+    const [values] = await once(worker, 'message')
+    assert.deepEqual(await exited, [0])
+    const quiet = execArgv.length === 1
+    assert.deepEqual(values, [[false, false, 'undefined'], [quiet, quiet, quiet ? 'boolean' : 'undefined']])
+    results.push(values)
+  }
+  return results
 `
 
 // 由真正的 CommonJS 主模块和它加载的子模块观察身份、缓存及加载前后状态。
@@ -279,6 +343,28 @@ function usageCase(method) {
 
 export function processModeCases() {
   return [
+    {
+      ...example('process-esm-to-commonjs', 'memory', {
+        'node:process.mainModule': 'value', 'node:module.runMain': 'call', 'node:module.syncBuiltinESMExports': 'call',
+      }, entryTransition, [
+        fixture('child.mjs', 'export const childMain = import.meta.main'),
+        fixture('entry.mjs', `
+          import * as ns from 'node:process'
+          import { childMain } from './child.mjs'
+          globalThis.reportEntry([import.meta.main, childMain,
+            Object.hasOwn(process, 'mainModule'), Object.hasOwn(ns, 'mainModule'),
+            Object.hasOwn(process, 'noProcessWarnings'), Object.hasOwn(ns, 'noProcessWarnings')])
+        `),
+        fixture('entry.cjs', 'module.exports = { direct: require.main === module, loaded: module.loaded }'),
+      ]),
+      referenceEntry: 'module', referenceWarnings: 'default',
+    },
+    {
+      ...example('process-worker-eval', 'no-warnings', {
+        'node:process.noProcessWarnings': 'value', 'node:worker_threads.Worker': 'constructor',
+      }, workerEntry),
+      referenceEntry: 'eval',
+    },
     example('process-no-warnings', 'no-warnings', {
       'node:process.noProcessWarnings': 'value',
       'node:process.execArgv': 'value',

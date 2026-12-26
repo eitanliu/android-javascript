@@ -73,6 +73,45 @@ target.readHeader()
 target.transferArrayBuffer(13, backing)
 assert.equal(target.readValue(), backing)
 
+// 数字转换失败不能移动偏移；重入时先写入转换函数交付的字节。
+const ordered = new v8.Serializer()
+ordered.writeHeader()
+for (const invalid of [1n, Symbol()]) assert.throws(() => ordered.writeDouble(invalid), TypeError)
+const problem = new Error('numeric coercion')
+assert.throws(() => ordered.writeDouble({ valueOf() { throw problem } }), error => error === problem)
+ordered.writeDouble({
+  valueOf() {
+    ordered.writeUint32(42)
+    return 1.25
+  },
+})
+assert.equal(ordered.releaseBuffer().toString('hex'), 'ff0f2a000000000000f43f')
+
+// 发送端只登记普通 ArrayBuffer，接收端可以选择本会话的共享缓冲区，保留各视图的范围和身份。
+const transferWriter = new v8.Serializer()
+const sharedTarget = new SharedArrayBuffer(8)
+assert.throws(() => transferWriter.transferArrayBuffer(1, sharedTarget), { code: 'ERR_INVALID_ARG_TYPE' })
+transferWriter.writeHeader()
+transferWriter.transferArrayBuffer(33, backing)
+transferWriter.writeValue([backing, new Uint8Array(backing, 1, 2), new DataView(backing, 2, 2)])
+const transferReader = new v8.Deserializer(transferWriter.releaseBuffer())
+for (const api of [transferWriter, transferReader]) {
+  assert.throws(() => api.transferArrayBuffer({ valueOf() { throw problem } }, null), error => error === problem)
+}
+assert.throws(() => transferReader.transferArrayBuffer(33, null), {
+  code: 'ERR_INVALID_ARG_TYPE', message: 'arrayBuffer must be an ArrayBuffer or SharedArrayBuffer',
+})
+transferReader.readHeader()
+transferReader.transferArrayBuffer(33, sharedTarget)
+const [storage, bytes, view] = transferReader.readValue()
+assert.equal(storage, sharedTarget)
+assert.equal(bytes.buffer, sharedTarget)
+assert.equal(view.buffer, sharedTarget)
+assert.equal(bytes.byteOffset, 1)
+assert.equal(view.byteOffset, 2)
+bytes[1] = 87
+assert.equal(view.getUint8(0), 87)
+
 const values = [undefined, null, true, false, -0, NaN, Infinity, -2147483648, 4294967295, 1.25,
   -123456789012345678901234n, 'látin', '中文🙂', '\ud800', '汉'.repeat(100)]
 for (const item of values) assert.ok(Object.is(v8.deserialize(v8.serialize(item)), item))

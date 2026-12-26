@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { eventFlags, runtimeVersion, unavailable, validateCases } from './protocol.mjs'
 
 const entry = fileURLToPath(new URL('./node-entry.cjs', import.meta.url))
+const moduleEntry = fileURLToPath(new URL('./node-entry.mjs', import.meta.url))
 const ptyLauncher = fileURLToPath(new URL('./pty-runner.py', import.meta.url))
 
 // 每次使用工程锁定的 Node 版本。不会把宿主凭据或 NODE_OPTIONS 传给子进程。
@@ -41,7 +42,10 @@ export class NodeReferenceAdapter {
       flags.push(...eventFlags(test))
       const start = performance.now()
       const pty = test.mode === 'pty' && ['behavior/parity-tty-loopback', 'behavior/parity-tty-cancel'].includes(test.id)
-      const args = ['--no-warnings', ...flags, entry]
+      // 既有基线仍走 CommonJS 文件入口。按需验证无主模块的启动方式，测试源码始终经 stdin 传入。
+      const invocation = test.referenceEntry === 'eval' ? ['-e', 'require(' + JSON.stringify(entry) + ')'] :
+        [test.referenceEntry === 'module' ? moduleEntry : entry]
+      const args = test.referenceWarnings === 'default' ? [...flags, ...invocation] : ['--no-warnings', ...flags, ...invocation]
       const child = spawn(pty ? 'python3' : process.execPath, pty ? ['-I', ptyLauncher, process.execPath, ...args] : args, {
         cwd, env,
         stdio: 'pipe',

@@ -1,3 +1,5 @@
+import { isShared } from './worker-memory'
+
 // Node.js 24 的 V8 wire format 15。对象编号按首次写入顺序分配，引用可以指向尚在构造中的容器。
 const version = 15
 const viewNames = [
@@ -102,8 +104,10 @@ class Serializer {
   }
 
   writeDouble(value = NaN) {
+    // 转换可能抛错或重入写入操作，成功后才能为本次数值占用空间。
+    const number = +value
     const start = this.#reserve(8)
-    new DataView(this.#data.buffer, this.#data.byteOffset).setFloat64(start, value, true)
+    new DataView(this.#data.buffer, this.#data.byteOffset).setFloat64(start, number, true)
   }
 
   writeRawBytes(source = undefined) {
@@ -113,8 +117,9 @@ class Serializer {
   }
 
   transferArrayBuffer(id = 0, value) {
+    id >>>= 0
     if (!(value instanceof ArrayBuffer)) invalid('arrayBuffer must be an ArrayBuffer')
-    this.#transfers.set(value, id >>> 0)
+    this.#transfers.set(value, id)
   }
 
   _setTreatArrayBufferViewsAsHostObjects(enabled = false) {
@@ -363,8 +368,9 @@ class Deserializer {
   }
 
   transferArrayBuffer(id = 0, value) {
-    if (!(value instanceof ArrayBuffer)) invalid('arrayBuffer must be an ArrayBuffer')
-    this.#transfers.set(id >>> 0, value)
+    id >>>= 0
+    if (!(value instanceof ArrayBuffer) && !isShared(value)) invalid('arrayBuffer must be an ArrayBuffer or SharedArrayBuffer')
+    this.#transfers.set(id, value)
   }
 
   getWireFormatVersion() {
@@ -490,7 +496,7 @@ class Deserializer {
       const data = this.readRawBytes(id)
       value = this.#remember(new Uint8Array(data).buffer)
     }
-    if (!(value instanceof ArrayBuffer) || this.#data[this.#offset] !== 86) return value
+    if (this.#data[this.#offset] !== 86 || (!(value instanceof ArrayBuffer) && !isShared(value))) return value
     this.#offset++
     const index = viewTags.indexOf(this.#tag())
     const offset = this.readUint32()

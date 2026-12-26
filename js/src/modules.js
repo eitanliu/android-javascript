@@ -235,7 +235,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     return result
   }
 
-  function context(file, namespace, chain = [], links) {
+  function context(file, namespace, chain = [], links, entry = false) {
     const dir = path.dirname(file)
     const resolveImport = name => importPath(name, dir, file)
     function link(target) {
@@ -274,6 +274,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
         registerMap(source, file, url, offset, files)
       },
       meta: {
+        main: entry,
         url: lookup.url(file),
         filename: file,
         dirname: dir,
@@ -393,7 +394,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
   }
 
-  function importFile(file, chain, links) {
+  function importFile(file, chain, links, entry = false) {
     if (completed.has(file)) return Promise.resolve(completed.get(file))
     if (chain.includes(file)) throw new Error('Cyclic ESM import requires prebundling: ' + file)
     if (namespaces.has(file)) return namespaces.get(file)
@@ -414,7 +415,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
           Object.assign(namespace, instance.exports)
         } else if (resolve.isModule(file)) {
           const host = plan(file)
-          await executeModule(host?.source ?? files.get(file), context(file, namespace, [...chain, file], links), false, host)
+          await executeModule(host?.source ?? files.get(file), context(file, namespace, [...chain, file], links, entry), false, host)
         } else {
           const value = plan(file)?.suspends ? await load(file, null, false, true) : load(file, null)
           commonExports(file, namespace, value)
@@ -544,8 +545,13 @@ export function createLoader(sources, builtins, memory, resources = false, links
     static runMain(entry = '.') {
       const file = lookup(files.has('/' + entry) ? './' + entry : entry, '/', 'require')
       if (resolve.isModule(file)) {
+        // 真实 ESM 文件入口不创建 CommonJS 主模块。保留先前 CJS 入口或调用方替换过的对象。
+        const descriptor = Object.getOwnPropertyDescriptor(builtins.process, 'mainModule')
+        if (descriptor?.configurable && Object.hasOwn(descriptor, 'value') && descriptor.value === undefined) {
+          delete builtins.process.mainModule
+        }
         globalThis.process.argv[1] = file
-        return importFile(file, [])
+        return importFile(file, [], undefined, true)
       }
       return load(file, null, true, true)
     }
@@ -710,7 +716,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
     if (typeof name !== 'string') throw new TypeError('Expected a module name')
     return Module.isBuiltin(name) ? load('node:' + builtinKey(name), null) : undefined
   }
-  builtins.process.mainModule = undefined
+  // 直接求值沿用宿主会话的公开属性。Worker 在真正加载 CommonJS 文件时才登记主模块。
+  if (builtins.worker_threads.isMainThread) builtins.process.mainModule = undefined
   const rootRequire = loader('/')
   Object.defineProperty(builtins.process, 'moduleLoadList', { enumerable: true, configurable: true, value: moduleLoadList })
   function loadEnvironment(text) {

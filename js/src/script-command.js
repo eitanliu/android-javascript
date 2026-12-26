@@ -10,6 +10,8 @@ import { initializeClusterWorker } from './cluster'
 // 独立会话只接收宿主重新核准的参数和环境。直接执行脚本，不经 shell 拼接或展开参数。
 export async function startCommand(request, loader, host) {
   delete globalThis.startCommand
+  // 独立命令从无主模块的状态启动。预加载脚本、-e 和 ESM 都不应看到直接求值会话的占位属性。
+  delete process.mainModule
   const { args, env, cwd, ipc, serialization, clusterId } = await host.command()
   const bytes = Buffer
   const stdin = new Readable({
@@ -62,7 +64,7 @@ export async function startCommand(request, loader, host) {
       const flag = args[index++]
       if (flag === '--') break
       if (flag === '--test-update-snapshots') continue
-      if (flag === '--warnings' || /^--no[-_]warnings(?:=|$)/.test(flag)) continue
+      if (/^--(?:no[-_])?warnings(?:=|$)/.test(flag)) continue
       if (flag === '-e' || flag === '--eval') {
         source = args[index++]
         if (source === undefined) throw Error(flag + ' requires an argument')

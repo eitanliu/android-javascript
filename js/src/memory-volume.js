@@ -49,7 +49,7 @@ function preciseTimes(fs, store) {
   }
 }
 
-// 保留内存卷自己的目录遍历和并发检查。额外读取的子目录在原目录读完后依次交付。
+// 保留内存卷的目录项类型判断，递归列表与宿主目录共用遍历顺序。
 function directoryEntries(fs) {
   const list = fs.readdirSync
   function readdir(file, options, promise = false) {
@@ -70,42 +70,7 @@ function directoryEntries(fs) {
     if (typeof callback !== 'function') throw Object.assign(new TypeError('Missing callback'), { code: 'ERR_INVALID_ARG_TYPE' })
     Promise.resolve().then(() => readdir(file, options)).then(entries => callback(null, entries), callback)
   }
-  const queues = new WeakMap()
-  const { read, readSync } = fs.Dir.prototype
   const modes = [0, 0o100000, 0o040000, 0o120000, 0o010000, 0o140000, 0o020000, 0o060000]
-  function queue(dir) {
-    if (!queues.has(dir)) queues.set(dir, [])
-    return queues.get(dir)
-  }
-  function next(dir, value) {
-    return value ?? queues.get(dir)?.shift() ?? null
-  }
-  Object.assign(fs.Dir.prototype, {
-    processReadResult(folder, items) {
-      const entries = queue(this)
-      for (let i = 0; i < items.length; i += 2) {
-        const name = items[i]
-        const mode = modes[items[i + 1]] || fs.lstatSync(path.join(String(folder), String(name))).mode
-        entries.push(Object.assign(new fs.Dirent(), { name, mode, parentPath: folder, path: folder }))
-      }
-    },
-    readSyncRecursive(entry) {
-      const folder = path.join(String(entry.parentPath), String(entry.name))
-      const entries = queue(this)
-      for (const item of fs.readdirSync(folder, { withFileTypes: true })) entries.push(item)
-    },
-    readSync() {
-      return next(this, readSync.call(this))
-    },
-    read(callback) {
-      if (arguments.length === 0) return read.call(this).then(value => next(this, value))
-      if (typeof callback !== 'function') return read.call(this, callback)
-      return read.call(this, (error, value) => error ? callback(error) : callback(null, next(this, value)))
-    },
-  })
-  for (const name of ['processReadResult', 'readSyncRecursive']) {
-    Object.defineProperty(fs.Dir.prototype, name, { enumerable: false })
-  }
   // 目录枚举仍由内存卷创建条目。调用方手动构造的条目使用同一个原型和类型判断。
   fs.Dirent = new Proxy(fs.Dirent, {
     construct(Type, [name, type, parentPath], target) {

@@ -25,7 +25,7 @@ export function configureArguments(owner, argv) {
     if (flag === '--' || flag === '-e' || flag === '--eval') break
     if (['--import', '-r', '--require', '-C', '--conditions'].includes(flag)) i++
     else if (/^--no[-_]warnings(?:=|$)/.test(flag)) silent = true
-    else if (flag === '--warnings') silent = false
+    else if (/^--warnings(?:=|$)/.test(flag)) silent = false
   }
   if (silent) {
     Object.defineProperty(owner, 'noProcessWarnings', { value: true, enumerable: true, configurable: true })

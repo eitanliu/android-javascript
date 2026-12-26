@@ -9,6 +9,7 @@ import { addAbortListener } from './event-target'
 import { failure, invalidArgumentType } from './platform-operations'
 import stripAnsi from 'strip-ansi'
 import { constructorNames } from './properties'
+import { callSiteLocation } from './source-maps'
 
 const wrapCallback = util.promisify
 const customPromise = Symbol.for('nodejs.util.promisify.custom')
@@ -386,6 +387,60 @@ function scheduled(fn, interval, limit, options = {}) {
   return call
 }
 
+const captureFrames = Error.captureStackTrace
+
+function getCallSites(frameCount = 10, options) {
+  if (options === undefined && typeof frameCount === 'object') {
+    options = frameCount
+    frameCount = 10
+  }
+  if (options !== undefined) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      invalidArgumentType('options', 'of type object', options)
+    }
+    if (options.sourceMap !== undefined && typeof options.sourceMap !== 'boolean') {
+      invalidArgumentType('options.sourceMap', 'of type boolean', options.sourceMap)
+    }
+  }
+  if (typeof frameCount !== 'number') invalidArgumentType('frameCount', 'of type number', frameCount)
+  if (!Number.isInteger(frameCount) || frameCount < 1 || frameCount > 200) {
+    const range = Number.isInteger(frameCount) ? '>= 1 && <= 200' : 'an integer'
+    throw failure(RangeError, 'ERR_OUT_OF_RANGE',
+      'The value of "frameCount" is out of range. It must be ' + range + '. Received ' + frameCount)
+  }
+  const mapped = options?.sourceMap === true ||
+    (process.execArgv.includes('--enable-source-maps') && options?.sourceMap !== false)
+  // 不读取或执行用户栈格式化钩子。捕获阶段不让出执行权，先恢复描述符再查找源映射。
+  const previous = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace')
+  const limit = Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit')
+  const replaceable = descriptor => descriptor ? descriptor.configurable || descriptor.writable : Object.isExtensible(Error)
+  if (!captureFrames || !replaceable(previous) || !replaceable(limit)) {
+    throw failure(Error, 'ERR_NOT_SUPPORTED', 'Structured call sites are unavailable in this context')
+  }
+  function override(key, descriptor, value) {
+    Object.defineProperty(Error, key, { __proto__: null, configurable: descriptor?.configurable ?? true, value })
+  }
+  function restore(key, descriptor) {
+    if (descriptor) Object.defineProperty(Error, key, descriptor)
+    else delete Error[key]
+  }
+  const holder = Object.create(null)
+  let sites
+  try {
+    override('stackTraceLimit', limit, frameCount)
+    override('prepareStackTrace', previous, (_, frames) => frames)
+    captureFrames(holder, getCallSites)
+    sites = holder.stack
+  } finally {
+    restore('prepareStackTrace', previous)
+    restore('stackTraceLimit', limit)
+  }
+  if (!Array.isArray(sites)) throw failure(Error, 'ERR_NOT_SUPPORTED', 'Structured call sites are unavailable in this context')
+  return sites.map(site => callSiteLocation(site, mapped))
+}
+
+constructorNames({ getCallSites })
+
 export function utilityMethods(constants) {
   const signalNames = Object.keys(constants).filter(name => /^SIG[A-Z0-9]+$/.test(name))
   const errors = new Map(NODE_SYSTEM_ERRORS.map(([code, [name, message]]) =>
@@ -404,19 +459,7 @@ export function utilityMethods(constants) {
       if (!(promise instanceof Promise)) throw new TypeError('Expected a promise')
       promise.catch(() => {})
     },
-    getCallSites(count = 10) {
-      if (typeof count === 'object') count = 10
-      if (!Number.isInteger(count) || count < 1 || count > 200) throw new RangeError('Invalid frame count')
-      const frames = new Error().stack?.split('\n').slice(2) ?? []
-      return frames.slice(0, count).flatMap(line => {
-        const site = /^\s*at (?:(.*?) \()?(.+?):(\d+):(\d+)\)?$/.exec(line)
-        if (!site) return []
-        return [Object.assign(Object.create(null), {
-          functionName: site[1] ?? '', scriptName: site[2],
-          lineNumber: Number(site[3]), columnNumber: Number(site[4]), column: Number(site[4]),
-        })]
-      })
-    },
+    getCallSites,
     debounce: (fn, delay, options) => scheduled(fn, delay, undefined, options),
     throttle(fn, limit, interval, options) {
       if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('Invalid call limit')

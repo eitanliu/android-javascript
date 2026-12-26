@@ -1,5 +1,5 @@
 import { fileData } from './file-writers'
-import { validateFileCall } from './file-api'
+import { directoryError, validateFileCall } from './file-api'
 import { resumeContext } from './async-hooks'
 
 // 默认模式的同步调用只能由编译后的调用点进入。未转换的代码在发起 I/O 前失败。
@@ -269,6 +269,7 @@ export function hostSyncFiles(fs, descriptor) {
         return await io[name](input, ...args)
       } catch (error) {
         if ((name === 'stat' || name === 'lstat') && error.code === 'ENOENT' && args[0]?.throwIfNoEntry === false) return
+        if (name === 'opendir') throw directoryError(error, true)
         throw error
       }
     })

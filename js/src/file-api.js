@@ -27,6 +27,18 @@ export function validateDescriptor(fd) {
   fileInteger('fd', fd, 0, 0x7fffffff)
 }
 
+// 原生 opendirSync 的绑定只附带系统调用名，异步打开失败还包含传入的路径。
+export function directoryError(error, sync = false) {
+  if (error.syscall !== 'readdir' && error.syscall !== 'opendir') return error
+  error.syscall = 'opendir'
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+    if (sync) delete error.path
+    const detail = error.code === 'ENOENT' ? 'no such file or directory' : 'not a directory'
+    error.message = error.code + ': ' + detail + ', opendir' + (sync ? '' : " '" + error.path + "'")
+  }
+  return error
+}
+
 function validatePath(value, label = 'path') {
   if (value instanceof URL) value = pathModules.url.fileURLToPath(value)
   if (typeof value !== 'string' && !ArrayBuffer.isView(value)) {
@@ -109,6 +121,7 @@ function defaultClose(error) {
 }
 
 function callbackApi(name, slots, original) {
+  if (name === 'opendir') return signature(original, name, slots + 1)
   return signature(function (...args) {
     if (name === 'fchmod' || name === 'fchown') {
       validateFileCall(name, args, true)

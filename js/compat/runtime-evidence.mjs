@@ -27,6 +27,12 @@ function inspectorEvents(module) {
 }
 
 export const runtimeEvidence = {
+  'parity-call-sites': {
+    'node:util.getCallSites': 'call',
+    'node:sys.getCallSites': 'call',
+    'node:module.getSourceMapsSupport': 'call',
+    'node:module.setSourceMapsSupport': 'call',
+  },
   'parity-platform-arguments': {
     'node:crypto.setEngine': 'error',
     'node:util.convertProcessSignalToExitCode': 'call',

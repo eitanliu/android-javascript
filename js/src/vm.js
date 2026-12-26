@@ -38,17 +38,19 @@ function integer(value, name, min, max) {
   }
 }
 
-function validate(options) {
-  object(options, 'options')
-  check(options.filename, 'string', 'filename')
-  integer(options.lineOffset, 'lineOffset', -2147483648, 2147483647)
-  integer(options.columnOffset, 'columnOffset', -2147483648, 2147483647)
-  if (options.cachedData !== undefined && !ArrayBuffer.isView(options.cachedData)) {
-    invalidArgumentType('options.cachedData', 'an instance of Buffer, TypedArray, or DataView', options.cachedData)
+function validateCache(cachedData, produceCachedData) {
+  if (cachedData !== undefined && !ArrayBuffer.isView(cachedData)) {
+    invalidArgumentType('options.cachedData', 'an instance of Buffer, TypedArray, or DataView', cachedData)
   }
-  check(options.produceCachedData, 'boolean', 'produceCachedData')
-  if (options.importModuleDynamically !== undefined) unsupported('vm dynamic import hooks')
-  if (options.produceCachedData) unsupported('V8 code cache generation')
+  check(produceCachedData, 'boolean', 'produceCachedData')
+}
+
+function validateImport(loader) {
+  if (loader === undefined) return
+  if (loader !== constants.USE_MAIN_CONTEXT_DEFAULT_LOADER && typeof loader !== 'function') {
+    invalidArgumentType('options.importModuleDynamically', 'of type function', loader)
+  }
+  unsupported('vm dynamic import hooks')
 }
 
 function sourceLabel(filename) {
@@ -69,11 +71,20 @@ class Script {
   #source
 
   constructor(code, options = {}) {
-    const source = '' + code
+    const source = `${code}`
     if (typeof options === 'string') options = { filename: options }
-    validate(options)
+    object(options, 'options')
+    // 与 Script 的解构顺序一致，每项只读取一次，随后再校验参数。
+    const { filename, lineOffset, columnOffset, cachedData, produceCachedData, importModuleDynamically } = options
+    check(filename, 'string', 'filename')
+    integer(lineOffset, 'lineOffset', -2147483648, 2147483647)
+    integer(columnOffset, 'columnOffset', -2147483648, 2147483647)
+    validateCache(cachedData, produceCachedData)
+    validateImport(importModuleDynamically)
     const comments = []
     const tree = parse(source, { ecmaVersion: 'latest', sourceType: 'script', onComment: comments })
+    // 系统引擎不能导入或生成 V8 代码缓存。拒绝外部缓存后仍从源码编译，不提供虚构的缓存字节。
+    if (cachedData !== undefined) this.cachedDataRejected = true
     this.sourceURL = undefined
     this.sourceMapURL = undefined
     for (const item of comments) {
@@ -81,14 +92,13 @@ class Script {
       const match = /^[#@]\s+(sourceURL|sourceMappingURL)=\s*([^\s'"]+)\s*$/.exec(item.value)
       if (match) this[match[1] === 'sourceURL' ? 'sourceURL' : 'sourceMapURL'] = match[2]
     }
-    this.#source = source + (this.sourceURL ? '' : sourceLabel(options.filename ?? 'evalmachine.<anonymous>'))
+    this.#source = source + (this.sourceURL ? '' : sourceLabel(filename ?? 'evalmachine.<anonymous>'))
     // 入口可能先插入严格模式或全局声明。把首行的解释器指令改成等长注释，保持后续源码位置不变。
     programs.set(this, {
       code: this.#source.replace(/^#!/, '//'),
       statements: tree.body,
       bindings: globalVariables(tree.body),
     })
-    if (options.cachedData !== undefined) this.cachedDataRejected = true
   }
 
   runInThisContext(options) {
@@ -104,18 +114,26 @@ function compileFunction(code, params, options = {}) {
   object(options, 'options')
   if (params === undefined) params = []
   if (!Array.isArray(params)) invalidArgumentType('params', 'an instance of Array', params)
+  let invalidName = false
   for (const [index, name] of params.entries()) {
     if (typeof name !== 'string') invalidArgumentType('params[' + index + ']', 'of type string', name)
-    if (!/^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u.test(name)) {
-      throw new SyntaxError('Invalid function parameter name')
-    }
+    if (!/^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u.test(name)) invalidName = true
   }
-  validate(options)
-  if (options.parsingContext !== undefined) invalidArgumentType('options.parsingContext', 'an instance of Context', options.parsingContext)
-  const { contextExtensions = [] } = options
+  // compileFunction 先取列偏移再取行偏移，其余选项也在验证前读取。
+  const {
+    filename, columnOffset, lineOffset, cachedData, produceCachedData,
+    parsingContext, contextExtensions = [], importModuleDynamically,
+  } = options
+  check(filename, 'string', 'filename')
+  integer(columnOffset, 'columnOffset', -2147483648, 2147483647)
+  integer(lineOffset, 'lineOffset', -2147483648, 2147483647)
+  validateCache(cachedData, produceCachedData)
+  if (parsingContext !== undefined) invalidArgumentType('options.parsingContext', 'an instance of Context', parsingContext)
   if (!Array.isArray(contextExtensions)) invalidArgumentType('options.contextExtensions', 'an instance of Array', contextExtensions)
   for (const [index, entry] of contextExtensions.entries()) object(entry, 'options.contextExtensions[' + index + ']')
-  const body = code + sourceLabel(options.filename)
+  validateImport(importModuleDynamically)
+  if (invalidName) throw new SyntaxError('Invalid function parameter name')
+  const body = code + sourceLabel(filename)
   // Function 独立解析形参与函数体，先完成语法检查，编译时不能运行用户代码。
   let fn = new Function(...params, body)
   if (contextExtensions.length) {
@@ -125,7 +143,9 @@ function compileFunction(code, params, options = {}) {
     fn = factory.call(contextExtensions)
   }
   Object.defineProperty(fn, 'name', { value: '' })
-  if (options.cachedData !== undefined) fn.cachedDataRejected = true
+  // Node 的函数封装在请求生成但拿不到缓存时仍复制未定义的产出标记。
+  if (produceCachedData) fn.cachedDataProduced = undefined
+  if (cachedData !== undefined) fn.cachedDataRejected = true
   return fn
 }
 
@@ -387,10 +407,10 @@ export function createVM(request) {
       check(wasm, 'boolean', 'codeGeneration.wasm')
       if (!strings || !wasm) unsupported('per-context code generation controls')
     }
-    if (options.importModuleDynamically !== undefined) unsupported('vm dynamic import hooks')
     if (options.microtaskMode !== undefined && options.microtaskMode !== 'afterEvaluate') {
       throw Object.assign(new TypeError('Invalid options.microtaskMode'), { code: 'ERR_INVALID_ARG_VALUE' })
     }
+    validateImport(options.importModuleDynamically)
     return initialize(sandbox)
   }
 

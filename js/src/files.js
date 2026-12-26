@@ -2,6 +2,7 @@ import path from 'path-browserify'
 import { canonical } from './resolver'
 import { installFileBlobs } from './blob'
 import { commonFiles, directoryListing } from './volumes'
+import { installDirectories } from './directory'
 import { memoryVolume } from './memory-volume'
 import { pathModules } from './paths'
 import { fileHandles } from './file-handles'
@@ -29,6 +30,7 @@ function installFilePromises(fs, memory = false) {
       return new Promise(resolve => fs.exists(file, resolve))
     },
   })
+  installDirectories(fs, rawPath, memory)
   const open = fs.opendir
   fs.promises.opendir = function opendir(folder, options, callback) {
     return new Promise((resolve, reject) => {

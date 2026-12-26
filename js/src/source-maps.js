@@ -4,6 +4,7 @@ import { invalidArgumentType } from './platform-operations'
 
 const maps = new Map()
 const registered = new Map()
+const scriptLocations = new Map()
 let support = Object.freeze({ __proto__: null, enabled: false, nodeModules: false, generatedCode: false })
 
 export function getSourceMapsSupport() {
@@ -74,6 +75,34 @@ export function findSourceMap(file) {
   if (item) return item.view ??= new SourceMap(item.payload, { lineLengths: item.lengths })
 }
 
+// Function 和 AsyncFunction 插入的包装行只用于引擎定位。公开位置以模块源码为起点。
+export function callSiteLocation(site, mapped) {
+  const url = site.getScriptNameOrSourceURL?.() ?? site.getFileName()
+  const location = scriptLocations.get(url)
+  const name = site.getFunctionName() ?? ''
+  const wrapper = location && name === 'eval' && site.isEval?.() && site.getEnclosingLineNumber?.() <= location.offset
+  const functionName = wrapper ? '' : name
+  const lineNumber = (site.getLineNumber() ?? 0) - (location?.offset ?? 0)
+  const columnNumber = site.getColumnNumber() ?? 0
+  if (mapped && location && lineNumber > 0 && columnNumber > 0) {
+    const entry = findSourceMap(url)?.findEntry(lineNumber - 1, columnNumber - 1)
+    if (entry?.originalSource) {
+      const map = maps.get(url).map
+      const original = map.resolvedSources[map.sources.indexOf(entry.originalSource)] ?? entry.originalSource
+      const source = original.startsWith('/') ? new URL('file://' + original).href : original
+      return {
+        __proto__: null, functionName: entry.name || functionName, scriptName: source,
+        lineNumber: entry.originalLine + 1, column: entry.originalColumn + 1, columnNumber: entry.originalColumn + 1,
+      }
+    }
+  }
+  const scriptName = location?.file ?? site.getFileName() ?? ''
+  // 公开的 V8 CallSite 通常没有脚本编号，不以路径、序号或哈希替代。
+  const frame = { __proto__: null, functionName }
+  if (typeof site.getScriptId === 'function') frame.scriptId = String(site.getScriptId())
+  return Object.assign(frame, { scriptName, lineNumber, columnNumber, column: columnNumber })
+}
+
 function lookup(site) {
   const generated = String(site)
   const name = site.getScriptNameOrSourceURL?.() ?? site.getFileName?.()
@@ -109,6 +138,7 @@ export function installSourceMaps(process) {
 
 // 只使用模块表内的本地映射或内联 JSON。外部地址不会产生网络或宿主目录请求。
 export function registerMap(source, file, url, offset, files) {
+  scriptLocations.set(url, { file: url.startsWith('file:') ? url : file, offset })
   maps.delete(url)
   registered.delete(file)
   if (!support.enabled || (!support.nodeModules && file.includes('/node_modules/'))) return
