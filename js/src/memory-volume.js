@@ -8,11 +8,19 @@ import { installGlob } from './glob'
 import { pathModules } from './paths'
 import { bindWasiVolume } from './wasi-volume'
 
-const volumeChanges = new WeakMap()
+const stores = new WeakMap()
 
 // 与卷同生命周期，模块加载器由底层事件获知文件、链接和目录的变化。
 export function onVolumeChange(fs, listener) {
-  volumeChanges.get(fs).listen(listener)
+  stores.get(fs).changes.listen(listener)
+}
+
+// 套接字跟随卷内的节点，重命名或硬链接不会改变监听者，删除后复用同一编号也不会接错。
+export function socketNode(fs, file, create = false) {
+  if (create) fs.writeFileSync(file, '', { flag: 'wx', mode: 0o777 })
+  const node = stores.get(fs).getResolvedLinkOrThrow(file, create ? 'listen' : 'connect').getNode()
+  if (create) node.mode = 0o140000 | node.perm
+  return node
 }
 
 // 内存卷使用 Date 存储时间。只给本次设置的日期对象保留精度，后续写入替换日期时自动失效。
@@ -124,7 +132,7 @@ export function memoryVolume(heapBytes = 0, owner) {
   const volume = new Volume(store)
   bindWasiVolume(store)
   const fs = createFsFromVolume(volume)
-  volumeChanges.set(fs, store.changes)
+  stores.set(fs, store)
   const { FileHandle } = fs.promises
   const readByPath = fs.promises.readFile
   fs.promises.readFile = async (file, options) => readByPath(file, options)

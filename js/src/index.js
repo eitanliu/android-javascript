@@ -41,6 +41,7 @@ import { v8Runtime } from './v8-runtime'
 import { createCoverage } from './v8-coverage'
 import { repl } from './repl'
 import { socketModules } from './sockets'
+import { memoryPipes } from './memory-pipes'
 import { dnsModules } from './dns'
 import { webSockets } from './websocket'
 import { execute } from './execute'
@@ -184,7 +185,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const checkpoint = sessionProcess(process, os, fs, request, system.resources, coverage)
   if (system.childProcesses) installChildProcesses(request, os.constants, system.nativeChildSignals)
   processInfo(process, os, request, system)
-  const sockets = socketModules(request, system)
+  const pipes = system.memoryFileSystem ? memoryPipes(fs, os.constants.errno) : undefined
+  const sockets = socketModules(request, system, 'socket', pipes)
   const diagnosticNet = system.inspectorLoopback ? socketModules(request, {}, 'inspectorSocket').net : sockets.net
   installInspectorLoopback(diagnosticNet, inspector, inspectorPromises, system.inspectorLoopback)
   Object.assign(http2, createHttp2Transport(sockets.net, sockets.tls, http2))

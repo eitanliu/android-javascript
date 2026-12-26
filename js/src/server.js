@@ -67,7 +67,11 @@ export function serverApi(Type) {
   return { Server, createServer }
 }
 
-function listenOptions(args) {
+export function isPipeAddress(value) {
+  return typeof value === 'string' && !(Number(value) >= 0)
+}
+
+function listenOptions(args, pipes) {
   const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined
   const [first, second, third] = args
   const bound = reserved.has(first) ? first : first?.handle
@@ -76,16 +80,20 @@ function listenOptions(args) {
     const { address, port } = getSocket(bound).address
     return { host: address, port, backlog: first.backlog ?? 511, callback, bound }
   }
-  const options = first && typeof first === 'object' ? first : {
+  const options = first && typeof first === 'object' ? first : pipes && isPipeAddress(first) ? { path: first } : {
     port: first,
     host: typeof second === 'string' ? second : undefined,
     backlog: typeof second === 'number' ? second : third,
   }
-  if (options.path != null || options.fd != null) {
+  if ((!pipes && options.path != null) || options.fd != null) {
     throw error('ERR_INVALID_ARG_VALUE', 'Expected a TCP listen address')
   }
   if (options.signal != null && !(options.signal instanceof AbortSignal)) {
     throw error('ERR_INVALID_ARG_TYPE', 'Expected an AbortSignal', TypeError)
+  }
+  if (options.path != null) {
+    if (typeof options.path !== 'string') invalidArgumentType('options.path', 'of type string', options.path)
+    return { path: options.path, signal: options.signal, callback }
   }
   const port = Number(options.port ?? 0)
   if (!Number.isInteger(port) || port < 0 || port > 65535 || typeof options.port === 'boolean') {
@@ -96,7 +104,7 @@ function listenOptions(args) {
   return { host, port, backlog, signal: options.signal, callback }
 }
 
-export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
+export function createServerTypes(call, Socket, TLSSocket, reservations = [], pipes = false) {
   const policies = new WeakMap()
   const tickets = new WeakMap()
   const renewable = new WeakMap()
@@ -183,6 +191,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
 
     address() {
       if (!this.#listener) return null
+      if (this.#listener.path !== undefined) return this.#listener.path
       const { address, family, port } = this.#listener
       return { address, family, port }
     }
@@ -193,18 +202,19 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
 
     listen(...args) {
       if (this.#closing && !this.#nextListen) {
-        listenOptions(args.slice())
+        listenOptions(args.slice(), pipes && !this.secure)
         this.#nextListen = args
         return this
       }
       if (this.#binding || this.#listener || this.#closing) {
         throw error('ERR_SERVER_ALREADY_LISTEN', 'Server is already listening')
       }
-      const { host, port, backlog, signal, callback, bound } = listenOptions(args)
+      const { host, port, path, backlog, signal, callback, bound } = listenOptions(args, pipes && !this.secure)
       if (bound && this.secure) throw error('ENOTSUP', 'The reserved socket is not a TLS listener')
       if (callback) this.once('listening', callback)
       const requiresRotation = !!tickets.get(this)?.explicit && !policies.get(this)?.identity
-      const binding = bound ? adopt(bound, backlog) : call('listen', host, port, this.secure ? 'TLS' : 'TCP', backlog, requiresRotation)
+      const binding = path !== undefined ? call('pipeListen', path)
+        : bound ? adopt(bound, backlog) : call('listen', host, port, this.secure ? 'TLS' : 'TCP', backlog, requiresRotation)
       this.#binding = binding
       const abort = () => this.close()
       this.#detach = () => {
@@ -237,7 +247,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
           this.#release()
           return
         }
-        Object.assign(failure, { syscall: 'listen', address: host, port })
+        if (path === undefined) Object.assign(failure, { syscall: 'listen', address: host, port })
         this.emit('error', failure)
       })
       return this

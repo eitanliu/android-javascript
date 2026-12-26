@@ -1,7 +1,7 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
 import { Stream } from '@jspm/core/nodelibs/stream'
 import { inspect } from 'node-inspect-extracted'
-import { consumeSocket, createServerTypes, disposeListener, enumerableMethods } from './server'
+import { consumeSocket, createServerTypes, disposeListener, enumerableMethods, isPipeAddress } from './server'
 import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
 import { checkServerIdentity, X509Certificate } from './certificates'
 import { applyIdentity, convertALPNProtocols, setIdentity, tlsContext, tlsPolicy } from './tls-context'
@@ -34,12 +34,18 @@ function optionsFor(args) {
   const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined
   if (typeof args[0] === 'object') return [args[0], callback]
   const [port, host, options] = args
+  if (isPipeAddress(port)) return [{ path: port }, callback]
   if (typeof host === 'object') return [{ ...host, port }, callback]
   return [{ ...options, port, host }, callback]
 }
 
-export function socketModules(request, system, channel = 'socket') {
-  const call = (...args) => request(channel, args).promise
+export function socketModules(request, system, channel = 'socket', pipes) {
+  const call = (...args) => {
+    if (pipes && (args[0] === 'pipeListen' || args[0] === 'pipeConnect' || typeof args[1] === 'object' && args[1])) {
+      return pipes(...args)
+    }
+    return request(channel, args).promise
+  }
   const close = (id, retained = false) => call('close', id, retained).catch(() => {})
   const familyDefaults = familyOptions()
   const offered = new WeakMap()
@@ -147,7 +153,10 @@ export function socketModules(request, system, channel = 'socket') {
       if (this.pendingConnection || this.destroyed) throw new Error('Socket already used')
       const [options, callback] = optionsFor(args)
       const { host = 'localhost', port, family = 0 } = options
-      if (options.path) throw new Error('Unix sockets unsupported')
+      if (options.path != null) {
+        if (!pipes || this.encrypted || this.#bound) throw new Error('Unix sockets unsupported')
+        if (typeof options.path !== 'string') invalidArgumentType('options.path', 'of type string', options.path)
+      }
       if (this.encrypted && options.rejectUnauthorized === false) {
         throw new Error('TLS requires the authorized hostname and certificate verification')
       }
@@ -169,6 +178,7 @@ export function socketModules(request, system, channel = 'socket') {
       const timeout = options.autoSelectFamilyAttemptTimeout ?? familyDefaults.getDefaultAutoSelectFamilyAttemptTimeout()
       const connect = () => {
         if (this.destroyed) throw Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_CLOSED' })
+        if (options.path != null) return call('pipeConnect', options.path)
         if (this.#bound) return call('connectBound', this.#bound.id, host, Number(port), family)
         if (policy && offered.has(this)) {
           policy.session = offered.get(this)
@@ -342,6 +352,7 @@ export function socketModules(request, system, channel = 'socket') {
 
     address() {
       if (this.#bound) return this.#bound.address
+      if (this.peer?.path !== undefined) return {}
       return this.peer ? { address: this.localAddress, port: this.localPort, family: this.remoteFamily } : {}
     }
 
@@ -951,7 +962,7 @@ export function socketModules(request, system, channel = 'socket') {
     'getX509Certificate', 'setKeyCert', 'getCipher', 'getSharedSigalgs', 'getEphemeralKeyInfo',
     'getProtocol', 'getFinished', 'getPeerFinished', 'getTLSTicket', 'isSessionReused', 'enableTrace'])
   const connect = (...args) => new Socket(typeof args[0] === 'object' ? args[0] : {}).connect(...args)
-  const servers = createServerTypes(call, Socket, TLSSocket, system.boundSockets)
+  const servers = createServerTypes(call, Socket, TLSSocket, system.boundSockets, !!pipes)
   return {
     net: {
       ...servers.net, ...familyDefaults, isIP, isIPv4, isIPv6, Socket, Stream: Socket,
