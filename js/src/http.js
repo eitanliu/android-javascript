@@ -73,7 +73,13 @@ class Agent extends EventEmitter {
       const group = this.sockets[key] ??= []
       group.push(socket)
       this.#updateCount()
-      socket.once('close', () => this.removeSocket(socket, settings))
+      const release = () => {
+        socket.off('close', release)
+        socket.off('agentRemove', release)
+        this.removeSocket(socket, settings)
+      }
+      socket.once('close', release)
+      socket.once('agentRemove', release)
       callback(null, socket)
     }
     const socket = this.createConnection(settings, created)
@@ -286,6 +292,8 @@ export function httpClient(protocol, hostRequest) {
     #resume
     #options = {}
     #pool
+    #transferred = false
+    #socketError = failure => this.destroy(failure)
 
     constructor(input, options, callback) {
       super({ autoDestroy: false })
@@ -306,10 +314,12 @@ export function httpClient(protocol, hostRequest) {
       }
       this.joinDuplicateHeaders = options.joinDuplicateHeaders
       this.maxHeaderSize = httpInteger('maxHeaderSize', options.maxHeaderSize)
-      this.path = url.pathname + url.search
+      const path = url.pathname + url.search
+      this.path = this.method === 'CONNECT' ? (options.path || path.slice(1) || '/') : path
       this.host = url.hostname
       this.protocol = protocol
       this.aborted = false
+      this.upgradeOrConnect = false
       this.reusedSocket = false
       const direct = options.agent == null && typeof options.createConnection === 'function'
       this.agent = options.agent === false ? new Type() : direct ? options.agent : options.agent ?? api.globalAgent
@@ -376,7 +386,7 @@ export function httpClient(protocol, hostRequest) {
         return
       }
       this.socket = socket
-      socket.once('error', failure => this.destroy(failure))
+      socket.once('error', this.#socketError)
       queueMicrotask(() => {
         if (this.destroyed) return socket.destroy()
         if (this.#options.noDelay != null) socket.setNoDelay(this.#options.noDelay)
@@ -449,7 +459,7 @@ export function httpClient(protocol, hostRequest) {
       this.#resume = undefined
       this.#controller.abort()
       this.#writer?.abort(error).catch(() => {})
-      this.socket?.destroy()
+      if (!this.#transferred) this.socket?.destroy()
       if (this.res && !this.res.complete && !this.res.destroyed) {
         this.res.destroy(Object.assign(new Error('aborted'), { code: 'ECONNRESET' }))
       }
@@ -539,14 +549,34 @@ export function httpClient(protocol, hostRequest) {
           }
         })
       }
-      return response
+      return { response }
     }
 
     async _dispatch() {
       try {
-        const response = await this.#send()
+        const { response, head, event } = await this.#send()
         if (this.destroyed) {
           response.destroy()
+          return
+        }
+        if (response.upgrade) {
+          this.res = response
+          const socket = response.socket
+          if (!this.listenerCount(event)) {
+            if (socket.destroyed) this.destroy()
+            else {
+              socket.once('close', () => this.destroy())
+              socket.destroy()
+            }
+            return
+          }
+          this.#transferred = true
+          this.upgradeOrConnect = true
+          socket.off('error', this.#socketError)
+          socket.emit('agentRemove')
+          socket._httpMessage = null
+          this.emit(event, response, socket, head)
+          this.destroy()
           return
         }
         response.req = this

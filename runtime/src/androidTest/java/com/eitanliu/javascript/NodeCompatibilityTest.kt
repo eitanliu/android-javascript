@@ -107,6 +107,14 @@ class NodeCompatibilityTest {
             if (mode == "tls-loopback") {
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runTlsLoopback(runtime, test) }
             }
+            if (mode == "http-upgrade-loopback") {
+                val id = test.getValue("id").jsonPrimitive.content
+                val scenario = httpUpgradeModes.single { id == "integration/http-switch-$it" }
+                val value = withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {
+                    runHttpUpgradeLoopback(runtime, scenario, test.getValue("source").jsonPrimitive.content)
+                }
+                return Json.parseToJsonElement(value).jsonObject
+            }
             if (mode == "websocket-loopback") {
                 check(test.getValue("id").jsonPrimitive.content == "behavior/websocket-loopback")
                 val value = withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {

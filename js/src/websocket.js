@@ -1,4 +1,4 @@
-import { defineEventAttribute } from 'event-target-shim'
+import { getEventAttributeValue, setEventAttributeValue } from 'event-target-shim'
 import { Event, EventTarget } from './event-target'
 import { constructorNames } from './properties'
 
@@ -69,12 +69,61 @@ class MessageEvent extends Event {
   }
 }
 
-function invalid(name, code, message) {
-  return Object.assign(new Error(message), { name, code })
+function text(value) {
+  const string = ''.concat(value)
+  return string.toWellFormed?.() ?? new TextDecoder('utf8', { ignoreBOM: true }).decode(new TextEncoder().encode(string))
+}
+
+function iterable(value) {
+  return value !== null && (typeof value === 'object' || typeof value === 'function') && Symbol.iterator in value
+}
+
+function protocol(value, path) {
+  // Node 24 在这条联合类型转换路径上未传前缀和选项名，原生错误会显示 undefined。
+  if (typeof value === 'symbol') throw new TypeError('undefined: ' + path + ' is a symbol, which cannot be converted to a DOMString.')
+  return String(value)
+}
+
+function socketOptions(value) {
+  let dispatcher
+  let headers
+  let path = 'undefined'
+  if (value !== null && (typeof value === 'object' || typeof value === 'function') && !iterable(value)) {
+    // 字典字段按 Web IDL 顺序读取一次。协议转换必须先于地址转换。
+    dispatcher = value.dispatcher
+    const init = value.headers
+    if (init != null) headers = new Headers(init)
+    value = value.protocols
+    if (value === undefined) value = []
+    path += '.protocols'
+  }
+  const protocols = []
+  if (iterable(value)) {
+    const iterator = value[Symbol.iterator]?.()
+    if (typeof iterator?.next !== 'function') throw new TypeError('undefined: ' + path + ' is not iterable.')
+    for (;;) {
+      const entry = iterator.next()
+      if (entry.done) break
+      protocols.push(protocol(entry.value, path + '[' + protocols.length + ']'))
+    }
+  } else protocols.push(protocol(value, path))
+  return { protocols, headers, dispatcher }
+}
+
+// Node 24 的 unsigned short 使用 Clamp，先限制范围，再按整数部分的奇偶选择取整方向。
+function closeCode(value) {
+  const number = Math.min(65535, Math.max(0, Number(value)))
+  if (Number.isNaN(number)) return 0
+  return Math.floor(number) % 2 === 0 ? Math.floor(number) : Math.ceil(number)
 }
 
 export function webSockets(request) {
   const call = (...args) => request('websocket', args).promise
+  function receiver(value) {
+    if (!Function.prototype[Symbol.hasInstance].call(WebSocket, value)) {
+      throw Object.assign(new TypeError('Illegal invocation'), { code: 'ERR_INVALID_THIS' })
+    }
+  }
   class WebSocket extends EventTarget {
     #url
     #id
@@ -85,22 +134,30 @@ export function webSockets(request) {
     #binary = 'blob'
     #writes = Promise.resolve()
 
-    constructor(value, protocols = []) {
+    constructor(value, options = []) {
       super()
+      if (!arguments.length) throw new TypeError('WebSocket constructor: 1 argument required, but 0 found.')
+      const { protocols, headers, dispatcher } = socketOptions(options)
+      const url = text(value)
       try {
-        this.#url = new URL(value)
-      } catch {
-        throw invalid('SyntaxError', 12, 'Invalid WebSocket URL')
+        this.#url = new URL(url)
+      } catch (error) {
+        throw new DOMException(error, 'SyntaxError')
       }
       if (this.#url.protocol === 'http:') this.#url.protocol = 'ws:'
       if (this.#url.protocol === 'https:') this.#url.protocol = 'wss:'
-      if (!['ws:', 'wss:'].includes(this.#url.protocol) || this.#url.href.includes('#') || this.#url.username || this.#url.password) {
-        throw invalid('SyntaxError', 12, 'Invalid WebSocket URL')
+      if (!['ws:', 'wss:'].includes(this.#url.protocol)) {
+        throw new DOMException('expected a ws: or wss: url', 'SyntaxError')
       }
-      if (typeof protocols === 'string') protocols = [protocols]
-      if (!Array.isArray(protocols) || protocols.some(name => !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) ||
+      if (this.#url.href.includes('#')) throw new DOMException('hash', 'SyntaxError')
+      if (protocols.some(name => !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) ||
           new Set(protocols.map(name => name.toLowerCase())).size !== protocols.length) {
-        throw invalid('SyntaxError', 12, 'Invalid WebSocket protocols')
+        throw new DOMException('Invalid Sec-WebSocket-Protocol value', 'SyntaxError')
+      }
+      // 仍由宿主逐个授权来源。不能静默忽略脚本要求的自定义调度器或请求头。
+      if (this.#url.username || this.#url.password) throw new DOMException('Invalid WebSocket URL', 'SyntaxError')
+      if (dispatcher !== undefined || headers != null) {
+        throw new DOMException('Custom WebSocket dispatchers and headers are unavailable', 'NotSupportedError')
       }
       this.#listen(protocols)
     }
@@ -142,13 +199,14 @@ export function webSockets(request) {
     }
 
     send(value) {
-      if (this.#state === WebSocket.CONNECTING) throw invalid('InvalidStateError', 11, 'WebSocket is connecting')
-      if (this.#state !== WebSocket.OPEN) return
+      receiver(this)
+      if (!arguments.length) throw new TypeError('WebSocket.send: 1 argument required, but 0 found.')
       const blob = value instanceof Blob
       const binary = blob || value instanceof ArrayBuffer || ArrayBuffer.isView(value)
-      let content = value
-      if (!binary) content = String(value)
-      else if (!blob) {
+      let content = binary ? value : text(value)
+      if (this.#state === WebSocket.CONNECTING) throw new DOMException('Sent before connected.', 'InvalidStateError')
+      if (this.#state !== WebSocket.OPEN) return
+      if (binary && !blob) {
         const view = ArrayBuffer.isView(value) ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array(value)
         content = Buffer.from(view)
       }
@@ -161,35 +219,65 @@ export function webSockets(request) {
     }
 
     close(code = 1000, reason = '') {
-      if (code !== 1000 && !(Number.isInteger(code) && code >= 3000 && code <= 4999)) {
-        throw invalid('InvalidAccessError', 15, 'Invalid close code')
+      receiver(this)
+      code = closeCode(code)
+      reason = text(reason)
+      const state = this.#state
+      if (code !== 1000 && (code < 3000 || code > 4999)) {
+        throw new DOMException('invalid code', 'InvalidAccessError')
       }
-      if (Buffer.byteLength(reason) > 123) throw invalid('SyntaxError', 12, 'Close reason too long')
-      if (this.#state >= WebSocket.CLOSING) return
+      const size = Buffer.byteLength(reason)
+      if (size > 123) {
+        throw new DOMException('Reason must be less than 123 bytes; received ' + size, 'SyntaxError')
+      }
+      if (state >= WebSocket.CLOSING) return
       this.#state = WebSocket.CLOSING
       if (this.#id) this.#writes.then(() => call('close', this.#id, code, reason)).catch(() => this.#fail())
     }
 
     get readyState() {
+      receiver(this)
       return this.#state
     }
     get bufferedAmount() {
+      receiver(this)
       return this.#buffered
     }
     get url() {
+      receiver(this)
       return this.#url.href
     }
     get protocol() {
+      receiver(this)
       return this.#protocol
     }
     get extensions() {
+      receiver(this)
       return this.#extensions
     }
     get binaryType() {
+      receiver(this)
       return this.#binary
     }
     set binaryType(value) {
+      receiver(this)
       this.#binary = value === 'arraybuffer' ? value : 'blob'
+    }
+
+    static {
+      function target(value) {
+        receiver(value)
+        if (!(#state in value)) throw new TypeError('WebSocket is not initialized')
+        return value
+      }
+      for (const type of ['open', 'message', 'error', 'close']) {
+        const key = 'on' + type
+        const attribute = {
+          get [key]() { return getEventAttributeValue(target(this), type) },
+          set [key](value) { setEventAttributeValue(target(this), type, value) },
+        }
+        Object.defineProperty(this.prototype, key, Object.getOwnPropertyDescriptor(attribute, key))
+      }
     }
   }
 
@@ -199,7 +287,6 @@ export function webSockets(request) {
       if (name !== 'constructor') Object.defineProperty(Type.prototype, name, { enumerable: true })
     }
   }
-  for (const type of ['open', 'message', 'error', 'close']) defineEventAttribute(WebSocket.prototype, type)
   for (const [key, value] of Object.entries({ CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 })) {
     Object.defineProperty(WebSocket, key, { value, enumerable: true })
     Object.defineProperty(WebSocket.prototype, key, { value, enumerable: true })

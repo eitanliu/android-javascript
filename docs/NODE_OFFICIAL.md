@@ -71,6 +71,7 @@ node "$PROJECT/js/compat/audit.mjs" --report reports/compatibility.json \
 | `script-command` | 核对 `ChildProcess.spawn` 和 `exec`、`execFile` 的 Promise 版本，检查输出、退出和关闭顺序。Android 按完整参数匹配固定测试脚本，`exec` 请求交给独立脚本会话，不向脚本授予通用 shell 执行权 |
 | `app-process-cpu`、`app-main-thread-cpu` | `process.cpuUsage` 对应 Node.js 参考进程与 Android 宿主应用进程。`threadCpuUsage` 对应 Node.js 脚本线程与 Android 宿主应用主线程。检查各自以微秒计的快照和差值关系，不能用作系统沙箱线程计量 |
 | `websocket-loopback` | 对照连接状态、协议、文本与二进制消息、待发送字节数和正常关闭。大帧和连续消息另在设备专项验证 |
+| `http-upgrade-loopback` | 同时授权本次回环 HTTP 来源与 TCP 端点，实际验证 101 和 CONNECT 的 200、403 响应。对照事件顺序、套接字移交、首包字节及无监听时的关闭行为。每例只有一条本机连接 |
 | `tls-loopback` | 通过 `https.Agent.createConnection` 连接仅信任本例证书的回环服务。TLS 1.2、1.3 各对照三组 `exportKeyingMaterial` 调用，仅在连接内验证一致性，Android API 31 以下跳过这项检查。另在两端实际握手后检查 Finished 返回类型，不记录数据内容 |
 
 ## Android 验证结果
@@ -139,6 +140,7 @@ node "$PROJECT/js/compat/audit.mjs" --report reports/compatibility.json \
 | --- | --- |
 | `inspector`、`inspector/promises` | 默认只检查本地会话。授权后可连接父线程或开启回环服务，可识别的 `open`、`waitForDebugger`、`close` 调用通过脚本入口转换。Console 与 Runtime 独立启停，历史消息只在本连接内回放。Network、DOMStorage 在对应实验选项下支持手工事件。没有 V8 原生断点、单步、堆或性能采样能力 |
 | `node:cluster`、`child_process.fork` | 在授权的独立脚本会话中支持双向 IPC、角色、事件与主动断开。没有独立系统 PID、跨进程套接字移交或共享监听句柄。子脚本不能从父会话继承宿主目录和命令授权 |
+| HTTP 与 WebSocket | HTTP 协议升级需要可核验目标的显式套接字，CONNECT 请求目标须与已授权端点一致。默认 fetch 通道不交付底层套接字。WebSocket 验证构造参数、子协议、消息转换和关闭参数，不转交自定义 dispatcher、请求头或 URL 凭据 |
 | `node:http2` | 支持明文与系统 TLS 的 h2 协商、双工流握手、帧、HPACK、并发流、窗口、取消和尾部字段。实际网络只使用已授权套接字。未覆盖 HTTP/1 自动回退、完整优先级调度、ORIGIN、ALTSVC 和文件响应 |
 | `node:vm` | `createContext`、`isContext` 在当前会话登记与查询。可识别的 `runInContext`、`runInNewContext` 和 Script 同名方法在独立系统实例执行，脚本入口转换后按顺序返回值或抛错。保留词法绑定，数据属性、循环引用与二进制视图按执行边界同步。父端删除 `var` 属性后，子端写回完全相同的值可能无法识别。超时会销毁该上下文，父会话和其他实例仍可继续。动态生成的调用、同步回调、跨上下文函数与访问器、精确原型身份、代码生成开关、缓存字节码和动态导入钩子仍受限 |
 | `vm.compileFunction` | 指定 `parsingContext` 时，可识别的调用在目标系统实例中编译和执行。支持重复调用、闭包、扩展作用域和接收者数据回写。父端只持有可调用句柄，不能传入任意父端函数，动态调用、原型和函数源码仍受限。异步结果按端口交付，无法保持原 Promise 的身份 |

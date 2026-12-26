@@ -12,20 +12,27 @@ export async function exchangeHttp(request, outgoing, target, body, policy, acti
   const method = outgoing.method
   const url = new URL(target)
   const tls = url.protocol === 'https:'
+  const connect = method === 'CONNECT'
+  const port = url.port || (tls ? '443' : '80')
+  const authority = url.hostname + ':' + port
+  // 仅向原有授权端点发送 CONNECT，不允许请求行指定另一目标或启用代理。
+  if (connect && outgoing.path !== authority) {
+    throw Object.assign(new Error('Unexpected CONNECT target'), { code: 'EACCES' })
+  }
   if (proxyFor(url, { [proxyOption]: outgoing.agent?.options?.proxyEnv })) {
     throw Object.assign(new Error('An explicit socket cannot replace an HTTP proxy'), { code: 'EACCES' })
   }
   const headers = outgoing.getHeaders()
   await request('authorizeHttp', [url.href, method, headers]).promise
   if (socket.connecting) await events.once(socket, tls ? 'secureConnect' : 'connect')
-  if (!matchesDestination(socket, url, policy) || socket.destroyed || socket.remotePort !== Number(url.port || (tls ? 443 : 80)) ||
+  if (!matchesDestination(socket, url, policy) || socket.destroyed || socket.remotePort !== Number(port) ||
       !!socket.encrypted !== tls || (tls && !socket.authorized)) {
     throw Object.assign(new Error('Unexpected HTTP socket'), { code: 'EACCES' })
   }
   if (tls && socket.alpnProtocol && socket.alpnProtocol !== 'http/1.1') {
     throw Object.assign(new Error('Explicit HTTP socket requires HTTP/1.1'), { code: 'ERR_INVALID_PROTOCOL' })
   }
-  const lines = [method + ' ' + url.pathname + url.search + ' HTTP/1.1']
+  const lines = [method + ' ' + (connect ? authority : url.pathname + url.search) + ' HTTP/1.1']
   if (!outgoing.hasHeader('host')) lines.push('Host: ' + url.host)
   if (!outgoing.hasHeader('connection')) lines.push('Connection: close')
   for (const [key, value] of Object.entries(headers)) {
@@ -73,17 +80,19 @@ export async function exchangeHttp(request, outgoing, target, body, policy, acti
   return new Promise((resolve, reject) => {
     const parser = new HTTPParser(HTTPParser.RESPONSE)
     parser.maxHeaderSize = outgoing.maxHeaderSize || maxHeaders
-    const response = new IncomingMessage(socket)
+    let response
     let ended = false
     let delivered = false
-    response._read = () => socket.resume()
-    function finish(error) {
-      if (ended) return
+    function detach() {
       ended = true
       socket.off('data', receive)
       socket.off('end', eof)
       socket.off('error', finish)
       socket.off('close', closed)
+    }
+    function finish(error) {
+      if (ended) return
+      detach()
       if (error) {
         if (!delivered) reject(error)
         else response.destroy(Object.assign(new Error('aborted', { cause: error }), { code: 'ECONNRESET' }))
@@ -109,32 +118,48 @@ export async function exchangeHttp(request, outgoing, target, body, policy, acti
         activity()
         const size = parser.execute(bytes)
         if (size instanceof Error) finish(size)
+        else if (response?.upgrade && !ended) {
+          // 返回值是本次传入块中已经消费的字节数。剩余字节属于新协议，不能再交给 HTTP 解析器。
+          detach()
+          socket.readableFlowing = null
+          response.complete = true
+          resolve({ response, head: bytes.subarray(size), event: connect ? 'connect' : 'upgrade' })
+        }
       } catch (error) {
         finish(error)
       }
     }
     parser[HTTPParser.kOnHeadersComplete] = info => {
-      if (info.upgrade || info.versionMajor !== 1) throw new Error('Unsupported HTTP response')
+      if (info.versionMajor !== 1) throw new Error('Unsupported HTTP response')
       if (parser.headerSize + parser.offset > parser.maxHeaderSize) {
         throw Object.assign(new Error('Response headers too large'), { code: 'HPE_HEADER_OVERFLOW' })
       }
-      response.statusCode = info.statusCode
-      response.statusMessage = info.statusMessage
-      response.httpVersion = info.versionMajor + '.' + info.versionMinor
-      response.httpVersionMajor = info.versionMajor
-      response.httpVersionMinor = info.versionMinor
-      if (info.statusCode >= 200) {
+      const httpVersion = info.versionMajor + '.' + info.versionMinor
+      if (connect || info.statusCode >= 200 || info.statusCode === 101) {
+        // 升级后的流由调用者管理，不再为 IncomingMessage 注册套接字关闭回调。
+        response = new IncomingMessage(connect || info.upgrade ? null : socket)
+        response.socket = socket
+        response.statusCode = info.statusCode
+        response.statusMessage = info.statusMessage
+        response.httpVersion = httpVersion
+        response.httpVersionMajor = info.versionMajor
+        response.httpVersionMinor = info.versionMinor
         response.rawHeaders = info.headers.slice()
         addHttpFields(response.rawHeaders, response.headers, outgoing.joinDuplicateHeaders)
+        if (connect || info.upgrade) {
+          response.upgrade = true
+          return 2
+        }
+        response._read = () => socket.resume()
         delivered = true
-        resolve(response)
+        resolve({ response })
       } else {
         const headers = Object.create(null)
         addHttpFields(info.headers, headers, outgoing.joinDuplicateHeaders)
         if (info.statusCode === 100) outgoing.emit('continue')
         outgoing.emit('information', {
           statusCode: info.statusCode, statusMessage: info.statusMessage,
-          httpVersion: response.httpVersion, httpVersionMajor: info.versionMajor, httpVersionMinor: info.versionMinor,
+          httpVersion, httpVersionMajor: info.versionMajor, httpVersionMinor: info.versionMinor,
           headers, rawHeaders: info.headers.slice(),
         })
       }
@@ -148,7 +173,7 @@ export async function exchangeHttp(request, outgoing, target, body, policy, acti
       if (!response.push(chunk.subarray(offset, offset + length))) socket.pause()
     }
     parser[HTTPParser.kOnMessageComplete] = () => {
-      if (response.statusCode < 200) return
+      if (!response || response.upgrade) return
       parser.offset = parser.end
       finish()
     }

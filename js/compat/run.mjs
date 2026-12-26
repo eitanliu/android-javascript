@@ -10,6 +10,7 @@ import { isolatedTestCases } from './isolated-test-cases.mjs'
 import { ecosystemCases } from './ecosystem.mjs'
 import { engineBoundaryCases } from './engine-boundaries.mjs'
 import { fileEvidenceCases } from './file-evidence.mjs'
+import { httpUpgradeCases } from './http-upgrade-modes.mjs'
 import { inspectorModeCases } from './inspector-modes.mjs'
 import { platformBoundaryCases } from './platform-boundaries.mjs'
 import { processModeCases } from './process-modes.mjs'
@@ -61,7 +62,7 @@ const official = await officialCases(sourceDir, catalog)
 const selected = selectTests([
   ...official, ...ecosystem, ...differential, ...fileEvidenceCases(), ...directoryCases(), ...isolatedTestCases(),
   ...linkCases(), ...watchCases(), ...processModeCases(),
-  ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
+  ...httpUpgradeCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
   ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
 ], filters)
 if (!selected.length) throw Error('No tests selected')

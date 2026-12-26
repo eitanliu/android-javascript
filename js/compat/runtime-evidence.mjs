@@ -27,6 +27,12 @@ function inspectorEvents(module) {
 }
 
 export const runtimeEvidence = {
+  'parity-http-header-coercion': {
+    ...paths('http', 'call', 'validateHeaderName validateHeaderName.withoutStackTrace validateHeaderValue validateHeaderValue.withoutStackTrace'),
+    'node:http.OutgoingMessage': 'constructor',
+    'node:http.OutgoingMessage.prototype.pipe': 'error',
+    'node:stream.isReadable': 'call',
+  },
   'parity-argument-boundaries': {
     ...paths('timers/promises', 'call', 'setImmediate setTimeout'),
     'node:timers/promises.scheduler': 'value',

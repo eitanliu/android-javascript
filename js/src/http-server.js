@@ -1,4 +1,5 @@
 import { HTTPParser } from 'http-parser-js'
+import { formatWithOptions } from 'node-inspect-extracted'
 import { Readable, Stream } from '@jspm/core/nodelibs/stream'
 import { disposeListener, enumerableMethods, serverApi, serverOptions } from './server'
 import { constructorNames } from './properties'
@@ -39,20 +40,48 @@ function isValidHeaderValue(value, options) {
     throw Object.assign(new TypeError('Invalid options.httpValidation'), { code: 'ERR_INVALID_ARG_VALUE' })
   }
   if (value === undefined || typeof value === 'symbol') return false
-  return validation === 'relaxed' ? !/[\0\r\n\u0100-\uffff]/.test(value) : !/[^\t\x20-\x7e\x80-\xff]/.test(value)
+  return !invalidHeaderChar(value, validation === 'relaxed')
 }
 
-function headerError(code, message) {
-  const error = Object.assign(new TypeError(message), { code })
-  Object.defineProperty(error, 'toString', {
-    configurable: true, writable: true,
-    value() {
-      return this.name + ' [' + this.code + ']: ' + this.message
-    },
-  })
-  error.stack = error.toString()
-  throw error
+// 正则按字符串语义取值一次。提前执行加法会先尝试 valueOf，可能校验到另一个值。
+function invalidHeaderChar(value, lenient) {
+  return lenient ? /[\0\r\n\u0100-\uffff]/.test(value) : /[^\t\x20-\x7e\x80-\xff]/.test(value)
 }
+
+// 每种错误共享原型。code 可写，但错误的字符串表示始终使用创建时的错误码。
+function httpError(Base, code) {
+  class HttpError extends Base {
+    constructor(message) {
+      const deferred = typeof message === 'function'
+      super(deferred ? undefined : message)
+      this.code = code
+      if (deferred) Object.defineProperty(this, 'message', { value: message(), configurable: true, writable: true })
+      if (Base === Error && typeof this.stack === 'string') {
+        this.stack = this.stack.replace(/^[^\n]*/, () => this.toString())
+      }
+    }
+    toString() {
+      return this.name + ' [' + code + ']: ' + this.message
+    }
+  }
+  Object.defineProperty(HttpError.prototype, 'constructor', { get: () => Base })
+  if (Base === Error) return HttpError
+  class WithoutStack extends HttpError {
+    constructor(message) {
+      super(message)
+      this.stack = this.toString()
+    }
+  }
+  Object.defineProperty(WithoutStack.prototype, 'constructor', { get: () => Base })
+  return WithoutStack
+}
+
+const InvalidToken = httpError(TypeError, 'ERR_INVALID_HTTP_TOKEN')
+const InvalidValue = httpError(TypeError, 'ERR_HTTP_INVALID_HEADER_VALUE')
+const InvalidChar = httpError(TypeError, 'ERR_INVALID_CHAR')
+const NullChunk = httpError(TypeError, 'ERR_STREAM_NULL_VALUES')
+const CannotPipe = httpError(Error, 'ERR_STREAM_CANNOT_PIPE')
+const MethodNotImplemented = httpError(Error, 'ERR_METHOD_NOT_IMPLEMENTED')
 
 // 公开包装器从调用处捕获堆栈；withoutStackTrace 共享同一份参数校验而不创建多余的堆栈帧。
 function headerValidator(name, check) {
@@ -60,9 +89,12 @@ function headerValidator(name, check) {
     try {
       check(...args)
     } catch (error) {
-      if (error instanceof TypeError && error.code) {
+      if (Error.stackTraceLimit) {
         Error.captureStackTrace?.(error, validate)
-        if (typeof error.stack === 'string') error.stack = error.stack.replace(/^[^\n]*/, () => error.toString())
+        if ((error instanceof InvalidToken || error instanceof InvalidValue || error instanceof InvalidChar) &&
+            typeof error.stack === 'string') {
+          error.stack = error.stack.replace(/^TypeError:/, () => 'TypeError [' + error.code + ']:')
+        }
       }
       throw error
     }
@@ -74,14 +106,14 @@ function headerValidator(name, check) {
 
 export const validateHeaderName = headerValidator('validateHeaderName', (name, label) => {
   if (!isValidHeaderName(name)) {
-    headerError('ERR_INVALID_HTTP_TOKEN', (label || 'Header name') + ' must be a valid HTTP token ["' + name + '"]')
+    throw new InvalidToken(formatWithOptions({}, '%s must be a valid HTTP token ["%s"]', label || 'Header name', name))
   }
 })
 
 export const validateHeaderValue = headerValidator('validateHeaderValue', (name, value, lenient) => {
-  if (value === undefined) headerError('ERR_HTTP_INVALID_HEADER_VALUE', 'Invalid value "undefined" for header "' + name + '"')
-  if (!isValidHeaderValue('' + value, lenient ? { httpValidation: 'relaxed' } : undefined)) {
-    headerError('ERR_INVALID_CHAR', 'Invalid character in header content ["' + name + '"]')
+  if (value === undefined) throw new InvalidValue(formatWithOptions({}, 'Invalid value "undefined" for header "%s"', name))
+  if (invalidHeaderChar(value, lenient)) {
+    throw new InvalidChar(() => `Invalid character in header content ["${name}"]`)
   }
 })
 
@@ -208,22 +240,9 @@ function distinct(raw) {
   return result
 }
 
-// 输出流的协议错误是普通 Error，错误码同时出现在字符串表示和堆栈首行。
-class OutgoingError extends Error {
-  constructor(code, message) {
-    super(message)
-    this.code = code
-    if (typeof this.stack === 'string') this.stack = this.stack.replace(/^[^\n]*/, () => this.toString())
-  }
-  toString() {
-    return this.name + ' [' + this.code + ']: ' + this.message
-  }
-}
-Object.defineProperty(OutgoingError.prototype, 'constructor', { get: () => Error })
-
 // HTTP 只接受字符串和字节数组。先校验再生成报头，失败时保留后续正常写入的能力。
 function checkChunk(value) {
-  if (value === null) headerError('ERR_STREAM_NULL_VALUES', 'May not write null values to stream')
+  if (value === null) throw new NullChunk('May not write null values to stream')
   if (typeof value !== 'string' && !(value instanceof Uint8Array)) {
     invalidArgumentType('chunk', 'of type string or an instance of Buffer or Uint8Array', value)
   }
@@ -316,7 +335,7 @@ export class OutgoingMessage extends Stream {
     return this
   }
   pipe() {
-    this.emit('error', new OutgoingError('ERR_STREAM_CANNOT_PIPE', 'Cannot pipe, not readable'))
+    this.emit('error', new CannotPipe('Cannot pipe, not readable'))
   }
   [Symbol.for('nodejs.rejection')](error, event) {
     this.destroy(error)
@@ -426,7 +445,7 @@ export class OutgoingMessage extends Stream {
       }
       for (const part of Array.isArray(value) ? value : [value]) {
         const text = '' + part
-        if (!isValidHeaderValue(text)) headerError('ERR_INVALID_CHAR', 'Invalid character in trailer content ["' + key + '"]')
+        if (!isValidHeaderValue(text)) throw new InvalidChar(() => `Invalid character in trailer content ["${key}"]`)
         result.push(key, text)
       }
     }
@@ -434,7 +453,7 @@ export class OutgoingMessage extends Stream {
   }
 
   _implicitHeader() {
-    throw new OutgoingError('ERR_METHOD_NOT_IMPLEMENTED', 'The _implicitHeader() method is not implemented')
+    throw new MethodNotImplemented('The _implicitHeader() method is not implemented')
   }
   flushHeaders() {
     this._implicitHeader()
