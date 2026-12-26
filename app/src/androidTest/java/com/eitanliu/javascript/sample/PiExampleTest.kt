@@ -36,20 +36,23 @@ class PiExampleTest {
         if (InstrumentationRegistry.getArguments().getString("live") == "true") {
             val read = checkNotNull(piImporter)
             val connection = withTimeout(60000) { read(context) }
-            withTimeout(180000) { verifyLive(connection) }
+            val durable = InstrumentationRegistry.getArguments().getString("ordinary") != "true"
+            withTimeout(180000) { verifyLive(connection, durable) }
         }
     }
 
-    private suspend fun verifyLive(connection: PiConnection) {
+    private suspend fun verifyLive(connection: PiConnection, durable: Boolean) {
         val client = PiClient(context)
         var history = JsonArray(emptyList())
         for (tools in listOf(false, true)) {
-            val prompt = if (tools) context.getString(R.string.pi_code_prompt) else {
-                "What is the capital of France? Reply with the city name only."
+            val prompt = when {
+                tools -> context.getString(if (durable) R.string.pi_code_prompt else R.string.pi_tool_prompt)
+                durable -> "What is the capital of France? Reply with the city name only."
+                else -> "请仅回复以下文字，不加其他内容：Pi AI 流式对话验证成功。"
             }
             val text = StringBuilder()
             var products = 0
-            val reply = client.send(connection, history, prompt, tools, durable = true) { event ->
+            val reply = client.send(connection, history, prompt, tools, durable = durable) { event ->
                 fun field(key: String) = event.getValue(key).jsonPrimitive.content
                 when (field("type")) {
                     "text" -> text.append(field("text"))
@@ -59,8 +62,13 @@ class PiExampleTest {
             assertTrue(reply.history.isNotEmpty())
             assertTrue(connection.apiKey.isEmpty() || !reply.history.toString().contains(connection.apiKey))
             history = reply.history
-            val match = if (tools) text.trim().toString() == "1702" else text.trim().startsWith("Paris", ignoreCase = true)
-            val summary = "Durable ${connection.protocol.api} tools=$tools stop=${reply.stop} match=$match " +
+            val match = when {
+                tools -> text.trim().toString() == "1702"
+                durable -> text.trim().startsWith("Paris", ignoreCase = true)
+                else -> text.trim().toString() == "Pi AI 流式对话验证成功。"
+            }
+            val mode = if (durable) "Durable" else "Pi AI"
+            val summary = "$mode ${connection.protocol.api} tools=$tools stop=${reply.stop} match=$match " +
                 "events=${reply.deltas} code=${reply.codeCalls} nested=${reply.nested} products=$products tokens=${reply.tokens}"
             InstrumentationRegistry.getInstrumentation().sendStatus(0, Bundle().apply {
                 putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\n$summary\n")
@@ -68,8 +76,8 @@ class PiExampleTest {
             assertTrue(match && reply.deltas > 0 && reply.stop == "stop")
             assertEquals(if (tools) 1 else 0, products)
             assertEquals(products, reply.calls)
-            assertEquals(products, reply.codeCalls)
-            assertEquals(products, reply.nested)
+            assertEquals(if (durable) products else 0, reply.codeCalls)
+            assertEquals(if (durable) products else 0, reply.nested)
         }
     }
 

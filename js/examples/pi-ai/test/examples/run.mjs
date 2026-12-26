@@ -20,11 +20,11 @@ const { values } = parseArgs({
   },
 })
 
-// 官方 v1.11.0 (968e93846beaa5c881d32ed95dd8b7be072e323f) 的 test/examples。
+// 官方 v1.12.0 (145f6b3a1f9239e82e587ad60a17290227ae1b55) 的 test/examples。
 // 用文件名和原始字节共同校验。只移除类型，把工作区源码入口映射到包自己声明的发布入口。
 async function examples(directory) {
   const manifest = JSON.parse(await readFile(join(root, 'node_modules', name, 'package.json')))
-  assert.equal(manifest.version, '1.11.0')
+  assert.equal(manifest.version, '1.12.0')
   const exports = new Map(Object.entries(manifest.exports).map(([key, item]) => [
     item.source, name + key.slice(1),
   ]))
@@ -62,7 +62,7 @@ async function examples(directory) {
   return jobs
 }
 
-assert.ok(values.source, 'Specify --source pointing to packages/durable/test/examples at v1.11.0')
+assert.ok(values.source, 'Specify --source pointing to packages/durable/test/examples at v1.12.0')
 const jobs = await examples(resolve(values.source))
 await mkdir(report, { recursive: true })
 if (values.live) {

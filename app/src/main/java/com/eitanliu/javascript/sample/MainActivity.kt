@@ -580,7 +580,7 @@ private fun PiAiPreview() {
         Editor(
             version = "159",
             example = Example.PiAi,
-            output = "Pi AI 1.11.0 · faux · stop\nlookup_model → gpt-4o-mini\nopenai-responses · 128000 tokens",
+            output = "Pi AI 1.12.0 · faux · stop\nlookup_model → gpt-4o-mini\nopenai-responses · 128000 tokens",
         )
     }
 }

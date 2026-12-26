@@ -61,6 +61,7 @@ class PiDocumentTest {
     private fun commands(root: File) = ChildProcessAccess { request ->
         val scripts = setOf(
             "cat notes.txt",
+            "cat file",
             "cat /tmp/1gb.txt",
             "ls",
             "pwd",
@@ -85,6 +86,7 @@ class PiDocumentTest {
             "printf bad; exit 4",
             "echo started; sleep 30",
             "i=1; while [ \$i -le 3000 ]; do echo line-\$i; i=\$((i + 1)); done; exit 7",
+            "i=1; while [ \$i -le 3000 ]; do echo \$i; i=\$((i + 1)); done; exit 7",
             "printf out; printf err >&2",
             "printf failed; exit 7",
             "value=hello\nprintf \$value",
@@ -333,6 +335,8 @@ class PiDocumentTest {
                         )
                     }
                     return runtime.openSession(options).use { session ->
+                        // 与原生测试进程一样提供真实的命令搜索目录。测试会保存并写回 PATH。
+                        if (suite == "env-node") session.execute("process.env.PATH = '/system/bin'")
                         val result = session.execute(
                             """
                             import { observe } from './test/examples/observe.mjs'

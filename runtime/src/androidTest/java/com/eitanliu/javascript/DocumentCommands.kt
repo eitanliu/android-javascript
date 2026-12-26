@@ -17,7 +17,9 @@ fun documentCommands(
     if (suite !in setOf("env-node", "env-truncate", "images-pi-images", "tools-images")) return system
     val commands = if (suite == "env-node") ExecutionTestShell(directory, system) else system
     return runtime.scriptProcesses(commands) { request ->
-        if (request.environment.isNotEmpty()) return@scriptProcesses null
+        if (request.environment.isNotEmpty() && !(suite == "env-node" && request.environment == shellPath)) {
+            return@scriptProcesses null
+        }
         val args = request.arguments
         if (suite == "env-node") {
             if (request.file !in setOf("sh", "/bin/bash") || request.stdio != listOf("ignore", "pipe", "pipe") ||
@@ -29,7 +31,7 @@ fun documentCommands(
                 "process.stdout.write(Buffer.from([102,128,0,111]))",
                 "process.stdout.write('x'.repeat(500000))",
             ).firstOrNull { args[1] == "\"/android-javascript\" -e \"$it\"" } ?: return@scriptProcesses null
-            return@scriptProcesses ScriptCommand(listOf("-e", source), cwd = request.cwd)
+            return@scriptProcesses ScriptCommand(listOf("-e", source), cwd = request.cwd, environment = request.environment)
         }
         if (request.file != "/android-javascript" || request.detached || request.cwd != "/" ||
             request.stdio != listOf("pipe", "pipe", "pipe")
@@ -50,6 +52,8 @@ fun documentCommands(
         if (allowed) ScriptCommand(args, project) else null
     }
 }
+
+private val shellPath = mapOf("PATH" to "/system/bin")
 
 // 上游在非 Windows 主机上用两个脚本转发到 /bin/bash。设备在临时目录中登记该路径，
 // 校验转发脚本、传输参数和命令内容后由系统 sh 解释，不执行目录里的任意文件。
@@ -82,14 +86,25 @@ private class ExecutionTestShell(root: File, private val other: ChildProcessAcce
     override fun prepare(request: ChildProcessRequest): ProcessBuilder? {
         val file = request.file
         val args = request.arguments
-        if (file == "/bin/bash" && args != environmentArgs) return other.prepare(request.copy(file = "sh"))
+        val env = if (request.environment["PATH"] == "/system/bin") request.environment - "PATH" else request.environment
+        val ticker = "\"/android-javascript\" -e \"setInterval(() => console.log('tick'), 20)\" & sleep 0.2; exit 3"
+        if (file == "/bin/bash" && args == listOf("-c", ticker) && request.stdio == output && env.isEmpty()) {
+            // 桌面 Node 不在设备上。让真实后台子进程持有输出管道，前台 Shell 按原命令退出。
+            val work = base.resolve(request.cwd.removePrefix("/")).canonicalFile
+            if (!work.startsWith(base) || !work.isDirectory) return null
+            return ProcessBuilder(shell, "-c", "while echo tick; do sleep 0.02; done & sleep 0.2; exit 3")
+                .directory(work).apply {
+                    environment().clear()
+                    environment().putAll(shellPath)
+                }
+        }
+        if (file == "/bin/bash" && args != environmentArgs) return other.prepare(request.copy(file = "sh", environment = env))
         if (file != "/bin/bash" && file !in launchers && file != request.cwd + "/bash.exe") {
-            return other.prepare(request)
+            return other.prepare(request.copy(environment = env))
         }
         if (!request.cwd.matches(folder) || request.detached) return null
         val cwd = base.resolve(request.cwd.removePrefix("/")).canonicalFile
         if (!cwd.startsWith(base) || !cwd.isDirectory) return null
-        val env = request.environment
         fun process(command: List<String>, variable: String? = null) =
             ProcessBuilder(listOf(shell) + command).directory(cwd).apply {
                 environment().clear()
@@ -112,7 +127,7 @@ private class ExecutionTestShell(root: File, private val other: ChildProcessAcce
         if (helper.canonicalFile != helper || !helper.isFile || helper.readText() != wrapper) return null
         val forward = wrapper.replace("/bin/bash", shell)
         if (windows) {
-            if (env["PATH"] != request.cwd + ":" || env["SystemRoot"] !in listOf(null, "", "D:\\WinNT")) return null
+            if (env["PATH"] != request.cwd + ":/system/bin" || env["SystemRoot"] !in listOf(null, "", "D:\\WinNT")) return null
             if (args == listOf("-s") && request.stdio == listOf("pipe", "pipe", "pipe") &&
                 env.keys.all { it == "PATH" || it == "SystemRoot" }
             ) {

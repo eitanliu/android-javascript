@@ -323,6 +323,12 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 | 全量回归 | 原生 114 项、隔离脚本 206 项、Pi AI 示例 38 项、设备运行库 306 项、应用 4 项和 WebView 5 项通过。另验双向 TLS 26 次握手，两份基线复核表不变 |
 | 构建产物 | `check` 和 `assembleRelease` 通过。Debug、Release 示例各有 743 个独立项目文件，运行库测试 APK 为 762 个，不计许可文件。SQLite 的脚本和 WASM 独立打包，发布 AAR 不含示例依赖。未在核对的 APK、AAR 中发现本机服务地址或密钥 |
 
+## 2026-12-26 Pi 1.12.0 双端复测
+
+Node.js 24.24.0 与 API 35 arm64 系统 JavaScriptEngine 使用同版 npm 包。项目脚本通过 219 项 Pi 专项检查，设备端通过运行库 24 项和应用 4 项。49 个[官方示例](PI_DURABLE.md)展开的 54 组全部通过，JSONL 和 SQLite 均完成双向恢复。上游 111 个文件全量执行后复测 2 个文件，按同名用例合并后共 2361 项，原生通过 2357 项、Android 通过 2339 项，双端均通过 2337 项。
+
+[实际推理](PI_AI.md)沿用本项目配置与 `deepseek-flash`，两端分别以 Responses、Anthropic Messages 测试普通对话和 Durable 对话。8 组均完成流式回复、一次本地乘法和结果回传，Durable 另核对默认沙箱和嵌套调用记录。
+
 ## 2026-12-25 Pi Durable 官方示例与上游测试
 
 使用 Node.js 24.24.0 和 API 35 arm64 完整模拟器，系统 WebView 159.0.8154.107。原始 npm 包为 1.11.0。示例、上游测试、平台专项检查和项目回归有重叠，各自计数。逐项结论、复测入口和失败原因见 [Pi Durable 双端对照](PI_DURABLE.md)。

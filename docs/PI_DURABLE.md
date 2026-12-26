@@ -1,12 +1,12 @@
 # Pi Durable 双端对照
 
-2026-12-25 使用原生 Node.js 24.24.0 和 Android API 35 arm64 系统 JavaScriptEngine，WebView 159.0.8154.107。使用项目锁定的 1.11.0 npm 模块，Android 使用主分支 SQLite WASM 方案。接入入口见 [Pi AI 与 Pi Durable](PI_AI.md)。
+2026-12-26 使用原生 Node.js 24.24.0 和 Android API 35 arm64 系统 JavaScriptEngine，WebView 159.0.8154.107。使用项目锁定的 1.12.0 npm 模块，Android 使用主分支 SQLite WASM 方案。接入入口见 [Pi AI 与 Pi Durable](PI_AI.md)。
 
-官方示例 54 组和存储、执行环境一致性检查 176 项均在双端通过。首轮上游测试中 Android 失败的 13 项，经显式授权和回调改进后全部通过。按用例名称合并首轮和专项复测结果，2348 项中 2324 项双端通过。保留原生 SQLite 的 2 项断言差异、Android 无法观测的 20 项和两端相同的 2 项 Windows 条件跳过。
+官方示例 54 组和存储、执行环境一致性检查 176 项均在双端通过。按用例名称合并 1.12.0 首轮和专项复测结果，2361 项中 2337 项双端通过。原生 SQLite 有 2 项断言差异，Android 有 20 项无法观测，两端均跳过 2 项 Windows 专用测试。之前单独验证的 1.11.0 用例保留版本标注。
 
 ## 官方示例
 
-按[文档](https://docs.earendil.com/pi/latest/durable)和[同版源码](https://github.com/earendil-works/pi/tree/968e93846beaa5c881d32ed95dd8b7be072e323f/packages/durable/test/examples)核对，共 49 个文件。编号 14 在源码中另有独立示例。18 号展开为六种组合，合计 54 组离线输入，双端全部通过。
+按[文档](https://docs.earendil.com/pi/latest/durable)和[同版源码](https://github.com/earendil-works/pi/tree/145f6b3a1f9239e82e587ad60a17290227ae1b55/packages/durable/test/examples)核对，共 49 个文件。编号 14 在源码中另有独立示例。18 号展开为六种组合，合计 54 组离线输入，双端全部通过。
 
 [对照入口](../js/examples/pi-ai/test/examples/run.mjs)先校验文件名与内容的合并摘要，移除 TypeScript 类型，把工作区源码导入映射到同版 npm 包声明的发布入口。两端使用同一份脚本，每组独占一个进程或 isolate 及临时目录。上游示例不进入应用和运行库。除单列的在线复测外，模型使用原示例的脚本响应，15 号在传输层提供固定的流式数据。
 
@@ -66,7 +66,9 @@
 
 ## 真实推理
 
-15 号保留原提示、提示段、提交和订阅逻辑。固定回放检查原请求的 `gpt-6-sol` 和流式开关。真实请求在发送时改用项目配置的 Responses 接口和 `deepseek-flash`，没有调用 OpenAI 官方模型。每端各请求一次，均返回 HTTP 200 并完成。Node.js 收到 63 次增量，去除首尾空白后长度为 4298，Android 收到 29 次增量，长度为 3498。两次独立生成的文本和分段不要求相同，长度按 UTF-16 码元计，统计文件不含正文或密钥。
+1.12.0 复测使用本项目配置和 `deepseek-flash`，Responses 与 Anthropic Messages 均在原生和 Android 上完成对话、Code Mode 工具调用和结果回传。每组工具回合只执行一次乘法并返回 `1702`，详见[协议与用量](PI_AI.md)。
+
+1.11.0 的 15 号保留原提示、提示段、提交和订阅逻辑。固定回放检查原请求的 `gpt-6-sol` 和流式开关。真实请求在发送时改用项目配置的 Responses 接口和 `deepseek-flash`，没有调用 OpenAI 官方模型。每端各请求一次，均返回 HTTP 200 并完成。Node.js 收到 63 次增量，去除首尾空白后长度为 4298，Android 收到 29 次增量，长度为 3498。两次独立生成的文本和分段不要求相同，长度按 UTF-16 码元计，统计文件不含正文或密钥。
 
 ## 官方一致性检查
 
@@ -89,7 +91,7 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 
 ## 文档章节与验证范围
 
-编号指上方的官方示例。表中补充的是[同版测试目录](https://github.com/earendil-works/pi/tree/968e93846beaa5c881d32ed95dd8b7be072e323f/packages/durable/test)中的独立断言，和示例、官方一致性套件有重叠，不相加计算覆盖率。
+编号指上方的官方示例。表中补充的是[同版测试目录](https://github.com/earendil-works/pi/tree/145f6b3a1f9239e82e587ad60a17290227ae1b55/packages/durable/test)中的独立断言，和示例、官方一致性套件有重叠，不相加计算覆盖率。
 
 | 文档主题 | 示例 | 补充核对内容 |
 | --- | --- | --- |
@@ -118,14 +120,14 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 
 [双端入口](../js/examples/pi-ai/verification/run.mjs)校验测试及辅助脚本的摘要，在两端加载同版发布包。每个文件单独运行，核对用例名称和顺序。测试代码由 esbuild 转译，使用 Vitest 的匹配器和桩函数。[测试运行器](../js/examples/pi-ai/verification/runner.mjs)负责注册、计时、等待和清理。源码条件、子进程及 Worker 的入口改指发布文件。预加载和截断脚本在两端都先移除 TypeScript 类型。目录竞态和慢写入使用上游原始的同步清理回调。没有修改 SDK 包内代码或测试断言。
 
-下表按每项最近一次执行统计。首轮 111 个文件中原生通过 2344 项、Android 通过 2313 项，双端均通过 2311 项。后续只重跑 8 个与命令和回调有关的文件，其他 103 个文件沿用首轮记录，包含原有的数据库结果。
+首轮 111 个文件中原生通过 2357 项、Android 通过 2309 项，双端均通过 2307 项。随后复测 `env-node` 和 `harness-structured-output` 共 77 项，核对名称和顺序，Android 的 30 项失败转为通过，其余状态未变。下表以各项最近一次结果统计。
 
 | 主题 | 文件 | 用例 | Node.js 通过 | Android 通过 | 双端通过 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Code Mode | 8 | 181 | 181 | 181 | 181 |
 | 对话记录 | 1 | 46 | 46 | 46 | 46 |
-| 执行环境 | 6 | 121 | 120 | 120 | 120 |
-| Harness | 61 | 1082 | 1082 | 1073 | 1073 |
+| 执行环境 | 6 | 122 | 121 | 121 | 121 |
+| Harness | 61 | 1093 | 1093 | 1084 | 1084 |
 | 图像处理 | 5 | 65 | 65 | 62 | 62 |
 | IndexedDB 测试驱动 | 1 | 73 | 73 | 73 | 73 |
 | JSONL | 1 | 113 | 113 | 113 | 113 |
@@ -134,10 +136,10 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 | SQLite | 6 | 144 | 143 | 144 | 143 |
 | StoreStorage | 2 | 105 | 104 | 103 | 102 |
 | 工具搜索 | 1 | 7 | 7 | 7 | 7 |
-| 内置工具 | 5 | 137 | 136 | 136 | 136 |
-| 合计 | 111 | 2348 | 2344 | 2326 | 2324 |
+| 内置工具 | 5 | 138 | 137 | 137 | 137 |
+| 合计 | 111 | 2361 | 2357 | 2339 | 2337 |
 
-另在原生 Node.js 用 Vitest 直接执行 116 个上游测试文件的 2358 项，2354 项通过、2 项失败、2 项仅 Windows 执行。比双端对照多出的 10 项包括一次真实 fork 和 SIGKILL 恢复、4 项源码依赖图检查、5 项类型相关用例。三份类型用例另外通过 TypeScript 静态检查。Android 的独立进程恢复见上文。
+1.11.0 另在原生 Node.js 用 Vitest 直接执行 116 个上游测试文件的 2358 项，2354 项通过、2 项失败、2 项仅 Windows 执行。比双端对照多出的 10 项包括一次真实 fork 和 SIGKILL 恢复、4 项源码依赖图检查、5 项类型相关用例。三份类型用例另外通过 TypeScript 静态检查。Android 的独立进程恢复见上文。
 
 以下两个文件需要不同供应商的专用凭据和额外付费请求，未启用。会话 ID、提示顺序和用量记录均有离线检查，不能据此推断服务端缓存命中率。
 
@@ -150,8 +152,8 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 
 - SQLite 版本分别为 Node.js 内置 3.54.1 和 Android WASM 3.55.0。同一条筛选、排序语句改变分页大小后，两端结果行一致，SQLite 重新编译时产生的 SELECT 授权回调次数不同。原生 Vitest 和双端入口均复现下表的两项失败。保留数据库的实际回调，不补发或过滤。
 - 主分支的 `node:fs` 能读取当前会话 SQLite VFS 的真实 WAL 字节和长度。自动检查点、截断、最后一个连接关闭后的移除均有验证。宿主授权目录只保存合并后的主库，其他进程看不到这个活动日志，也不能通过它参与文件锁。
-- 未注入驱动时，两端 `IndexedDbStorage.open()` 均报 `IndexedDB is not available`。上游测试注入 `fake-indexeddb` 后验证适配器协议。另在 Android WebView 的临时页面用真实 IndexedDB 复测 73 项，全部通过。持有独占 Web Lock 时同页第二次非等待申请未获锁，未测跨标签页。该临时来源申请 `navigator.storage.persist()` 返回 false，收尾时剩余数据库数为 0。此页面结果不计入系统 JavaScriptEngine。
-- 双端的 Durable Object 适配器使用上游基于 `node:sqlite` 的测试驱动。另在[本地 workerd](https://github.com/earendil-works/pi/tree/968e93846beaa5c881d32ed95dd8b7be072e323f/packages/durable/test-workers)使用同版发布依赖运行，存储 34 项、图像 5 项、实例驱逐和闹钟唤醒 3 项通过。这 42 项单独计数。原生 Node.js 和 Android 系统引擎均不提供这些平台服务，未部署到云端。
+- 未注入驱动时，两端 `IndexedDbStorage.open()` 均报 `IndexedDB is not available`。上游测试注入 `fake-indexeddb` 后验证适配器协议。1.11.0 另在 Android WebView 的临时页面用真实 IndexedDB 复测 73 项，全部通过。持有独占 Web Lock 时同页第二次非等待申请未获锁，未测跨标签页。该临时来源申请 `navigator.storage.persist()` 返回 false，收尾时剩余数据库数为 0。此页面结果不计入系统 JavaScriptEngine。
+- 双端的 Durable Object 适配器使用上游基于 `node:sqlite` 的测试驱动。1.11.0 另在[本地 workerd](https://github.com/earendil-works/pi/tree/968e93846beaa5c881d32ed95dd8b7be072e323f/packages/durable/test-workers)使用同版发布依赖运行，存储 34 项、图像 5 项、实例驱逐和闹钟唤醒 3 项通过。这 42 项单独计数。原生 Node.js 和 Android 系统引擎均不提供这些平台服务，未部署到云端。
 
 | 上游断言 | Node.js 实测 | Android 实测 | 上游期望 |
 | --- | --- | --- | --- |
@@ -162,7 +164,11 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 
 文档的 `git status --porcelain=v2 -z` 以参数数组调用。原生端在独立仓库准确返回新增文件和零字节分隔符。验证设备没有 Git，启动返回 `spawn_error`。两端调用 `cleanup()` 后本地长命令的退出码为 137。两端的 `NodeExecutionEnv` 均未实现可选的 `listFiles()`，目录读取器可以分页遍历，不能据此推断会应用 Git 忽略规则。
 
-### 回调和命令授权复测
+### 1.12.0 执行环境与结构化输出
+
+测试宿主在 `env-node` 会话内设置设备实际可用的 `PATH=/system/bin`，允许上游保存并还原环境。结构化输出测试单独授权固定的文件读取命令。后台输出用例用 Android 系统 sh 循环写入管道，代替桌面 `node -e` 定时输出。实际 Shell 退出码为 3，超时前已退出，后台进程由 `process.kill(-pid, "SIGKILL")` 终止。单独的[子进程测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ChildProcessTest.kt)核对了 `exit`、`close` 和编号失效顺序。普通应用会话未继承测试授权。
+
+### 1.11.0 回调和命令授权复测
 
 8 个文件共 223 项，原生通过 221 项，Android 通过 218 项，两端均无失败。Android 另有 3 项图像实例回收断言无法观测，两端各跳过 2 项 Windows 用例。逐项核对首轮记录，以下 13 项 Android 用例转为通过，其余 210 项状态未变。文件读取器和目录刷新使用真实的命名管道验证了非阻塞行为。
 
@@ -188,7 +194,7 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 
 ## 系统引擎无法观测的断言
 
-下列 20 项在原生 Node.js 通过。AndroidX 未暴露 V8 启动标志、强制回收、回收分析、真实堆统计或同一对象图中的独立执行环境。[测试探针](../js/examples/pi-ai/verification/engine-probes.mjs)仅供注册同一文件中的其他用例，触及缺失能力时单独标为 `unavailable`。运行库未提供 `node:v8` 和 `node:vm`，没有用估算值代替实测。
+下列 20 项在原生 Node.js 通过。AndroidX 未暴露 V8 启动标志、强制回收、回收分析、真实堆统计或同一对象图中的独立执行环境。[测试探针](../js/examples/pi-ai/verification/engine-probes.mjs)仅供注册同一文件中的其他用例，触及缺失能力时单独标为 `unavailable`。运行库已有部分 `node:v8` 和 `node:vm` 接口，不能据此推断能取得这些探针要求的数据。
 
 | 测试组 | 无法验证的断言 |
 | --- | --- |
@@ -215,7 +221,7 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 
 ## 复测入口
 
-按 [Pi AI 验证说明](PI_AI.md)准备测试 APK。令 `PI_EXAMPLES` 指向上述版本的 `packages/durable/test/examples`，在项目根目录运行 `node js/examples/pi-ai/test/examples/run.mjs --source "$PI_EXAMPLES" --device "$ANDROID_SERIAL"`。可加 `--only 16,18` 指定编号。结果写入 `build/pi-durable/`。例行构建不下载上游仓库。
+按 [Pi AI 验证说明](PI_AI.md)准备测试 APK。令 `PI_EXAMPLES` 指向 1.12.0 的 `packages/durable/test/examples`，在项目根目录运行 `node js/examples/pi-ai/test/examples/run.mjs --source "$PI_EXAMPLES" --device "$ANDROID_SERIAL"`。可加 `--only 16,18` 指定编号。结果写入 `build/pi-durable/1.12.0/`。例行构建不下载上游仓库。
 
 额外指定 `--live` 会提交一次长诗请求，可能消耗额度。只运行 15 号，省略 `--device` 时使用原生 Node.js，提供设备时只运行 Android。连接配置来自项目的 local.properties。
 
@@ -226,6 +232,6 @@ npm --prefix js/examples/pi-ai/verification ci --ignore-scripts
 node js/examples/pi-ai/verification/run.mjs --source "$PI_DURABLE" --device "$ANDROID_SERIAL"
 ```
 
-省略设备参数只跑原生端。全量结果在 `build/pi-durable/verification.json` 和同名目录。加 `--only env-node,tools` 可按不带后缀的文件名复测，单独输出到 `verification-selected.json` 和同名目录。有失败或未跑完的文件时返回非零退出码。报告分别统计失败、能力不可用、按条件跳过和未跑完的文件。
+省略设备参数只跑原生端。全量结果在 `build/pi-durable/1.12.0/verification.json` 和同名目录。加 `--only env-node,tools` 可按不带后缀的文件名复测，单独输出到 `verification-selected.json` 和同名目录。有失败或未跑完的文件时返回非零退出码。报告分别统计失败、能力不可用、按条件跳过和未跑完的文件。
 
-本次命令与回调专项使用 `--only env-node-conformance,env-node-list-race,env-node-spill,env-node,env-truncate,images-pi-images,tools-images,tools`。
+本次专项使用 `--only env-node,harness-structured-output`。

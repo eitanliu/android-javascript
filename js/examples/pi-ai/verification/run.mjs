@@ -11,7 +11,7 @@ import { device, native, report, root } from '../test/examples/peer.mjs'
 const { values } = parseArgs({
   options: { source: { type: 'string' }, device: { type: 'string' }, only: { type: 'string' } },
 })
-assert.ok(values.source, 'Specify --source pointing to packages/durable at v1.11.0')
+assert.ok(values.source, 'Specify --source pointing to packages/durable at v1.12.0')
 const directory = resolve(values.source, 'test')
 const destination = join(report, values.only ? 'verification-selected' : 'verification')
 // 独立进程恢复、源码依赖图和编译期类型另验。两组指定供应商的付费缓存请求不在离线任务内。
@@ -34,14 +34,14 @@ const helpers = [
 // 只接收固定版本的测试和辅助脚本。需要 fork 和 IPC 的进程中断在独立进程测试里运行。
 async function suites() {
   const manifest = JSON.parse(await readFile(join(root, 'node_modules/@earendil-works/pi-durable/package.json'), 'utf8'))
-  assert.equal(manifest.version, '1.11.0')
+  assert.equal(manifest.version, '1.12.0')
   const files = (await readdir(directory)).filter(file =>
     file.endsWith('.test.ts') && !separate.has(file.slice(0, -8)))
   const hash = createHash('sha256')
   for (const file of [...files, ...helpers].sort()) {
     hash.update(file + '\0').update(await readFile(join(directory, file))).update('\0')
   }
-  assert.equal(hash.digest('hex'), '02d8d23c4c5b79a1f537c1dbfba913f81ab8bfa2606083e2ce1c6fe9ef5b8086')
+  assert.equal(hash.digest('hex'), '55afad1e7bd9a536a20998f6813b4f16eebb8f54645483f256104ae63a6caec4')
   const names = files.sort().map(file => file.slice(0, -8))
   if (!values.only) return names
   const selected = values.only.split(',')

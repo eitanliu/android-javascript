@@ -49,7 +49,7 @@ node js/examples/pi-ai/live.mjs --model "$MODEL_ID" --device "$ANDROID_SERIAL"
 [入口脚本](../app/src/main/java/com/eitanliu/javascript/sample/Examples.kt)导入官方 `fauxProvider()`。[本地工具](../js/examples/pi-ai/lookup.mjs)用 `complete()` 生成工具调用，用 `validateToolCall()` 校验参数，查出 `builtinModels()` 中的实际模型，再将工具结果提交给 `stream()` 并逐段拼接文本。默认结果如下。
 
 ```text
-Pi AI 1.11.0 · faux · stop
+Pi AI 1.12.0 · faux · stop
 lookup_model → gpt-4o-mini
 openai-responses · 128000 tokens
 ```
@@ -114,11 +114,11 @@ text(products.join(','))
 
 ## 包和加载
 
-[依赖锁](../js/examples/pi-ai/package-lock.json)固定 `@earendil-works/pi-ai`、`pi-durable`、`pi-codemode` 和 `chord` 1.11.0。Code Mode 使用上游锁定的 `quickjs-wasi` 3.6.2。[准备脚本](../js/examples/pi-ai/prepare.mjs)跟踪构建时 Node.js 加载的文件，逐个复制到 APK 的 `assets/pi-ai/` 下。入口、依赖、包清单、`.manifest.json`、`_vendor/` 和 `quickjs.wasm` 均保留相对路径。Android 使用 `NodeProject.load(context.assets, "pi-ai")` 登记项目，在运行时解析 `exports` 的 `import` 条件、子路径、重导出及带类型属性的 JSON。WASM 通过官方 `loadQuickJSWasm()` 按需读取和编译。
+[依赖锁](../js/examples/pi-ai/package-lock.json)固定 `@earendil-works/pi-ai`、`pi-durable`、`pi-codemode` 和 `chord` 1.12.0。Code Mode 使用上游锁定的 `quickjs-wasi` 3.6.2。[准备脚本](../js/examples/pi-ai/prepare.mjs)跟踪构建时 Node.js 加载的文件，逐个复制到 APK 的 `assets/pi-ai/` 下。入口、依赖、包清单、`.manifest.json`、`_vendor/` 和 `quickjs.wasm` 均保留相对路径。Android 使用 `NodeProject.load(context.assets, "pi-ai")` 登记项目，在运行时解析 `exports` 的 `import` 条件、子路径、重导出及带类型属性的 JSON。WASM 通过官方 `loadQuickJSWasm()` 按需读取和编译。
 
 Debug 和 Release 的 `assets/pi-ai/` 各有 743 个文件，运行库测试 APK 有 762 个，均不计许可文件。回环数据、挂起日志、SQLite 样本和图片单独位于测试 APK 的 `assets/pi-fixtures/`，不会作为项目模块加载。
 
-应用声明联网权限，在线会话只授权用户选择的来源。示例包含 OpenAI 7.59.0、Anthropic SDK 0.129.0 及对应依赖。Android 直接运行原始 npm 文件，SDK 通过标准 `fetch` 读写请求。应用包与测试包分别生成 `assets/pi-ai/NOTICE.txt`，包含[对应版本的上游许可](https://github.com/earendil-works/pi/blob/v1.11.0/LICENSE)和实际所用的第三方声明。三个发布 AAR 不包含示例模块。
+应用声明联网权限，在线会话只授权用户选择的来源。示例包含 OpenAI 7.59.0、Anthropic SDK 0.129.0 及对应依赖。Android 直接运行原始 npm 文件，SDK 通过标准 `fetch` 读写请求。应用包与测试包分别生成 `assets/pi-ai/NOTICE.txt`，包含[对应版本的上游许可](https://github.com/earendil-works/pi/blob/v1.12.0/LICENSE)和实际所用的第三方声明。三个发布 AAR 不包含示例模块。
 
 ## 已验证范围
 
@@ -167,28 +167,28 @@ Debug 和 Release 的 `assets/pi-ai/` 各有 743 个文件，运行库测试 APK
 
 ### Pi Durable 协议与真实推理
 
-2026-12-25 使用 Node.js 24.24.0、API 35 arm64 完整模拟器和系统 WebView 159.0.8154.107。以下两组结果分别来自固定响应和真实模型。
+2026-12-26 使用 Pi 1.12.0、Node.js 24.24.0、API 35 arm64 完整模拟器和系统 WebView 159.0.8154.107。以下两组结果分别来自固定响应和真实模型。
 
 - [固定响应](../js/examples/pi-ai/test/durable-exchange.mjs)覆盖 Chat Completions、Responses、Anthropic Messages。回环服务收到首段 `Pi ` 的回执后才发出末段 `你好`。第二轮从上一轮快照恢复内容，第三次请求带有内置沙箱执行的乘法结果 `1702`。首轮用量 8 个 Token，工具回合 16 个。两端核对协议、请求路径和正文，单独检查 Responses 缓存标识在恢复前后一致，忽略工具输出中的实际耗时数值。另验 401、收到首段后取消、请求中断及免密请求没有认证头。
 - [真实服务](../js/examples/pi-ai/test/live-durable.mjs)沿用本项目配置，两种协议使用同一模型 `deepseek-flash`。第一轮询问法国首都，第二轮要求模型通过 `codemode` 调用 `tools.multiply`。两端均匹配 `Paris` 和 `1702`，工具回合各有 1 次成功的 Code Mode 记录、1 次嵌套乘法和 1 次本地执行。最后一次复测每轮只观察到一次文本更新，分段到达由上面的回环用例验证。
 
 | 协议 | Node.js 首轮 / 工具回合 Token | Android 首轮 / 工具回合 Token |
 | --- | --- | --- |
-| Responses | 54 / 1514 | 55 / 1528 |
-| Anthropic Messages | 54 / 1542 | 54 / 1538 |
+| Responses | 54 / 1536 | 59 / 1692 |
+| Anthropic Messages | 55 / 1568 | 61 / 1588 |
 
 表中数字是最后一次独立请求返回的用量。模型每次生成可能不同，不能据此比较两端速度或费用。未对 Durable 的 Chat Completions 发起真实推理。
 
 ### 同一模型的两种真实协议
 
-2026-12-25 使用本项目的同一服务和 `deepseek-flash`，分别在 Node.js 24.24.0 和 API 35 的系统 JavaScriptEngine 上执行两次。每次从新对话开始，先要求只回复「Pi AI 流式对话验证成功。」，再携带这一轮历史请求 `multiply(37, 46)`。每组共三次请求，第二回合用量包含模型提出工具调用和收到结果后的两次推理。
+2026 年 12 月 25 日和 26 日使用本项目的同一服务和 `deepseek-flash`，分别在 Node.js 24.24.0 和 API 35 的系统 JavaScriptEngine 上验证 Pi 1.11.0 和 1.12.0。每次从新对话开始，先要求只回复「Pi AI 流式对话验证成功。」，再携带这一轮历史请求 `multiply(37, 46)`。每组共三次请求，第二回合用量包含模型提出工具调用和收到结果后的两次推理。
 
-| 协议 | 环境 | 初测 Token（首轮 / 工具回合） | 复测 Token（首轮 / 工具回合） | 复测文本增量（首轮 / 工具回合） |
+| 协议 | 环境 | 1.11.0 Token（首轮 / 工具回合） | 1.12.0 Token（首轮 / 工具回合） | 1.12.0 文本增量（首轮 / 工具回合） |
 | --- | --- | ---: | ---: | ---: |
-| Responses | Node.js | 69 / 935 | 82 / 935 | 2 / 1 |
-| Responses | Android | 69 / 923 | 66 / 903 | 3 / 1 |
-| Anthropic Messages | Node.js | 83 / 929 | 102 / 1049 | 2 / 1 |
-| Anthropic Messages | Android | 73 / 927 | 69 / 929 | 3 / 1 |
+| Responses | Node.js | 82 / 935 | 95 / 971 | 2 / 1 |
+| Responses | Android | 66 / 903 | 66 / 917 | 2 / 1 |
+| Anthropic Messages | Node.js | 102 / 1049 | 84 / 953 | 2 / 1 |
+| Anthropic Messages | Android | 69 / 929 | 71 / 927 | 2 / 1 |
 
 所有首轮回复均符合提示，每次只调用一次乘法工具，模型在回传后均回复 `1702`。同一环境同一协议重测也会出现不同的分段和用量。表中数字来自本次服务响应，不能据此推算固定开销、价格或性能。
 
@@ -273,6 +273,8 @@ node js/examples/pi-ai/live.mjs --device "$ANDROID_SERIAL" --model deepseek-flas
 ```
 
 两条结果都应有 `match=true` 和 `stop=stop`。工具回合还要求 `code=1 nested=1 products=1`，分别表示成功的 Code Mode 调用、已提交的嵌套乘法和本地工具实际执行次数。只想配置应用并手动测试时使用[设置脚本](AI本地代理配置.md)的 `--durable` 选项。
+
+验证普通 Pi AI 对话时，给同一仪器测试加 `-e ordinary true`，使用同一配置管道。工具回合应有 `code=0 nested=0 products=1`。两种模式都可将 `--api` 切换为 `anthropic-messages`。
 
 ### 真实推理
 
