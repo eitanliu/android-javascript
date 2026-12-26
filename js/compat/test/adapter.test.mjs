@@ -8,6 +8,25 @@ function job(id, source, options = {}) {
   return { id, filename: 'cases/' + id + '.cjs', source, ...options }
 }
 
+// 只启用手工事件所需的两个实验选项，不能把其它启动参数转发给原生进程或设备脚本。
+test('inspectorEventsRequireExplicitFlags', async () => {
+  const flags = ['--experimental-network-inspection', '--experimental-storage-inspection']
+  const source = "return process.execArgv.filter(flag => flag !== '--no-warnings')"
+  const input = [job('ordinary', source), job('events', source, {
+    flags: [...flags, '--experimental-webstorage', '--not-a-node-option'],
+  })]
+  const [ordinary, events] = await executeSuite(new NodeReferenceAdapter(), input)
+  assert.equal(ordinary.status, 'pass')
+  assert.deepEqual(JSON.parse(ordinary.value), [])
+  assert.equal(events.status, 'pass')
+  assert.deepEqual(JSON.parse(events.value), flags)
+  for (const name of flags) {
+    assert.ok(!deviceSource(input[0]).includes(name))
+    assert.ok(deviceSource(input[1]).includes(name))
+  }
+  assert.doesNotMatch(deviceSource(input[1]), /experimental-webstorage|not-a-node-option/)
+})
+
 // 脚本先返回也必须等待进程结束。迟到的断言失败和仍保活的定时器不能沿用暂存的成功结果。
 test('lateCallbackAndLiveTimerOverrideInitialResult', async () => {
   const [callback, timer] = await executeSuite(new NodeReferenceAdapter(), [

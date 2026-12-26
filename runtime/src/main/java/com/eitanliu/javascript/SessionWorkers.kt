@@ -14,6 +14,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -27,10 +28,13 @@ import kotlinx.serialization.json.put
  */
 class SessionWorkers(
     val parent: Pipe?,
+    allowWorkerInspector: ((WorkerInspectorRequest) -> Boolean)? = null,
     open: suspend (Pipe) -> JavaScriptSession,
 ) : AutoCloseable {
     @Volatile
     private var openSession: (suspend (Pipe) -> JavaScriptSession)? = open
+    @Volatile
+    private var inspectorPolicy = if (parent == null) allowWorkerInspector else null
     val memory = parent?.memory ?: WorkerMemory()
     private val routes = parent?.routes ?: Routes()
     private val threadId = parent?.threadId ?: 0L
@@ -158,11 +162,18 @@ class SessionWorkers(
         val environment: Environment?,
         options: JsonObject,
         buffers: List<ByteArray>,
+        allowInspector: Boolean,
     ) {
         val links = mutableSetOf<String>()
         val threadId = options.getValue("threadId").jsonPrimitive.long
         var initial: Packet? = Packet(memory.deliver(options.getValue("data").jsonObject, links), buffers)
-        val startup = JsonObject((options - "data") + ("routeOwner" to JsonPrimitive(routes.register(threadId))))
+        // 授权由父宿主决定，子端只能从所属管道接收回复，不能按脚本提供的目标编号访问其他线程。
+        val inspector = if (allowInspector) Channel<JsonObject>(Channel.UNLIMITED) else null
+        val startup = buildJsonObject {
+            for ((key, value) in options) if (key != "data") put(key, value)
+            put("routeOwner", routes.register(threadId))
+            put("inspector", inspector != null)
+        }
         val input = Channel<Packet>(Channel.UNLIMITED)
         val output = Channel<Packet>(Channel.UNLIMITED)
         // 仅在子会话请求读取后交付输入块，独立于 parentPort 消息。关闭会唤醒挂起的写入。
@@ -183,6 +194,7 @@ class SessionWorkers(
     // 启动函数持有完整的项目快照。取消会话协程后立即断开引用，不等待系统释放端口和回调。
     override fun close() {
         openSession = null
+        inspectorPolicy = null
         environment?.unsubscribe(changes)
         changes.cancel()
         routes.remove(threadId)
@@ -205,15 +217,33 @@ class SessionWorkers(
                 return withEnvironment(buildJsonObject { put("status", status) })
             }
             "routeAck" -> routes.acknowledge(threadId, args[1].jsonPrimitive.long, args[2].jsonPrimitive.content)
-            "start" -> {
+            "inspector" -> {
+                val pipe = parent?.takeIf { it.inspector != null } ?: throw SecurityException("Worker inspection denied")
+                pipe.emit("inspector", args[1].jsonObject)
+            }
+            "inspectorReply" -> {
+                val pipe = children[args[1].jsonPrimitive.long] ?: return JsonNull
+                val channel = pipe.inspector ?: throw SecurityException("Worker inspection denied")
+                channel.trySend(args[2].jsonObject)
+            }
+            "start", "startLoader" -> {
                 val options = args[1].jsonObject
+                val policy = inspectorPolicy
+                val allowInspector = args.first().jsonPrimitive.content == "start" && policy != null && policy(
+                    WorkerInspectorRequest(
+                        threadId = options.getValue("threadId").jsonPrimitive.long,
+                        entry = options.getValue("entry").jsonPrimitive.content,
+                        evaluate = options.getValue("evaluate").jsonPrimitive.boolean,
+                        name = options.getValue("name").jsonPrimitive.content,
+                    ),
+                )
                 val shared = if (options["shareEnv"] == JsonPrimitive(true)) {
                     environment ?: Environment(options.getValue("env").jsonObject).also {
                         it.subscribe(changes)
                         environment = it
                     }
                 } else null
-                val pipe = Pipe(memory, routes, shared, options, buffers)
+                val pipe = Pipe(memory, routes, shared, options, buffers, allowInspector)
                 children[id] = pipe
                 var status = 1
                 pipe.job = scope.launch {
@@ -235,6 +265,7 @@ class SessionWorkers(
                     routes.remove(pipe.threadId)
                     pipe.input.cancel()
                     pipe.stdin.cancel()
+                    pipe.inspector?.cancel()
                     pipe.emit("exit", JsonPrimitive(status))
                     pipe.output.close()
                 }
@@ -264,6 +295,10 @@ class SessionWorkers(
             }
             "receive" -> {
                 val packet = when (args.getOrNull(1)?.jsonPrimitive?.content) {
+                    "inspector" -> {
+                        val channel = parent?.inspector ?: throw SecurityException("Worker inspection denied")
+                        return channel.receive()
+                    }
                     "environment" -> {
                         changes.receive()
                         return checkNotNull(environment).snapshot()

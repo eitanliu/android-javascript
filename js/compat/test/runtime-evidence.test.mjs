@@ -9,7 +9,8 @@ import { runtimeCases, runtimeEvidence } from '../runtime-evidence.mjs'
 test('runtimeEvidenceSeparatesLoaderCases', async () => {
   const cases = await runtimeCases()
   validateCases(cases)
-  assert.equal(cases.length, 19)
+  assert.equal(cases.length, Object.keys(runtimeEvidence).length)
+  assert.equal(cases.find(item => item.id === 'integration/parity-inspector-worker').mode, 'worker-inspector')
   assert.equal(new Set(cases.map(item => item.filename)).size, cases.length)
   for (const item of cases) {
     assert.equal(item.category, item.filename.startsWith('host-contracts/') ? 'integration' : 'behavior')

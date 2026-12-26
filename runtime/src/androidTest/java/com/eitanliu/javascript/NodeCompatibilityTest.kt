@@ -138,6 +138,12 @@ class NodeCompatibilityTest {
                 modules = modules,
                 memoryFileSystem = mode == "memory",
                 useNodeReleaseMetadata = mode == "node-release-metadata",
+                noProcessWarnings = mode == "no-warnings",
+                allowWorkerInspector = if (mode == "worker-inspector" &&
+                    test.getValue("id").jsonPrimitive.content == "integration/parity-inspector-worker"
+                ) {
+                    { worker -> worker.evaluate }
+                } else null,
                 processAccess = ProcessAccess(resources = mode == "app-process-cpu" || mode == "app-main-thread-cpu"),
                 childProcessAccess = scripts,
                 fileAccess = when {

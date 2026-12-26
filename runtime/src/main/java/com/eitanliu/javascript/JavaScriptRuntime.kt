@@ -46,10 +46,25 @@ class JavaScriptExitException(val exitCode: Int, val signal: String? = null) :
     IllegalStateException("JavaScript session exited with code $exitCode")
 
 /**
+ * 根会话创建的直接 Worker。entry 在 evaluate 为 true 时是完整脚本，否则是解析后的入口路径。
+ * threadId 仅在本次会话树内有效，name 可由脚本指定，不能用于证明来源。
+ */
+data class WorkerInspectorRequest(
+    val threadId: Long,
+    val entry: String,
+    val evaluate: Boolean,
+    val name: String,
+)
+
+/**
  * 选项按会话生效。timeoutMillis 为 0 时不设置执行时限，heapBytes 为 0 时由系统引擎选择堆大小。
  * 显式设置堆大小需要提供程序支持。处理器在后台协程执行，关闭会话时取消。
  * useNodeReleaseMetadata 仅供依赖 Node.js 发行信息的脚本使用。开启时读取随运行库打包的目标版本与发行字段。
  * 默认保留 Android 运行库身份。开关不改变系统平台、引擎、权限或原生扩展支持，不会下载文件。
+ * allowWorkerInspector 默认拒绝。宿主在后台逐个检查直接 Worker 的入口，返回 true 允许它在父会话中调试求值，
+ * 可执行拥有父会话权限的代码。子线程不会直接继承这些权限。内部模块加载器、孙线程和脚本命令不参与授权。
+ * 宿主回调抛错会使本次启动失败，线程退出或会话关闭时断开全部相关检查连接。
+ * noProcessWarnings 对应 Node 的 --no-warnings，只关闭警告的默认输出，仍交付 warning 事件。
  */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),
@@ -65,6 +80,8 @@ data class SessionOptions(
     val processAccess: ProcessAccess = ProcessAccess(),
     val useNodeReleaseMetadata: Boolean = false,
     val childProcessAccess: ChildProcessAccess? = null,
+    val allowWorkerInspector: ((WorkerInspectorRequest) -> Boolean)? = null,
+    val noProcessWarnings: Boolean = false,
 ) {
     init {
         require(timeoutMillis >= 0 && heapBytes >= 0)
@@ -165,7 +182,8 @@ class JavaScriptRuntime private constructor(
         snapshot: ByteArray?,
         command: Boolean = false,
     ): JavaScriptSession {
-        val workers = SessionWorkers(parent) { pipe ->
+        val inspectorPolicy = if (parent == null && !command) options.allowWorkerInspector else null
+        val workers = SessionWorkers(parent, inspectorPolicy) { pipe ->
             val child = SessionOptions(
                 modules = options.modules,
                 onConsole = options.onConsole,
@@ -173,6 +191,7 @@ class JavaScriptRuntime private constructor(
                 heapBytes = options.heapBytes,
                 memoryFileSystem = options.memoryFileSystem,
                 useNodeReleaseMetadata = options.useNodeReleaseMetadata,
+                noProcessWarnings = options.noProcessWarnings,
             )
             openSession(child, pipe, snapshot)
         }
@@ -316,6 +335,7 @@ private class Session(
                 put("scriptCommand", command)
                 put("nativeChildSignals", Build.VERSION.SDK_INT >= 34)
                 put("useNodeReleaseMetadata", options.useNodeReleaseMetadata)
+                put("noProcessWarnings", options.noProcessWarnings)
                 put("release", Build.VERSION.RELEASE)
                 put("parallelism", Runtime.getRuntime().availableProcessors())
                 put("heapBytes", options.heapBytes)

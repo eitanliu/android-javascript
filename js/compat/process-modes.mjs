@@ -3,6 +3,10 @@ const releaseMetadata = `
   const assert = require('node:assert/strict')
   const node = require('node:process')
   const { version, versions, release } = await import('node:process')
+  const namespace = await import('process')
+  assert.equal(namespace.default, node)
+  assert.equal(namespace.release, release)
+  assert.equal(namespace.versions, versions)
   assert.equal(release, node.release)
   assert.equal(version, 'v' + versions.node)
   assert.equal(release.name, 'node')
@@ -13,6 +17,8 @@ const releaseMetadata = `
   for (const key of ['lts', 'sourceUrl', 'headersUrl']) {
     const descriptor = Object.getOwnPropertyDescriptor(release, key)
     assert.ok(descriptor.enumerable && descriptor.configurable && !descriptor.writable)
+    assert.equal(Reflect.set(release, key, 'replacement'), false)
+    assert.equal(release[key], descriptor.value)
   }
   return { version, lts: release.lts, sourceUrl: release.sourceUrl, headersUrl: release.headersUrl }
 `
@@ -20,11 +26,13 @@ const releaseMetadata = `
 // 第一条警告不注册监听器，必须由 --no-warnings 阻止默认输出。第二条仍应触发 warning 事件。
 const warnings = `
   const descriptor = Object.getOwnPropertyDescriptor(process, 'noProcessWarnings')
+  const enabled = process.noProcessWarnings
+  delete process.noProcessWarnings
   process.emitWarning('automatic warning')
   process.nextTick(() => {
     process.once('warning', warning => {
       process.stdout.write(JSON.stringify({
-        enabled: process.noProcessWarnings,
+        enabled, deleted: !Object.hasOwn(process, 'noProcessWarnings'),
         argument: process.execArgv.includes('--no-warnings'),
         writable: descriptor?.writable,
         code: warning.code,
@@ -33,6 +41,99 @@ const warnings = `
     })
     process.emitWarning('observed warning', { code: 'OPTION_PROBE' })
   })
+`
+
+// 启动选项和公开属性彼此独立。子线程继承启动参数，只有显式 execArgv 会替换默认值。
+const silentSession = `
+  const assert = require('node:assert/strict')
+  const { once } = require('node:events')
+  const { Worker } = require('node:worker_threads')
+  const { syncBuiltinESMExports } = require('node:module')
+  const ns = await import('node:process')
+  assert.equal(ns.default, process)
+  assert.equal(ns.noProcessWarnings, true)
+  assert.deepEqual(process.execArgv, ['--no-warnings'])
+  assert.deepEqual(Object.getOwnPropertyDescriptor(process, 'noProcessWarnings'), {
+    value: true, enumerable: true, writable: false, configurable: true,
+  })
+  assert.equal(Reflect.set(process, 'noProcessWarnings', false), false)
+  assert.equal(delete process.noProcessWarnings, true)
+  assert.equal(ns.default.noProcessWarnings, undefined)
+  assert.equal(ns.noProcessWarnings, true)
+  syncBuiltinESMExports()
+  assert.equal(ns.noProcessWarnings, undefined)
+  const received = once(process, 'warning')
+  process.emitWarning('recorded', { code: 'SESSION_WARNING' })
+  const [warning] = await received
+  assert.equal(warning.code, 'SESSION_WARNING')
+  const source = "require('node:worker_threads').parentPort.postMessage([process.execArgv, Object.hasOwn(process, 'noProcessWarnings'), process.noProcessWarnings === true])"
+  async function observe(execArgv, expected, quiet) {
+    const worker = new Worker(source, { eval: true, execArgv })
+    const exited = once(worker, 'exit')
+    const [actual] = await once(worker, 'message')
+    assert.deepEqual(await exited, [0])
+    assert.deepEqual(actual, [expected, quiet, quiet])
+    return actual
+  }
+  process.execArgv.push('--trace-warnings')
+  const repeated = ['--trace-warnings', '--no-warnings', '--no-warnings']
+  const reset = ['--no-warnings', '--warnings']
+  return [
+    await observe(undefined, ['--no-warnings'], true),
+    await observe([], [], false),
+    await observe(repeated, repeated, true),
+    await observe(reset, reset, false),
+  ]
+`
+
+// 真实入口的 process.mainModule 可被替换或删除；已创建的局部 require.main 不随之改变。
+const commonJsState = `
+  const assert = require('node:assert/strict')
+  const { createRequire, runMain, syncBuiltinESMExports } = require('node:module')
+  const { resolve } = require('node:path')
+  const file = resolve('process-entry.cjs')
+  const load = createRequire(file)
+  const initial = process.mainModule
+  runMain(file)
+  const entry = load.cache[file]
+  const local = entry.exports.local
+  assert.equal(load.main, initial)
+  assert.equal(entry, process.mainModule)
+  assert.equal(entry.parent, null)
+  assert.equal(entry.loaded, true)
+  assert.equal(entry.id, '.')
+  assert.equal(entry.require.main, entry)
+  assert.equal(local.main, entry)
+  for (const [object, name] of [[process, 'mainModule'], [local, 'main']]) {
+    const descriptor = Object.getOwnPropertyDescriptor(object, name)
+    assert.ok(descriptor.writable && descriptor.enumerable && descriptor.configurable)
+  }
+  const ns = await import('node:process')
+  assert.equal(ns.mainModule, entry)
+  const replacement = { id: 'replacement' }
+  process.mainModule = replacement
+  assert.equal(local.main, entry)
+  assert.equal(entry.require.main, entry)
+  assert.equal(createRequire(file).main, replacement)
+  assert.equal(local('./process-observer.cjs'), replacement)
+  assert.equal(ns.default.mainModule, replacement)
+  assert.equal(ns.mainModule, entry)
+  syncBuiltinESMExports()
+  assert.equal(ns.mainModule, replacement)
+  runMain(file)
+  assert.equal(process.mainModule, replacement)
+  assert.equal(delete process.mainModule, true)
+  assert.equal(createRequire(file).main, undefined)
+  assert.equal(local.main, entry)
+  assert.equal(Reflect.set(local, 'main', null), true)
+  assert.equal(delete local.main, true)
+  assert.equal(Object.hasOwn(local, 'main'), false)
+  const failed = resolve('process-failed.cjs')
+  assert.throws(() => runMain(failed), /entry failure/)
+  assert.equal(process.mainModule.filename, failed)
+  assert.equal(process.mainModule.loaded, false)
+  assert.equal(load.cache[failed], undefined)
+  return 'ok'
 `
 
 // 由真正的 CommonJS 主模块和它加载的子模块观察身份、缓存及加载前后状态。
@@ -178,6 +279,23 @@ function usageCase(method) {
 
 export function processModeCases() {
   return [
+    example('process-no-warnings', 'no-warnings', {
+      'node:process.noProcessWarnings': 'value',
+      'node:process.execArgv': 'value',
+      'node:process.emitWarning': 'event',
+      'node:worker_threads.Worker': 'constructor',
+      'node:module.syncBuiltinESMExports': 'call',
+    }, silentSession),
+    example('process-commonjs-state', 'memory', {
+      'node:process.mainModule': 'value',
+      'node:module.runMain': 'call',
+      'node:module.createRequire': 'call',
+      'node:module.syncBuiltinESMExports': 'call',
+    }, commonJsState, [
+      fixture('process-entry.cjs', 'module.exports = { local: require }'),
+      fixture('process-observer.cjs', 'module.exports = require.main'),
+      fixture('process-failed.cjs', 'throw Error("entry failure")'),
+    ]),
     example('process-node-release-metadata', 'node-release-metadata', {
       'node:process.release.lts': 'value',
       'node:process.release.sourceUrl': 'value',
@@ -187,7 +305,7 @@ export function processModeCases() {
       'node:process.noProcessWarnings': 'value',
       'node:process.emitWarning': 'event',
     }, command(['--no-warnings', 'process-warnings.cjs'], {
-      enabled: true, argument: true, writable: false, code: 'OPTION_PROBE', message: 'observed warning',
+      enabled: true, deleted: true, argument: true, writable: false, code: 'OPTION_PROBE', message: 'observed warning',
     }), [fixture('process-warnings.cjs', warnings)]),
     example('process-commonjs-entry', 'script-command', {
       'node:process.mainModule': 'value',

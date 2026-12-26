@@ -79,10 +79,12 @@ export function createLoader(sources, builtins, memory, resources = false, links
   const linking = new WeakSet()
   const views = new WeakMap()
   const requirements = new Map()
-  let main
   function setMain(module) {
-    main = module
-    builtins.process.mainModule = module
+    const entry = { value: module, enumerable: true, configurable: true, writable: true }
+    Object.defineProperty(builtins.process, 'mainModule', entry)
+    Object.defineProperty(module.require, 'main', entry)
+    // 宿主 runModule 后的直接求值使用会话入口。各模块之前创建的 require 仍保留当时的值。
+    Object.defineProperty(rootRequire, 'main', entry)
   }
   const resolve = resolver(files, builtins)
   const plans = new Map()
@@ -602,7 +604,6 @@ export function createLoader(sources, builtins, memory, resources = false, links
     if (cache[file]) {
       const existing = cache[file]
       if (parent?.children && !parent.children.includes(existing)) parent.children.push(existing)
-      if (entry) setMain(existing)
       return existing.exports
     }
     if (resolve.isModule(file)) {
@@ -654,7 +655,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
       delete cache[file]
       const index = parent?.children?.indexOf(module)
       if (index >= 0) parent.children.splice(index, 1)
-      if (main === module) setMain(undefined)
+      // 原生加载器仅移除失败的缓存记录，已执行过的入口仍可从 process.mainModule 检查。
       throw error
     }
     function complete() {
@@ -685,7 +686,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     requireModule.resolve.paths = name => Module.isBuiltin(name) ? null : modulePaths(dir)
     requireModule.cache = cache
     requireModule.extensions = extensions
-    Object.defineProperty(requireModule, 'main', { get: () => main })
+    requireModule.main = builtins.process.mainModule
     return requireModule
   }
 
@@ -698,6 +699,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     return Module.isBuiltin(name) ? load('node:' + builtinKey(name), null) : undefined
   }
   builtins.process.mainModule = undefined
+  const rootRequire = loader('/')
   Object.defineProperty(builtins.process, 'moduleLoadList', { enumerable: true, configurable: true, value: moduleLoadList })
   function loadEnvironment(text) {
     const env = builtins.util.parseEnv(text)
@@ -736,7 +738,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   }
   Module.builtinModules = Object.freeze(Object.keys(builtins).map(name => prefixOnly.has(name) ? 'node:' + name : name).sort())
   return {
-    require: loader('/'),
+    require: rootRequire,
     preload: specifier => importFile(importPath(specifier, process.cwd()), []),
     prepare: source => prepare(source, '/', false, globalKind),
     execute: (source, host) => executeModule(source, context('/entry.mjs', {}), true, host),

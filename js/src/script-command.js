@@ -3,6 +3,7 @@ import { Readable, Writable } from '@jspm/core/nodelibs/stream'
 import { Console } from './console'
 import { uncaught } from './session-process'
 import { waitForIdle } from './worker-threads'
+import { configureArguments } from './startup-options'
 
 // 独立会话只接收宿主重新核准的参数和环境。直接执行脚本，不经 shell 拼接或展开参数。
 export async function startCommand(request, loader, host) {
@@ -39,10 +40,7 @@ export async function startCommand(request, loader, host) {
       const flag = args[index++]
       if (flag === '--') break
       if (flag === '--test-update-snapshots') continue
-      if (flag === '--no-warnings') {
-        Object.defineProperty(process, 'noProcessWarnings', { value: true, enumerable: true, configurable: true })
-        continue
-      }
+      if (flag === '--warnings' || /^--no[-_]warnings(?:=|$)/.test(flag)) continue
       if (flag === '-e' || flag === '--eval') {
         source = args[index++]
         if (source === undefined) throw Error(flag + ' requires an argument')
@@ -58,7 +56,7 @@ export async function startCommand(request, loader, host) {
         return 9
       }
     }
-    process.execArgv = args.slice(0, index)
+    configureArguments(process, args.slice(0, index))
     const argv = args.slice(index)
     if (source === undefined) {
       if (!argv.length) throw Error('Missing script entry')

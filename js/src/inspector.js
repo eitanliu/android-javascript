@@ -5,6 +5,7 @@ import { consoleMessage, inspectorConsole, subscribeConsole } from './inspector-
 import { commandError, parameter, RemoteValues } from './inspector-values'
 import { vm } from './vm'
 import { LocalEvents, Network, NetworkResources, DOMStorage } from './inspector-events'
+import { connectMainInspector, isInspectorWorker } from './worker-inspector'
 
 const evaluate = globalThis.eval
 const { Script } = vm
@@ -13,6 +14,13 @@ let nextScript = 0
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code })
+}
+
+function remoteError(error) {
+  if (error instanceof Error) return error
+  return Object.assign(new Error(error?.message ?? 'Session was closed'), {
+    code: error?.code ?? 'ERR_INSPECTOR_CLOSED',
+  })
 }
 
 function checkContext(params) {
@@ -45,6 +53,7 @@ function observe(promise, task) {
 
 class Session extends EventEmitter {
   #values
+  #main
   #unsubscribe
   #runtimeEnabled = false
   #consoleEnabled = false
@@ -54,7 +63,7 @@ class Session extends EventEmitter {
   #events
 
   connect() {
-    if (this.#values) fail('ERR_INSPECTOR_ALREADY_CONNECTED', 'The inspector session is already connected')
+    if (this.#values || this.#main) fail('ERR_INSPECTOR_ALREADY_CONNECTED', 'The inspector session is already connected')
     const store = this.#values = new RemoteValues()
     this.#events = new LocalEvents((method, params) => {
       if (store === this.#values) this.#notify(method, params)
@@ -71,13 +80,59 @@ class Session extends EventEmitter {
   }
 
   connectToMainThread() {
-    if (!globalThis.require('node:worker_threads').isMainThread) {
-      fail('ERR_NOT_SUPPORTED', 'Inspection across JavaScript sessions is unavailable')
+    if (!isInspectorWorker()) fail('ERR_INSPECTOR_NOT_WORKER', 'Current thread is not a worker')
+    if (this.#values || this.#main) fail('ERR_INSPECTOR_ALREADY_CONNECTED', 'The inspector session is already connected')
+    // 每次握手使用独立的连接身份，旧连接的回包不能影响重连后的订阅或命令。
+    const state = this.#main = {}
+    try {
+      state.channel = connectMainInspector(
+        notification => queueMicrotask(() => {
+          if (this.#main === state) this.#notify(notification.method, notification.params)
+        }),
+        error => this.#closeMain(state, error),
+      )
+    } catch (error) {
+      this.#main = undefined
+      throw error
     }
-    fail('ERR_INSPECTOR_NOT_WORKER', 'Current thread is not a worker')
+  }
+
+  #closeMain(state, error) {
+    if (state !== this.#main) return
+    this.#main = undefined
+    for (const [task, finish] of this.#pending) {
+      task.settle = undefined
+      process.nextTick(finish, remoteError(error))
+    }
+    this.#pending.clear()
+  }
+
+  #postMain(state, method, input, finish) {
+    const task = {}
+    task.settle = (error, value) => {
+      if (!this.#pending.delete(task)) return
+      task.settle = undefined
+      finish(error ? remoteError(error) : null, value)
+    }
+    this.#pending.set(task, finish)
+    try {
+      state.channel.post(method, input, (error, value) => {
+        queueMicrotask(() => task.settle?.(error, value))
+      })
+    } catch (error) {
+      this.#pending.delete(task)
+      task.settle = undefined
+      throw error
+    }
   }
 
   disconnect() {
+    const state = this.#main
+    if (state) {
+      this.#closeMain(state)
+      state.channel.disconnect()
+      return
+    }
     if (!this.#values) return
     this.#disable()
     this.#consoleEnabled = false
@@ -97,11 +152,11 @@ class Session extends EventEmitter {
   }
 
   #notify(method, params) {
-    const store = this.#values
+    const store = this.#values ?? this.#main
     const notification = { method, params }
     try {
       this.emit(method, notification)
-      if (store === this.#values) this.emit('inspectorNotification', notification)
+      if (store === (this.#values ?? this.#main)) this.emit('inspectorNotification', notification)
     } catch (error) {
       process.emitWarning(error)
     }
@@ -265,6 +320,9 @@ class Session extends EventEmitter {
       case 'Runtime.disable':
         this.#disable()
         break
+      case 'Runtime.runIfWaitingForDebugger':
+        // 本地会话已经处于运行状态，尚未等待调试器时该命令直接确认。
+        break
       case 'Runtime.evaluate':
         return this.#execute(params, finish, false)
       case 'Runtime.callFunctionOn':
@@ -310,17 +368,22 @@ class Session extends EventEmitter {
     }
     if (params && (typeof params !== 'object' || Array.isArray(params))) invalidArgumentType('params', 'of type object', params)
     if (callback && typeof callback !== 'function') invalidArgumentType('callback', 'of type function', callback)
-    if (!this.#values) fail('ERR_INSPECTOR_NOT_CONNECTED', 'Session is not connected')
+    const main = this.#main
+    if (!this.#values && !main) fail('ERR_INSPECTOR_NOT_CONNECTED', 'Session is not connected')
     // 通过 JSON 值传递参数，调用方持有的对象只有使用会话返回的 objectId 才能按引用访问。
     const input = JSON.parse(JSON.stringify(params || {}))
     const finish = (error, result) => {
       if (!callback) return
       try {
-        if (error) callback(error.code === 'ERR_INSPECTOR_COMMAND' ? error : commandError('Internal error', -32603))
+        if (error) callback(main || error.code === 'ERR_INSPECTOR_COMMAND' ? error : commandError('Internal error', -32603))
         else callback(null, result)
       } catch (failure) {
         process.emitWarning(failure)
       }
+    }
+    if (main) {
+      if (main !== this.#main) fail('ERR_INSPECTOR_NOT_CONNECTED', 'Session is not connected')
+      return this.#postMain(main, method, input, finish)
     }
     try {
       const result = this.#command(method, input, finish)

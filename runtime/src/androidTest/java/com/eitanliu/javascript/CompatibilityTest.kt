@@ -50,6 +50,9 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
         try {
             JavaScriptRuntime.connect(context).use { runtime ->
                 val options = SessionOptions(
+                    allowWorkerInspector = if (script == "host-contracts/parity-inspector-worker.js") {
+                        { worker -> worker.evaluate }
+                    } else null,
                     timeoutMillis = if (script.endsWith("parity-x509.js")) 45_000 else 10_000,
                     memoryFileSystem = memory,
                     fileAccess = root?.takeUnless { memory }?.let {
@@ -85,6 +88,9 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                     } else null,
                 )
                 runtime.openSession(options).use { session ->
+                    if (script == "host-contracts/parity-inspector-protocol.js") {
+                        session.execute("process.execArgv.push('--experimental-network-inspection', '--experimental-storage-inspection')")
+                    }
                     assertEquals(script, "ok", session.execute(source))
                 }
             }

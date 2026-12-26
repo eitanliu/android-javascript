@@ -10,6 +10,8 @@ import { packWorkerData, unpackWorkerData } from './worker-data'
 import { SharedLink } from './worker-memory'
 import { installWorkerStdio, workerStdio } from './worker-stdio'
 import { SHARE_ENV, workerEnvironment } from './worker-environment'
+import { workerArguments } from './startup-options'
+import { inspectorPeer, loaderThread } from './worker-inspector'
 import { isMarkedAsUntransferable, markAsUncloneable, markAsUntransferable, portTransfers } from './transfer'
 
 function fileName(file, evaluate) {
@@ -37,12 +39,14 @@ function workerClass(request, enabled, environment, owner, variables) {
     #done = Promise.withResolvers()
     #shared = new SharedLink()
     #stdio
+    #inspector
 
-    constructor(filename, options = {}) {
+    constructor(filename, options = {}, origin) {
       super()
       const entry = fileName(filename, options.eval)
       if (options.name != null && typeof options.name !== 'string') invalidArgumentType('options.name', 'of type string', options.name)
       if (options.argv != null && !Array.isArray(options.argv)) invalidArgumentType('options.argv', 'an instance of Array', options.argv)
+      const execArgv = workerArguments(process, options.execArgv)
       const scriptEnv = options.env
       const shareEnv = scriptEnv === SHARE_ENV
       if (!shareEnv && scriptEnv != null && typeof scriptEnv !== 'object') {
@@ -61,9 +65,9 @@ function workerClass(request, enabled, environment, owner, variables) {
       // 桥请求编号只在本 isolate 内唯一。配对父会话编号与本地创建序号，构造函数即可同步交付线程编号。
       const diagonal = owner + ordinal++
       this.#threadId = diagonal * (diagonal + 1) / 2 + owner + 1
-      const start = request('worker', ['start', {
+      const start = request('worker', [origin === loaderThread ? 'startLoader' : 'start', {
         entry, evaluate: !!options.eval, name: this.#name, env, argv, data, pid: process.pid, stdin: !!options.stdin,
-        threadId: this.#threadId, shareEnv,
+        threadId: this.#threadId, shareEnv, execArgv,
       }], data.buffers)
       if (shareEnv) variables.share()
       this.#id = start.id
@@ -94,6 +98,10 @@ function workerClass(request, enabled, environment, owner, variables) {
           }
           try {
             if (event === 'online') this.emit('online')
+            else if (event === 'inspector') {
+              this.#inspector ??= inspectorPeer(this.#id)
+              this.#inspector.processCommand(data)
+            }
             else if (event === 'stdout' || event === 'stderr') this.#stdio.accept(event, buffers)
             else if (event === 'message') this.emit('message', unpackWorkerData(data, this.#shared, buffers))
             else if (event === 'error') this.emit('error', typeof data === 'string' ? new Error(data) : unpackWorkerData(data, undefined, buffers))
@@ -104,6 +112,7 @@ function workerClass(request, enabled, environment, owner, variables) {
       } catch (error) {
         this.emit('error', error)
       } finally {
+        this.#inspector?.close()
         this.#stdio.close()
         this.#shared.close()
         this.#reference.stop()

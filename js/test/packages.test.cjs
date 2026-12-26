@@ -7,6 +7,55 @@ const sandbox = require('./sandbox.cjs')
 const workspace = require('./audit/workspace.cjs')
 const readRelease = require('./audit/release.cjs')
 
+// 直接求值和 ESM 入口都不创建 CommonJS 主模块，默认的运行库身份也不因导入 node:process 改变。
+test('sessionEntryAndReleaseIdentity', async t => {
+  for (const memoryFileSystem of [false, true]) {
+    const run = await sandbox({
+      'plain.mjs': "import process from 'node:process'; export const main = typeof process.mainModule",
+      'start.cjs': 'module.exports = require.main === module && process.mainModule === module',
+    }, {}, { memoryFileSystem })
+    t.after(run.close)
+    assert.deepEqual(JSON.parse(await run(`
+      const ns = await import('node:process')
+      const d = Object.getOwnPropertyDescriptor(require, 'main')
+      ;[ns.default === process, ns.release === process.release, ns.versions === process.versions,
+        Object.keys(ns.release), ns.release.name, ns.version, process.platform, typeof process.mainModule,
+        typeof require.main, d.enumerable, d.writable, d.configurable]
+    `, true)), [true, true, true, ['name'], 'android-javascript', '', 'android', 'undefined', 'undefined', true, true, true])
+    assert.equal(await run("require('node:module').runMain('plain.mjs')"), '{"main":"undefined"}')
+    assert.equal(await run('typeof process.mainModule'), 'undefined')
+    assert.equal(await run("require('node:module').runMain('start.cjs')"), 'true')
+    assert.equal(await run('require.main === process.mainModule && require.main.loaded'), 'true')
+  }
+})
+
+// 公开属性可删除或由脚本自建，但默认警告输出只受启动时的选项控制。
+test('sessionWarningStartupFlag', async t => {
+  for (const noProcessWarnings of [false, true]) {
+    const run = await sandbox({}, {}, { noProcessWarnings })
+    t.after(run.close)
+    const result = await run(`
+      const messages = []
+      const own = Object.hasOwn(process, 'noProcessWarnings')
+      const args = process.execArgv.slice()
+      const prior = console.warn
+      try {
+        console.warn = message => messages.push(message)
+        if (own) delete process.noProcessWarnings
+        else process.noProcessWarnings = true
+        process.emitWarning('warning probe')
+        await new Promise(done => setImmediate(done))
+      } finally {
+        console.warn = prior
+      }
+      ;[own, args, messages]
+    `, true)
+    assert.deepEqual(JSON.parse(result), noProcessWarnings
+      ? [true, ['--no-warnings'], []]
+      : [false, [], ['Warning: warning probe']])
+  }
+})
+
 // 同时打开默认和兼容会话。npm 依赖可读目标版本，修改一个会话的可配置属性不影响另一个会话。
 test('nodeReleaseMetadata', async t => {
   const sources = { 'node_modules/runtime-info/index.js': 'module.exports = ' + readRelease }

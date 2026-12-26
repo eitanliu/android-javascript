@@ -1,3 +1,5 @@
+import { loaderThread } from './worker-inspector'
+
 // 这个入口通过 Worker 的 eval 选项在独立系统会话运行。所有依赖由该会话提供，
 // 不捕获父加载器中的对象，也不在父线程执行注册的钩子源码。
 function hookThread(load, importModule) {
@@ -139,7 +141,7 @@ function restoreError(details) {
 
 export function hookWorker(Worker, delegate) {
   const source = '(' + hookThread.toString() + ')(require, name => import(name))'
-  const thread = new Worker(source, { eval: true, name: 'ModuleLoader' })
+  const thread = new Worker(source, { eval: true, name: 'ModuleLoader' }, loaderThread)
   let sequence = 0
   let stopped
   const pending = new Map()

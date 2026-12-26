@@ -7,6 +7,7 @@ import { accessors, lazy } from './properties'
 import { processConfiguration } from './signals'
 import { queueCallback } from './bridge'
 import { invalidArgumentType, processOperations } from './platform-operations'
+import { configureArguments, warningsSuppressed } from './startup-options'
 
 function output(write) {
   return new Writable({
@@ -70,7 +71,7 @@ function warningEmitter(owner) {
       if (owner.throwDeprecation) return owner.nextTick(() => { throw warning })
     }
     owner.nextTick(() => {
-      if (!owner.emit('warning', warning) && !owner.noProcessWarnings) {
+      if (!owner.emit('warning', warning) && !warningsSuppressed(owner)) {
         console.warn(Error.prototype.toString.call(warning))
       }
     })
@@ -92,7 +93,7 @@ function releaseInfo(process, enabled) {
 
 export function environment({
   arch = 'unknown', release = '', parallelism = 1, heapBytes = 0, priority = 0, sessionId = 1, tlsAlpn = false, tlsBoringSslVersion,
-  useNodeReleaseMetadata = false,
+  useNodeReleaseMetadata = false, noProcessWarnings = false, worker,
 }, constants) {
   const uptime = () => performance.now() / 1000
   const process = Object.assign(processConfiguration(new SessionProcess()), {
@@ -130,6 +131,7 @@ export function environment({
     memoryUsage: () => ({ heapTotal: heapBytes }),
   })
   process.emitWarning = warningEmitter(process)
+  configureArguments(process, worker?.execArgv ?? (noProcessWarnings ? ['--no-warnings'] : []))
   releaseInfo(process, useNodeReleaseMetadata)
   installEnvironmentGlobals(diagnosticModules.perf_hooks, { arch, parallelism, version: process.version })
   Object.defineProperties(process, {

@@ -44,6 +44,7 @@ import { execute } from './execute'
 import { accessors, constructorNames, lazy } from './properties'
 import { BroadcastChannel, MessageChannel, MessagePort } from './message-channel'
 import { workerThreads, startWorker } from './worker-threads'
+import { mainThreadInspector } from './worker-inspector'
 import { workerLocks } from './worker-locks'
 import { installNavigatorLocks } from './navigator'
 import { installWasmModules } from './wasm-modules'
@@ -89,6 +90,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     sources = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes)))
   }
   const request = connect(await android.getNamedPort('runtime'))
+  mainThreadInspector(request, system, inspector.Session)
   const host = Object.create(null)
   for (const name of functions) {
     host[name] = (...args) => request('call', [name, args]).promise

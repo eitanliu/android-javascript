@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { inspectorEventFlags } from './protocol.mjs'
 
 // 只登记脚本实际调用或断言的公开路径。模块别名、未调用的继承方法和未启用的实验分支不随之计入。
 function paths(module, type, names) {
@@ -26,6 +27,11 @@ function inspectorEvents(module) {
 }
 
 export const runtimeEvidence = {
+  'parity-inspector-worker': {
+    'node:worker_threads.Worker': 'constructor',
+    ...paths('inspector.Session.prototype', 'call', 'connectToMainThread post disconnect'),
+    ...paths('inspector/promises.Session.prototype', 'call', 'connectToMainThread post disconnect'),
+  },
   'parity-worker-delivery': {
     'node:worker_threads.Worker': 'constructor',
     'node:worker_threads.Worker.prototype.postMessage': 'event',
@@ -60,6 +66,14 @@ export const runtimeEvidence = {
   'parity-inspector-events': {
     ...inspectorEvents('inspector'),
     ...inspectorEvents('inspector/promises'),
+  },
+  'parity-inspector-protocol': {
+    ...paths('inspector', 'event', 'Network DOMStorage'),
+    ...paths('inspector/promises', 'event', 'Network DOMStorage'),
+    ...paths('inspector.Session.prototype', 'call', 'connect post disconnect'),
+    ...paths('inspector/promises.Session.prototype', 'call', 'connect post disconnect'),
+    ...paths('inspector.Session.prototype', 'event', 'on'),
+    ...paths('inspector/promises.Session.prototype', 'event', 'on'),
   },
   'parity-inspector-session': {
     ...paths('inspector', 'value', 'console Network NetworkResources DOMStorage'),
@@ -137,6 +151,8 @@ export const runtimeEvidence = {
 
 // host-contracts 的同名文件验证真正的本地加载，必须与仅验证注册失败的契约分开。
 const hostFiles = new Map([
+  ['parity-inspector-worker', 'parity-inspector-worker'],
+  ['parity-inspector-protocol', 'parity-inspector-protocol'],
   ['parity-worker-delivery', 'parity-worker-delivery'],
   ['parity-module-register', 'parity-module-register'],
   ['parity-memory-module-register-files', 'parity-memory-module-register'],
@@ -166,6 +182,8 @@ export async function runtimeCases() {
       source: source + "\nreturn 'ok'",
     }
     if (name.startsWith('parity-memory-')) item.mode = 'memory'
+    if (name === 'parity-inspector-worker') item.mode = 'worker-inspector'
+    if (name === 'parity-inspector-protocol') item.flags = [...inspectorEventFlags]
     cases.push(item)
   }
   return cases

@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { AndroidAdapter } from './android.mjs'
+import { writeAudit } from './audit.mjs'
 import { ecosystemCases } from './ecosystem.mjs'
 import { fileEvidenceCases } from './file-evidence.mjs'
 import { processModeCases } from './process-modes.mjs'
@@ -124,6 +125,9 @@ if (target) {
     comparison: compareReflection(reference.snapshot, target.snapshot),
     tests, referenceResults: reference.results, targetResults: target.results, baseline, gapBaseline,
     structureSummary: surface.summary, structureEvidence: surface.evidence, metadata: details,
+  })
+  await writeAudit(directory, {
+    report, baseline, gapBaseline, boundaries: report.tests.filter(test => test.category === 'boundary'),
   })
   const { behavior } = report.summary
   console.log(JSON.stringify(report.summary))

@@ -5,7 +5,7 @@ import { commandError, parameter } from './inspector-values'
 const network = new Set()
 const storage = new Set()
 const resources = new Map()
-const stores = new Map()
+const storageSessions = new Set()
 const enabled = flag => process.execArgv.includes('--experimental-' + flag)
 
 function fields(input, required, origin = 'event') {
@@ -53,6 +53,12 @@ function networkEvent(name, params) {
     }
   } else if (name === 'loadingFailed') {
     Object.assign(event, fields(params, ['type', 'errorText']))
+    for (const target of network) target.bodies.delete(id)
+  } else if (name === 'loadingFinished') {
+    for (const target of network) {
+      const body = target.bodies.get(id)
+      if (body) body.finished = true
+    }
   } else if (name === 'webSocketCreated') {
     Object.assign(event, fields(params, ['url']))
   } else if (name === 'webSocketHandshakeResponseReceived') {
@@ -63,10 +69,14 @@ function networkEvent(name, params) {
 }
 
 function storageEvent(name, params) {
-  if (!storage.size || !enabled('storage-inspection')) return
+  if (!storageSessions.size || !enabled('storage-inspection')) return
   if (name === 'registerStorage') {
     const { isLocalStorage, storageMap } = fields(params, ['isLocalStorage', 'storageMap'])
-    stores.set(isLocalStorage, new Map(Object.entries(storageMap)))
+    // 注册更新连接自己的快照，即使尚未订阅通知。增删事件本身不改变快照中的内容。
+    for (const target of storageSessions) {
+      const store = target.stores.get(isLocalStorage)
+      for (const [key, value] of Object.entries(storageMap)) store.set(key, value)
+    }
     return
   }
   const { storageId } = fields(params, ['storageId'])
@@ -74,11 +84,8 @@ function storageEvent(name, params) {
   if (name !== 'domStorageItemsCleared') Object.assign(event, fields(params, ['key']))
   if (name === 'domStorageItemUpdated') Object.assign(event, fields(params, ['oldValue']))
   if (name === 'domStorageItemAdded' || name === 'domStorageItemUpdated') Object.assign(event, fields(params, ['newValue']))
-  const store = stores.get(event.storageId.isLocalStorage)
-  if (name === 'domStorageItemsCleared') store?.clear()
-  else if (name === 'domStorageItemRemoved') store?.delete(event.key)
-  else store?.set(event.key, event.newValue)
-  send(storage, 'DOMStorage.' + name, event)
+  // Node 的存储域开关控制查询。开启实验功能后，显式通知仍会送达所有已连接的会话。
+  send(storageSessions, 'DOMStorage.' + name, event)
 }
 
 function events(names, dispatch) {
@@ -122,6 +129,12 @@ export class LocalEvents {
 
   constructor(notify) {
     this.notify = notify
+    if (enabled('storage-inspection')) this.attachStorage()
+  }
+
+  attachStorage() {
+    this.stores ??= new Map([[true, new Map()], [false, new Map()]])
+    storageSessions.add(this)
   }
 
   disconnect() {
@@ -129,7 +142,8 @@ export class LocalEvents {
     storage.delete(this)
     this.bodies.clear()
     this.#offsets.clear()
-    if (!storage.size) stores.clear()
+    storageSessions.delete(this)
+    this.stores?.clear()
   }
 
   command(method, params) {
@@ -139,16 +153,20 @@ export class LocalEvents {
     }
     if (method === 'Network.disable') {
       network.delete(this)
-      this.bodies.clear()
       return {}
     }
     if (method === 'Network.getRequestPostData' || method === 'Network.getResponseBody') {
-      const body = this.bodies.get(parameter(params.requestId))
+      const id = parameter(params.requestId)
+      const body = this.bodies.get(id)
+      if (!body) throw commandError('Request not found', -32602)
       const request = method === 'Network.getRequestPostData'
-      const chunks = request ? body?.sent : body?.received
-      if (!chunks?.length) throw commandError('Request not found', -32602)
-      const bytes = Buffer.concat(chunks)
-      if (request) return { postData: new TextDecoder(body.encoding || 'utf-8').decode(bytes) }
+      if (request) {
+        if (!body.encoding) throw commandError('Unable to serialize binary request body')
+        return { postData: new TextDecoder(body.encoding).decode(Buffer.concat(body.sent)) }
+      }
+      if (!body.finished) throw commandError('Response data is not finished yet', -32602)
+      const bytes = Buffer.concat(body.received)
+      this.bodies.delete(id)
       if (body.charset) return { body: new TextDecoder(body.charset).decode(bytes), base64Encoded: false }
       return { body: bytes.toString('base64'), base64Encoded: true }
     }
@@ -176,6 +194,7 @@ export class LocalEvents {
     }
     if (enabled('storage-inspection')) {
       if (method === 'DOMStorage.enable') {
+        this.attachStorage()
         storage.add(this)
         return {}
       }
@@ -184,8 +203,8 @@ export class LocalEvents {
         return {}
       }
       if (method === 'DOMStorage.getDOMStorageItems') {
-        const store = stores.get(params.storageId?.isLocalStorage)
-        if (!store) throw commandError('Storage not found')
+        const store = this.stores?.get(parameter(params.storageId?.isLocalStorage, 'boolean'))
+        if (!storage.has(this)) throw commandError('DOMStorage domain is not enabled')
         return { entries: [...store] }
       }
     }

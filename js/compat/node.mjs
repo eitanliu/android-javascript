@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runtimeVersion, unavailable, validateCases } from './protocol.mjs'
+import { eventFlags, runtimeVersion, unavailable, validateCases } from './protocol.mjs'
 
 const entry = fileURLToPath(new URL('./node-entry.cjs', import.meta.url))
 
@@ -30,6 +30,7 @@ export class NodeReferenceAdapter {
       const output = join(folder, 'result.json')
       const flags = test.denyChildren ? ['--permission', '--allow-fs-read=' + entry, '--allow-fs-write=' + output] : []
       if (test.flags?.includes('--pending-deprecation')) flags.push('--pending-deprecation')
+      flags.push(...eventFlags(test))
       const start = performance.now()
       const child = spawn(process.execPath, ['--no-warnings', ...flags, entry], {
         cwd, env: { HOME: folder, TMPDIR: folder, TEMP: folder, TMP: folder, TZ: 'UTC' },

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { posix } from 'node:path'
-import { unavailable, validateCases } from './protocol.mjs'
+import { eventFlags, unavailable, validateCases } from './protocol.mjs'
 
 const application = 'com.eitanliu.javascript.test'
 const component = application + '/androidx.test.runner.AndroidJUnitRunner'
@@ -21,6 +21,7 @@ export function deviceSource(test) {
   ` : ''
   const setup = test.id.startsWith('reflect/') ? '' : `
     Object.assign(process.env, ${JSON.stringify(test.env ?? {})})
+    process.execArgv.push(...${JSON.stringify(eventFlags(test))})
     process.argv = [process.execPath, ${filename}, ...${JSON.stringify(test.args ?? [])}]
     // 与原生 --no-warnings 对齐。warning 事件继续交给测试监听器，普通 stderr 仍完整采集。
     process.on('warning', () => {})
