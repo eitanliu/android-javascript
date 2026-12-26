@@ -128,7 +128,7 @@ class Dirent {
   }
 }
 
-export function fileSystem(request, root) {
+export function fileSystem(request, root, mounted = false) {
   const views = request.fileViews = fileViews()
   let cwd = '/'
   process.cwd = () => cwd
@@ -139,6 +139,10 @@ export function fileSystem(request, root) {
     return name.startsWith(root + '/') ? name.slice(root.length) : name
   }
   if (root) request.virtualPath = virtual
+  function createdPath(input, file) {
+    if (mounted) return path.join(root, file)
+    return rawPath(input).startsWith('/') ? file : pathModules.path.relative(cwd, file)
+  }
   function filename(value) {
     const name = virtual(rawPath(value))
     if (!name) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT', path: name })
@@ -223,7 +227,7 @@ export function fileSystem(request, root) {
     async mkdir(path, options) {
       const mode = typeof options === 'number' || typeof options === 'string' ? options : options?.mode
       const first = await perform('mkdir', path, !!options?.recursive, creationMode(mode ?? 0o777))
-      if (first != null) return rawPath(path).startsWith('/') ? first : pathModules.path.relative(cwd, first)
+      if (first != null) return createdPath(path, first)
     },
     async unlink(path) {
       await perform('unlink', path)
@@ -301,7 +305,7 @@ export function fileSystem(request, root) {
     },
     async mkdtemp(prefix, options) {
       const value = await perform('mkdtemp', rawPath(prefix) || './')
-      const result = rawPath(prefix).startsWith('/') ? value : path.relative(cwd, value)
+      const result = createdPath(prefix, value)
       return encoding(options) === 'buffer' ? Buffer.from(result) : result
     },
     async cp(src, dest, options, sync = false, ancestors = new Set()) {

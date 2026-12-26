@@ -43,7 +43,10 @@ export function fileHandles(fs, request, filename, ready) {
       await ready()
       const local = op === 'open' ? request.fileViews.lookup(op, fd, args) : request.fileViews.handle(op, fd, args)
       if (local !== undefined) return local
-      return await request('file', [op, fd, ...args]).promise
+      const result = await request('file', [op, fd, ...args]).promise
+      if (op === 'open') request.mountDescriptors?.add(result)
+      if (op === 'close') request.mountDescriptors?.delete(fd)
+      return result
     } catch (error) {
       error.syscall = op
       if (/^E[A-Z0-9_]+$/.test(error.message)) {

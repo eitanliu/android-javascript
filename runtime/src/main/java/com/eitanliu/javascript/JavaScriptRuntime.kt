@@ -75,6 +75,8 @@ data class WorkerInspectorRequest(
  * 目录写入在交付结果前完成，错误由本轮求值报告。取消或强制关闭不能保证生成最后一份文件。
  * useProcessFileOwner 仅在内存卷和 processAccess.identity 同时开启时可用。
  * 启用后以应用的有效用户和组创建和访问内存文件。文件仍只属于当前会话，关闭后释放，不授予磁盘访问权。
+ * fileMount 在内存卷的指定绝对路径挂载 fileAccess 目录。挂载目录必须为空，宿主权限仍由 fileAccess 决定。
+ * 路径异步读写直接访问磁盘，Worker 不继承挂载。打开失败、取消或关闭会话时释放句柄，已完成的写入保留。
  */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),
@@ -96,6 +98,7 @@ data class SessionOptions(
     val inspectorLoopbackPort: Int? = null,
     val coverageDirectory: String? = null,
     val useProcessFileOwner: Boolean = false,
+    val fileMount: String? = null,
 ) {
     init {
         require(timeoutMillis >= 0 && heapBytes >= 0)
@@ -104,7 +107,14 @@ data class SessionOptions(
             require(coverageDirectory.isNotEmpty()) { "Expected a coverage directory" }
             require(memoryFileSystem || fileAccess?.writable == true) { "Coverage requires a writable volume" }
         }
-        require(!memoryFileSystem || fileAccess == null) { "Choose either in-memory files or a host directory" }
+        if (fileMount == null) {
+            require(!memoryFileSystem || fileAccess == null) { "Choose either in-memory files or a host directory" }
+        } else {
+            require(memoryFileSystem && fileAccess != null) { "A mount requires both volumes" }
+            require(fileMount.startsWith('/') && '\u0000' !in fileMount &&
+                fileMount.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." }
+            ) { "Invalid mount path" }
+        }
         require(!useProcessFileOwner || memoryFileSystem && processAccess.identity) {
             "Process file ownership requires an in-memory volume and identity access"
         }
@@ -400,6 +410,7 @@ private class Session(
                 if (manager != null) put("tlsTrustedRoots", trustedRoots(manager))
                 put("tlsCustomContext", ssl !== SSLContext.getDefault())
                 put("memoryFileSystem", options.memoryFileSystem)
+                options.fileMount?.let { put("fileMount", it) }
                 put("useProcessFileOwner", options.useProcessFileOwner)
                 put("testFileAccess", options.fileAccess != null)
                 options.fileAccess?.exposedRoot?.let { put("fileRoot", it) }

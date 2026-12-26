@@ -21,6 +21,74 @@ import java.util.concurrent.atomic.AtomicInteger
 class NodeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 挂载只转发授权路径。卷内文件保持同步，磁盘文件立即可见，跨卷操作不能误改同名文件。
+    @Test
+    fun mountDirectoryInMemory() = runBlocking {
+        val dir = Files.createTempDirectory(context.cacheDir.toPath(), "mount-").toFile()
+        try {
+            val options = SessionOptions(
+                modules = mapOf("local.cjs" to "module.exports = 42"),
+                fileAccess = FileAccess(dir, writable = true),
+                memoryFileSystem = true,
+                fileMount = "/work",
+            )
+            assertThrows(IllegalArgumentException::class.java) { options.copy(fileMount = "/") }
+            assertThrows(IllegalArgumentException::class.java) { options.copy(fileMount = "/work/../other") }
+            assertThrows(IllegalArgumentException::class.java) { options.copy(fileAccess = null) }
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val result = session.execute(
+                        """
+                        const fs = require('node:fs')
+                        const io = fs.promises
+                        const assert = require('node:assert/strict')
+                        assert.equal(require('./local.cjs'), 42)
+                        fs.writeFileSync('/tmp/inside', 'private')
+                        const temp = await io.mkdtemp('/work/sub-')
+                        assert.ok(temp.startsWith('/work/sub-'))
+                        await io.rmdir(temp)
+                        const path = '/work/a.txt'
+                        await io.writeFile(path, 'first')
+                        assert.equal(await io.realpath(path), path)
+                        const fd = fs.openSync(path, 'a')
+                        fs.writeSync(fd, '!')
+                        fs.closeSync(fd)
+                        assert.equal(fs.readFileSync(path, 'utf8'), 'first!')
+                        await assert.rejects(io.rename('/tmp/inside', path), { code: 'EXDEV' })
+                        assert.equal(fs.readFileSync('/tmp/inside', 'utf8'), 'private')
+                        await io.rename(path, '/work/renamed.txt')
+                        const [entry] = await io.readdir('/work', {withFileTypes:true})
+                        assert.equal(entry.name, 'renamed.txt')
+                        assert.equal(entry.isFile(), true)
+                        await new Promise((resolve, reject) => fs.readFile('/work/renamed.txt', 'utf8',
+                          (error, value) => error ? reject(error) : resolve(value)))
+                        """.trimIndent(),
+                    )
+                    assertEquals("first!", result)
+                    assertEquals(listOf("renamed.txt"), dir.list()?.toList())
+                    val file = File(dir, "renamed.txt")
+                    assertEquals("first!", file.readText())
+                    file.writeText("outside")
+                    assertEquals("outside", session.execute("require('fs').readFileSync('/work/renamed.txt', 'utf8')"))
+                }
+                val readOnly = options.copy(fileAccess = FileAccess(dir))
+                runtime.openSession(readOnly).use { session ->
+                    val denied = session.execute(
+                        """
+                        const fs = require('node:fs')
+                        await fs.promises.writeFile('/work/renamed.txt', 'denied').catch(error => error.code)
+                        """.trimIndent(),
+                    )
+                    assertEquals("EACCES", denied)
+                    assertEquals("outside", File(dir, "renamed.txt").readText())
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+        Unit
+    }
+
     // 静态二进制资源按路径懒加载，源码和目录解析不触发读取，内存卷写入后读回新内容。
     @Test
     fun readProjectResources() = runBlocking {

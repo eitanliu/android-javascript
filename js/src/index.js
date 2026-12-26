@@ -23,6 +23,7 @@ import { connect, installTimers, queueCallback } from './bridge'
 import { createLoader } from './modules'
 import { installTestIsolation } from './test-isolation'
 import { installModuleData } from './module-data'
+import { mountDirectory } from './file-mount'
 import { fileSystem, memoryFiles } from './files'
 import { createFetch, Headers, Request, Response } from './fetch'
 import { FormData } from './form-data'
@@ -151,11 +152,16 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   if (!globalThis.crypto) {
     Object.defineProperty(globalThis, 'crypto', { get: () => crypto.webcrypto, enumerable: true, configurable: true })
   }
+  const mounted = system.fileMount ? fileSystem(request, system.fileMount, true) : undefined
   const fs = system.memoryFileSystem
     ? memoryFiles(sources, system.heapBytes, system.moduleLinks, system.wasmFiles, system.useProcessFileOwner && system.identity)
     : fileSystem(request, system.fileRoot)
   if (process.chdir.length !== 1) Object.defineProperty(process.chdir, 'length', { value: 1 })
   const moduleData = installModuleData(fs, request, system)
+  if (mounted) {
+    request.mountDescriptors = new Set()
+    mountDirectory(fs, mounted, system.fileMount, moduleData, request.mountDescriptors)
+  }
   for (const [name, value] of Object.entries(constants)) {
     // fs.constants 只包含 Node 公开的打开方式、文件类型和读写执行权限。
     // Android 的描述符控制位和 setuid 等特殊位仍保留在系统常量表中。

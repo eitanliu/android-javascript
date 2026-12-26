@@ -158,6 +158,7 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 - `SocketAccess(boundSockets = listOf(ListenEndpoint(0)))` 在创建会话时绑定一个回环地址，等待脚本调用 `new net.BoundSocket({ host: '127.0.0.1', port: 0 })` 领取。服务器用 `server.listen(handle)` 或 `server.listen({ handle })` 接管。客户端用 `new net.Socket({ handle })` 接管，连接目标仍需 endpoints 授权。一次预留只能接管一次，关闭会话会释放未使用的预留。
 - `FileAccess` 的 writable 允许写入和删除，links、changeMode、changeOwner 分别控制链接、文件权限位和文件归属。授权 links 后允许跟随根目录内的软链接。绝对目标以授权根为起点，循环链接和越界目标会报错。文件归属和硬链接结果由 Android 文件系统决定。
 - `FileAccess(exposeRealPaths = true)` 允许脚本用 `fs.realpath` 取得授权目录内的实际绝对路径，和命令的工作目录对照，也可将路径传回文件接口。默认返回虚拟路径。此选项不改变逻辑工作目录、模块路径、宿主目录范围或子进程权限。
+- `SessionOptions(memoryFileSystem = true, fileAccess = access, fileMount = "/work")` 将一个宿主目录挂到空的卷内路径。异步路径操作和打开的句柄直接访问宿主文件，其他目录保留在内存。脚本入口支持可识别的同步调用。跨卷重命名与硬链接报 `EXDEV`，不提供跨卷 glob、同步模块搜索或系统进程间文件锁。Worker 和脚本子会话默认不继承挂载。
 - 文件句柄使用会话内编号，改名或同名重建后仍指向原对象，关闭会话后失效。实时授权目录支持可转换的同步方法。使用 `SessionOptions(memoryFileSystem = true)` 时直接操作内存卷，不能与宿主目录并用。两种模式的工作目录和环境变化均限当前会话。
 - 授权目录的 `O_DIRECTORY` 使用当前 ABI 的系统标志，打开普通文件或命名管道报 `ENOTDIR`。命名管道只接受非阻塞打开，避免等待尚未连接的另一端。内存卷使用自身的文件标志。
 - `ProcessAccess(identity = true)` 允许访问应用自身的用户名、用户、组、补充组和应用所有文件的归属。`ProcessAccess(resources = true)` 允许按调用读取应用常驻内存、Java 堆、应用进程与应用主线程的资源计数。

@@ -182,7 +182,9 @@ export function createLoader(sources, builtins, memory, resources = false, links
         return undefined
       }
     }
-    const compiled = prepareCalls(source, depends, module, memory, lookup, lazyReads)
+    // 同时挂载宿主目录时，直接执行的脚本还需要等待磁盘同步调用。卷内模块仍按原同步语义加载。
+    const memoryOnly = memory && !(testFileAccess && lookup)
+    const compiled = prepareCalls(source, depends, module, memoryOnly, lookup, lazyReads)
     if (source.includes('getStore') && source.includes('await')) {
       const contextual = prepareContexts(compiled?.source ?? source, compiled?.name, module)
       if (contextual) return { ...compiled, ...contextual, target: operationTarget }
