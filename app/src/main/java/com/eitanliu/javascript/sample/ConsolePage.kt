@@ -9,8 +9,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -42,6 +42,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
@@ -169,7 +170,10 @@ fun ConsolePage(
     val running = state.finished == null
     val density = LocalDensity.current
     val keyboard = WindowInsets.ime.getBottom(density) > 0
-    val compact = keyboard && with(density) { LocalWindowInfo.current.containerSize.height.toDp() < 500.dp }
+    val insets = WindowInsets.safeDrawing
+    val available = LocalWindowInfo.current.containerSize.height - insets.getTop(density) - insets.getBottom(density)
+    val compact = keyboard && with(density) { available.toDp() < 224.dp }
+    val spacing = if (compact) 2.dp else 8.dp
     val scroll = rememberLazyListState()
     BackHandler(onBack = onBack)
     LaunchedEffect(state.lines.size, state.prompt, state.finished) {
@@ -177,8 +181,8 @@ fun ConsolePage(
     }
     Surface(Modifier.fillMaxSize()) {
         Column(
-            Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = spacing),
+            verticalArrangement = Arrangement.spacedBy(spacing),
         ) {
             if (!compact) Row(verticalAlignment = Alignment.CenterVertically) {
                 ActionIconButton(R.drawable.ic_arrow_back, R.string.console_back, onClick = onBack)
@@ -188,7 +192,12 @@ fun ConsolePage(
             if (!keyboard) Text(stringResource(state.kind.hint), style = type.bodySmall, color = colors.onSurfaceVariant)
             Surface(Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(16.dp), color = colors.surfaceContainer) {
                 SelectionContainer {
-                    LazyColumn(Modifier.padding(12.dp), state = scroll) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = if (compact) 2.dp else 12.dp)
+                            .onSizeChanged { scroll.requestScrollToItem(state.lines.size) },
+                        state = scroll,
+                    ) {
                         items(state.lines) { line -> Text(line, style = mono) }
                         item {
                             if (state.prompt.isNotEmpty()) Text(state.prompt, style = mono, color = colors.primary)
@@ -234,7 +243,8 @@ fun ConsolePage(
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
-                label = { Text(stringResource(R.string.console_command)) },
+                label = if (compact) null else ({ Text(stringResource(R.string.console_command)) }),
+                placeholder = if (compact) ({ Text(stringResource(R.string.console_command)) }) else null,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
                 keyboardActions = KeyboardActions(onSend = { state.submit(onSend) }),
                 trailingIcon = {
