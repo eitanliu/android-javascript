@@ -1,7 +1,7 @@
 import { parse } from 'acorn'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
-import { hostMethod, hostOperation } from './host-sync'
+import { hostMethod, hostOperation, operationTarget } from './host-sync'
 import { contextValues, prepareRealm } from './vm-values'
 import { contextPorts } from './vm-ports'
 
@@ -359,6 +359,9 @@ function nativeError(error) {
   return match ? contextError({ name: match[1], message: match[2], stack: error.message }) : error
 }
 
+// 每个宿主会话初始化一次。REPL 只持有自己创建的上下文，释放接口不挂到公开的 node:vm 对象上。
+export let createReplContext
+
 export function createVM(request) {
   prepareRealm(globalThis)
   const contexts = new WeakMap()
@@ -388,13 +391,17 @@ export function createVM(request) {
     if (options.microtaskMode !== undefined && options.microtaskMode !== 'afterEvaluate') {
       throw Object.assign(new TypeError('Invalid options.microtaskMode'), { code: 'ERR_INVALID_ARG_VALUE' })
     }
+    return initialize(sandbox)
+  }
+
+  function initialize(sandbox, slots) {
     const id = ++sequence
     const suffix = id + '_' + Math.random().toString(36).slice(2)
-    const ports = contextPorts(request, id, sandbox)
+    const ports = slots ? undefined : contextPorts(request, id, sandbox)
     contexts.set(sandbox, {
-      id, ports, helper: '__vmContext' + suffix, binding: '__vmPort' + suffix,
-      ready: false, closed: false, pending: Promise.resolve(),
-      values: contextValues(sandbox, false, ports),
+      id, ports, helper: '__vmContext' + suffix, binding: ports ? '__vmPort' + suffix : null,
+      started: false, ready: false, closed: false, pending: Promise.resolve(),
+      values: contextValues(sandbox, false, ports, slots),
     })
     return sandbox
   }
@@ -405,33 +412,49 @@ export function createVM(request) {
     return state
   }
 
-  async function execute(state, sandbox, script, timeout) {
+  function checkOpen(state) {
     if (state.closed) throw Object.assign(new Error('The VM context is closed'), { code: 'ERR_VM_CONTEXT_CLOSED' })
+  }
+
+  function release(state) {
+    if (state.closed) return
+    state.closed = true
+    state.ports?.dispose()
+    registry?.unregister(state)
+    if (state.started) return close(state.id)
+  }
+
+  async function execute(state, sandbox, script, timeout) {
+    checkOpen(state)
     const { id, helper, values, ports, binding } = state
-    const invoke = (source, limit) => request('context', ['evaluate', id, source, limit, state.ready ? null : binding]).promise
+    const invoke = (source, limit) => {
+      checkOpen(state)
+      state.started = true
+      return request('context', ['evaluate', id, source, limit, state.ready ? null : binding]).promise
+    }
     const input = JSON.stringify(values.pack())
     const program = contextSource(script, helper)
     let output
     try {
       // 只有初次实际执行时才创建子会话。输入是纯数据，编解码器只持有子会话内建能力。
       const init = state.ready ? '' : '(' + prepareRealm.toString() + ')(this);\n' +
-        'const ' + helper + ' = (' + contextValues.toString() + ')(this, true);\n'
+        'const ' + helper + ' = (' + contextValues.toString() + ')(this, true, undefined, ' + !ports + ');\n'
       const { statements, bindings } = programs.get(script)
       const directive = statements.filter(node => node.directive !== undefined).at(-1)
       const initial = directive ? JSON.stringify(directive.expression.value) : ''
-      const setup = init + ports.install(helper, binding) + helper + '.begin(' + initial + ');' +
+      const setup = init + (ports?.install(helper, binding) ?? '') + helper + '.begin(' + initial + ');' +
         helper + '.unpack(' + input + ',' + JSON.stringify(bindings) + '); ""'
       await invoke(setup, state.ready ? timeout : 0)
+      checkOpen(state)
       if (!state.ready) registry?.register(sandbox, id, state)
       state.ready = true
-      ports.activate()
+      ports?.activate()
       output = await invoke(program, timeout)
+      checkOpen(state)
     } catch (error) {
+      if (state.closed) throw error
       if (!state.ready || error.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT' || error.code === 'ERR_VM_CONTEXT_CLOSED') {
-        state.closed = true
-        ports.dispose()
-        registry?.unregister(state)
-        await close(id)
+        await release(state)
       } else {
         // 未捕获错误发生前的赋值和删除也要交回。在引擎仍存活时单独取回状态。
         try {
@@ -464,12 +487,7 @@ export function createVM(request) {
     try {
       return await run(script, context, options)
     } finally {
-      if (sandbox === undefined) {
-        const state = stateFor(context)
-        registry?.unregister(state)
-        state.ports.dispose()
-        if (state.ready && !state.closed) await close(state.id)
-      }
+      if (sandbox === undefined) await release(stateFor(context))
     }
   }
 
@@ -482,6 +500,14 @@ export function createVM(request) {
     if (typeof options === 'string') options = { filename: options }
     return fresh(new Script(code, options), sandbox, options)
   })
+  createReplContext = () => {
+    const slots = new Map()
+    const context = initialize(Object.create(null), slots)
+    return {
+      context, slots, evaluate: operationTarget(runInContext),
+      close: () => release(stateFor(context)),
+    }
+  }
   const methods = {
     runInContext: hostMethod('runInContext', function (sandbox, options) {
       return run(this, sandbox, options)

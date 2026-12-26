@@ -97,6 +97,35 @@ export async function ecosystemCases() {
     `, ['node:process.release', 'node:process.version', 'node:process.versions'], {
       platformReason: '默认使用系统引擎身份，未启用 Node 发行信息覆盖',
     }),
+    caseOf('platform', 'repl-history-tail', `
+      const fs = require('node:fs/promises')
+      const { PassThrough } = require('node:stream')
+      const { once } = require('node:events')
+      const input = new PassThrough()
+      const session = require('node:repl').start({
+        input, output: new PassThrough(), terminal: false,
+        eval(code, context, filename, callback) { callback() },
+      })
+      const file = 'rewrite.history'
+      try {
+        await fs.writeFile(file, 'longer record\\nobsolete')
+        await new Promise((resolve, reject) => {
+          session.setupHistory(file, error => error ? reject(error) : resolve())
+        })
+        session.history = ['短']
+        const flushed = once(session, 'flushHistory')
+        input.write('line\\n')
+        await flushed
+        const text = await fs.readFile(file, 'utf8')
+        if (!text.startsWith('短')) throw new Error('Missing history update')
+        return { bytes: Buffer.byteLength(text), complete: text === '短' }
+      } finally {
+        session.close()
+      }
+    `, ['node:repl.REPLServer.prototype.setupHistory'], {
+      mode: 'files',
+      platformReason: 'Node.js 24.24.0 较短的历史覆盖可能保留旧尾部。当前会话按最新内容的字节数截短，避免留下已删除记录',
+    }),
     caseOf('platform', 'vm-port-realm', `
       const { MessageChannel, moveMessagePortToContext } = require('node:worker_threads')
       const vm = require('node:vm')

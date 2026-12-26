@@ -27,6 +27,15 @@ function inspectorEvents(module) {
 }
 
 export const runtimeEvidence = {
+  'parity-repl-context': {
+    'node:repl.start': 'call',
+    'node:repl.REPLServer': 'constructor',
+    'node:vm.isContext': 'call',
+  },
+  'parity-repl-history': {
+    'node:repl.start': 'call',
+    'node:repl.REPLServer.prototype.setupHistory': 'call',
+  },
   'parity-inspector-worker': {
     'node:worker_threads.Worker': 'constructor',
     ...paths('inspector.Session.prototype', 'call', 'connectToMainThread post disconnect'),
@@ -157,6 +166,8 @@ export const runtimeEvidence = {
 
 // host-contracts 的同名文件验证真正的本地加载，必须与仅验证注册失败的契约分开。
 const hostFiles = new Map([
+  ['parity-repl-context', 'parity-repl-context'],
+  ['parity-repl-history', 'parity-repl-history'],
   ['parity-memory-v8-coverage', 'parity-memory-v8-coverage'],
   ['parity-inspector-worker', 'parity-inspector-worker'],
   ['parity-inspector-protocol', 'parity-inspector-protocol'],
@@ -189,6 +200,13 @@ export async function runtimeCases() {
       source: source + "\nreturn 'ok'",
     }
     if (name.startsWith('parity-memory-')) item.mode = 'memory'
+    if (name === 'parity-repl-history') item.mode = 'files'
+    if (name === 'parity-repl-context') {
+      item.verifiedBranches = {
+        'node:repl.start': 'isolated-default-eval',
+        'node:repl.REPLServer': 'isolated-default-eval',
+      }
+    }
     if (name === 'parity-inspector-worker') item.mode = 'worker-inspector'
     if (name === 'parity-inspector-protocol') item.flags = [...inspectorEventFlags]
     if (name === 'parity-memory-v8-coverage') {

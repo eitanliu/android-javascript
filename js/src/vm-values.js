@@ -4,7 +4,7 @@ export function prepareRealm(root) {
 }
 
 // 函数源码也在独立 isolate 中执行。只依赖 ECMAScript 内建对象，不捕获会话端口或宿主模块。
-export function contextValues(root, remote, ports) {
+export function contextValues(root, remote, ports, slots) {
   const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf, hasOwn, getOwnPropertyNames, getOwnPropertySymbols } = Object
   const { stringify } = JSON
   const original = new Set(remote ? getOwnPropertyNames(root) : [])
@@ -39,6 +39,22 @@ export function contextValues(root, remote, ports) {
   const variables = new Map()
   let input
   let sequence = 0
+
+  // 只同步 REPL 自己管理的两个结果槽。子端访问器在子端构造，不传入宿主函数或任意 getter。
+  if (remote && slots) {
+    slots = new types.Map()
+    for (const key of ['_', '_error']) {
+      const slot = { get: () => slot.value, changed: false }
+      slots.set(key, slot)
+      defineProperty(root, key, {
+        configurable: true, get: slot.get,
+        set(value) {
+          slot.value = value
+          slot.changed = true
+        },
+      })
+    }
+  }
 
   function remember(id, value) {
     ids.set(value, id)
@@ -132,6 +148,11 @@ export function contextValues(root, remote, ports) {
         if (tag === 'view' && data[0] && +key >= 0 && +key < data[3] && '' + (+key) === key) continue
         if (value === root && original.has(key) && !managed.has(key)) continue
         const property = getOwnPropertyDescriptor(value, key)
+        const slot = value === root && slots && slots.get(key)
+        if (slot && property?.get === slot.get) {
+          entries.push([key, ref(slot.get()), 4, !!slot.changed])
+          continue
+        }
         if (tag === 'error' && key === 'stack' && stackGetter && property?.get === stackGetter) {
           entries.push([key, ref(stackGetter.call(value)), attributes(property) | 1])
           continue
@@ -221,8 +242,16 @@ export function contextValues(root, remote, ports) {
         value.clear()
         for (const item of data) value.add(deref(item))
       }
-      for (const [key, item, attributesMask] of entries) {
+      for (const [key, item, attributesMask, assigned] of entries) {
         const next = deref(item)
+        const slot = value === root && slots && slots.get(key)
+        if (slot && assigned !== undefined) {
+          if (remote) {
+            slot.value = next
+            slot.changed = false
+          } else if (assigned) slot.set(next)
+          continue
+        }
         const property = getOwnPropertyDescriptor(value, key)
         const binding = value === root && variables.get(key)
         if (binding) binding.hidden = false

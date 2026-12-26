@@ -3,11 +3,14 @@ import { inspect } from 'node-inspect-extracted'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 import { readline } from './readline'
+import { createReplContext } from './vm'
+import { historyFile } from './repl-history'
 
 const REPL_MODE_SLOPPY = Symbol('repl-sloppy')
 const REPL_MODE_STRICT = Symbol('repl-strict')
 const syntax = { ecmaVersion: 'latest', allowAwaitOutsideFunction: true }
 let sequence = 0
+const localContexts = new WeakMap()
 
 function unsupported(message) {
   throw Object.assign(new Error(message), { code: 'ERR_NOT_SUPPORTED' })
@@ -40,15 +43,12 @@ function writer(value) {
 writer.options = { ...inspect.defaultOptions, showProxy: true, colors: false }
 
 function evaluate(code, context, filename, callback) {
-  if (!this.useGlobal || context !== globalThis) unsupported('An isolated REPL requires a custom eval function')
+  const local = localContexts.get(context)
+  if (!local && (!this.useGlobal || context !== globalThis)) unsupported('Expected a REPL context')
   if (code === '\n') return callback()
   const text = code.trim()
   if (text.startsWith('{') && text.endsWith('}') && isValidSyntax('(' + text + ')')) code = '(' + code + ')'
-  let value
-  try {
-    const prefix = this.replMode === REPL_MODE_STRICT ? '"use strict";\n' : ''
-    value = globalThis.eval(prefix + code)
-  } catch (error) {
+  function failure(error) {
     if (error instanceof SyntaxError) {
       try {
         parse(code, syntax)
@@ -60,7 +60,15 @@ function evaluate(code, context, filename, callback) {
     }
     return callback(error)
   }
-  callback(null, value)
+  let value
+  try {
+    const prefix = this.replMode === REPL_MODE_STRICT ? '"use strict";\n' : ''
+    value = local ? local.evaluate(prefix + code, context, filename) : globalThis.eval(prefix + code)
+  } catch (error) {
+    return failure(error)
+  }
+  if (local) value.then(result => callback(null, result), failure)
+  else callback(null, value)
 }
 
 // 补全只读取数据属性，不为枚举候选值执行用户 getter。
@@ -101,7 +109,10 @@ function commands(server) {
     help: server.useGlobal ? 'Alias for .break' : 'Break, and also clear the local context',
     action() {
       this.clearBufferedCommand()
-      if (!this.useGlobal) this.resetContext()
+      if (!this.useGlobal) {
+        if (localContexts.has(this.context)) this.output.write('Clearing context...\n')
+        this.resetContext()
+      }
       this.displayPrompt()
     },
   })
@@ -129,6 +140,12 @@ function commands(server) {
 class Server extends readline.Interface {
   #buffer = ''
   #closing = false
+  #isolated
+  #pending = []
+  #busy = false
+  #ended = false
+  #historyFile
+  #previousHistory
 
   constructor(prompt, stream, evaluator, useGlobal, ignoreUndefined, replMode) {
     const options = prompt && typeof prompt === 'object'
@@ -147,9 +164,9 @@ class Server extends readline.Interface {
     if (options.eval !== undefined && typeof options.eval !== 'function') {
       invalidArgumentType('eval', 'of type function', options.eval)
     }
-    if (!options.useGlobal && !options.eval) unsupported('An isolated REPL requires a custom eval function')
     super({ input, output, prompt: options.prompt, terminal: false, completer: options.completer ?? complete })
     this.useGlobal = !!options.useGlobal
+    this.#isolated = !this.useGlobal && !options.eval
     this.ignoreUndefined = !!options.ignoreUndefined
     this.useColors = !!options.useColors
     this.allowBlockingCompletions = !!options.allowBlockingCompletions
@@ -170,9 +187,20 @@ class Server extends readline.Interface {
     }
     this.resetContext()
     commands(this)
-    this.on('line', line => this.#accept(line))
+    this.on('line', line => {
+      if (this.#closing) return
+      if (!this.#isolated) return this.#accept(line)
+      this.#pending.push(line)
+      this.#drain()
+    })
     this.once('close', () => this.emit('exit'))
     this.displayPrompt()
+  }
+
+  // 同一输入块中的多行会同步到达。下一行和点命令都要等前一行的状态与输出交付。
+  #drain() {
+    while (!this.#closing && !this.#busy && this.#pending.length) this.#accept(this.#pending.shift())
+    if (this.#ended && !this.#busy) this.close()
   }
 
   #accept(line) {
@@ -187,8 +215,15 @@ class Server extends readline.Interface {
     }
     const input = this.#buffer + line + '\n'
     this.lines.push(line)
+    const context = this.context
+    this.#busy = this.#isolated
     const finish = (error, ...results) => {
       if (this.closed) return
+      if (this.#isolated) {
+        this.#busy = false
+        queueMicrotask(() => this.#drain())
+        if (this.#closing || context !== this.context) return
+      }
       this.clearBufferedCommand()
       if (error instanceof Recoverable) {
         this.#buffer = input
@@ -206,20 +241,38 @@ class Server extends readline.Interface {
   }
 
   createContext() {
-    // 自定义求值器自行解释传入的数据对象，内置求值器只在显式选择会话全局时运行。
-    return this.useGlobal ? globalThis : Object.create(null)
+    if (this.useGlobal) return globalThis
+    if (!this.#isolated) return Object.create(null)
+    const local = createReplContext()
+    localContexts.set(local.context, local)
+    return local.context
   }
-  setupHistory(options = {}) {
-    if (typeof options === 'string' || options?.filePath != null) unsupported('File-backed REPL history is unavailable')
-    this.setupHistoryManager(options)
+  setupHistory(config = {}, callback) {
+    const options = typeof config === 'string' ? { filePath: config } : config
+    const ready = typeof callback === 'function' ? callback : options.onHistoryFileLoaded
+    if (ready && typeof ready !== 'function') invalidArgumentType('onHistoryFileLoaded', 'of type function', ready)
+    const previous = this.history
+    this.setupHistoryManager({ ...options, size: options.size === undefined ? this.historySize : options.size })
+    // 切换历史文件前完成旧记录的写入，不能把新数组刷入上一次的文件。
+    if (this.#historyFile) this.#previousHistory = this.#historyFile.close(previous)
+    this.#historyFile = undefined
+    const file = typeof options.filePath === 'string' ? options.filePath.trim() : options.filePath
+    if (!ready || file === '') {
+      if (this.#previousHistory && this.paused && !this.closed) this.resume()
+      if (ready) ready(null, this)
+      return
+    }
+    this.#historyFile = historyFile(this, file, ready, this.#previousHistory)
+    this.#historyFile.start()
   }
   resetContext() {
+    localContexts.get(this.context)?.close()
     this.context = this.createContext()
     this.lines = []
     this.lines.level = []
     for (const [name, field, assigned] of [['_', 'last', 'underscoreAssigned'], ['_error', 'lastError', 'underscoreErrAssigned']]) {
       this[assigned] = false
-      Object.defineProperty(this.context, name, {
+      const slot = {
         configurable: true,
         get: () => this[field],
         set: value => {
@@ -227,7 +280,9 @@ class Server extends readline.Interface {
           if (!this[assigned]) this.output.write('Expression assignment to ' + name + ' now disabled.\n')
           this[assigned] = true
         },
-      })
+      }
+      Object.defineProperty(this.context, name, slot)
+      localContexts.get(this.context)?.slots.set(name, slot)
     }
     this.emit('reset', this.context)
   }
@@ -263,8 +318,18 @@ class Server extends readline.Interface {
   }
   close() {
     if (this.#closing || this.closed) return
+    // 输入自然结束时先处理已收到的行；主动关闭则立即终止正在运行的子上下文。
+    if (this.#isolated && this.input.readableEnded && this.#busy && !this.#ended) {
+      this.#ended = true
+      return
+    }
     this.#closing = true
-    process.nextTick(() => super.close())
+    this.#pending.length = 0
+    const closing = [
+      localContexts.get(this.context)?.close(), this.#historyFile?.close(), this.#previousHistory,
+    ].filter(Boolean)
+    if (closing.length) Promise.all(closing).then(() => super.close())
+    else process.nextTick(() => super.close())
   }
 }
 
