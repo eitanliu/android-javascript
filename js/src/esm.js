@@ -115,7 +115,9 @@ export function compileCommonJs(source, context, host) {
 // require 必须先检查整个静态依赖图，不能在发现异步依赖之前执行其他模块的副作用。
 export function moduleRequirements(source) {
   const program = parse(source, { ecmaVersion: 'latest', sourceType: 'module' })
-  const dependencies = program.body.filter(item => item.source).map(item => item.source.value)
+  const dependencies = program.body.filter(item => item.source).map(item => ({
+    name: item.source.value, attributes: importAttributes(item),
+  }))
   const pending = [...program.body]
   while (pending.length) {
     const node = pending.pop()
@@ -131,6 +133,11 @@ export function moduleRequirements(source) {
     }
   }
   return { dependencies, asynchronous: false }
+}
+
+function importAttributes(node) {
+  if (!node.attributes?.length) return
+  return Object.fromEntries(node.attributes.map(item => [nameOf(item.key), item.value.value]))
 }
 
 export function executeModule(source, context, script = false, host, synchronous = false) {
@@ -151,8 +158,8 @@ export function executeModule(source, context, script = false, host, synchronous
   function dependency(node) {
     const local = name + '_dep' + imports.length
     const load = synchronous ? name + '.loadSync' : 'await ' + name + '.loadStatic'
-    const attributes = node.attributes?.map(item => [nameOf(item.key), item.value.value]) ?? []
-    const options = attributes.length ? ', ' + quote(Object.fromEntries(attributes)) : ''
+    const attributes = importAttributes(node)
+    const options = attributes ? ', ' + quote(attributes) : ''
     imports.push('const ' + local + ' = ' + load + '(' + quote(node.source.value) + options + ');')
     return local
   }

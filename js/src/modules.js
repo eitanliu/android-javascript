@@ -52,6 +52,21 @@ function moduleFiles(sources, fs, links = {}, nativeAddons = [], moduleData) {
   }
 }
 
+function importOptions(options) {
+  if (options !== undefined && (!options || !['object', 'function'].includes(typeof options))) {
+    throw new TypeError('The second argument to import() must be an object')
+  }
+  const attributes = options?.with
+  if (attributes === undefined) return
+  if (!attributes || !['object', 'function'].includes(typeof attributes)) throw new TypeError("The 'with' option must be an object")
+  const result = Object.create(null)
+  for (const [key, value] of Object.entries(attributes)) {
+    if (typeof value !== 'string') throw new TypeError('Import attribute value must be a string')
+    result[key] = value
+  }
+  return result
+}
+
 function validateAttributes(file, attributes = {}) {
   if (attributes == null || typeof attributes !== 'object') throw new TypeError('Expected import attributes')
   for (const [key, value] of Object.entries(attributes)) {
@@ -169,7 +184,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   function plan(file) {
     // 启动时尚未注册的钩子可能生成新的宿主调用，必须以本次实际源码为准。
     if (!coverage && !hasHostCalls && !lookup.hasSource(file)) return
-    if (wasmPaths.has(file) || file.endsWith('.json') || file.endsWith('.node') || file.startsWith('node:')) return
+    if (wasmPaths.has(file) || lookup.isDataJson(file) || file.endsWith('.json') || file.endsWith('.node') || file.startsWith('node:')) return
     if (plans.has(file)) return plans.get(file) ?? undefined
     plans.set(file, null)
     try {
@@ -182,8 +197,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
   }
 
-  function importPath(name, directory, parent, loading = true) {
-    return lookup(String(name), directory, 'import', parent, loading)
+  function importPath(name, directory, parent, loading = true, attributes) {
+    return lookup(String(name), directory, 'import', parent, loading, undefined, attributes)
   }
 
   function requiredGraph(file, links) {
@@ -207,10 +222,11 @@ export function createLoader(sources, builtins, memory, resources = false, links
           // 同步加载先检查整张图，再执行模块。钩子只在实际加载时求值，预检结果限本次调用复用。
           const targets = new Map()
           links.set(next, targets)
-          for (const specifier of info.dependencies) {
-            if (targets.has(specifier)) continue
-            const target = lookup(specifier, dir, 'import', next, true, pending)
-            targets.set(specifier, target)
+          for (const { name: specifier, attributes } of info.dependencies) {
+            const key = JSON.stringify([specifier, attributes])
+            if (targets.has(key)) continue
+            const target = lookup(specifier, dir, 'import', next, true, pending, attributes)
+            targets.set(key, target)
             if (pending.has(target)) continue
             pending.add(target)
             visit(target)
@@ -218,8 +234,9 @@ export function createLoader(sources, builtins, memory, resources = false, links
           }
         } else {
           // 编译期的宿主调用分析不能执行用户钩子，分支可能永远不会真正加载。
-          for (const name of info.dependencies) {
-            pending.add(resolve(name.startsWith('file:') ? builtins.url.fileURLToPath(name) : name, dir, 'import', next))
+          for (const { name, attributes } of info.dependencies) {
+            if (name.startsWith('data:')) pending.add(lookup.dataFile(name, attributes))
+            else pending.add(resolve(name.startsWith('file:') ? builtins.url.fileURLToPath(name) : name, dir, 'import', next))
           }
         }
       }
@@ -241,7 +258,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   function context(file, namespace, chain = [], links, entry = false) {
     const dir = path.dirname(file)
     const address = lookup.url(file)
-    const resolveImport = name => importPath(name, dir, file)
+    const resolveImport = (name, attributes) => importPath(name, dir, file, true, attributes)
     function link(target) {
       const origin = evaluating.get(file)
       if (!origin) return
@@ -288,15 +305,16 @@ export function createLoader(sources, builtins, memory, resources = false, links
         },
       },
       async load(name, options) {
-        if (options !== undefined && (options == null || typeof options !== 'object')) throw new TypeError('Invalid import options')
-        const target = lookup.async ? await lookup.async(name, dir, file, options?.with) : resolveImport(name)
-        validateAttributes(target, options?.with)
+        const attributes = importOptions(options)
+        const target = lookup.async ? await lookup.async(name, dir, file, attributes) : resolveImport(name, attributes)
+        // data: 已在默认加载器按 MIME 类型校验，不能从虚拟路径扩展名推断。
+        if (!lookup.isData(target)) validateAttributes(target, attributes)
         return importFile(target, chain)
       },
       async loadStatic(name, attributes) {
-        const target = links?.get(file)?.get(name) ??
-          (lookup.async ? await lookup.async(name, dir, file, attributes) : resolveImport(name))
-        validateAttributes(target, attributes)
+        const target = links?.get(file)?.get(JSON.stringify([name, attributes])) ??
+          (lookup.async ? await lookup.async(name, dir, file, attributes) : resolveImport(name, attributes))
+        if (!lookup.isData(target)) validateAttributes(target, attributes)
         const partial = link(target)
         if (partial) return partial
         const origin = evaluating.get(file)
@@ -308,8 +326,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
         }
       },
       loadSync(name, attributes) {
-        const target = links?.get(file)?.get(name) ?? resolveImport(name)
-        validateAttributes(target, attributes)
+        const target = links?.get(file)?.get(JSON.stringify([name, attributes])) ?? resolveImport(name, attributes)
+        if (!lookup.isData(target)) validateAttributes(target, attributes)
         if (chain.includes(target) && evaluating.has(target)) {
           const partial = evaluating.get(target).namespace
           linking.add(partial)
@@ -380,6 +398,16 @@ export function createLoader(sources, builtins, memory, resources = false, links
     return result
   }
 
+  // data: JSON 只产生默认导出，不登记 CommonJS 文件缓存。
+  function jsonValue(file) {
+    try {
+      return JSON.parse(files.get(file).replace(/^\uFEFF/, ''))
+    } catch (error) {
+      error.message = lookup.url(file) + ': ' + error.message
+      throw error
+    }
+  }
+
   function importSync(file, chain, links) {
     if (completed.has(file)) return completed.get(file)
     if (evaluating.has(file)) {
@@ -387,7 +415,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
     const namespace = beginModule(file)
     try {
-      if (resolve.isModule(file)) {
+      if (lookup.isDataJson(file)) namespace.default = jsonValue(file)
+      else if (resolve.isModule(file)) {
         const host = plan(file)
         const target = context(file, namespace, [...chain, file], links)
         executeModule(host?.source ?? files.get(file), target, false, host, true)
@@ -409,7 +438,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
       }
       const namespace = beginModule(file)
       try {
-        if (wasmPaths.has(file)) {
+        if (lookup.isDataJson(file)) namespace.default = jsonValue(file)
+        else if (wasmPaths.has(file)) {
           const module = await WebAssembly.compile(await builtins.fs.promises.readFile(file))
           const imports = Object.create(null)
           for (const { module: name } of WebAssembly.Module.imports(module)) {

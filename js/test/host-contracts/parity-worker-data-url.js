@@ -5,6 +5,9 @@ const { Worker } = require('node:worker_threads')
 const code = [
   "import { parentPort, workerData, isMainThread } from 'node:worker_threads'",
   "import { basename } from 'node:path'",
+  "import payload from 'data:application/json;base64,eyJ2YWx1ZSI6NDB9' with { type: 'json' }",
+  "const copy = await import('data:application/json;base64,eyJ2YWx1ZSI6NDB9', { with: { type: 'json' } })",
+  "if (payload !== copy.default || payload.value !== workerData) throw Error('JSON import mismatch')",
   "const { default: increment } = await import('data:text/javascript,export%20default%202')",
   "await new Promise(resolve => parentPort.once('message', resolve))",
   "const value = await Promise.resolve(workerData + increment)",

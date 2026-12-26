@@ -155,6 +155,13 @@ export const runtimeEvidence = {
   'parity-memory-v8-coverage': {
     'node:v8.takeCoverage': 'call',
   },
+  'parity-data-json': {
+    'node:module.registerHooks': 'call',
+  },
+  'parity-memory-module-manifest': {
+    'node:module.findPackageJSON': 'call',
+    'node:module.register': 'error',
+  },
   'parity-memory-module-register': {
     'node:module.register': 'error',
     'node:module.registerHooks': 'call',

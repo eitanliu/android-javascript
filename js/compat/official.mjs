@@ -173,10 +173,14 @@ const watchFiles = new Map([
   ['test/parallel/test-fs-watch-stop-sync.js', '0b07fbab79b8f1501282cf3c45b1150fa683e5b5d350630ba895843a5ff8b278'],
 ])
 
+// 只对这份锁定的拒绝测试接受其四个 data: 字面量，不给其它动态导入或协议增加例外。
+const invalidDataUrls = 'test/es-module/test-esm-invalid-data-urls.js'
+
 // 受限模块只运行已审阅的本地操作。HTTP/2 握手使用自带的双工流，Inspector 仅连接当前会话，均不监听端口。
 // 文件名和内容摘要必须同时匹配，上游更改需重新审阅。
 const localOnly = new Map([
   ...watchFiles,
+  [invalidDataUrls, '0f286267403b28d4ad8aba8fda31a50fba18592709ddf9480e6ca9ed886a6554'],
   ['test/es-module/test-vm-compile-function-lineoffset.js', '7710e74914890da09aa1f9fcd6a22dd064b82d2362e7bb7335e9032c40b98c69'],
   ['test/parallel/test-runner-aliases.js', '91f19b133af9743b885dbbdf1adc5c3dc9e9dd8b9acdac0ab2aa7cfb75ea22d7'],
   ['test/parallel/test-repl-recoverable.js', 'c8501a61753976815f7f3611b14bea7180f9515209fe249b18e1a784042af3b1'],
@@ -415,6 +419,7 @@ function classify(filename, source, entry) {
   if (entry.dynamic && !fixtureFiles.has(filename)) return ['unsupported', '存在动态模块路径']
   if (!portable.has(filename) && !verifiedLocal) return ['untested', '尚未审阅执行条件']
   if (entry.imports.some(name => !compatibleImports.has(name.replace(/^node:/, '')) &&
+      !(verifiedLocal && filename === invalidDataUrls && name.startsWith('data:')) &&
       !['../common', '../common/index.mjs', '../common/fixtures', '../common/wpt', '../common/arraystream', '../common/hijackstdio'].includes(name))) {
     return ['unsupported', '需要额外模块或测试辅助文件']
   }

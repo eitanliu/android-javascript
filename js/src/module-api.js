@@ -1,11 +1,18 @@
 import path from 'path-browserify'
+import { percentDecodeString } from 'whatwg-url'
 import { canonical, modulePaths } from './resolver'
 import { stripTypeScriptTypes, typeScriptFile, typeScriptLoader } from './module-types'
 import { detectsModule, moduleRequirements } from './esm'
 import { hookWorker } from './module-register'
+import { invalidArgumentType } from './platform-operations'
 
 function invalid(code, message) {
   throw Object.assign(new TypeError(message), { code })
+}
+
+function unsupportedResolve(name, parent) {
+  invalid('ERR_UNSUPPORTED_RESOLVE_REQUEST', 'Failed to resolve module specifier "' + name + '" from "' +
+    parent + '": Invalid relative URL or base scheme is not hierarchical.')
 }
 
 function nearest(files, directory) {
@@ -14,6 +21,40 @@ function nearest(files, directory) {
     if (files.has(manifest)) return manifest
     if (dir === '/') break
   }
+}
+
+function packageName(specifier, parent, url) {
+  const parts = specifier.split('/')
+  const scoped = specifier.startsWith('@')
+  const name = parts.slice(0, scoped ? 2 : 1).join('/')
+  if ((scoped && parts.length < 2) || /^\.|%|\\/.test(name)) {
+    invalid('ERR_INVALID_MODULE_SPECIFIER', 'Invalid module "' + specifier +
+      '" is not a valid package name imported from ' + url.fileURLToPath(parent))
+  }
+  return name
+}
+
+function manifestData(files, filename) {
+  try {
+    return JSON.parse(files.get(filename))
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    throw Object.assign(new Error('Invalid package config ' + filename + '.'), { code: 'ERR_INVALID_PACKAGE_CONFIG' })
+  }
+}
+
+function directoryExists(files, file) {
+  if (file === '/') return true
+  if (files.directory) return files.directory(file)
+  for (const key of files.keys()) if (key.startsWith(file + '/')) return true
+  return false
+}
+
+function fileTarget(target, url) {
+  if (/%2f|%5c/i.test(target.pathname)) {
+    invalid('ERR_INVALID_MODULE_SPECIFIER', 'Invalid module "' + target.pathname + '" must not include encoded separators')
+  }
+  return url.fileURLToPath(target)
 }
 
 function chain(hooks, key, value, context, fallback) {
@@ -75,38 +116,56 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
     // 没有已启用的缓存时，Node 直接完成，不会创建目录。
   }
   Module.findPackageJSON = function findPackageJSON(specifier, base = 'data:') {
-    if (!arguments.length) invalid('ERR_MISSING_ARGS', 'The specifier argument must be specified')
-    if (typeof base !== 'string' && !(base instanceof URL)) invalid('ERR_INVALID_ARG_TYPE', 'Expected a path or URL')
+    if (!arguments.length) invalid('ERR_MISSING_ARGS', 'The "specifier" argument must be specified')
+    let name
+    try {
+      name = `${specifier}`
+    } catch {
+      invalidArgumentType('specifier', 'of type string', specifier)
+    }
+    if (typeof base !== 'string' && !(base instanceof URL)) invalidArgumentType('base', 'of type string', base)
     const parent = String(base).startsWith('/') ? url.pathToFileURL(base) : new URL(base)
-    const name = String(specifier)
-    if (!/^(?:\.{0,2}\/|\.{1,2}$|[a-z][\w+.-]*:)/i.test(name)) {
+    if (name && !/^[./]/.test(name) && !URL.canParse(name)) {
+      const pkg = packageName(name, parent, url)
       if (parent.protocol !== 'file:') invalid('ERR_INVALID_URL', 'Invalid URL')
-      const dir = path.dirname(url.fileURLToPath(parent))
-      const pkg = name.split('/').slice(0, name.startsWith('@') ? 2 : 1).join('/')
+      const dir = canonical(url.fileURLToPath(new URL('.', parent)))
       const own = nearest(files, dir)
       if (own) {
-        const manifest = JSON.parse(files.get(own))
-        if (manifest.name === pkg && manifest.exports != null) return own
+        const manifest = manifestData(files, own)
+        if (manifest?.name === pkg && manifest.exports != null) return own
       }
       for (const root of modulePaths(dir)) {
-        const manifest = path.join(root, pkg, 'package.json')
-        if (files.has(manifest)) return manifest
+        // 裸包名只定位包根，子路径和 exports 不参与选择，清单文件本身也可能不存在。
+        const folder = path.join(root, pkg)
+        const manifest = path.join(folder, 'package.json')
+        if (files.has(manifest) || directoryExists(files, folder)) return manifest
       }
+      throw Object.assign(new Error("Cannot find package '" + pkg + "' imported from " + url.fileURLToPath(parent)),
+        { code: 'ERR_MODULE_NOT_FOUND' })
     } else {
+      if (name.startsWith('.') && !/^\.{1,2}(?:\/|$)/.test(name)) packageName(name, parent, url)
+      if (!name && parent.protocol === 'file:') {
+        throw Object.assign(new Error('Cannot find module ' + name), { code: 'ERR_MODULE_NOT_FOUND' })
+      }
       let target
       try {
         target = new URL(name, parent)
       } catch {
-        invalid('ERR_UNSUPPORTED_RESOLVE_REQUEST', 'Cannot resolve ' + name)
+        unsupportedResolve(name, parent)
       }
-      if (target.protocol !== 'file:') invalid('ERR_INVALID_URL_SCHEME', 'Expected a file URL')
-      const file = url.fileURLToPath(target).replace(/\/$/, '') || '/'
-      if (files.has(file)) return nearest(files, path.dirname(files.real?.(file) ?? file))
-      if (file === '/' || (files.directory?.(file) ?? Array.from(files.keys()).some(key => key.startsWith(file + '/')))) {
-        return nearest(files, file)
+      if (target.protocol !== 'file:') invalid('ERR_INVALID_URL_SCHEME', 'The URL must be of scheme file')
+      const location = fileTarget(target, url)
+      const file = canonical(location)
+      if (files.has(file) || directoryExists(files, file)) {
+        // 末尾斜杠指向目录自身，否则从文件路径的父目录开始寻找最近的清单。
+        const start = location.endsWith('/') ? file : path.dirname(files.real?.(file) ?? file)
+        const manifest = nearest(files, start)
+        if (manifest) manifestData(files, manifest)
+        return manifest
       }
+      throw Object.assign(new Error("Cannot find module '" + location + "' imported from " +
+        (parent.protocol === 'file:' ? url.fileURLToPath(parent) : parent.href)), { code: 'ERR_MODULE_NOT_FOUND' })
     }
-    throw Object.assign(new Error('Cannot find module ' + name), { code: 'ERR_MODULE_NOT_FOUND' })
   }
 
   const hooks = []
@@ -149,16 +208,27 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
     if (typeScriptFile(file)) return resolve.typeScriptFormat(file)
     return isModule(file) ? 'module' : 'commonjs'
   }
-  function lookup(name, dir, mode, parent, loading = true, visited) {
+  // data: 的缓存键包含规范化 URL 和导入类型，不与项目文件或另一种导入类型混用。
+  function virtualFile(address, attributes) {
+    let key = encodeURIComponent(address)
+    if (address.startsWith('data:') && attributes && Object.hasOwn(attributes, 'type')) {
+      key += '/' + encodeURIComponent(attributes.type)
+    }
+    return '/@hooks//' + key + '.js'
+  }
+  function dataFile(name, attributes, loading = true) {
+    const address = new URL(name).href
+    const file = virtualFile(address, attributes)
+    virtual.set(file, address)
+    if (loading && !cached(file)) {
+      const record = dataModule(address, attributes)
+      sources.set(file, normalizeSource(address, {}, record))
+    }
+    return file
+  }
+  function lookup(name, dir, mode, parent, loading = true, visited, attributes) {
     if (!hooks.length) {
-      if (mode === 'import' && name.startsWith('data:')) {
-        // 用与加载钩子相同的虚拟文件命名空间保留 URL 身份，不把源码映射到宿主目录。
-        const address = new URL(name).href
-        const file = '/@hooks//' + encodeURIComponent(address) + '.js'
-        virtual.set(file, address)
-        if (loading && !sources.has(file)) sources.set(file, { format: 'module', source: dataModule(address) })
-        return file
-      }
+      if (mode === 'import' && name.startsWith('data:')) return dataFile(name, attributes, loading)
       const origin = virtual.get(parent)
       if (mode === 'import' && origin?.startsWith('data:') && !name.startsWith('file:') &&
           !name.startsWith('node:') && !Module.isBuiltin(name)) {
@@ -172,18 +242,22 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
     const context = {
       parentURL: toURL(parent || path.join(dir, 'entry.cjs')),
       conditions: mode === 'import' ? ['node', mode, 'module-sync'] : [mode, 'node', 'module-sync'],
-      importAttributes: mode === 'import' ? Object.create(null) : undefined,
+      importAttributes: mode === 'import' ? Object.assign(Object.create(null), attributes) : undefined,
     }
     const resolved = chain(hooks.slice(), 'resolve', name, context, (specifier, options) => {
+      if (mode === 'import' && (specifier.startsWith('data:') || options.parentURL?.startsWith('data:'))) {
+        return defaultResolve(specifier, options)
+      }
       const directory = options.parentURL.startsWith('file:') ? path.dirname(toFile(options.parentURL)) : dir
       const target = resolve(toFile(specifier), directory, mode, parent)
       return { url: toURL(target), format: format(target) }
     })
     if (typeof resolved.url !== 'string') invalid('ERR_INVALID_RETURN_PROPERTY_VALUE', 'Expected a URL')
     const builtin = resolved.url.startsWith('node:')
+    const importAttributes = resolved.importAttributes ?? context.importAttributes
     // 实际项目路径均已规范化，不会含连续分隔符。保留虚拟模块的独立缓存键。
     const file = builtin ? resolve(resolved.url, dir, mode) : resolved.url.startsWith('file:')
-      ? canonical(toFile(resolved.url)) : '/@hooks//' + encodeURIComponent(resolved.url) + '.js'
+      ? canonical(toFile(resolved.url)) : virtualFile(resolved.url, importAttributes)
     if (!builtin && !resolved.url.startsWith('file:')) virtual.set(file, resolved.url)
     if (!loading || cached(file) || visited?.has(file)) return file
     if (!hooks.some(hook => hook.load) && !virtual.has(file) && !sources.has(file) && resolved.format === format(file)) {
@@ -192,7 +266,7 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
       }
       return file
     }
-    const data = loadSource(resolved.url, { ...context, format: resolved.format })
+    const data = loadSource(resolved.url, { ...context, importAttributes, format: resolved.format })
     if (!builtin) {
       sources.set(file, data)
       invalidate(file)
@@ -201,6 +275,7 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
   }
   function loadSource(address, context) {
     const result = chain(hooks.slice(), 'load', address, context, (target, options) => {
+      if (target.startsWith('data:') && options.conditions?.includes('import')) return defaultLoad(target, options)
       if (!target.startsWith('file:') && !target.startsWith('node:')) {
         throw Object.assign(new Error('Unsupported URL ' + target), { code: 'ERR_UNSUPPORTED_ESM_URL_SCHEME' })
       }
@@ -215,7 +290,10 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
   function normalizeSource(address, context, result) {
     if (address.startsWith('node:')) return
     let source = result.source
-    if (ArrayBuffer.isView(source) || source instanceof ArrayBuffer) source = new TextDecoder().decode(source)
+    if (ArrayBuffer.isView(source) || source instanceof ArrayBuffer) {
+      const json = address.startsWith('data:') && (result.format ?? context.format) === 'json'
+      source = new TextDecoder('utf-8', { ignoreBOM: json }).decode(source)
+    }
     if (typeof source !== 'string') invalid('ERR_INVALID_RETURN_PROPERTY_VALUE', 'Expected module source')
     // 同步钩子先看到原文，由最终加载格式决定是否需要擦除。
     let kind = result.format ?? context.format
@@ -226,36 +304,49 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
     return { source, format: kind }
   }
 
-  function dataModule(address) {
-    const { pathname } = new URL(address)
-    const comma = pathname.indexOf(',')
-    const metadata = pathname.slice(0, comma)
-    if (/^application\/json(?:;|$)/i.test(metadata)) {
-      invalid('ERR_IMPORT_ATTRIBUTE_MISSING', 'Module "' + address + '" needs an import attribute of "type: json"')
-    }
-    if (comma < 0 || !/^(?:text|application)\/javascript(?:;|$)/i.test(metadata)) {
-      const mime = comma < 0 ? null : metadata.split(';')[0] || null
+  function dataModule(address, attributes = Object.create(null)) {
+    const body = address.slice(5).split('#', 1)[0]
+    const comma = body.indexOf(',')
+    if (comma < 0) invalid('ERR_INVALID_URL', 'Invalid URL')
+    const metadata = body.slice(0, comma)
+    const mime = metadata.split(';', 1)[0] || null
+    const json = mime === 'application/json'
+    if (!json && !/^(?:text|application)\/javascript$/i.test(mime)) {
       throw Object.assign(new RangeError('Unknown module format: ' + mime + ' for URL ' + address), {
         code: 'ERR_UNKNOWN_MODULE_FORMAT',
       })
     }
-    const text = decodeURIComponent(pathname.slice(comma + 1))
-    return /;base64$/i.test(metadata) ? Buffer.from(text, 'base64').toString() : text
+    const unsupported = Object.keys(attributes).find(key => key !== 'type') ??
+      (attributes.type !== undefined && attributes.type !== 'json' ? 'type' : undefined)
+    if (unsupported !== undefined) {
+      invalid('ERR_IMPORT_ATTRIBUTE_UNSUPPORTED', 'Import attribute "' + unsupported + '" with value "' +
+        attributes[unsupported] + '" is not supported in ' + address)
+    }
+    if (json && attributes.type !== 'json') {
+      invalid('ERR_IMPORT_ATTRIBUTE_MISSING', 'Module "' + address + '" needs an import attribute of "type: json"')
+    }
+    if (!json && attributes.type === 'json') {
+      invalid('ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE', 'Module "' + address + '" is not of type "json"')
+    }
+    const content = body.slice(comma + 1)
+    const bytes = json ? Buffer.from(percentDecodeString(content)) : Buffer.from(decodeURIComponent(content))
+    const source = /;base64$/i.test(metadata) ? Buffer.from(bytes.toString(), 'base64') : bytes
+    return { format: json ? 'json' : 'module', responseURL: address, source }
   }
 
   // 只有内存卷或导入的项目文件表参与解析。默认加载绝不把钩子给出的路径交给宿主文件端口。
   function defaultResolve(name, context) {
     const parent = context.parentURL ?? 'data:'
-    if (name.startsWith('data:')) return { url: new URL(name).href, format: 'module' }
+    if (name.startsWith('data:')) return { url: new URL(name).href, format: undefined }
     if (/^[a-z][\w+.-]*:/i.test(name) && !/^(?:node|file):/.test(name)) {
       return { url: new URL(name).href }
     }
     if (!parent.startsWith('file:') && !name.startsWith('file:') && !Module.isBuiltin(name)) {
-      invalid('ERR_UNSUPPORTED_RESOLVE_REQUEST', 'Cannot resolve ' + name + ' from ' + parent)
+      unsupportedResolve(name, parent)
     }
     const origin = parent.startsWith('file:') ? toFile(parent) : '/entry.mjs'
     try {
-      const file = resolve(toFile(name), path.dirname(origin), 'import', origin)
+      const file = resolve(toFile(name), origin.endsWith('/') ? origin : path.dirname(origin), 'import', origin)
       return { url: toURL(file), format: format(file) }
     } catch (error) {
       if (error.code === 'MODULE_NOT_FOUND') error.code = 'ERR_MODULE_NOT_FOUND'
@@ -264,7 +355,7 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
   }
   function defaultLoad(address, context) {
     if (address.startsWith('node:')) return { format: 'builtin', source: null }
-    if (address.startsWith('data:')) return { format: 'module', source: dataModule(address) }
+    if (address.startsWith('data:')) return dataModule(address, context.importAttributes)
     if (!address.startsWith('file:')) {
       throw Object.assign(new Error('Unsupported URL ' + address), { code: 'ERR_UNSUPPORTED_ESM_URL_SCHEME' })
     }
@@ -285,8 +376,9 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
       const record = { ...result, url: target.url, links: [] }
       records.set(target.url, record)
       if (result.format !== 'module') return
-      for (const dependency of moduleRequirements(record.source).dependencies) {
+      for (const { name: dependency, attributes } of moduleRequirements(record.source).dependencies) {
         const child = defaultResolve(dependency, { parentURL: target.url })
+        child.importAttributes = attributes
         record.links.push([dependency, child.url])
         visit(child)
       }
@@ -303,9 +395,29 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
       options = parentURL
       parentURL = options.parentURL ?? 'data:'
     }
-    const input = { specifier: String(specifier), parentURL: String(parentURL), data: options?.data, records: [] }
+    const input = { specifier: `${specifier}`, parentURL: `${parentURL ?? 'data:'}`, data: options?.data, records: [] }
+    const transfer = options?.transferList
+    if (transfer != null && typeof transfer !== 'object') {
+      invalid('ERR_INVALID_ARG_TYPE', 'Optional transferList argument must be an iterable')
+    }
     try {
-      const entry = defaultResolve(input.specifier, input)
+      // 本地加载器入口使用 ESM 的精确文件路径，不自动补后缀或使用目录的 index 文件。
+      let entryName = input.specifier
+      if (entryName.startsWith('file:') || input.parentURL.startsWith('file:') && /^(?:\/|\.{1,2}(?:\/|$))/.test(entryName)) {
+        const target = entryName.startsWith('file:') ? new URL(entryName) : new URL(entryName, input.parentURL)
+        const file = canonical(fileTarget(target, url))
+        if (!files.has(file)) {
+          if (directoryExists(files, file)) {
+            throw Object.assign(new Error("Directory import '" + file + "' is not supported"), { code: 'ERR_UNSUPPORTED_DIR_IMPORT' })
+          }
+          throw Object.assign(new Error('Cannot find module ' + file), { code: 'ERR_MODULE_NOT_FOUND' })
+        }
+        entryName = target.href
+      } else if (input.parentURL.startsWith('file:') && !URL.canParse(entryName)) {
+        if (!entryName) throw Object.assign(new Error('Cannot find module ' + entryName), { code: 'ERR_MODULE_NOT_FOUND' })
+        packageName(entryName, input.parentURL, url)
+      }
+      const entry = defaultResolve(entryName, input)
       input.records = hookSources(entry)
       input.address = entry.url
     } catch (error) {
@@ -323,7 +435,7 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
     // 系统端口不能同步等待另一会话。register 返回 undefined，由下一次异步导入等待初始化和接收错误。
     let pending
     try {
-      pending = remote('register', input, undefined, options?.transferList)
+      pending = remote('register', input, undefined, transfer)
     } catch (error) {
       // 首条消息无法克隆时，还没有已安装的钩子，不保留空闲 Worker。
       if (first) {
@@ -348,7 +460,7 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
     const context = {
       parentURL: toURL(parent || path.join(directory, 'entry.mjs')),
       conditions: ['node', 'import', 'module-sync'],
-      importAttributes: attributes ?? {},
+      importAttributes: Object.assign(Object.create(null), attributes),
     }
     const synchronous = hooks.slice()
     const invoke = (action, value, options) => chain(synchronous, action, value, options,
@@ -358,7 +470,7 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
     const address = new URL(result.url).href
     const builtin = address.startsWith('node:')
     const file = builtin ? resolve(address, directory, 'import') : address.startsWith('file:')
-      ? canonical(toFile(address)) : '/@hooks//' + encodeURIComponent(address) + '.js'
+      ? canonical(toFile(address)) : virtualFile(address, result.importAttributes ?? context.importAttributes)
     if (!builtin && !address.startsWith('file:')) virtual.set(file, address)
     if (cached(file)) return file
     if (loading.has(file)) return loading.get(file)
@@ -392,6 +504,9 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
     }).source
   }
   lookup.url = toURL
+  lookup.dataFile = dataFile
+  lookup.isData = file => virtual.get(file)?.startsWith('data:')
+  lookup.isDataJson = file => lookup.isData(file) && sources.get(file)?.format === 'json'
   lookup.hasSource = file => sources.has(file)
   lookup.hasHooks = () => hooks.length > 0
   lookup.customWrapper = () => wrap !== defaultWrap || wrapper[0] !== prefix || wrapper[1] !== suffix

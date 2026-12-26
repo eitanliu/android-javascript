@@ -154,6 +154,7 @@ node "$PROJECT/js/compat/audit.mjs" --report reports/compatibility.json \
 | `node:zlib` | 按压缩格式共享 Transform 生命周期，校验构造选项并按需加载编解码器。部分字典、Brotli 和 Zstandard 参数及底层异步调用与原生绑定仍有差异 |
 | `node:module` | 支持实例加载、父子关系、预加载、同步钩子和虚拟模块。`register()` 在独立 Worker 中初始化异步钩子，后续 `import()` 等待就绪并接收初始化错误。同步 `require()` 和 `import.meta.resolve()` 不等待异步钩子。内存卷的钩子依赖取登记时的快照，不跨 Worker 转移端口。全局安装目录、完整导入属性和部分缓存时序尚未覆盖 |
 | 编译缓存 | 系统引擎没有公开字节码缓存接口。`enableCompileCache()` 返回禁用状态，`getCompileCacheDir()` 没有目录，`flushCompileCache()` 不落盘。按 Node.js 禁用缓存时的结果对照 |
+| 模块解析 | `findPackageJSON` 区分包名、目录 URL 和普通文件，验证包自引用、作用域包及清单缺失。带 `type: 'json'` 的 `data:` 模块支持静态和动态导入、重导出及加载钩子。相同 URL 和类型共享缓存，片段不同的地址分别求值 |
 | 二进制与类型 | `buffer.constants.MAX_LENGTH` 表示当前架构的长度校验上限，实际分配仍受引擎和设备内存影响。`util.types.isProxy` 只识别当前会话安装代理跟踪后创建的对象。Promise 和迭代器检测不触发 then 或 next，修改或借用内建原型仍可能影响识别 |
 | TypeScript 模块 | 从 APK 资源或目录导入 `.ts`、`.cts`、`.mts`，加载时按语法树擦除类型，保留行列和字节位置。不推断后缀或重写 `.js`，按真实路径拒绝在 node_modules 内擦除。不会自动转换枚举或读取 tsconfig，不支持 JSX |
 | `module.stripTypeScriptTypes` | 默认 `strip` 不读取转换器。显式 `mode: 'transform'` 按需加载与 Node.js 24.24.0 同版本的 Amaro 1.1.11，支持枚举、命名空间、参数属性、`sourceUrl` 和内联 `sourceMap`。系统引擎需支持命名 ArrayBuffer 和 WASM 编译。首次转换需经可识别的调用点，动态代码或无法改写的同步回调若首次调用会收到 `ERR_SYNC_CALL_UNSUPPORTED`。初始化后可直接同步调用 |
