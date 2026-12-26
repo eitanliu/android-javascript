@@ -26,6 +26,8 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -60,6 +62,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
@@ -113,9 +116,11 @@ private fun Playground(chat: PiChatViewModel) {
         val initial = if (geckoActive) Example.Dom else Example.Sandbox
         mutableStateOf(restored?.example ?: initial)
     }
-    var drafts by rememberSaveable { mutableStateOf(restored?.scripts ?: Example.entries.map { it.code }) }
+    val drafts = Example.entries.map { item ->
+        rememberTextFieldState(restored?.scripts?.get(item.ordinal) ?: item.code, TextRange.Zero)
+    }
     var pageUrl by rememberSaveable { mutableStateOf(restored?.pageUrl.orEmpty()) }
-    var webScript by rememberSaveable { mutableStateOf(restored?.webScript ?: WEB_SCRIPT) }
+    val webScript = rememberTextFieldState(restored?.webScript ?: WEB_SCRIPT, TextRange.Zero)
     var piExample by rememberSaveable {
         mutableStateOf(example.takeIf { it.tab == Example.PiAi } ?: Example.PiAi)
     }
@@ -176,7 +181,7 @@ private fun Playground(chat: PiChatViewModel) {
             return
         }
         if (!isWebsite() || page?.isClosed == true) reset()
-        val code = currentScript()
+        val code = currentScript().text.toString()
         failed = false
         task = scope.launch {
             try {
@@ -241,17 +246,13 @@ private fun Playground(chat: PiChatViewModel) {
                 if (next.tab == Example.PiAi) piExample = next
             }
         },
-        onEdit = { text ->
-            if (isWebsite()) webScript = text
-            else drafts = drafts.toMutableList().apply { set(example.ordinal, text) }
-        },
         onReset = {
             reset()
             if (example == Example.Dom) {
                 pageUrl = ""
-                webScript = WEB_SCRIPT
+                webScript.resetCode(WEB_SCRIPT)
             }
-            drafts = drafts.toMutableList().apply { set(example.ordinal, example.code) }
+            drafts[example.ordinal].resetCode(example.code)
         },
         onRun = ::run,
         onChat = {
@@ -300,7 +301,7 @@ private fun Playground(chat: PiChatViewModel) {
             onLater = { restarting = false },
             onRestart = {
                 restarting = false
-                val state = EditorDrafts(example, drafts, pageUrl, webScript)
+                val state = EditorDrafts(example, drafts.map { it.text.toString() }, pageUrl, webScript.text.toString())
                 scope.launch {
                     if (page?.isClosed == false && !geckoActive && !pageOnly) {
                         withContext(Dispatchers.IO) { CookieManager.getInstance().flush() }
@@ -316,7 +317,7 @@ private fun Playground(chat: PiChatViewModel) {
 private fun Editor(
     version: String?,
     example: Example,
-    code: String,
+    code: TextFieldState = rememberTextFieldState(example.code, TextRange.Zero),
     gecko: Boolean = false,
     pending: Boolean = false,
     running: Boolean = false,
@@ -329,7 +330,6 @@ private fun Editor(
     onPageUrl: (String) -> Unit = {},
     onKernel: () -> Unit = {},
     onSelect: (Example) -> Unit = {},
-    onEdit: (String) -> Unit = {},
     onReset: () -> Unit = {},
     onRun: () -> Unit = {},
     onChat: () -> Unit = {},
@@ -423,18 +423,15 @@ private fun Editor(
                     shape = shape,
                 )
             }
-            OutlinedTextField(
-                value = code,
-                onValueChange = onEdit,
-                modifier = Modifier.fillMaxWidth(),
-                readOnly = running,
-                label = { Text(stringResource(if (example == Example.CodeMode) R.string.pi_code_mode else R.string.script)) },
-                textStyle = type.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                minLines = if (example == Example.Dom) 4 else 8,
-                maxLines = 13,
-                shape = shape,
-            )
+            key(example, website) {
+                CodeEditor(
+                    state = code,
+                    label = stringResource(if (example == Example.CodeMode) R.string.pi_code_mode else R.string.script),
+                    readOnly = running,
+                    minLines = if (example == Example.Dom) 4 else 8,
+                    maxLines = 13,
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
@@ -534,7 +531,7 @@ private fun PiExamples(example: Example, enabled: Boolean, modifier: Modifier, o
 @Composable
 private fun EditorPreview() {
     SampleTheme {
-        Editor("159", Example.Sandbox, Example.Sandbox.code)
+        Editor("159", Example.Sandbox)
     }
 }
 
@@ -542,7 +539,7 @@ private fun EditorPreview() {
 @Composable
 private fun RunningPreview() {
     SampleTheme {
-        Editor("159", Example.Node, Example.Node.code, running = true)
+        Editor("159", Example.Node, running = true)
     }
 }
 
@@ -553,7 +550,6 @@ private fun PiAiPreview() {
         Editor(
             version = "159",
             example = Example.PiAi,
-            code = Example.PiAi.code,
             output = "Pi AI 1.11.0 · faux · stop\nlookup_model → gpt-4o-mini\nopenai-responses · 128000 tokens",
         )
     }
@@ -563,7 +559,7 @@ private fun PiAiPreview() {
 @Composable
 private fun PiDurablePreview() {
     SampleTheme {
-        Editor("159", Example.PiDurable, Example.PiDurable.code, output = "assistant · done\nEcho · Pi Durable")
+        Editor("159", Example.PiDurable, output = "assistant · done\nEcho · Pi Durable")
     }
 }
 
@@ -571,7 +567,7 @@ private fun PiDurablePreview() {
 @Composable
 private fun PiRecoveryPreview() {
     SampleTheme {
-        Editor("159", Example.PiRecovery, Example.PiRecovery.code, output = "42 + 1 = 43\n42 × 2 = 84")
+        Editor("159", Example.PiRecovery, output = "42 + 1 = 43\n42 × 2 = 84")
     }
 }
 
@@ -579,7 +575,7 @@ private fun PiRecoveryPreview() {
 @Composable
 private fun PiSqlitePreview() {
     SampleTheme {
-        Editor("159", Example.PiSqlite, Example.PiSqlite.code, output = "SQLite · done\n47 → 84")
+        Editor("159", Example.PiSqlite, output = "SQLite · done\n47 → 84")
     }
 }
 
@@ -587,7 +583,7 @@ private fun PiSqlitePreview() {
 @Composable
 private fun CodeModePreview() {
     SampleTheme {
-        Editor("159", Example.CodeMode, Example.CodeMode.code, output = "multiply · ok\n42")
+        Editor("159", Example.CodeMode, output = "multiply · ok\n42")
     }
 }
 
@@ -595,7 +591,7 @@ private fun CodeModePreview() {
 @Composable
 private fun OutputPreview() {
     SampleTheme {
-        Editor("159", Example.Dom, Example.Dom.code, output = "42")
+        Editor("159", Example.Dom, output = "42")
     }
 }
 
@@ -603,7 +599,7 @@ private fun OutputPreview() {
 @Composable
 private fun WebPagePreview() {
     SampleTheme {
-        Editor("159", Example.Dom, WEB_SCRIPT, pageUrl = "https://example.org/", output = "Example Domain")
+        Editor("159", Example.Dom, rememberTextFieldState(WEB_SCRIPT), pageUrl = "https://example.org/", output = "Example Domain")
     }
 }
 
@@ -611,6 +607,6 @@ private fun WebPagePreview() {
 @Composable
 private fun ErrorPreview() {
     SampleTheme {
-        Editor(null, Example.Sandbox, Example.Sandbox.code, output = "SyntaxError", failed = true)
+        Editor(null, Example.Sandbox, output = "SyntaxError", failed = true)
     }
 }
