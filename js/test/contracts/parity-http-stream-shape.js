@@ -28,8 +28,24 @@ assert.equal(outgoing.writableCorked, 1)
 outgoing.uncork()
 assert.equal(outgoing.writableCorked, 0)
 assert.throws(() => outgoing.pipe(), { code: 'ERR_STREAM_CANNOT_PIPE' })
+const errors = []
+outgoing.once('error', error => errors.push(error.code))
+assert.equal(outgoing.pipe(new PassThrough()), undefined)
+assert.deepEqual(errors, ['ERR_STREAM_CANNOT_PIPE'])
 assert.throws(() => outgoing.write('x'), { code: 'ERR_METHOD_NOT_IMPLEMENTED' })
 assert.throws(() => outgoing.setHeaders({}), { code: 'ERR_INVALID_ARG_TYPE' })
+const cookies = ['a=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT', 'b=2; Secure']
+const headers = new Headers(cookies.map(value => ['Set-Cookie', value]))
+assert.equal(outgoing.setHeaders(headers), outgoing)
+assert.deepEqual(outgoing.getHeader('set-cookie'), cookies)
+assert.equal(outgoing.setHeaders(new Map([['set-cookie', 'c=3']])), outgoing)
+assert.deepEqual(outgoing.getHeader('Set-Cookie'), ['c=3'])
+assert.equal(outgoing.setHeaders({
+  keys() { return ['X-Test'] },
+  get() { return 'custom' },
+  *[Symbol.iterator]() { yield ['X-Test', 'custom'] },
+}), outgoing)
+assert.equal(outgoing.getHeader('x-test'), 'custom')
 assert.equal(outgoing.destroy(), outgoing)
 assert.equal(outgoing.destroyed, true)
 
@@ -62,10 +78,20 @@ assert.equal((await assigned)[0], socket)
 assert.equal(response.connection, socket)
 assert.equal(response.writableHighWaterMark, socket.writableHighWaterMark)
 response.setHeader('Content-Length', 4)
+const repeated = ['one']
+response.setHeader('X-Repeat', repeated)
+assert.equal(response.appendHeader('x-repeat', ['two', 'three']), response)
+assert.equal(response.getHeader('X-Repeat'), repeated)
+assert.deepEqual(repeated, ['one', 'two', 'three'])
+assert.ok(response.getRawHeaderNames().includes('X-Repeat'))
+assert.throws(() => response.appendHeader('X-Repeat', 'bad\nvalue'), { code: 'ERR_INVALID_CHAR' })
+assert.equal(repeated.length, 3)
 response.writeHead(200)
 assert.throws(() => response.appendHeader('X', 'Y'), { code: 'ERR_HTTP_HEADERS_SENT' })
 const finish = once(response, 'finish')
-assert.equal(response.write('ab'), true)
+assert.equal(response.write, http.OutgoingMessage.prototype.write)
+assert.equal(http.OutgoingMessage.prototype.write.call(response, 'a'), true)
+assert.equal(response.write('b'), true)
 assert.equal(response.end('cd'), response)
 assert.equal(response.writableEnded, true)
 await finish

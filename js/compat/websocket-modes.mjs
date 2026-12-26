@@ -121,7 +121,7 @@ async function exchange(require, origin, startPeer) {
 }
 
 export function webSocketModeCases() {
-  const verificationTypes = {}
+  const verificationTypes = { 'node:http.WebSocket': 'constructor' }
   for (const name of ['readyState', 'bufferedAmount', 'url', 'extensions', 'protocol', 'binaryType']) {
     verificationTypes['node:http.WebSocket.prototype.' + name] = 'getter'
   }

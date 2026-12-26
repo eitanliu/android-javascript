@@ -327,16 +327,34 @@ export class OutgoingMessage extends Stream {
 
   setHeaders(headers) {
     if (this.headersSent) sent('set')
-    if (!(headers instanceof Map) && !(headers instanceof Headers)) {
+    if (Array.isArray(headers) || typeof headers?.keys !== 'function' || typeof headers.get !== 'function') {
       invalidArgumentType('headers', 'an instance of Headers or Map', headers)
     }
-    for (const [key, value] of headers) this.setHeader(key, value)
+    // Set-Cookie 的 Expires 本身可以包含逗号。保留独立条目和原始顺序，不拆分合并后的字符串。
+    const cookies = []
+    let hasCookies = false
+    for (const { 0: name, 1: value } of headers) {
+      if (name === 'set-cookie') {
+        hasCookies = true
+        if (Array.isArray(value)) cookies.push(...value)
+        else cookies.push(value)
+      } else this.setHeader(name, value)
+    }
+    if (hasCookies) this.setHeader('set-cookie', cookies)
     return this
   }
 
   appendHeader(name, value) {
     if (this.headersSent) sent('append')
-    return this.setHeader(name, this.hasHeader(name) ? [this.getHeader(name), value].flat() : value)
+    checkHeader(name, value)
+    const key = name.toLowerCase()
+    if (!this._fields.has(key)) return this.setHeader(name, value)
+    const current = this._fields.get(key)
+    const values = Array.isArray(current) ? current : [current]
+    if (Array.isArray(value)) values.push(...value)
+    else values.push(value)
+    if (values !== current) this._fields.set(key, values)
+    return this
   }
 
   getHeader(name) {

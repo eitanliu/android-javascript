@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const { createRequire, registerHooks } = require('node:module')
+const { createRequire, findPackageJSON, registerHooks } = require('node:module')
 const { pathToFileURL } = require('node:url')
 const root = fs.realpathSync(fs.mkdtempSync('typescript-'))
 const file = name => path.join(root, name)
@@ -23,6 +23,7 @@ try {
     export const answer = twice(base.value) satisfies number
   `)
   write('nested/main.mts', "export { answer as default } from '../math.ts'")
+  assert.equal(findPackageJSON('./nested/main.mts', file('entry.cjs')), file('package.json'))
   assert.equal(load('./base.ts').value, 21)
   assert.equal((await loadES('base.ts')).default, load('./base.ts'))
   assert.equal(load('./math.ts').answer, 42)
@@ -42,6 +43,7 @@ try {
   write('esm/package.json', '{"type":"module"}')
   write('esm/force.cts', 'module.exports = 9 as number')
   write('esm/info.ts', 'export default import.meta.url')
+  assert.equal(findPackageJSON(pathToFileURL(file('esm/info.ts'))), file('esm/package.json'))
   write('common/package.json', '{"type":"commonjs"}')
   write('common/force.mts', 'export const result: number = 3')
   write('common/value.ts', 'module.exports = 7 as const')
@@ -58,6 +60,7 @@ try {
   // 按真实路径判定依赖目录。resolve 可定位文件，实际加载时才拒绝在依赖目录内擦除。
   const denied = { code: 'ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING' }
   write('node_modules/demo/package.json', '{"main":"index.ts"}')
+  assert.equal(findPackageJSON('demo', file('entry.cjs')), file('node_modules/demo/package.json'))
   for (const extension of ['ts', 'cts', 'mts', 'd.ts']) {
     const name = 'node_modules/demo/index.' + extension
     write(name, 'const value: number = 42;')

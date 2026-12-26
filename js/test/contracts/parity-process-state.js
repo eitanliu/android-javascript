@@ -54,6 +54,14 @@ try {
   process.setUncaughtExceptionCaptureCallback(null)
   assert.equal(process.hasUncaughtExceptionCaptureCallback(), false)
   assert.equal(report.reportOnUncaughtException, true)
+  const raised = new Error('capture sample')
+  const delivered = await new Promise(resolve => {
+    process.setUncaughtExceptionCaptureCallback(resolve)
+    process.nextTick(() => { throw raised })
+  })
+  assert.equal(delivered, raised)
+  process.setUncaughtExceptionCaptureCallback(null)
+  assert.equal(process.hasUncaughtExceptionCaptureCallback(), false)
 } finally {
   if (process.hasUncaughtExceptionCaptureCallback()) process.setUncaughtExceptionCaptureCallback(null)
   Object.assign(report, { excludeEnv, excludeNetwork, reportOnUncaughtException })

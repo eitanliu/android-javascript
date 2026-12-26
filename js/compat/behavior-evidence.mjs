@@ -13,6 +13,13 @@ function members(types, kind, names) {
 const promisify = '[Symbol.for("nodejs.util.promisify.custom")]'
 
 export const evidence = {
+  'parity-memory-typescript': {
+    'node:module.findPackageJSON': 'call',
+  },
+  'parity-process-state': {
+    'node:process.setUncaughtExceptionCaptureCallback': 'call',
+    'node:process.hasUncaughtExceptionCaptureCallback': 'call',
+  },
   'parity-diagnostics-channel': {
     ...paths('diagnostics_channel', 'call', 'channel hasSubscribers subscribe unsubscribe tracingChannel'),
     'node:diagnostics_channel.Channel': 'prototype',
@@ -107,7 +114,7 @@ export const evidence = {
   'parity-file-dispose': {
     'node:fs.exists': 'error',
     ['node:fs.exists' + promisify]: 'call',
-    'node:fs.Utf8Stream.prototype[Symbol.dispose]': 'call',
+    'node:fs.Utf8Stream.prototype[Symbol.dispose]': 'borrowed',
     'node:fs/promises.opendir': 'value',
   },
   'parity-http-stream-shape': {
@@ -116,13 +123,13 @@ export const evidence = {
     'node:http.Agent.prototype.getName': 'call',
     'node:http.ClientRequest': 'prototype',
     'node:http.OutgoingMessage': 'constructor',
-    ...paths('http.OutgoingMessage.prototype', 'error', 'pipe write setHeaders'),
-    ...paths('http.OutgoingMessage.prototype', 'call', 'destroy cork uncork'),
+    'node:http.OutgoingMessage.prototype.pipe': 'error',
+    ...paths('http.OutgoingMessage.prototype', 'call', 'destroy cork uncork write setHeaders'),
     'node:http.IncomingMessage': 'constructor',
     ...paths('http.IncomingMessage.prototype', 'getter', 'headersDistinct trailers signal'),
     'node:http.ServerResponse': 'constructor',
     ...paths('http.ServerResponse.prototype', 'call', 'assignSocket setHeader writeHead write end'),
-    'node:http.ServerResponse.prototype.appendHeader': 'error',
+    'node:http.ServerResponse.prototype.appendHeader': 'call',
   },
   'parity-inspect-events': {
     ...paths('http', 'constructor', 'MessageEvent CloseEvent'),
@@ -130,7 +137,7 @@ export const evidence = {
     ...members(['http.MessageEvent', 'http.CloseEvent'], 'call', 'preventDefault'),
     'node:http.WebSocket': 'prototype',
     'node:assert/strict.AssertionError': 'constructor',
-    'node:tty.ReadStream.prototype.setRawMode': 'call',
+    'node:tty.ReadStream.prototype.setRawMode': 'borrowed',
     'node:util.inspect': 'call',
   },
   'parity-websocket': {
@@ -232,7 +239,7 @@ export const evidence = {
   },
   'parity-util': {
     ...paths('util', 'call', `
-      format formatWithOptions styleText MIMEType.parse MIMEParams.prototype.get MIMEParams.prototype.toString
+      format formatWithOptions styleText MIMEType.parse MIMEParams.prototype.get MIMEParams.prototype.set MIMEParams.prototype.toString
       isPartialDeepStrictEqual toUSVString diff parseEnv parseArgs getSystemErrorName convertProcessSignalToExitCode
       debounce throttle
     `),
