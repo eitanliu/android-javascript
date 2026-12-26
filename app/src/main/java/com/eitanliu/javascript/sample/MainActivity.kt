@@ -357,6 +357,8 @@ private fun Editor(
     val result = remember { BringIntoViewRequester() }
     val preview = remember { BringIntoViewRequester() }
     val website = example == Example.Dom && pageUrl.isNotBlank()
+    // 执行中仍阻止重复操作，保持入口文字和边框的正常外观。
+    val actionColors = ButtonDefaults.textButtonColors(disabledContentColor = colors.primary)
     LaunchedEffect(output, running) {
         if (example.tab == Example.PiAi && !running && output != null) result.bringIntoView()
         if (website && !running && page != null) preview.bringIntoView()
@@ -376,7 +378,7 @@ private fun Editor(
                         color = colors.onSurfaceVariant,
                     )
                 }
-                TextButton(enabled = !running, onClick = onKernel) {
+                TextButton(enabled = !running, colors = actionColors, onClick = onKernel) {
                     Icon(
                         painterResource(if (pending) R.drawable.ic_refresh else R.drawable.ic_kernel),
                         contentDescription = null,
@@ -412,6 +414,8 @@ private fun Editor(
                     ConsoleKind.entries.forEach { kind ->
                         OutlinedButton(
                             enabled = !running,
+                            colors = ButtonDefaults.outlinedButtonColors(disabledContentColor = colors.primary),
+                            border = ButtonDefaults.outlinedButtonBorder(enabled = true),
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 focus.clearFocus()
@@ -467,7 +471,7 @@ private fun Editor(
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(enabled = !running, onClick = onReset) {
+                TextButton(enabled = !running, colors = actionColors, onClick = onReset) {
                     Text(stringResource(R.string.reset))
                 }
                 Button(onClick = {

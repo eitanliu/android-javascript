@@ -173,6 +173,7 @@ fun ConsolePage(
     val insets = WindowInsets.safeDrawing
     val available = LocalWindowInfo.current.containerSize.height - insets.getTop(density) - insets.getBottom(density)
     val compact = keyboard && with(density) { available.toDp() < 224.dp }
+    val showHint = !keyboard || with(density) { available.toDp() >= 232.dp + type.bodySmall.lineHeight.toDp() * 2 }
     val spacing = if (compact) 2.dp else 8.dp
     val scroll = rememberLazyListState()
     BackHandler(onBack = onBack)
@@ -189,7 +190,7 @@ fun ConsolePage(
                 Text(stringResource(state.kind.title), Modifier.weight(1f), style = type.titleLarge)
                 ActionIconButton(R.drawable.ic_refresh, R.string.console_restart, onClick = onRestart)
             }
-            if (!keyboard) Text(stringResource(state.kind.hint), style = type.bodySmall, color = colors.onSurfaceVariant)
+            if (showHint) Text(stringResource(state.kind.hint), style = type.bodySmall, color = colors.onSurfaceVariant)
             Surface(Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(16.dp), color = colors.surfaceContainer) {
                 SelectionContainer {
                     LazyColumn(
