@@ -2,6 +2,7 @@ import { parse } from 'acorn'
 import { analyze } from 'eslint-scope'
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+const GeneratorFunction = Object.getPrototypeOf(function* () {}).constructor
 const commonParameters = ['exports', 'require', 'module', '__filename', '__dirname']
 const quote = JSON.stringify
 const nameOf = node => node.name ?? node.value
@@ -153,15 +154,22 @@ export function executeModule(source, context, script = false, host, synchronous
   const edits = []
   const imports = []
   const exports = new Map()
-  const wildcards = []
   const bindings = new Map()
+  const references = new Map()
+  function member(dep, key) {
+    const access = dep + '[' + quote(key) + ']'
+    references.set(access, dep + ', ' + quote(key))
+    return access
+  }
   function dependency(node) {
     const local = name + '_dep' + imports.length
     const load = synchronous ? name + '.loadSync' : 'await ' + name + '.loadStatic'
     const attributes = importAttributes(node)
     const options = attributes ? ', ' + quote(attributes) : ''
-    imports.push('const ' + local + ' = ' + load + '(' + quote(node.source.value) + options + ');')
-    return local
+    const args = '(' + quote(node.source.value) + options + ')'
+    imports.push('var ' + local + ' = ' + load + args + ';')
+    // 环内的函数可能在当前模块走到这条依赖前被调用。此时只实例化目标的绑定，不提前执行正文。
+    return '(' + local + ' ?? ' + name + '.early' + args + ')'
   }
   function validate(dep, key, source) {
     const message = 'Missing export ' + key + ' from ' + source
@@ -179,9 +187,11 @@ export function executeModule(source, context, script = false, host, synchronous
         if (spec.type !== 'ImportNamespaceSpecifier') {
           const key = spec.type === 'ImportDefaultSpecifier' ? 'default' : nameOf(spec.imported)
           validate(dep, key, node.source.value)
-          value += '[' + quote(key) + ']'
+          value = member(dep, key)
           bindings.set(spec.local.name, value)
           value = name + '.initial(' + dep + ', ' + quote(key) + ')'
+        } else {
+          bindings.set(spec.local.name, dep)
         }
         imports.push('const ' + spec.local.name + ' = ' + value + ';')
       }
@@ -197,7 +207,7 @@ export function executeModule(source, context, script = false, host, synchronous
         for (const spec of node.specifiers) {
           const key = nameOf(spec.local)
           if (dep) validate(dep, key, node.source.value)
-          publish(nameOf(spec.exported), dep ? dep + '[' + quote(key) + ']' : key)
+          publish(nameOf(spec.exported), dep ? member(dep, key) : key)
         }
         edits.push([node.start, node.end, ''])
       }
@@ -210,7 +220,7 @@ export function executeModule(source, context, script = false, host, synchronous
     } else if (node.type === 'ExportAllDeclaration') {
       const dep = dependency(node)
       if (node.exported) publish(nameOf(node.exported), dep)
-      else wildcards.push(dep)
+      else imports.push(name + '.all(' + dep + ');')
       edits.push([node.start, node.end, ''])
     }
   }
@@ -222,13 +232,16 @@ export function executeModule(source, context, script = false, host, synchronous
   const body = applyEdits(source.replace(/^#![^\n]*/, line => ' '.repeat(line.length)), edits)
   // 先声明可见的导出，再链接静态依赖。读取未初始化的词法变量由引擎自身抛出 ReferenceError。
   const declarations = [...exports.keys()].sort().map(key => {
-    const expression = exports.get(key)
-    return name + '.export(' + quote(key) + ', () => ' + (bindings.get(expression) ?? expression) + ');'
+    const local = exports.get(key)
+    const expression = bindings.get(local) ?? local
+    const reference = references.get(expression)
+    if (reference) imports.push(name + '.forward(' + quote(key) + ', ' + reference + ');')
+    return name + '.export(' + quote(key) + ', () => ' + expression + ', ' + quote(local) + ');'
   })
-  if (wildcards.length) imports.push(name + '.all([' + wildcards.join(',') + ']);')
+  if (context.pause) declarations.push(synchronous ? 'yield;' : 'await ' + name + '.pause;')
   context.sourceMap(source, context.meta.url, imports.length + declarations.length + 3)
   const code = ['"use strict";', ...declarations, ...imports, body, '//# sourceURL=' + context.meta.url].join('\n')
-  const Constructor = synchronous ? Function : AsyncFunction
+  const Constructor = synchronous ? context.pause ? GeneratorFunction : Function : AsyncFunction
   if (host?.profile) {
     const { binding, hit } = host.profile
     if (host.target) return new Constructor(name, host.name, binding, code)(context, host.target, hit)

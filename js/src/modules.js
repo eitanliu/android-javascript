@@ -93,7 +93,20 @@ export function createLoader(sources, builtins, memory, resources = false, links
   const completed = new Map()
   const builtinBindings = new Map()
   const evaluating = new Map()
+  const instantiated = new Map()
   const linking = new WeakSet()
+  // 星号导出按词法绑定消歧。不能读取当前值来比较，值可能相同、尚未初始化或之后发生变化。
+  const identities = new WeakMap()
+  function bindingsOf(namespace) {
+    let names = identities.get(namespace)
+    if (!names) identities.set(namespace, names = new Map())
+    return names
+  }
+  function identity(namespace, key) {
+    const names = bindingsOf(namespace)
+    if (!names.has(key)) names.set(key, {})
+    return names.get(key)
+  }
   const views = new WeakMap()
   const requirements = new Map()
   function setMain(module) {
@@ -255,7 +268,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     return result
   }
 
-  function context(file, namespace, chain = [], links, entry = false) {
+  function context(file, namespace, chain = [], links, entry = false, synchronous = false) {
     const dir = path.dirname(file)
     const address = lookup.url(file)
     const resolveImport = (name, attributes) => importPath(name, dir, file, true, attributes)
@@ -271,15 +284,22 @@ export function createLoader(sources, builtins, memory, resources = false, links
         }
       }
     }
-    function publish(key, get) {
+    const locals = new Map()
+    const stars = new Map()
+    function publish(key, get, local, configurable = false) {
+      if (local !== undefined) {
+        if (!locals.has(local)) locals.set(local, identity(namespace, key))
+        bindingsOf(namespace).set(key, locals.get(local))
+      }
       if (!plan(file)?.exposed?.has(key)) {
-        Object.defineProperty(namespace, key, { get, enumerable: true })
+        Object.defineProperty(namespace, key, { get, enumerable: true, configurable })
         return
       }
       let original
       let wrapped
       Object.defineProperty(namespace, key, {
         enumerable: true,
+        configurable,
         get() {
           const current = get()
           if (current !== original) {
@@ -311,6 +331,33 @@ export function createLoader(sources, builtins, memory, resources = false, links
         if (!lookup.isData(target)) validateAttributes(target, attributes)
         return importFile(target, chain)
       },
+      early(name, attributes) {
+        const target = links?.get(file)?.get(JSON.stringify([name, attributes])) ?? resolveImport(name, attributes)
+        if (completed.has(target)) return completed.get(target)
+        const active = evaluating.get(target) ?? instantiated.get(target)
+        if (active) {
+          linking.add(active.namespace)
+          return active.namespace
+        }
+        if (!resolve.isModule(target)) return importSync(target, chain, links)
+        const pending = newNamespace()
+        const host = plan(target)
+        const scope = context(target, pending, [...chain, target], links, false, synchronous)
+        const gate = synchronous ? null : Promise.withResolvers()
+        scope.pause = gate?.promise ?? true
+        const task = executeModule(host?.source ?? files.get(target), scope, false, host, synchronous)
+        if (synchronous) task.next()
+        linking.add(pending)
+        instantiated.set(target, {
+          namespace: pending,
+          resume() {
+            if (synchronous) return task.next().value
+            gate.resolve()
+            return task
+          },
+        })
+        return pending
+      },
       async loadStatic(name, attributes) {
         const target = links?.get(file)?.get(JSON.stringify([name, attributes])) ??
           (lookup.async ? await lookup.async(name, dir, file, attributes) : resolveImport(name, attributes))
@@ -339,16 +386,26 @@ export function createLoader(sources, builtins, memory, resources = false, links
         if (!linking.has(module)) return module[key]
       },
       export: publish,
-      all(modules) {
-        const providers = new Map()
-        for (const module of modules) {
-          for (const key of Object.keys(module)) {
-            if (key === 'default' || Object.hasOwn(namespace, key)) continue
-            if (!providers.has(key)) providers.set(key, module)
-            else if (providers.get(key) !== module) providers.set(key, null)
+      forward(key, module, original) {
+        bindingsOf(namespace).set(key, identity(module, original))
+      },
+      all(module) {
+        // 后面的静态依赖可能反向导入当前模块。前面已完成的星号导出要在进入下一条边之前可见。
+        for (const key of Object.keys(module)) {
+          if (key === 'default') continue
+          const binding = identity(module, key)
+          if (stars.has(key)) {
+            if (stars.get(key) !== binding) {
+              delete namespace[key]
+              bindingsOf(namespace).delete(key)
+              stars.set(key, null)
+            }
+          } else if (!Object.hasOwn(namespace, key)) {
+            stars.set(key, binding)
+            bindingsOf(namespace).set(key, binding)
+            publish(key, () => module[key], undefined, true)
           }
         }
-        for (const [key, module] of providers) if (module) publish(key, () => module[key])
       },
     }
   }
@@ -374,6 +431,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
 
   function freezeNamespace(source, marker = false) {
     const value = markNamespace(Object.create(null))
+    if (identities.has(source)) identities.set(value, identities.get(source))
     Object.defineProperty(value, Symbol.toStringTag, { value: 'Module' })
     const keys = Object.keys(source)
     if (marker) keys.push('__esModule')
@@ -384,11 +442,18 @@ export function createLoader(sources, builtins, memory, resources = false, links
     return Object.freeze(value)
   }
 
-  function beginModule(file) {
+  function newNamespace() {
     const namespace = markNamespace(Object.create(null))
     Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' })
-    evaluating.set(file, { namespace, waiting: undefined })
     return namespace
+  }
+
+  function beginModule(file) {
+    const pending = instantiated.get(file)
+    instantiated.delete(file)
+    const namespace = pending?.namespace ?? newNamespace()
+    evaluating.set(file, { namespace, waiting: undefined })
+    return { namespace, resume: pending?.resume }
   }
 
   function finishModule(file, namespace) {
@@ -413,12 +478,13 @@ export function createLoader(sources, builtins, memory, resources = false, links
     if (evaluating.has(file)) {
       throw Object.assign(new Error('Cyclic ESM require: ' + file), { code: 'ERR_REQUIRE_CYCLE_MODULE' })
     }
-    const namespace = beginModule(file)
+    const { namespace, resume } = beginModule(file)
     try {
-      if (lookup.isDataJson(file)) namespace.default = jsonValue(file)
+      if (resume) resume()
+      else if (lookup.isDataJson(file)) namespace.default = jsonValue(file)
       else if (resolve.isModule(file)) {
         const host = plan(file)
-        const target = context(file, namespace, [...chain, file], links)
+        const target = context(file, namespace, [...chain, file], links, false, true)
         executeModule(host?.source ?? files.get(file), target, false, host, true)
       } else commonExports(file, namespace, load(file, null))
       return finishModule(file, namespace)
@@ -436,9 +502,10 @@ export function createLoader(sources, builtins, memory, resources = false, links
         namespaces.delete(file)
         return completed.get(file)
       }
-      const namespace = beginModule(file)
+      const { namespace, resume } = beginModule(file)
       try {
-        if (lookup.isDataJson(file)) namespace.default = jsonValue(file)
+        if (resume) await resume()
+        else if (lookup.isDataJson(file)) namespace.default = jsonValue(file)
         else if (wasmPaths.has(file)) {
           const module = await WebAssembly.compile(await builtins.fs.promises.readFile(file))
           const imports = Object.create(null)

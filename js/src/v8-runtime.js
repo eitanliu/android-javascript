@@ -1,4 +1,11 @@
 import { constructorNames } from './properties'
+import { invalidArgumentType } from './platform-operations'
+
+// 与 Node 拒绝未知标志时一致，写入诊断并返回 undefined。AndroidX 不允许应用修改 V8 启动标志。
+function setFlagsFromString(flags) {
+  if (typeof flags !== 'string') invalidArgumentType('flags', 'of type string', flags)
+  if (flags.trim()) process.stderr.write('Error: V8 flags are unavailable in this JavaScript engine\n')
+}
 
 const snapshotError = 'ERR_NOT_BUILDING_SNAPSHOT'
 
@@ -64,4 +71,4 @@ const startupSnapshot = {
 }
 constructorNames(startupSnapshot)
 
-export const v8Runtime = { startupSnapshot }
+export const v8Runtime = { startupSnapshot, setFlagsFromString }

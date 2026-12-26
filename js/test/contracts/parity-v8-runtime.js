@@ -1,6 +1,10 @@
 const assert = require('node:assert/strict')
 const v8 = require('node:v8')
 const { startupSnapshot } = v8
+assert.equal(v8.setFlagsFromString(''), undefined)
+for (const flags of [undefined, null, 1, false, {}]) {
+  assert.throws(() => v8.setFlagsFromString(flags), { code: 'ERR_INVALID_ARG_TYPE' })
+}
 assert.equal(require('v8').startupSnapshot, startupSnapshot)
 assert.equal((await import('node:v8')).startupSnapshot, startupSnapshot)
 assert.equal(Object.getPrototypeOf(startupSnapshot), Object.prototype)

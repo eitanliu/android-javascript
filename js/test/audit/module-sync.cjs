@@ -70,6 +70,35 @@ module.exports = {
   'loader/one.mjs': 'export const shared = 1; export const first = 1',
   'loader/two.mjs': 'export const shared = 1; export const second = 2',
   'loader/stars.mjs': "export * from './one.mjs'; export * from './two.mjs'",
+  // 多条路径指向同一个绑定时仍有唯一导出。不同绑定即使值相同也保持歧义。
+  'loader/origin.mjs': 'let a = 1; export { a as left, a as right }; export function bump() { a++ }',
+  'loader/path-a.mjs': "export { left as shared } from './origin.mjs'; export * as ns from './origin.mjs'",
+  'loader/path-b.mjs': "import * as ns from './origin.mjs'; import { right } from './origin.mjs'; export { right as shared, ns }",
+  'loader/diamond.mjs': "export * from './path-a.mjs'; export * from './path-b.mjs'",
+  'loader/explicit-star.mjs': "export * from './one.mjs'; export * from './two.mjs'; export const shared = 3",
+  // 环内可调用尚未执行正文的函数。函数可见时，后续模块中的词法变量仍处于暂时性死区。
+  ...Object.fromEntries(['sync', 'async'].flatMap(kind => [
+    ['loader/' + kind + '/root.mjs', `
+      export * from '../diamond.mjs'
+      export { result } from './cycle.mjs'
+      import { read, late } from './tail.mjs'
+      export function take() { return read() }
+      export function early() { return late }
+      globalThis.linkOrder.push('root')
+    `],
+    ['loader/' + kind + '/cycle.mjs', `
+      import { take, early, shared } from './root.mjs'
+      globalThis.linkOrder.push('cycle')
+      let error
+      try { early() } catch (e) { error = e.name }
+      export const result = [take(), error, shared]
+    `],
+    ['loader/' + kind + '/tail.mjs', `
+      globalThis.linkOrder.push('tail')
+      export function read() { return 42 }
+      export const late = 7
+    `],
+  ])),
   'loader/missing.mjs': "export { absent } from './one.mjs'",
   'loader/common.cjs': 'exports.answer = 42',
   'loader/builtins.mjs': `
@@ -164,6 +193,23 @@ module.exports = {
       assert.equal(right.next(), left)
       assert.throws(() => require('./early.mjs'), ReferenceError)
       assert.deepStrictEqual(Object.keys(require('./stars.mjs')), ['first', 'second'])
+      const diamond = require('./diamond.mjs')
+      assert.equal(diamond.shared, 1)
+      assert.equal('ns' in diamond, false)
+      const origin = await import('./origin.mjs')
+      assert.equal(require('./path-a.mjs').ns, origin)
+      assert.equal(require('./path-b.mjs').ns, origin)
+      origin.bump()
+      assert.equal(diamond.shared, 2)
+      assert.equal((await import('./explicit-star.mjs')).shared, 3)
+      for (const mode of ['sync', 'async']) {
+        globalThis.linkOrder = []
+        const root = mode === 'sync' ? require('./sync/root.mjs') : await import('./async/root.mjs')
+        assert.deepStrictEqual(root.result, [42, 'ReferenceError', 2])
+        assert.equal(root.early(), 7)
+        assert.deepStrictEqual(globalThis.linkOrder, ['cycle', 'tail', 'root'])
+        delete globalThis.linkOrder
+      }
       assert.throws(() => require('./missing.mjs'), SyntaxError)
       const common = await import('./common.cjs')
       assert.equal(common['module.exports'], require('./common.cjs'))
