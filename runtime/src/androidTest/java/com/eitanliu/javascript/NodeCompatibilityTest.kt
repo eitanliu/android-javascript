@@ -127,6 +127,7 @@ class NodeCompatibilityTest {
             val scripts = if (mode == "fork") {
                 val name = when (test.getValue("id").jsonPrimitive.content) {
                     "integration/fork-child" -> "child"
+                    "integration/fork-tail" -> "tail"
                     "integration/fork-advanced" -> "advanced"
                     "integration/fork-cluster" -> "cluster"
                     else -> error("Unknown fork case")

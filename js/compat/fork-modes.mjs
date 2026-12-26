@@ -25,12 +25,22 @@ const child = `
 `
 
 const advanced = `
+  // 保持独立的输入管道，父端确认收到断开事件后再用 EOF 允许退出。
+  // 否则原生 IPC 与进程退出是两个独立通知源，退出可能先于 disconnect 到达。
+  process.stdin.resume()
   process.once('message', message => {
     process.send({ data: message.data, big: message.big + 1n, bytes: message.bytes }, error => {
       if (error) throw error
       process.disconnect()
     })
   })
+`
+
+const finalMessages = `
+  process.send({ position: 'first', argument: process.argv[2] })
+  process.send({ position: 'last', argument: process.env.FORK_TEST })
+  process.disconnect()
+  process.exit(7)
 `
 
 const clustered = `
@@ -47,6 +57,24 @@ const clustered = `
 
 export function forkCases() {
   return [
+    sample('tail', `
+      const assert = require('node:assert/strict')
+      const { once } = require('node:events')
+      const { fork } = require('node:child_process')
+      const child = fork('./tail.cjs', ['ping'], {
+        execArgv: [], silent: true, cwd: process.cwd(), env: { FORK_TEST: 'tail' },
+      })
+      const messages = []
+      child.on('message', value => messages.push(value))
+      const [exit] = await Promise.all([once(child, 'exit'), once(child, 'disconnect')])
+      assert.deepEqual(exit, [7, null])
+      assert.deepEqual(messages, [
+        { position: 'first', argument: 'ping' },
+        { position: 'last', argument: 'tail' },
+      ])
+      assert.equal(child.connected, false)
+      return [messages.length, child.exitCode]
+    `, { 'node:child_process.fork': 'call' }, finalMessages),
     sample('child', `
       const assert = require('node:assert/strict')
       const { once } = require('node:events')
@@ -108,6 +136,8 @@ export function forkCases() {
       assert.equal(reply.big, big + 1n)
       await disconnected
       assert.equal(child.connected, false)
+      assert.equal(child.exitCode, null)
+      child.stdin.end()
       assert.deepEqual(await closed, [0, null])
       assert.deepEqual(trace, ['message', 'disconnect', 'exit', 'close'])
       return 'advanced'

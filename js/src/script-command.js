@@ -45,6 +45,13 @@ export async function startCommand(request, loader, host) {
     })
     if (Number.isInteger(clusterId) && clusterId > 0) initializeClusterWorker(process, clusterId)
     channel.pump().catch(failure.reject)
+    // 显式退出会直接关闭宿主端口。只等待退出前已提交的发送队列，不等待对端消息。
+    const exit = request.exit
+    request.exit = (code, signal, trace) => {
+      if (signal) return exit(code, signal, trace)
+      const terminate = () => exit(code, signal, trace)
+      channel.flush().then(terminate, terminate)
+    }
   }
 
   async function run() {

@@ -25,6 +25,7 @@ test('forkCasesRequireIpcAndPreserveDisconnectOrder', async () => {
     }
   }
   assert.equal(read('child'), 'spawn,message,message,disconnect,exit')
+  assert.equal(read('tail'), '[2,7]')
   assert.equal(read('advanced'), 'advanced')
   assert.equal(read('cluster'), 'fork,online,message,message,disconnect,exit')
   assert.equal(read('denied'), 'denied')

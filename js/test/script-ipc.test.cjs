@@ -50,7 +50,10 @@ async function run(t, childSource, parentSource) {
       }, { scriptCommand: true })
       t.after(child.close)
       launched = true
-      child('return await startCommand()', true).then(result => {
+      child('return await startCommand()', true).catch(error => {
+        if (error.exitCode === undefined) throw error
+        return error.exitCode
+      }).then(result => {
         disconnect()
         status.resolve(Number(result))
       }, status.reject)
@@ -104,6 +107,25 @@ test('scriptIpcDrainsBeforeExit', { timeout: 5000 }, async t => {
     return trace
   `)
   assert.deepEqual(actual, [true, ['spawn', ['disconnect', false, null], ['exit', 0, null]]])
+})
+
+// 显式退出也须传完之前两次 send，disconnect 不能抢先关闭宿主端口。
+test('scriptIpcDrainsBeforeExplicitExit', { timeout: 5000 }, async t => {
+  for (const disconnect of [false, true]) {
+    const actual = await run(t, `
+      process.send('first')
+      process.send('last')
+      if (${disconnect}) process.disconnect()
+      process.exit(7)
+    `, `
+      const child = fork('./script.cjs', options)
+      const seen = []
+      child.on('message', message => seen.push(message))
+      const [code] = await once(child, 'close')
+      return [code, seen]
+    `)
+    assert.deepEqual(actual, [true, [7, ['first', 'last']]])
+  }
 })
 
 // advanced 模式保留循环引用和嵌套 bigint；对象在发送时编码，后续变更不能影响已提交的数据。
