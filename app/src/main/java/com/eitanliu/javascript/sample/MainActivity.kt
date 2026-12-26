@@ -12,6 +12,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -82,6 +83,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private val chat by viewModels<PiChatViewModel>()
@@ -132,6 +134,21 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: R
     var page by remember { mutableStateOf<WebPage?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
     var chatting by rememberSaveable { mutableStateOf(false) }
+    val piSettings = remember { PiSettings(context.applicationContext) }
+    var editingPi by remember { mutableStateOf(false) }
+    LaunchedEffect(chat) { chat.restore(piSettings) }
+    val piDrafts = remember { File(context.noBackupFilesDir, "pi/drafts") }
+    for (item in Example.piExamples) {
+        val draft = drafts[item.ordinal]
+        LaunchedEffect(draft) {
+            keepPiDraft(piDrafts, item, draft, restore = restored == null) {
+                if (example == item) {
+                    failed = true
+                    output = resources.getString(R.string.pi_draft_error)
+                }
+            }
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -226,15 +243,22 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: R
         }
         return
     }
+    if (editingPi) {
+        PiSettingsDialog(chat.connection, onDismiss = { editingPi = false }, roam = roam.visible) { next ->
+            val previous = chat.connection
+            chat.save(piSettings, next)
+            if (roam.visible && !previous.sameAs(chat.connection)) roam.start(chat.connection)
+        }
+    }
     if (roam.visible) {
-        RoamPage(roam)
+        RoamPage(roam, chat.connection, onSettings = { editingPi = true })
         return
     }
     if (chatting) {
         PiChatPage(
             state = if (example == Example.PiAi) chat.state else chat.durable,
             scope = chat.viewModelScope,
-            onConfigure = chat::configure,
+            onSettings = { editingPi = true },
             onBack = { chatting = false },
         )
         return
@@ -245,7 +269,9 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: R
         pending = kernel.needsRestart(),
         onKernel = { choosing = true },
         onConsole = console::start,
-        onRoam = roam::start,
+        piReady = chat.ready,
+        onPiSettings = { editingPi = true },
+        onRoam = { roam.start(chat.connection) },
         example = example,
         code = currentScript(),
         pageUrl = pageUrl,
@@ -351,6 +377,8 @@ private fun Editor(
     onPageUrl: (String) -> Unit = {},
     onKernel: () -> Unit = {},
     onConsole: (ConsoleKind) -> Unit = {},
+    piReady: Boolean = true,
+    onPiSettings: () -> Unit = {},
     onRoam: () -> Unit = {},
     onSelect: (Example) -> Unit = {},
     onReset: () -> Unit = {},
@@ -439,15 +467,19 @@ private fun Editor(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PiExamples(example, !running, Modifier.weight(1f), onRoam) {
+                    PiExamples(example, !running && piReady, Modifier.weight(1f), onRoam) {
                         focus.clearFocus()
                         onSelect(it)
                     }
-                    OutlinedButton(enabled = !running, onClick = {
+                    OutlinedButton(enabled = !running && piReady, onClick = {
                         focus.clearFocus()
                         onChat()
                     }) {
                         Text(stringResource(if (example == Example.PiAi) R.string.pi_online else R.string.pi_durable_chat))
+                    }
+                    ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, enabled = !running && piReady) {
+                        focus.clearFocus()
+                        onPiSettings()
                     }
                 }
             }
@@ -553,9 +585,10 @@ private fun PiExamples(
         OutlinedButton(
             modifier = Modifier.fillMaxWidth(),
             enabled = enabled,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             onClick = { expanded = true },
         ) {
-            Text(stringResource(label(example)), Modifier.weight(1f))
+            Text(stringResource(label(example)), Modifier.weight(1f), maxLines = 1)
             ExposedDropdownMenuDefaults.TrailingIcon(expanded)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {

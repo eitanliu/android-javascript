@@ -323,6 +323,15 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 | 全量回归 | 原生 114 项、隔离脚本 206 项、Pi AI 示例 38 项、设备运行库 306 项、应用 4 项和 WebView 5 项通过。另验双向 TLS 26 次握手，两份基线复核表不变 |
 | 构建产物 | `check` 和 `assembleRelease` 通过。Debug、Release 示例各有 743 个独立项目文件，运行库测试 APK 为 762 个，不计许可文件。SQLite 的脚本和 WASM 独立打包，发布 AAR 不含示例依赖。未在核对的 APK、AAR 中发现本机服务地址或密钥 |
 
+## 2026-12-27 Pi 配置与磁盘恢复
+
+API 35 arm64 完整模拟器使用系统 WebView 159.0.8154.107。应用测试 16 项、运行库相关测试 76 项和选取的兼容契约 6 项通过。项目 `check`、Debug 和 Release 构建通过。通用脚本 450 项、Pi 专项 220 项和设置脚本 10 项通过，Roam 在 Node.js 24.24.0 与 26.15.1 分别通过对照。
+
+- [Pi 示例](../app/src/androidTest/java/com/eitanliu/javascript/sample/PiExampleTest.kt)覆盖私有偏好恢复、切换连接与清除、普通和 Durable 对话隔离、五个脚本草稿、Code Mode 存储以及 JSONL 和 SQLite 任务恢复。展示脚本在结果提交后失败，再次执行会读取原结果。
+- [SQLite](../runtime/src/androidTest/java/com/eitanliu/javascript/SqliteTest.kt)验证不同授权目录的同名文件、独立句柄、后台提交和跨会话只读打开。外部写入使旧快照失效时报告冲突，其他挂载仍能继续使用。
+- [真实对话](PI_AI.md)在回复完成后强制停止应用并重启。普通对话恢复消息，Durable 根据前一轮记录回复 `1702`，没有再次调用工具。[Roam](PI_ROAM.md) 保留网页偏好及返回 `42` 的会话，重新打开时可从侧栏选择。清除连接后核对偏好中无密钥。
+- REPL 依次显示控制台输出、标准输出、错误输出和表达式结果。Debug、Release 及两个测试 APK 和三个发布 AAR 均未检出项目配置的地址或密钥。发布 AAR 不含 Pi 示例目录。
+
 ## 2026-12-26 交互示例和 Pi Roam
 
 使用 API 35 arm64 完整模拟器，系统 WebView 159.0.8154.107。应用仪器测试 12 项、运行库相关测试 70 项、单独选取的 HTTP 响应头、协议升级、本地套接字、VM、V8 和 REPL 契约 6 项均通过。项目 `check`、Debug 和 Release 构建通过，通用脚本 450 项、Pi 专项 219 项和 Roam 对照均通过。与下方专项测试有重叠，不合并计算。

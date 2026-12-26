@@ -44,6 +44,7 @@ fun Project.piAiAssets(
             piAi.file("lookup.mjs"),
             piAi.file("quick-start.mjs"),
             piAi.file("chat.mjs"),
+            piAi.file("endpoint.mjs"),
             piAi.file("durable.mjs"),
             piAi.file("durable-chat.mjs"),
             piAi.file("codemode.mjs"),

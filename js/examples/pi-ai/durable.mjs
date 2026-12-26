@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai'
 import {
   AssistantEntry, Harness, MemoryStorage, createRegistry, defineExtension, defineTool,
 } from '@earendil-works/pi-durable'
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode'
+import { openNodeJsonlStorage } from '@earendil-works/pi-durable/storage/jsonl/node'
 
 // 让模型仅通过 Code Mode 调用工具；普通工具示例也允许模型直接调用。
 export function installArithmetic(registry, sandbox, record) {
@@ -65,7 +67,7 @@ export async function submitRound(session, requestId, name, args, conversation =
   const settled = await submission.wait(context)
   if (settled.status !== 'done') throw Error('Submission ' + settled.status)
   const answer = await conversation.commit(tx => tx.entry(AssistantEntry, settled.answer), context)
-  const { items } = await conversation.entries({}, 3, undefined, context)
+  const { items } = await conversation.entries({ minEntryId: settled.entry, maxEntryId: settled.answer }, 3, undefined, context)
   const result = items.find(item => item.kind === 'pi.tool-result')?.model[0]
   if (!result || result.toolCallId !== call.id) throw Error('Missing tool result')
   return {
@@ -78,12 +80,14 @@ export const calculation = `const product = await tools.multiply({ a: 6, b: 7 })
 store('product', product)
 text(product)`
 
-export async function durableDemo(sandbox, code = calculation) {
-  const session = await openDurable({ sandbox })
+export async function durableDemo(sandbox, code = calculation, directory) {
+  const storage = directory ? await openNodeJsonlStorage(directory, context, { fsync: true }) : undefined
+  const session = await openDurable({ sandbox, storage })
   try {
+    const id = directory ? randomUUID() : 'example'
     const step = sandbox
-      ? await submitRound(session, 'example', 'codemode', { code })
-      : await submitRound(session, 'example', 'multiply', { a: 6, b: 7 })
+      ? await submitRound(session, id, 'codemode', { code })
+      : await submitRound(session, id, 'multiply', { a: 6, b: 7 })
     const again = await session.root.submit(step.input, context)
     const duplicate = await again.wait(context)
     const nested = step.result.details?.calls ?? []

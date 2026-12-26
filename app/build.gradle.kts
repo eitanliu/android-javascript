@@ -55,6 +55,7 @@ androidComponents.onVariants { variant ->
         inputs.files(
             piRoam.file("package-lock.json"), piRoam.file("prepare.mjs"),
             piRoam.file("server.mjs"), piRoam.file("android.mjs"),
+            piRoam.file("../pi-ai/endpoint.mjs"),
             piRoam.file("../pi-ai/LICENSE.pi"), piRoam.file("../pi-ai/LICENSE.quickjs"),
         )
     }

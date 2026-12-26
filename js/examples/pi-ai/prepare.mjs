@@ -93,6 +93,7 @@ for (const dir of [...packages].sort()) {
 files.add('lookup.mjs')
 files.add('quick-start.mjs')
 files.add('chat.mjs')
+files.add('endpoint.mjs')
 files.add('durable.mjs')
 files.add('durable-chat.mjs')
 files.add('codemode.mjs')

@@ -70,14 +70,15 @@ async function openDatabase(file, prefix) {
 // 挂起时不传出计算结果，下一次打开只需要定位提交和工具任务的标识。
 export function park(location, options) {
   return withStorage(location, options, async ({ root, local, calls }, state, parked) => {
-    const call = fauxToolCall('codemode', { code }, { id: 'call_calculation' })
+    const request = options?.requestId ? { ...input, requestId: options.requestId } : input
+    const call = fauxToolCall('codemode', { code }, { id: 'call_' + request.requestId })
     local.setResponses([fauxAssistantMessage(call, { stopReason: 'toolUse' })])
-    const submission = await root.submit(input, context)
+    const submission = await root.submit(request, context)
     await Promise.race([parked, submission.wait(context).then(result => {
       throw Error('Submission ended before parking: ' + result.status)
     })])
     return {
-      ticket: { submissionId: submission.id, taskId: state.taskId },
+      ticket: { submissionId: submission.id, taskId: state.taskId, ...(options?.requestId ? { requestId: options.requestId } : {}) },
       modelCalls: local.state.callCount, products: calls.length,
     }
   })
@@ -88,18 +89,31 @@ export function resume(location, ticket, amount = 1, options) {
     const { root, harness, local, calls } = session
     const submission = await harness.submission(ticket.submissionId, context)
     if (!submission) throw Error('Missing submission')
+    const record = await submission.status(context)
+    if (ticket.requestId && record.requestId !== ticket.requestId) throw Error('Mismatched submission')
     local.setResponses([answerFromTool])
     harness.resume()
-    const delivery = await harness.signal(ticket.taskId, increment, 'amount', amount, context)
-    if (delivery !== 'delivered') throw Error('Signal not delivered: ' + delivery)
+    // 进程可能在信号写入后或结果提交后退出。重开已完成的任务时直接读取原结果。
+    let delivery
+    if (record.status !== 'done') {
+      delivery = await harness.signal(ticket.taskId, increment, 'amount', amount, context)
+      if (!['delivered', 'duplicate', 'closed'].includes(delivery)) throw Error('Signal not delivered: ' + delivery)
+    }
     const settled = await submission.wait(context)
     if (settled.status !== 'done') throw Error('Submission ' + settled.status)
+    if (state.product === undefined) {
+      const task = await harness.waitForTask(ticket.taskId, context)
+      state.product = task.input.call.arguments.product
+      if (state.product === undefined) throw Error('Missing task input')
+    }
     const entry = await root.commit(tx => tx.entry(AssistantEntry, settled.answer), context)
     const before = local.state.callCount
-    const again = await root.submit(input, context)
+    const request = ticket.requestId ? { ...input, requestId: ticket.requestId } : input
+    const again = await root.submit(request, context)
     const duplicate = await again.wait(context)
     const duplicateCalls = local.state.callCount - before
-    const next = await submitRound(session, 'read-product', 'codemode', { code: "text(load('product') * 2)" })
+    const nextId = ticket.requestId ? 'read-' + ticket.requestId : 'read-product'
+    const next = await submitRound(session, nextId, 'codemode', { code: "text(load('product') * 2)" })
     if (next.result.isError) throw Error('Failed to load product')
     return {
       status: settled.status, delivery, reason: state.reason, product: state.product,

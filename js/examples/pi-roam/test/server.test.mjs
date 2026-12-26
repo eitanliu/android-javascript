@@ -45,6 +45,19 @@ async function visit(server) {
   return plugins.map(({ name, state }) => [name, state])
 }
 
+async function checkWorker({ runner, session, release }) {
+  try {
+    while (runner.state()[session]?.status === 'starting') await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(runner.state()[session]?.status, 'running')
+    assert.equal((await runner.reload(BACKGROUND_CONTEXT)).hosts.length, 0)
+  } finally {
+    release()
+    await runner.stop(session)
+  }
+  assert.equal(runner.state()[session], undefined)
+  return session
+}
+
 // 原生从官方发布物构建，兼容层从 APK 的待打包目录加载，同一组请求核对插件、登录和网页资源。
 test('servePublishedRoam', { timeout: 120000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'roam-test-'))
@@ -54,8 +67,10 @@ test('servePublishedRoam', { timeout: 120000 }, async t => {
   const worker = process.versions.node.startsWith('24.')
     ? { ...WORKER, execArgv: WORKER.execArgv.filter(flag => flag !== '--managed-zone-memory') }
     : WORKER
-  const server = await openServer(join(dir, 'state'), join(dir, 'home'), { worker })
+  const start = () => openServer(join(dir, 'state'), join(dir, 'home'), { worker })
+  const server = await start()
   let expected
+  let session
   try {
     expected = await visit(server)
     const path = join(dir, 'home', 'note.txt')
@@ -66,18 +81,19 @@ test('servePublishedRoam', { timeout: 120000 }, async t => {
       await files.makeFolder({ path: join(dir, 'home', 'project') }, ctx)
       assert.ok((await readdir(join(dir, 'home'))).includes('project'))
     })
-    const { runner, session, release } = await server.startWorker('JavaScript')
-    try {
-      while (runner.state()[session]?.status === 'starting') await new Promise(resolve => setTimeout(resolve, 25))
-      assert.equal(runner.state()[session]?.status, 'running')
-      assert.equal((await runner.reload(BACKGROUND_CONTEXT)).hosts.length, 0)
-    } finally {
-      release()
-      await runner.stop(session)
-    }
-    assert.equal(runner.state()[session], undefined)
+    session = await checkWorker(await server.startWorker('JavaScript'))
   } finally {
     await server.close()
+  }
+  const restored = await start()
+  try {
+    assert.equal(await checkWorker(await restored.openWorker(session)), session)
+    await restored.withFiles(async (files, ctx) => {
+      const result = await files.read({ path: join(dir, 'home', 'note.txt') }, ctx)
+      assert.equal(result.text, 'from Node')
+    })
+  } finally {
+    await restored.close()
   }
   const root = resolve(process.env.ROAM_ASSETS ?? '../../../app/build/generated/assets/prepareDebugPiRoamAssets', 'pi-roam')
   const modules = {}

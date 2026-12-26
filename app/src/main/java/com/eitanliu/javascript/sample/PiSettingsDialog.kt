@@ -3,6 +3,7 @@ package com.eitanliu.javascript.sample
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
@@ -45,7 +46,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-fun PiSettingsDialog(initial: PiConnection, onDismiss: () -> Unit, onApply: (PiConnection) -> Unit) {
+fun PiSettingsDialog(
+    initial: PiConnection,
+    onDismiss: () -> Unit,
+    roam: Boolean = false,
+    onApply: suspend (PiConnection?) -> Unit,
+) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -60,9 +66,28 @@ fun PiSettingsDialog(initial: PiConnection, onDismiss: () -> Unit, onApply: (PiC
     var names by remember { mutableStateOf(emptyList<String>()) }
     var loading by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
-    val busy = loading || importing
+    val busy = loading || importing || saving
     fun connection() = PiConnection(url.trim().trimEnd('/'), key.text.toString().trim(), model.trim(), protocol)
+    fun apply(next: PiConnection?) {
+        if (busy) return
+        saving = true
+        scope.launch {
+            try {
+                next?.network()
+                onApply(next)
+                onDismiss()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = resources.piMessage(error)
+            } finally {
+                saving = false
+            }
+        }
+    }
+
     fun models() {
         focus.clearFocus()
         failure = null
@@ -81,7 +106,7 @@ fun PiSettingsDialog(initial: PiConnection, onDismiss: () -> Unit, onApply: (PiC
         }
     }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         containerColor = colors.surface,
         title = { Text(stringResource(R.string.pi_settings)) },
         text = {
@@ -89,6 +114,7 @@ fun PiSettingsDialog(initial: PiConnection, onDismiss: () -> Unit, onApply: (PiC
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (roam) Text(stringResource(R.string.pi_restart_roam), style = type.bodySmall)
                 Text(stringResource(R.string.pi_protocol), style = type.labelLarge)
                 Box {
                     OutlinedButton(
@@ -177,33 +203,40 @@ fun PiSettingsDialog(initial: PiConnection, onDismiss: () -> Unit, onApply: (PiC
                         }
                     }
                 }
-                piImporter?.let { read ->
-                    TextButton(enabled = !busy, onClick = {
-                        focus.clearFocus()
-                        failure = null
-                        scope.launch {
-                            importing = true
-                            try {
-                                val loaded = read(context)
-                                url = loaded.baseUrl
-                                key.setTextAndPlaceCursorAtEnd(loaded.apiKey)
-                                model = loaded.model
-                                protocol = loaded.protocol
-                            } catch (error: CancellationException) {
-                                throw error
-                            } catch (_: Exception) {
-                                failure = resources.getString(R.string.pi_import_failed)
-                            } finally {
-                                importing = false
-                            }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    if (initial.model.isNotBlank()) {
+                        TextButton(enabled = !busy, onClick = { apply(null) }) {
+                            Text(stringResource(R.string.pi_clear), color = colors.error)
                         }
-                    }) { Text(stringResource(if (importing) R.string.pi_importing else R.string.pi_import)) }
+                    }
+                    piImporter?.let { read ->
+                        TextButton(enabled = !busy, onClick = {
+                            focus.clearFocus()
+                            failure = null
+                            scope.launch {
+                                importing = true
+                                try {
+                                    val loaded = read(context)
+                                    url = loaded.baseUrl
+                                    key.setTextAndPlaceCursorAtEnd(loaded.apiKey)
+                                    model = loaded.model
+                                    protocol = loaded.protocol
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (_: Exception) {
+                                    failure = resources.getString(R.string.pi_import_failed)
+                                } finally {
+                                    importing = false
+                                }
+                            }
+                        }) { Text(stringResource(if (importing) R.string.pi_importing else R.string.pi_import)) }
+                    }
                 }
                 failure?.let { Text(it, color = colors.error, style = type.bodySmall) }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.pi_cancel)) }
+            TextButton(enabled = !saving, onClick = onDismiss) { Text(stringResource(R.string.pi_cancel)) }
         },
         confirmButton = {
             TextButton(enabled = !busy, onClick = {
@@ -211,7 +244,7 @@ fun PiSettingsDialog(initial: PiConnection, onDismiss: () -> Unit, onApply: (PiC
                 when {
                     value.origin() == null -> failure = resources.getString(R.string.pi_invalid_url)
                     value.model.isBlank() -> failure = resources.getString(R.string.pi_model_required)
-                    else -> onApply(value)
+                    else -> apply(value)
                 }
             }) { Text(stringResource(R.string.pi_apply)) }
         },
@@ -222,6 +255,6 @@ fun PiSettingsDialog(initial: PiConnection, onDismiss: () -> Unit, onApply: (PiC
 @Composable
 private fun PiSettingsPreview() {
     SampleTheme {
-        PiSettingsDialog(PiConnection("https://api.example.com/v1", model = "gpt-4o-mini"), {}, {})
+        PiSettingsDialog(PiConnection("https://api.example.com/v1", model = "gpt-4o-mini"), {}) {}
     }
 }

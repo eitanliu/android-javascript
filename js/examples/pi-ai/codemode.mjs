@@ -6,9 +6,9 @@ export async function createSandbox(options = {}) {
   return new InlineCodemodeSandbox({ ...options, wasm: await loadQuickJSWasm() })
 }
 
-export async function codeModeDemo(code = calculation, sandbox = new CodemodeSandbox()) {
+export async function codeModeDemo(code = calculation, sandbox = new CodemodeSandbox(), directory) {
   try {
-    return await durableDemo(sandbox, code)
+    return await durableDemo(sandbox, code, directory)
   } finally {
     await sandbox.close()
   }

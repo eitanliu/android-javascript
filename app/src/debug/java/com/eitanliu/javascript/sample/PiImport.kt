@@ -12,7 +12,7 @@ import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.File
 
-// 仅在调试版点击导入后开放应用私有管道。配置随标准输入传入，不写入文件或启动参数。
+// 调试版通过私有管道接收标准输入。导入只填充表单，点击应用后由统一设置保存。
 val piImporter: (suspend (Context) -> PiConnection)? = { context ->
     withContext(Dispatchers.IO) {
         val pipe = File(context.cacheDir, "pi-ai-import")

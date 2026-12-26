@@ -1,6 +1,7 @@
 package com.eitanliu.javascript.sample
 
 import android.content.Context
+import com.eitanliu.javascript.FileAccess
 import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.JavaScriptSession
 import com.eitanliu.javascript.ListenEndpoint
@@ -12,8 +13,10 @@ import com.eitanliu.javascript.SocketAccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
 
 /** 一个页面独占一个本机服务。一次性登录链接只交给当前 WebView。关闭时释放系统会话和监听端口。 */
 class RoamServer private constructor(
@@ -24,7 +27,14 @@ class RoamServer private constructor(
     companion object {
         private const val WORKER = "/node_modules/@earendil-works/pi-roam/dist/worker.js"
 
-        suspend fun start(context: Context, onConsole: (String) -> Unit = {}): RoamServer {
+        suspend fun start(
+            context: Context,
+            connection: PiConnection = PiConnection(),
+            storage: File = File(context.noBackupFilesDir, "pi/roam"),
+            onConsole: (String) -> Unit = {},
+        ): RoamServer {
+            val profile = connection.takeIf { it.model.isNotBlank() }
+            val network = profile?.network()
             val assets = context.assets
             val modules = NodeProject.load(assets, "pi-roam/modules") as NodeProject.Sources
             withContext(Dispatchers.IO) {
@@ -36,6 +46,12 @@ class RoamServer private constructor(
             }
             val worker = NodeProject.load(assets, "pi-roam/worker")
             val directory = Workspace.access(context)
+            val workers = withContext(Dispatchers.IO) {
+                val dir = storage.resolve("roam/workers")
+                check(dir.isDirectory || dir.mkdirs())
+                FileAccess(dir, writable = true, changeMode = true)
+            }
+            val state = FileAccess(storage, writable = true, links = true, changeMode = true)
             val runtime = JavaScriptRuntime.connect(context)
             try {
                 val children = runtime.scriptProcesses { request ->
@@ -51,6 +67,8 @@ class RoamServer private constructor(
                         memoryFileSystem = true,
                         fileAccess = directory,
                         fileMount = "/home",
+                        fileMounts = mapOf("/state/roam/workers" to workers),
+                        networkAccess = network,
                     )
                 }
                 val options = SessionOptions(
@@ -58,6 +76,10 @@ class RoamServer private constructor(
                     memoryFileSystem = true,
                     fileAccess = directory,
                     fileMount = "/home",
+                    fileMounts = mapOf("/state" to state),
+                    synchronousDatabases = setOf("/state/roam/server/search.sqlite"),
+                    networkAccess = network,
+                    functions = mapOf("profile" to { profile?.fields() ?: JsonNull }),
                     processAccess = ProcessAccess(identity = true),
                     useProcessFileOwner = true,
                     useNodeReleaseMetadata = true,
@@ -69,7 +91,7 @@ class RoamServer private constructor(
                 val port = session.execute(
                     """
                     import { start } from './android.mjs'
-                    globalThis.server = await start()
+                    globalThis.server = await start(await host.profile())
                     server.port
                     """.trimIndent(),
                 ).toInt()

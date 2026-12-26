@@ -78,6 +78,7 @@ async function save(name, bytes) {
   await writeFile(await destination('resources', name), bytes)
 }
 for (const file of files) await copyFile(file, await destination('modules', file))
+await copyFile('../pi-ai/endpoint.mjs', await destination('modules', 'endpoint.mjs'))
 for (const file of resources) await copyFile(file, await destination('resources', file))
 // 独立子会话只装入官方 Worker 入口及其发布依赖。WASM 由实际消费它的模块按需读取。
 const workerFiles = [

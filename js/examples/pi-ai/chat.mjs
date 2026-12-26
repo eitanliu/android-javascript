@@ -2,6 +2,9 @@ import { createModels, createProvider, validateToolCall } from '@earendil-works/
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy'
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
+import { endpoint } from './endpoint.mjs'
+
+export { endpoint }
 
 const implementations = {
   'openai-completions': openAICompletionsApi,
@@ -28,16 +31,6 @@ function networkError(error) {
   if (['EHOSTUNREACH', 'ECONNREFUSED', 'ECONNRESET'].includes(code)) return 'CONNECTION_ERROR'
   if (/^ERR_(TLS|SSL)_/.test(code)) return 'TLS_ERROR'
   return 'NETWORK_ERROR'
-}
-
-export function endpoint(baseUrl, api) {
-  const url = new URL(baseUrl.trim())
-  if (!Object.hasOwn(implementations, api) || !['http:', 'https:'].includes(url.protocol) ||
-      url.username || url.password || url.search || url.hash) throw Error('INVALID_ENDPOINT')
-  let path = url.pathname.replace(/\/+$/, '')
-  if (api === 'anthropic-messages') path = path.replace(/\/v1(?:\/messages)?$/, '')
-  else path = path.replace(/\/(?:chat\/completions|responses)$/, '') || '/v1'
-  return url.origin + path
 }
 
 export async function listModels({ baseUrl, api, apiKey }, signal) {

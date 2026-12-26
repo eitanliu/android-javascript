@@ -3,21 +3,67 @@ package com.eitanliu.javascript.sample
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.net.URL
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
 
 class RoamTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val directory = Files.createTempDirectory(context.cacheDir.toPath(), "roam-test-").toFile()
+
+    // 仅移除本用例创建的服务数据。
+    @After
+    fun releaseStorage() {
+        directory.deleteRecursively()
+    }
+
+    // 从同一份 Android 配置恢复三个入口，通过官方模型账户取得鉴权结果，只回报匹配状态。
+    @Test
+    fun inheritSavedModel() = runBlocking {
+        val settings = PiSettings(context, "test_pi_connection")
+        try {
+            for (protocol in PiProtocol.entries) {
+                val profile = PiConnection("https://api.example.com/v1", "!sample\$KEY", "example-model", protocol)
+                val first = PiChatViewModel()
+                first.save(settings, profile)
+                val restored = PiChatViewModel()
+                restored.restore(settings)
+                assertTrue(restored.state.connection.sameAs(profile))
+                assertTrue(restored.durable.connection === restored.state.connection)
+                withTimeout(30000) {
+                    RoamServer.start(context, restored.connection, directory).use { server ->
+                        val check = server.session.execute(
+                            """
+                            import { endpoint } from './endpoint.mjs'
+                            const cfg = await host.profile()
+                            await server.verifyConnection({ ...cfg, baseUrl: endpoint(cfg.baseUrl, cfg.api) })
+                            """.trimIndent(),
+                        )
+                        assertEquals("true", check)
+                        server.session.evaluate("server.close()")
+                    }
+                }
+            }
+        } finally {
+            settings.save(null)
+        }
+        assertTrue(settings.read().apiKey.isEmpty())
+    }
 
     // 同一系统引擎上启动官方服务、经本地套接字执行插件命令，真实请求网页和静态资源。
     @Test
     fun publishedServer() = runBlocking {
         withTimeout(120000) {
-            RoamServer.start(context).use { server ->
+            val failures = StringBuffer()
+            RoamServer.start(context, storage = directory) { line ->
+                if (line.startsWith("Roam:")) failures.appendLine(line.take(160))
+            }.use { server ->
                 val origin = "http://127.0.0.1:${server.port}"
                 assertTrue(server.ownerLink().startsWith("$origin/"))
                 val page = URL("$origin/").readText()
@@ -32,7 +78,9 @@ class RoamTest {
                 )
                 assertEquals("[44,true,29]", result)
                 verifyFiles(server)
+                assertTrue(failures.toString(), failures.isEmpty())
                 server.session.evaluate("server.close()")
+                assertTrue(directory.resolve("roam/server/search.sqlite").length() > 0)
             }
         }
         Unit
@@ -76,33 +124,38 @@ class RoamTest {
         }
     }
 
-    // 原始 runner 经 fork 和高级序列化 IPC 启动官方 Worker，收到就绪回执后检查重载和退出。
+    // 新建和重开同一会话都必须收到官方 Worker 就绪回执，并能重载和退出。
     @Test
     fun startSessionWorker() = runBlocking {
         withTimeout(90000) {
             val failed = AtomicBoolean()
-            RoamServer.start(context) { line ->
+            suspend fun checkWorker(id: String? = null) = RoamServer.start(context, storage = directory) { line ->
                 if (line.contains("plugins failed") || line.contains("its close did not finish")) failed.set(true)
             }.use { server ->
                 val result = server.session.execute(
                     """
                     import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context'
-                    const { runner, session, release } = await server.startWorker('JavaScript')
-                    let outcome
+                    const id = ${JsonPrimitive(id)}
+                    const { runner, session, release } = await (id ? server.openWorker(id) : server.startWorker('JavaScript'))
                     try {
                       while (runner.state()[session]?.status === 'starting') await new Promise(r => setTimeout(r, 25))
-                      const state = runner.state()[session]
-                      outcome = state?.status === 'running' ? (await runner.reload(ctx)).hosts.length : state
+                      if (runner.state()[session]?.status !== 'running') throw Error('Worker failed to start')
+                      if ((await runner.reload(ctx)).hosts.length !== 0) throw Error('Unexpected Worker reload')
                     } finally {
                       release()
                       await runner.stop(session)
                     }
-                    ;[outcome, runner.state()[session] === undefined]
+                    if (runner.state()[session] !== undefined) throw Error('Worker shutdown failed')
+                    session
                     """.trimIndent(),
                 )
-                assertEquals("[0,true]", result)
                 assertTrue(!failed.get())
+                server.session.evaluate("server.close()")
+                result
             }
+            val sessionId = checkWorker()
+            assertTrue(directory.resolve("roam/workers/$sessionId/store.sqlite").length() > 0)
+            assertEquals(sessionId, checkWorker(sessionId))
         }
         Unit
     }

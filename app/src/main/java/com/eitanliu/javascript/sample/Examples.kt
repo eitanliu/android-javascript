@@ -1,6 +1,7 @@
 package com.eitanliu.javascript.sample
 
 import android.content.Context
+import android.util.AtomicFile
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -15,7 +16,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
-import java.nio.file.Files
+import java.io.File
+import java.util.UUID
 
 enum class Example(val title: Int, val hint: Int, val code: String) {
     Sandbox(
@@ -76,7 +78,8 @@ enum class Example(val title: Int, val hint: Int, val code: String) {
           './quick-start.mjs'
 
         const { role, status, text } =
-          await quickStart('Pi Durable')
+          await quickStart('Pi Durable',
+            undefined, '/conversation')
 
         role + ' · ' + status +
           '\n' + text
@@ -89,11 +92,14 @@ enum class Example(val title: Int, val hint: Int, val code: String) {
         import { resume } from
           './recovery.mjs'
         const amount = 1
-        const { product, answer, next } =
+        const { product, answer, next,
+          delivery } =
           await resume('/state',
             await host.ticket(), amount)
 
-        product + ' + ' + amount +
+        const added = delivery === 'delivered'
+          ? amount : Number(answer) - product
+        product + ' + ' + added +
           ' = ' + answer + '\n' +
           product + ' × 2 = ' + next
         """.trimIndent(),
@@ -143,47 +149,65 @@ enum class Example(val title: Int, val hint: Int, val code: String) {
 
 suspend fun piModules(context: Context) = NodeProject.load(context.assets, "pi-ai")
 
-/** 只给演示任务提供临时目录。两次执行之间关闭旧会话，完成、失败或取消后删除本次日志。 */
-private suspend fun runDurable(context: Context, code: String, sqlite: Boolean) = withContext(Dispatchers.IO) {
-    val directory = Files.createTempDirectory(context.cacheDir.toPath(), "pi-durable-").toFile()
-    try {
-        val options = SessionOptions(
-            modules = piModules(context),
-            fileAccess = FileAccess(directory, writable = true),
-        )
-        JavaScriptRuntime.connect(context).use { runtime ->
-            val ticket = runtime.openSession(options).use { session ->
-                val input = if (sqlite) "park('/session.sqlite', { storage: 'sqlite' })" else "park('/state')"
-                val output = session.execute("import { park } from './recovery.mjs'; await $input")
-                Json.parseToJsonElement(output).jsonObject.getValue("ticket")
-            }
-            val resumed = options.copy(functions = mapOf("ticket" to { ticket }))
-            runtime.openSession(resumed).use { session -> session.execute(code) }
+private suspend fun exampleDirectory(root: File, example: Example) = withContext(Dispatchers.IO) {
+    val directory = root.resolve(example.name)
+    check(directory.isDirectory || directory.mkdirs())
+    directory
+}
+
+/** 挂起凭据与实际日志一起保留。前一次中断时优先恢复原任务，不再提交相同计算。 */
+private suspend fun runDurable(context: Context, code: String, example: Example, root: File) = withContext(Dispatchers.IO) {
+    val directory = exampleDirectory(root, example)
+    val pending = AtomicFile(directory.resolve("pending.json"))
+    val options = SessionOptions(
+        modules = piModules(context),
+        fileAccess = FileAccess(directory, writable = true),
+    )
+    JavaScriptRuntime.connect(context).use { runtime ->
+        val ticket = if (pending.baseFile.isFile) {
+            Json.parseToJsonElement(pending.readFully().decodeToString())
+        } else runtime.openSession(options).use { session ->
+            val id = UUID.randomUUID().toString()
+            val input = if (example == Example.PiSqlite) {
+                "park('/session.sqlite', { storage: 'sqlite', requestId: '$id' })"
+            } else "park('/state', { requestId: '$id' })"
+            val output = session.execute("import { park } from './recovery.mjs'; await $input")
+            Json.parseToJsonElement(output).jsonObject.getValue("ticket").also { pending.writeText(it.toString()) }
         }
-    } finally {
-        directory.deleteRecursively()
+        val resumed = options.copy(functions = mapOf("ticket" to { ticket }))
+        runtime.openSession(resumed).use { session -> session.execute(code) }.also { pending.delete() }
     }
 }
 
 // 编辑器源码只作为数据交付给本地 Worker 中的内置 QuickJS 沙箱，宿主脚本固定。
 private val codeModeScript = """
     import { codeModeDemo } from './codemode.mjs'
-    const result = await codeModeDemo(await host.script())
+    const result = await codeModeDemo(await host.script(), undefined, '/conversation')
     const calls = result.nested.map(([name, status]) => name + ' · ' + status)
     ;[...calls, result.answer].join('\n')
 """.trimIndent()
 
-suspend fun runExample(context: Context, example: Example, code: String): String {
+suspend fun runExample(
+    context: Context,
+    example: Example,
+    code: String,
+    storage: File = File(context.noBackupFilesDir, "pi/examples"),
+): String {
     val options = when (example) {
         Example.Sandbox -> SessionOptions(functions = mapOf("echo" to { args -> args.first() }))
         Example.Node -> SessionOptions(
             modules = NodeProject.load(context.assets, "node-demo"),
             fileAccess = Workspace.access(context),
         )
-        Example.PiAi, Example.PiDurable -> SessionOptions(modules = piModules(context))
-        Example.PiRecovery, Example.PiSqlite -> return runDurable(context, code, example == Example.PiSqlite)
+        Example.PiAi -> SessionOptions(modules = piModules(context), fileAccess = Workspace.access(context))
+        Example.PiDurable -> SessionOptions(
+            modules = piModules(context),
+            fileAccess = FileAccess(exampleDirectory(storage, example), writable = true),
+        )
+        Example.PiRecovery, Example.PiSqlite -> return runDurable(context, code, example, storage)
         Example.CodeMode -> SessionOptions(
             modules = piModules(context),
+            fileAccess = FileAccess(exampleDirectory(storage, example), writable = true),
             functions = mapOf("script" to { JsonPrimitive(code) }),
         )
         Example.Dom -> error("DOM requires a page")

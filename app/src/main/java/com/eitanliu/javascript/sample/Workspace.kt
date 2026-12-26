@@ -12,7 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** 四个入口共用选中的工作目录。打开时重新检查真实路径和授权，失效时由用户重新选择。 */
+/** 使用工作目录的示例共用所选路径。打开时重新检查真实路径和授权，失效时由用户重新选择。 */
 object Workspace {
     private const val KEY = "directory"
     private fun settings(context: Context) = context.getSharedPreferences("workspace", Context.MODE_PRIVATE)

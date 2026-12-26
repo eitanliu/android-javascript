@@ -63,9 +63,9 @@ class SetupTests(unittest.TestCase):
         device = setup.Device("test")
         steps = [
             ("pi_back", "pi_ai", "pi_settings", "pi_use_tool"),
-            ("pi_ai", "pi_lookup", "pi_online"),
+            ("pi_ai", "pi_lookup", "pi_online", "pi_settings"),
             ("pi_lookup", "pi_durable", "pi_recovery", "pi_code_mode"),
-            ("pi_ai", "pi_durable", "pi_durable_chat"),
+            ("pi_ai", "pi_durable", "pi_durable_chat", "pi_settings"),
             ("pi_back", "pi_durable", "pi_settings", "pi_code_mode"),
             ("pi_import",),
             ("pi_importing",),
@@ -81,7 +81,7 @@ class SetupTests(unittest.TestCase):
     def test_import_from_code_editor(self):
         device = setup.Device("test")
         labels = [
-            {setup.STRINGS[key] for key in ("pi_ai", "pi_code_mode", "pi_durable_chat")},
+            {setup.STRINGS[key] for key in ("pi_ai", "pi_code_mode", "pi_durable_chat", "pi_settings")},
             {setup.STRINGS["pi_setup"]}, {setup.STRINGS["pi_import"]}, {setup.STRINGS["pi_importing"]},
         ]
         with patch.object(device, "adb"), patch.object(device, "labels", side_effect=labels), \

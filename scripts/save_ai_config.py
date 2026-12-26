@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""读取本项目配置并设置 Android 调试示例。密钥只经过本机读取器和应用私有管道。"""
+"""通过私有管道导入本项目配置，点击应用后写入 Android 示例的共用偏好。"""
 
 import argparse
 import json
@@ -122,8 +122,11 @@ class Device:
                 self.tap(STRINGS["pi_import"])
                 self.wait(lambda text: STRINGS["pi_importing"] in text, "未能打开应用私有管道。")
                 return
-            keys = ("pi_setup", "pi_settings", "pi_durable_chat", "pi_online", "pi_ai")
-            if durable:
+            # 示例页和对话页共用设置。仍从指定对话进入，应用后才能在该页核对模型。
+            keys = ("pi_setup", "pi_durable_chat", "pi_online", "pi_settings", "pi_ai")
+            if STRINGS["pi_roam"] in labels and STRINGS["pi_back"] in labels and STRINGS["pi_lookup"] not in labels:
+                keys = ("pi_back",)
+            elif durable:
                 if STRINGS["pi_back"] in labels and STRINGS["pi_durable"] not in labels and (
                     STRINGS["pi_use_tool"] in labels or STRINGS["pi_ai"] in labels
                 ):

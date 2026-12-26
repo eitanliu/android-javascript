@@ -58,35 +58,78 @@ import kotlinx.serialization.json.jsonPrimitive
 
 data class PiLine(val title: Int, val text: String, val failed: Boolean = false)
 
-/** 旋转设备时保持对话和请求。配置不进入保存状态，进程重建后重新输入。 */
+/** 连接配置由三个入口共享，对话记录和运行中的请求则按会话独立。 */
 class PiChatViewModel : ViewModel() {
-    val state = PiChatState()
-    val durable = PiChatState(durable = true)
+    var connection by mutableStateOf(PiConnection())
+        private set
+    val state = PiChatState { connection }
+    val durable = PiChatState(durable = true) { connection }
+    var ready by mutableStateOf(false)
+        private set
 
-    fun configure(connection: PiConnection) {
-        state.configure(connection)
-        durable.configure(connection)
+    suspend fun restore(settings: PiSettings) {
+        if (ready) return
+        configure(settings.read())
+        openChats(settings)
+        ready = true
+    }
+
+    suspend fun save(settings: PiSettings, next: PiConnection?) {
+        if (next != null && connection.sameAs(next)) return
+        settings.save(next)
+        configure(next ?: PiConnection())
+        openChats(settings)
+    }
+
+    private suspend fun openChats(settings: PiSettings) {
+        for (chat in listOf(state, durable)) {
+            val records = if (connection.model.isEmpty()) null else settings.records(connection, chat.durable)
+            try {
+                chat.open(records)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                chat.lines.add(PiLine(0, settings.historyError(), failed = true))
+            }
+        }
+    }
+
+    fun configure(next: PiConnection) {
+        if (connection.sameAs(next)) return
+        if (connection.model.isNotEmpty()) {
+            state.clear()
+            durable.clear()
+        }
+        connection = next
     }
 }
 
-class PiChatState(val durable: Boolean = false) {
+class PiChatState(val durable: Boolean = false, private val current: () -> PiConnection = { PiConnection() }) {
     val title = if (durable) R.string.pi_durable else R.string.pi_ai
-    var connection by mutableStateOf(PiConnection())
+    val connection get() = current()
     var prompt by mutableStateOf("")
     var useTool by mutableStateOf(false)
     val lines = mutableStateListOf<PiLine>()
     var history = JsonArray(emptyList())
+    var records: PiRecords? = null
+        private set
     var task by mutableStateOf<Job?>(null)
 
-    fun configure(next: PiConnection) {
-        if (connection.sameAs(next)) return
-        if (connection.model.isNotEmpty()) clear()
-        connection = next
+    suspend fun open(store: PiRecords?) {
+        records = store
+        val saved = store?.load() ?: return
+        lines.clear()
+        lines.addAll(saved.lines)
+        history = saved.history
+        useTool = saved.useTool
     }
+
+    suspend fun save() = records?.save(if (durable) JsonArray(emptyList()) else history, lines.toList(), useTool)
 
     fun clear() {
         lines.clear()
         history = JsonArray(emptyList())
+        useTool = false
         prompt = ""
     }
 }
@@ -95,7 +138,7 @@ class PiChatState(val durable: Boolean = false) {
 fun PiChatPage(
     state: PiChatState,
     scope: CoroutineScope = rememberCoroutineScope(),
-    onConfigure: (PiConnection) -> Unit = state::configure,
+    onSettings: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
@@ -108,12 +151,11 @@ fun PiChatPage(
     val running = state.task != null
     val size = LocalWindowInfo.current.containerSize
     val wide = with(LocalDensity.current) { size.width.toDp() >= 560.dp && size.height.toDp() < 500.dp }
-    var editing by remember { mutableStateOf(false) }
     fun back() {
         state.task?.cancel()
         onBack()
     }
-    BackHandler(enabled = !editing, onBack = ::back)
+    BackHandler(onBack = ::back)
 
     fun send() {
         val prompt = state.prompt.trim()
@@ -124,7 +166,7 @@ fun PiChatPage(
         val task = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val reply = PiClient(context).send(
-                    state.connection, state.history, prompt, state.useTool, state.durable,
+                    state.connection, state.history, prompt, state.useTool, state.durable, state.records,
                 ) { event ->
                     fun field(key: String) = event.getValue(key).jsonPrimitive.content
                     when (field("type")) {
@@ -154,6 +196,13 @@ fun PiChatPage(
                     state.lines.add(PiLine(0, resources.getString(R.string.pi_no_tool)))
                 }
                 if (reply.stop == "length") state.lines.add(PiLine(0, resources.getString(R.string.pi_length)))
+                try {
+                    state.save()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    state.lines.add(PiLine(0, resources.getString(R.string.pi_history_save_error), failed = true))
+                }
             } catch (error: CancellationException) {
                 state.lines.add(PiLine(0, resources.getString(R.string.stopped)))
                 throw error
@@ -194,9 +243,24 @@ fun PiChatPage(
                         R.drawable.ic_new_chat,
                         R.string.pi_new,
                         enabled = !running && state.lines.isNotEmpty(),
-                        onClick = state::clear,
+                        onClick = {
+                            val task = scope.launch(start = CoroutineStart.LAZY) {
+                                try {
+                                    state.records?.startNew()
+                                    state.clear()
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (_: Exception) {
+                                    state.lines.add(PiLine(0, resources.getString(R.string.pi_history_save_error), failed = true))
+                                } finally {
+                                    state.task = null
+                                }
+                            }
+                            state.task = task
+                            task.start()
+                        },
                     )
-                    ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, enabled = !running) { editing = true }
+                    ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, enabled = !running, onClick = onSettings)
                 }
             }
             if (ready && !wide) {
@@ -227,7 +291,7 @@ fun PiChatPage(
                                 style = type.bodyLarge, color = colors.onSurfaceVariant,
                             )
                             if (!ready) {
-                                Button(onClick = { editing = true }) { Text(stringResource(R.string.pi_setup)) }
+                                Button(onClick = onSettings) { Text(stringResource(R.string.pi_setup)) }
                             }
                         }
                     }
@@ -303,12 +367,6 @@ fun PiChatPage(
             }
         }
     }
-    if (editing) {
-        PiSettingsDialog(state.connection, onDismiss = { editing = false }) { connection ->
-            onConfigure(connection)
-            editing = false
-        }
-    }
 }
 
 @Preview
@@ -324,8 +382,7 @@ private fun PiWelcomePreview() {
 private fun PiChatPreview() {
     SampleTheme {
         PiChatPage(remember {
-            PiChatState().apply {
-                connection = PiConnection(model = "gpt-4o-mini")
+            PiChatState { PiConnection(model = "gpt-4o-mini") }.apply {
                 useTool = true
                 lines.add(PiLine(R.string.pi_user, "37 × 46"))
                 lines.add(PiLine(R.string.pi_tool_done, "37 × 46 = 1702"))
@@ -340,8 +397,7 @@ private fun PiChatPreview() {
 private fun DurableChatPreview() {
     SampleTheme {
         PiChatPage(remember {
-            PiChatState(durable = true).apply {
-                connection = PiConnection(model = "deepseek-flash", protocol = PiProtocol.Responses)
+            PiChatState(durable = true) { PiConnection(model = "deepseek-flash", protocol = PiProtocol.Responses) }.apply {
                 useTool = true
                 lines.add(PiLine(R.string.pi_user, "37 × 46"))
                 lines.add(PiLine(R.string.pi_tool_done, "37 × 46 = 1702"))

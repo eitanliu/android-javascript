@@ -11,9 +11,9 @@ android run --device="$ANDROID_SERIAL" --apks=app/build/outputs/apk/debug/app-de
 
 ### 在线对话
 
-1. 进入「在线对话 → 配置连接」，选择协议，填写 Base URL 和 API Key。服务不需要认证时密钥留空。
-2. 输入目标模型的完整标识，或点击模型栏右侧的刷新图标获取列表。列表不可用时仍可手动输入。切换服务、密钥、协议或模型会开始新对话。
-3. 点击「应用」，输入消息并点击发送图标。回复按文本增量显示。后续请求携带此前成功的对话回合。点击方形停止图标会中断请求，保留已显示的文字，本轮不写入下一次请求。
+1. 在「Pi AI」示例页或对话页点击「连接设置」，选择协议，填写 Base URL 和 API Key。服务不需要认证时密钥留空。
+2. 输入目标模型的完整标识，或点击模型栏右侧的刷新图标获取列表。列表不可用时仍可手动输入。
+3. 点击「应用」后进入「在线对话」，输入消息并点击发送图标。回复按文本增量显示。普通对话只把成功回合写入下一次请求。点击停止图标可中断请求并保留当前屏幕上已有的文字。
 4. 点击「工具示例」填入示例问题并启用乘法工具，再发送消息。也可以自行输入问题并勾选「乘法工具」。模型选择是否调用，实际调用时界面展示参数与计算结果。没有调用时会明确提示。
 
 | 协议 | 示例 Base URL | SDK 请求路径 |
@@ -22,7 +22,11 @@ android run --device="$ANDROID_SERIAL" --apks=app/build/outputs/apk/debug/app-de
 | OpenAI Responses | `https://api.example.com/v1` | `/v1/responses` |
 | Anthropic Messages | `https://api.example.com` | `/v1/messages` |
 
-支持带前缀的网关路径和对应协议的完整请求地址。裸域名按 `/v1` 处理。远程服务使用 HTTPS，本机的 localhost、127.0.0.1、::1 和模拟器访问电脑的 10.0.2.2 可使用 HTTP。在线模式使用固定的[对话脚本](../js/examples/pi-ai/chat.mjs)，密钥不写入脚本、保存状态或 APK。当前会话在旋转时保留，进程结束后需重新配置。
+支持带前缀的网关路径和对应协议的完整请求地址。裸域名按 `/v1` 处理。远程服务使用 HTTPS，本机的 localhost、127.0.0.1、::1 和模拟器访问电脑的 10.0.2.2 可使用 HTTP。
+
+Pi AI、Durable 和 Roam 共用一份[连接设置](../app/src/main/java/com/eitanliu/javascript/sample/PiSettings.kt)。点击「应用」后，协议、地址、密钥和模型以明文写入应用私有的 `SharedPreferences`，重启自动恢复。配置不参与备份和设备迁移。应用身份的终端能读取这些偏好。点击「清除配置」会移除共用连接，保留磁盘上的历史和工作文件。
+
+普通对话按连接保存模型消息、界面记录和工具开关。切换连接会载入对应的历史，切回原配置可以接续。点击「新对话」会归档当前会话并从空白开始。在线模式使用固定的[对话脚本](../js/examples/pi-ai/chat.mjs)，不会把连接参数注入可编辑示例。
 
 ### 开发机导入
 
@@ -44,7 +48,7 @@ node js/examples/pi-ai/live.mjs --model "$MODEL_ID" --device "$ANDROID_SERIAL"
 
 ### 离线脚本
 
-在「Pi AI」页通过下拉菜单选择示例，每项独立保留草稿。「运行」只执行离线示例。可编辑脚本不接收连接配置或网络授权。选择「模型查询」可重跑原来的模型目录示例。
+在「Pi AI」页通过下拉菜单选择示例，每项的修改会单独保存到应用私有目录，重启后恢复。「恢复示例」只移除当前脚本的草稿。「运行」只执行离线示例。可编辑脚本不接收连接配置或网络授权。「模型查询」可通过 `node:fs` 访问「Node.js → 工作目录」中的真实文件。Durable 和 Code Mode 分别在应用私有目录保存示例数据。
 
 同一菜单的「Pi Roam」直接打开独立的本机服务与官方网页。服务端、会话 Worker、插件和实际文件访问见 [Pi Roam 双端验证](PI_ROAM.md)。
 
@@ -60,27 +64,27 @@ openai-responses · 128000 tokens
 
 ## Pi Durable
 
-按 [Pi Durable 官方文档](https://docs.earendil.com/pi/latest/durable)接入。普通 Pi AI 对话和 Durable 对话共用连接配置，分别保留历史。切换服务、密钥、协议或模型会清空两边的历史。
+按 [Pi Durable 官方文档](https://docs.earendil.com/pi/latest/durable)接入。Durable 对话与普通对话按连接分别存储，离线示例各用独立目录，应用重启后仍可读取已提交的数据。
 
 [逐项对照](PI_DURABLE.md)收录官方 00–48 号示例、四种存储后端、执行环境、真实流式推理和平台差异。
 
 ### 快速开始
 
 1. 选择「Pi AI → 模型查询 ▾ → Pi Durable」，点击「运行」。默认显示 `assistant · done` 和 `Echo · Pi Durable`。修改输入再运行，观察返回的助手消息。离线回显使用官方 `fauxProvider()`。
-2. [快速开始脚本](../js/examples/pi-ai/quick-start.mjs)通过 `Harness.open` 打开 `MemoryStorage`，创建根会话，提交输入并等待结算。只在输入完成后通过 `root.commit` 读取对应的 `AssistantEntry`，最后关闭 Harness。
+2. [快速开始脚本](../js/examples/pi-ai/quick-start.mjs)通过 `Harness.open` 打开支持 `fsync` 的 JSONL 存储，创建根会话，提交输入并等待结算。只在输入完成后通过 `root.commit` 读取对应的 `AssistantEntry`，最后关闭 Harness。
 3. [提供程序对照](../js/examples/pi-ai/test/durable.mjs)使用文档中的 `openaiProvider()`、`gpt-6-sol` 和法国首都问题。原生 Node.js 与 Android 都经过官方 SDK 生成流式请求，传输层返回固定的两段文本，提交记录为 `Paris`。此用例不调用该模型的真实服务。
 
 ### 挂起与恢复
 
 选择「挂起与恢复」并运行。[示例](../js/examples/pi-ai/recovery.mjs)在第一个系统会话里通过 Code Mode 执行 `6 × 7`，工具等待增量信号时保存检查点和 JSONL 日志。调度器报告没有活动任务后关闭会话。第二个系统会话只接收任务和提交编号，使用同一目录重新打开日志并调用 `resume()`。发送增量后，已完成的乘法不会再次执行。
 
-默认显示 `42 + 1 = 43`、`42 × 2 = 84`。把 `amount` 改为 5 后，第一行变成 `42 + 5 = 47`，下一轮从 `load('product')` 读取的仍是 42。每次点击「运行」使用新的应用私有临时目录，结束、失败或取消后清理。此示例验证同一任务在两个独立会话间接续，不在应用重启后保留用户对话。
+默认显示 `42 + 1 = 43`、`42 × 2 = 84`。把 `amount` 改为 5 后，第一行变成 `42 + 5 = 47`，下一轮从 `load('product')` 读取的仍是 42。挂起后保留 `pending.json`，下次运行先恢复未完成的任务。结果已经提交但展示脚本失败时，再次运行读取原结果。成功后清除挂起标识，保留日志，新任务使用新的请求编号。
 
 原生测试依次启动四个进程，Android 磁盘测试依次创建四个 isolate，分别挂起、只读查看、恢复和复查。只读打开跳过残缺尾行且不改动文件，可写打开修复残行。相同 `requestId` 命中原提交，不增加模型调用。内存卷在同一会话内重开日志。另用两端各自生成的挂起日志在另一端继续执行，验证双向兼容。日志存储采用官方 `openNodeJsonlStorage`，磁盘用例开启 `fsync`。
 
 ### SQLite 恢复
 
-选择「SQLite 恢复」并运行。第一份系统会话调用 [`openNodeSqliteStorage`](https://docs.earendil.com/pi/latest/durable#persist-and-resume) 保存默认 Worker 沙箱中挂起的任务，第二份会话从原文件恢复。默认增量为 5，显示 `SQLite · done` 和 `47 → 84`。修改增量可以改变第一个结果，第二个结果取自仍为 42 的持久化值。示例每次运行后删除本次私有临时目录。
+选择「SQLite 恢复」并运行。第一份系统会话调用 [`openNodeSqliteStorage`](https://docs.earendil.com/pi/latest/durable#persist-and-resume) 保存默认 Worker 沙箱中挂起的任务，第二份会话从原文件恢复。默认增量为 5，显示 `SQLite · done` 和 `47 → 84`。修改增量可以改变第一个结果，第二个结果取自仍为 42 的持久化值。数据库保存在示例自己的 `session.sqlite`，挂起标识与 JSONL 示例使用相同的恢复流程。
 
 [SQLite 复测](../js/examples/pi-ai/test/sqlite-recovery.mjs)还验证同一文件中的两个表名前缀、WAL、完整性检查和只读查看。只读数据库能执行查询。当前 SDK 在存储初始化时还会执行迁移表的写操作，直接以 `mode: 'read-only'` 打开存储时两端都报告 `SQLITE_READONLY`。按文档正常打开 SQLite 存储并向 Harness 提供 `readOnly: true` 可以查看待处理提交，运行任务则报告 `ReadOnlySession`。
 
@@ -88,7 +92,7 @@ openai-responses · 128000 tokens
 
 ### Code Mode
 
-选择「Code Mode」后，编辑器接收 QuickJS 脚本。只能调用示例注册的乘法工具，不能访问宿主的 `process`、`require`、`host`、`android` 或 `fetch`。可运行 `text(await api('multiply'))` 查询签名，也可以用下例验证两个并行工具。预期输出两条 `multiply · ok` 和 `42,72`。
+选择「Code Mode」后，编辑器接收 QuickJS 脚本。只能调用示例注册的乘法工具，不能访问宿主的 `process`、`require`、`host`、`android` 或 `fetch`。默认脚本成功后，下一次运行 `text(load('product'))` 仍能得到 42。可运行 `text(await api('multiply'))` 查询签名，也可以用下例验证两个并行工具。预期输出两条 `multiply · ok` 和 `42,72`。
 
 ```js
 const products = await Promise.all([
@@ -112,17 +116,19 @@ text(products.join(','))
 
 在「Pi Durable」「挂起与恢复」或「Code Mode」下进入「Durable 对话」。先配置连接，再发送普通问题。点击「工具示例」会开启 Code Mode 并填入乘法请求，发送后可核对工具输出、回复、成功次数和用量。模型决定是否调用工具。这里的代码由模型提供，离线编辑器里的草稿不会上传。
 
-[在线入口](../js/examples/pi-ai/durable-chat.mjs)通过 `root.watch()` 读取生成中的文本，使用已提交的助手记录补齐尾段。每轮在新的内存卷恢复上一轮的 JSONL 快照。只有成功结束才会交还新快照，停止或失败不覆盖上一轮历史。新对话、配置变更或应用进程退出后不再保留对应历史。
+[在线入口](../js/examples/pi-ai/durable-chat.mjs)通过 `root.watch()` 读取生成中的文本，使用已提交的助手记录补齐尾段。每轮直接重开私有目录中的 `conversation/`，通过官方 JSONL 存储写入提交，启用 `fsync`。界面记录和工具开关在回合成功后另行保存。中断请求不会回滚已经提交的日志，正在生成的文本可能尚未保存。
 
 ## 包和加载
 
 [依赖锁](../js/examples/pi-ai/package-lock.json)固定 `@earendil-works/pi-ai`、`pi-durable`、`pi-codemode` 和 `chord` 1.12.0。Code Mode 使用上游锁定的 `quickjs-wasi` 3.6.2。[准备脚本](../js/examples/pi-ai/prepare.mjs)跟踪构建时 Node.js 加载的文件，逐个复制到 APK 的 `assets/pi-ai/` 下。入口、依赖、包清单、`.manifest.json`、`_vendor/` 和 `quickjs.wasm` 均保留相对路径。Android 使用 `NodeProject.load(context.assets, "pi-ai")` 登记项目，在运行时解析 `exports` 的 `import` 条件、子路径、重导出及带类型属性的 JSON。WASM 通过官方 `loadQuickJSWasm()` 按需读取和编译。
 
-Debug 和 Release 的 `assets/pi-ai/` 各有 743 个文件，运行库测试 APK 有 1073 个，均不计许可文件。回环数据、挂起日志、SQLite 样本和图片单独位于测试 APK 的 `assets/pi-fixtures/`，不会作为项目模块加载。
+Debug 和 Release 的 `assets/pi-ai/` 各有 744 个文件，运行库测试 APK 有 1074 个，均不计许可文件。回环数据、挂起日志、SQLite 样本和图片单独位于测试 APK 的 `assets/pi-fixtures/`，不会作为项目模块加载。
 
 应用声明联网权限，在线会话只授权用户选择的来源。示例包含 OpenAI 7.59.0、Anthropic SDK 0.129.0 及对应依赖。Android 直接运行原始 npm 文件，SDK 通过标准 `fetch` 读写请求。应用包与测试包分别生成 `assets/pi-ai/NOTICE.txt`，包含[对应版本的上游许可](https://github.com/earendil-works/pi/blob/v1.12.0/LICENSE)和实际所用的第三方声明。三个发布 AAR 不包含示例模块。
 
 ## 已验证范围
+
+2026-12-27 在 API 35 arm64 完整模拟器和系统 WebView 159.0.8154.107 上强制停止应用后重开。普通对话使用 Responses 完成乘法，重启后显示原消息。Durable 使用 Anthropic Messages 完成相同工具回合，重启后仅要求重复上一答案，收到 `1702`，没有再次调用工具。两次都使用项目配置的 `deepseek-flash`。另验证切换连接、清除设置、归档对话、Code Mode 状态和 JSONL、SQLite 的中断恢复。
 
 2026-12-24 使用 Node.js 24.24.0、arm64 Android API 35 完整模拟器和系统 WebView 159.0.8154.107。进入示例后验证明暗主题、编辑模型、恢复示例和重复运行。API 35 初始 WebView 124 会报告缺少消息端口。
 
@@ -253,7 +259,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w \
 
 ### Durable 真实推理
 
-以下命令会实际向已配置的服务提交问题，可能消耗额度。每次验证包含一次普通输入和一次 Code Mode 工具输入。原生脚本使用测试专属临时目录，退出时删除。Android 使用内存卷和独立的调试管道，凭据不会进入命令行或测试输出。
+以下命令会实际向已配置的服务提交问题，可能消耗额度。每次验证包含一次普通输入和一次 Code Mode 工具输入。原生脚本和 Android 仪器测试各自使用测试专属的临时磁盘目录，结束后清理。仪器测试用独立的调试管道接收凭据，不写入应用偏好、命令行或测试输出。
 
 ```sh
 node js/examples/pi-ai/live.mjs --live --durable --model deepseek-flash --api openai-responses

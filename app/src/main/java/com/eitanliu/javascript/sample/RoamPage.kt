@@ -49,19 +49,21 @@ class RoamViewModel(private val app: Application) : AndroidViewModel(app) {
         private set
     private var task: Job? = null
 
-    fun start() {
+    fun start(connection: PiConnection = PiConnection()) {
+        val previous = task
         close()
         visible = true
         failure = null
         task = viewModelScope.launch {
             try {
-                server = RoamServer.start(app)
+                previous?.join()
+                server = RoamServer.start(app, connection)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SandboxConnectionException) {
                 failure = app.getString(R.string.unavailable)
             } catch (error: Exception) {
-                failure = app.getString(R.string.failure, error.message ?: error.javaClass.simpleName)
+                failure = app.resources.piMessage(error)
             }
         }
     }
@@ -77,7 +79,7 @@ class RoamViewModel(private val app: Application) : AndroidViewModel(app) {
 }
 
 @Composable
-fun RoamPage(model: RoamViewModel) {
+fun RoamPage(model: RoamViewModel, connection: PiConnection, onSettings: () -> Unit) {
     val context = LocalContext.current
     val service = model.server
     var web by remember(service) { mutableStateOf<WebView?>(null) }
@@ -97,7 +99,7 @@ fun RoamPage(model: RoamViewModel) {
     }
     BackHandler(onBack = model::close)
     val message = model.failure ?: failure?.let { stringResource(R.string.failure, it) }
-    RoamContent(web, service != null, message, model::close, model::start)
+    RoamContent(web, service != null, message, model::close, { model.start(connection) }, onSettings)
 }
 
 @Composable
@@ -107,12 +109,14 @@ private fun RoamContent(
     failure: String?,
     onBack: () -> Unit,
     onRetry: () -> Unit,
+    onSettings: () -> Unit,
 ) {
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding()) {
             Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ActionIconButton(R.drawable.ic_arrow_back, R.string.console_back, onClick = onBack)
-                Text(stringResource(R.string.pi_roam), style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.pi_roam), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, onClick = onSettings)
             }
             if (web != null) {
                 AndroidView(
@@ -145,5 +149,5 @@ private fun RoamContent(
 @Preview
 @Composable
 private fun RoamPreview() {
-    SampleTheme { RoamContent(null, false, null, {}, {}) }
+    SampleTheme { RoamContent(null, false, null, {}, {}, {}) }
 }

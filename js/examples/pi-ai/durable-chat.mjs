@@ -7,7 +7,7 @@ import { openNodeJsonlStorage } from '@earendil-works/pi-durable/storage/jsonl/n
 import { provider } from './chat.mjs'
 import { installArithmetic } from './durable.mjs'
 
-// 应用每轮在新的内存卷内打开官方 JSONL 存储。仅成功的回合会交还快照，宿主不持有运行中的 VM。
+// 应用直接重开同一磁盘目录。可选快照输入供隔离测试和跨环境对照使用。
 async function openStorage(directory, history, context) {
   if (!directory) return new MemoryStorage()
   await mkdir(directory, { recursive: true })
@@ -15,7 +15,7 @@ async function openStorage(directory, history, context) {
     if (!/^(?:main|(?:task|doc)-\d+)\.jsonl$/.test(name)) throw Error('INVALID_HISTORY')
     await writeFile(join(directory, name), text)
   }
-  return openNodeJsonlStorage(directory, context)
+  return openNodeJsonlStorage(directory, context, { fsync: true })
 }
 
 async function snapshot(directory) {
@@ -120,7 +120,7 @@ export async function durableChat(settings, notify, signal) {
       calls++
       await notify({ type: 'tool', name: 'multiply', a, b, result: String(value) })
     })
-    const storage = await openStorage(directory, history, context)
+    const storage = await openStorage(directory, settings.persistent ? [] : history, context)
     const harness = await Harness.open(storage, {
       models, registry,
       settings: { stream: { maxRetries: 0 }, retry: { maxRetries: 0 } },
@@ -134,7 +134,7 @@ export async function durableChat(settings, notify, signal) {
     } finally {
       await harness.close(BACKGROUND_CONTEXT)
     }
-    return { ...result, calls, messages: await snapshot(directory) }
+    return { ...result, calls, messages: settings.persistent ? [] : await snapshot(directory) }
   } finally {
     await sandbox?.close()
   }

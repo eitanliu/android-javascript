@@ -2,6 +2,7 @@ package com.eitanliu.javascript.sample
 
 import android.content.Context
 import android.content.res.Resources
+import com.eitanliu.javascript.FileAccess
 import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.NetworkAccess
 import com.eitanliu.javascript.SandboxConnectionException
@@ -28,7 +29,7 @@ enum class PiProtocol(val api: String, val title: Int) {
     Messages("anthropic-messages", R.string.pi_messages),
 }
 
-/** 只用于内存中的在线会话，不把密钥序列化到编辑器、重启草稿或保存状态。 */
+/** 三个 Pi 入口共用的连接。保留默认对象描述，避免常规日志打印密钥。 */
 class PiConnection(
     val baseUrl: String = "",
     val apiKey: String = "",
@@ -46,6 +47,20 @@ class PiConnection(
 
     fun sameAs(other: PiConnection) =
         baseUrl == other.baseUrl && apiKey == other.apiKey && model == other.model && protocol == other.protocol
+
+    fun network(): NetworkAccess {
+        val origin = origin() ?: throw PiFailure(R.string.pi_invalid_url)
+        val host = URI(origin).host.removeSurrounding("[", "]").lowercase().removeSuffix(".")
+        if (origin.startsWith("http:") && host !in localModelHosts) throw PiFailure(R.string.pi_https_required)
+        return NetworkAccess(setOf(origin), retryDefaultTlsSite = true)
+    }
+
+    fun fields() = buildJsonObject {
+        put("api", protocol.api)
+        put("baseUrl", baseUrl)
+        put("apiKey", apiKey)
+        put("model", model)
+    }
 }
 
 class PiFailure(val messageId: Int, val status: Int? = null) : Exception()
@@ -77,10 +92,11 @@ class PiClient(private val context: Context) {
         prompt: String,
         useTool: Boolean,
         durable: Boolean = false,
+        records: PiRecords? = null,
         onEvent: (JsonObject) -> Unit,
     ): PiReply {
         val action = if (durable) "durable" else "chat"
-        val response = request(connection, action, history, prompt, useTool, onEvent)
+        val response = request(connection, action, history, prompt, useTool, records, onEvent)
         return PiReply(
             history = response.getValue("messages").jsonArray,
             calls = response.getValue("calls").jsonPrimitive.int,
@@ -98,29 +114,31 @@ class PiClient(private val context: Context) {
         history: JsonArray = JsonArray(emptyList()),
         prompt: String = "",
         useTool: Boolean = false,
+        records: PiRecords? = null,
         onEvent: (JsonObject) -> Unit = {},
     ): JsonObject {
-        val origin = connection.origin() ?: throw PiFailure(R.string.pi_invalid_url)
-        val host = URI(origin).host.removeSurrounding("[", "]").lowercase().removeSuffix(".")
-        if (origin.startsWith("http:") && host !in localModelHosts) {
-            throw PiFailure(R.string.pi_https_required)
-        }
+        val network = connection.network()
+        val log = if (action == "durable") withContext(Dispatchers.IO) {
+            val folder = (records ?: PiSettings(context).records(connection, true)).directory
+            check(folder.isDirectory || folder.mkdirs())
+            FileAccess(folder, writable = true)
+        } else null
         val options = SessionOptions(
             modules = piModules(context),
-            memoryFileSystem = action == "durable",
-            networkAccess = NetworkAccess(setOf(origin), retryDefaultTlsSite = true),
+            fileAccess = log,
+            networkAccess = network,
             functions = mapOf(
                 "input" to {
                     buildJsonObject {
                         put("action", action)
-                        put("api", connection.protocol.api)
-                        put("baseUrl", connection.baseUrl)
-                        put("apiKey", connection.apiKey)
-                        put("model", connection.model)
-                        put("history", history)
+                        connection.fields().forEach { (name, value) -> put(name, value) }
+                        if (log == null) put("history", history)
                         put("prompt", prompt)
                         put("useTool", useTool)
-                        if (action == "durable") put("directory", "/conversation")
+                        if (log != null) {
+                            put("directory", "/conversation")
+                            put("persistent", true)
+                        }
                     }
                 },
                 "update" to { args ->
