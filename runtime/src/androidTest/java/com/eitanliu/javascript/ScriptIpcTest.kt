@@ -15,10 +15,63 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 
 class ScriptIpcTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    // 子脚本只看到单独授权的挂载目录，自己的内存文件和父端的磁盘文件彼此隔离。
+    @Test
+    fun authorizeChildVolume() = runBlocking {
+        val dir = Files.createTempDirectory(context.cacheDir.toPath(), "command-").toFile()
+        try {
+            val child = dir.resolve("child").apply { mkdir() }
+            File(dir, "private.txt").writeText("parent")
+            File(child, "note.txt").writeText("shared")
+            val source = """
+                import fs from 'node:fs/promises'
+                await fs.writeFile('/tmp/local', 'memory')
+                await fs.appendFile('/data/note.txt', '-child')
+                const parent = await fs.readFile('/data/../private.txt').catch(error => error.code)
+                process.send([parent, await fs.readFile('/data/note.txt', 'utf8')])
+                process.disconnect()
+            """.trimIndent()
+            JavaScriptRuntime.connect(context).use { runtime ->
+                val access = runtime.scriptProcesses { request ->
+                    if (request.ipc && request.arguments == listOf("./command.mjs")) {
+                        ScriptCommand(
+                            arguments = request.arguments,
+                            modules = mapOf("command.mjs" to source),
+                            ipc = true,
+                            memoryFileSystem = true,
+                            fileAccess = FileAccess(child, writable = true),
+                            fileMount = "/data",
+                        )
+                    } else null
+                }
+                val options = SessionOptions(fileAccess = FileAccess(dir), childProcessAccess = access, timeoutMillis = 20000)
+                runtime.openSession(options).use { session ->
+                    val result = session.execute(
+                        """
+                        const { once } = require('node:events')
+                        const child = require('node:child_process').fork('./command.mjs')
+                        const closed = once(child, 'close')
+                        const [message] = await once(child, 'message')
+                        ;[message, await closed]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""[["ENOENT","shared-child"],[0,null]]""", result)
+                }
+            }
+            assertEquals("shared-child", File(child, "note.txt").readText())
+            assertEquals(listOf("note.txt"), child.list()?.toList())
+        } finally {
+            dir.deleteRecursively()
+        }
+        Unit
+    }
 
     private fun startFrame(clusterId: Int? = null) = buildJsonArray {
         add("start")
