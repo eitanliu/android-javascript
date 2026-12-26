@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager
+import androidx.core.content.edit
 import com.eitanliu.javascript.FileAccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -46,7 +47,7 @@ object Workspace {
     suspend fun select(context: Context, folder: File) = withContext(Dispatchers.IO) {
         val dir = checked(context, folder)
         val path = dir.path.takeUnless { dir == appDirectory(context).canonicalFile }
-        settings(context).edit().putString(KEY, path).apply()
+        settings(context).edit { putString(KEY, path) }
     }
 
     suspend fun directory(context: Context) = withContext(Dispatchers.IO) { checked(context, selected(context)) }

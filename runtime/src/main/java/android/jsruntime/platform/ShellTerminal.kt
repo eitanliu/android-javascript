@@ -40,7 +40,7 @@ class ShellTerminal(directory: File, columns: Int = 80, rows: Int = 24) : AutoCl
             output = ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(master.fileDescriptor))
         } catch (error: Throwable) {
             master.close()
-            runCatching { Os.kill(pid, OsConstants.SIGKILL) }
+            runCatching { Os.kill(pid, OsConstants.SIGKILL) }.exceptionOrNull()?.let(error::addSuppressed)
             status(pid, true)
             throw error
         }
