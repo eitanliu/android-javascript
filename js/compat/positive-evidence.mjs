@@ -2,6 +2,16 @@ export const positiveEvidence = {
   'parity-buffer-transcode': {
     'node:buffer.transcode': 'call',
   },
+  'parity-repl-terminal': {
+    'node:repl.start': 'call',
+    'node:repl.REPLServer': 'constructor',
+    'node:repl.REPLServer.prototype.getPrompt': 'call',
+    'node:repl.REPLServer.prototype.write': 'call',
+    'node:repl.REPLServer.prototype.getCursorPos': 'call',
+    'node:repl.REPLServer.prototype.on': 'call',
+    'node:repl.REPLServer.prototype.once': 'call',
+    'node:repl.REPLServer.prototype.close': 'call',
+  },
   'parity-tty-cancel': {
     'node:tty.ReadStream': 'constructor',
     'node:tty.ReadStream.prototype.setRawMode': 'call',
@@ -32,6 +42,13 @@ export const positiveEvidence = {
     'node:fs.Dir.prototype.path': 'getter',
     'node:fs.Dir.prototype[Symbol.asyncIterator]': 'call',
     'node:fs.Dir.prototype.readSync': 'error',
+  },
+  'parity-path-glob': {
+    'node:path.matchesGlob': 'call',
+    'node:path.posix.matchesGlob': 'call',
+    'node:path.win32.matchesGlob': 'call',
+    'node:path/posix.matchesGlob': 'call',
+    'node:path/win32.matchesGlob': 'call',
   },
   'parity-header-uuid': {
     'node:http.validateHeaderValue': 'call',

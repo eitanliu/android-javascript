@@ -164,9 +164,22 @@ const portable = new Set(`
   whatwg-url-custom-inspect
 `.trim().split(/\s+/).map(name => 'test/parallel/test-' + name + '.js'))
 
+// 仅监听原测试自身的独立副本。原生使用用例临时目录，系统引擎使用会话内存卷。
+const watchFiles = new Map([
+  ['test/parallel/test-fs-watch-ref-unref.js', 'e44ff9c3f1cae6416f4d9705f08a4350eec9476e4e36a7d180253b9feef5c99d'],
+  ['test/parallel/test-fs-watchfile-ref-unref.js', 'd2d0d655e25f310ce82d5d547926972ad80906291ae30bb1f36678d32a179be8'],
+  ['test/parallel/test-fs-watch-stop-async.js', 'bc55b39c0e775303c8ab1baf5bbf3cbfbbdb81f3469db171b8abc17a4afc834a'],
+  ['test/parallel/test-fs-watch-stop-sync.js', '0b07fbab79b8f1501282cf3c45b1150fa683e5b5d350630ba895843a5ff8b278'],
+])
+
 // 受限模块只运行已审阅的本地操作。HTTP/2 握手使用自带的双工流，Inspector 仅连接当前会话，均不监听端口。
 // 文件名和内容摘要必须同时匹配，上游更改需重新审阅。
 const localOnly = new Map([
+  ...watchFiles,
+  ['test/es-module/test-vm-compile-function-lineoffset.js', '7710e74914890da09aa1f9fcd6a22dd064b82d2362e7bb7335e9032c40b98c69'],
+  ['test/parallel/test-runner-aliases.js', '91f19b133af9743b885dbbdf1adc5c3dc9e9dd8b9acdac0ab2aa7cfb75ea22d7'],
+  ['test/parallel/test-repl-recoverable.js', 'c8501a61753976815f7f3611b14bea7180f9515209fe249b18e1a784042af3b1'],
+  ['test/parallel/test-vm-set-property-proxy.js', '7f08c015f799f030dc4cfdbbc921e8477ef7b0acff9c6c0b4eff341c28618ef6'],
   // 仅构造 HTTP 输出消息或写入内存 Writable，不启动服务器、不拨号。
   ['test/parallel/test-http-outgoing-proto.js', 'dbe1400a2a32fe8c002ffb7eccb35ae2578ae0eb77150c95dda5d436f163e0ea'],
   ['test/parallel/test-http-outgoing-message-inheritance.js', '8747ca3f620ec71eac6ebd03d4aa602b9d946721270b991a0078076b293bbfd5'],
@@ -232,7 +245,7 @@ for (const name of [
 }
 
 const compatibleImports = new Set([
-  'process', 'fs', 'fs/promises', 'http', 'inspector', 'worker_threads',
+  'process', 'fs', 'fs/promises', 'http', 'inspector', 'worker_threads', 'repl',
   '_stream_duplex', '_stream_passthrough', '_stream_readable', '_stream_transform', '_stream_writable',
   'assert', 'assert/strict', 'async_hooks', 'buffer', 'diagnostics_channel', 'domain', 'events',
   'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/web', 'string_decoder',
@@ -461,6 +474,16 @@ function importStatement(node) {
   return 'const ' + pattern + ' = ' + loader + ';'
 }
 
+// 只在同源文件已装入的用例中使用实际文件路径，原脚本的严格模式和断言保持原样。
+function mountedSource(run, file) {
+  return (load, filename, dirname, observe) => {
+    const path = load('node:path')
+    const absolute = path.resolve(file)
+    load('../common').isIBMi = load('node:os').type() === 'OS400'
+    return run(load, absolute, path.dirname(absolute), observe)
+  }
+}
+
 // 只提取实际依赖的纯函数。上游断言留在原文件中，不修改预期、不把整个 test/common 的进程副作用带入应用。
 export async function officialCases(sourceDir, catalog) {
   const source = await readFile(join(sourceDir, 'test/common/index.js'), 'utf8')
@@ -502,9 +525,10 @@ export async function officialCases(sourceDir, catalog) {
     const bindings = lexicalBindings(program)
     // 独立上下文需要运行库的直接 require('vm')，同名形参会遮蔽宿主调用分析。
     // 仅重定向测试辅助模块，保留业务模块加载、执行顺序与断言原文。
-    const usesContext = apis.some(name => /^node:vm\.(?:Script\.prototype\.)?runIn(?:New)?Context$/.test(name))
+    const testsRunner = filename === 'test/parallel/test-runner-aliases.js'
+    const directRequire = testsRunner || apis.some(name => /^node:vm\.(?:Script\.prototype\.)?runIn(?:New)?Context$/.test(name))
     let loader = 'require'
-    if (usesContext) {
+    if (directRequire) {
       loader = '__testRequire'
       while (original.includes(loader)) loader += '_'
     }
@@ -518,7 +542,7 @@ export async function officialCases(sourceDir, catalog) {
       }
     }
     visit(program, statement => {
-      if (usesContext && statement.type === 'CallExpression' && statement.callee.name === 'require' &&
+      if (directRequire && statement.type === 'CallExpression' && statement.callee.name === 'require' &&
           !bindings.has(statement.callee) && statement.arguments[0]?.value === '../common') {
         insertions.push([statement.callee.start, loader, statement.callee.end])
       }
@@ -535,14 +559,22 @@ export async function officialCases(sourceDir, catalog) {
       body = body.slice(0, offset) + text + body.slice(end)
     }
     if (prelude.length) body = prelude.join('\n') + '\n' + body
+    let execute = 'async function(' + loader + ',__filename,__dirname,' + observe + '){\n' + body + '\n}'
+    const files = {}
+    if (watchFiles.has(filename)) {
+      const path = 'upstream/' + filename
+      files.mode = 'memory'
+      files.fixtures = [{ path, base64: Buffer.from(original).toString('base64') }]
+      execute = '(' + mountedSource.toString() + ')(' + execute + ',' + JSON.stringify(path) + ')'
+    }
     selected.push({
       id, filename, flags, category: 'official', conditional: item.conditional, sha256: item.sha256,
-      // node:test 在控制器里只负责分发。源码映射保留该依赖，执行证据只归属实际被测模块。
-      modules: modules.filter(name => name !== 'node:test'),
-      apis: apis.filter(name => !name.startsWith('node:test.')),
+      // 只有直接加载真实 node:test 并检查其本身的用例记录该模块，控制器代为分发的调用仍不计入。
+      modules: testsRunner ? modules : modules.filter(name => name !== 'node:test'),
+      apis: testsRunner ? apis : apis.filter(name => !name.startsWith('node:test.')),
+      ...files,
       source: 'return await (' + support + ')(require,' + JSON.stringify(filename) + ',' + modules.includes('node:zlib') +
-        ',' + apis.includes('node:process.getActiveResourcesInfo') +
-        ')(async function(' + loader + ',__filename,__dirname,' + observe + '){\n' + body + '\n})',
+        ',' + apis.includes('node:process.getActiveResourcesInfo') + ')(' + execute + ')',
     })
   }
   return selected

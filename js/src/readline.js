@@ -9,6 +9,7 @@ const csi = escape + '['
 const lineEnd = /\r\n|[\r\n\u2028\u2029]/
 const promisify = Symbol.for('nodejs.util.promisify.custom')
 const watermark = Symbol.for('nodejs.watermarkData')
+export const clearOnEOF = Symbol()
 
 function fail(Type, code, message) {
   const error = Object.assign(new Type(message), { code })
@@ -340,6 +341,7 @@ class InterfaceConstructor extends EventEmitter {
 
 class LineReader extends InterfaceConstructor {
   #prompt
+  #clearOnEOF
   #iterator
   #pending
   #lastCR
@@ -351,6 +353,7 @@ class LineReader extends InterfaceConstructor {
     const options = input?.input ? input : {}
     if (options.input) ({ input, output, terminal, completer } = options)
     super(input, output, completer, terminal, options)
+    this.#clearOnEOF = options[clearOnEOF]
     this.setPrompt(options.prompt === undefined ? '> ' : options.prompt)
     const signal = options.signal
     validateSignal(signal)
@@ -451,9 +454,16 @@ class LineReader extends InterfaceConstructor {
     else this.#read(data)
   }
   clearLine() {
+    if (this.terminal && this.cursor < this.line.length) {
+      const from = this.getCursorPos()
+      this.cursor = this.line.length
+      const to = this.getCursorPos()
+      if (from.rows === to.rows) moveCursor(this.output, to.cols - from.cols, 0)
+      else this.#refresh()
+    }
+    this.output?.write('\r\n')
     this.line = ''
     this.cursor = 0
-    this.output?.write('\r\n')
   }
   [Symbol.asyncIterator]() {
     return this.#iterator ??= lineIterator(this)
@@ -561,6 +571,7 @@ class LineReader extends InterfaceConstructor {
     }
     if (key.ctrl && (name === 'c' || name === 'd' && !this.line)) {
       if (name === 'c' && this.emit('SIGINT')) return
+      if (name === 'd' && this.#clearOnEOF) this.clearLine()
       this.#pending?.reject?.(Object.assign(new Error('Aborted with Ctrl+' + name.toUpperCase()), {
         name: 'AbortError', code: 'ABORT_ERR',
       }))

@@ -39,6 +39,82 @@ function normalizeWin32(value) {
   return result
 }
 
+// 匹配时保留开头的 ./、末尾的点段和目录分隔符，不能直接用 path.normalize。
+function globParts(text, windows, pattern = false) {
+  const parts = text.split(/\/+/)
+  if (windows && /^\/\/[^/]/.test(text)) parts.unshift('')
+  const result = []
+  for (const [i, part] of parts.entries()) {
+    if (part === '.' && i > 0 && i < parts.length - 1) continue
+    const last = result.at(-1)
+    if (part === '..' && last && last !== '.' && last !== '..' && (!pattern || last !== '**')) result.pop()
+    else if (!pattern || part !== '**' || last !== '**') result.push(part)
+  }
+  if (result.length === 2 && result[0] === '.' && (!result[1] || result[1] === '.')) result.pop()
+  return result.length ? result : ['']
+}
+
+function globTest(part, windows) {
+  if (part === '**') return null
+  if (!/[*?[{]|[!+@]\(/.test(part)) return name => name === part
+  const expression = picomatch.makeRe(part, {
+    nonegate: true, posix: true, literalBrackets: false, strictSlashes: true,
+    nocase: windows || process.platform === 'win32' || process.platform === 'darwin',
+  })
+  const empty = /^[!?*]\([^()]*\)$/.test(part)
+  const dot = part.startsWith('.') || part.startsWith('[.]') || /^[+?*@]\(/.test(part)
+  return name => {
+    if (!name) return empty
+    if (name.startsWith('.')) {
+      if (!dot) return false
+      if (name === '.' || name === '..') return part.replaceAll('[.]', '.') === name
+    }
+    return expression.test(name)
+  }
+}
+
+function matchesGlob(value, pattern, windows) {
+  if (!pattern) return value === ''
+  // 先区分展开后路径层级或隐藏文件匹配规则不同的分支。
+  for (const group of pattern.matchAll(/\{([^{}]*)\}/g)) {
+    if (!group[1].includes(',')) continue
+    const choices = group[1].split(',')
+    if (!choices.some(item => !item || item.startsWith('.') || item === '**' || /[\\/]/.test(item))) continue
+    const before = pattern.slice(0, group.index)
+    const after = pattern.slice(group.index + group[0].length)
+    return choices.some(item => matchesGlob(value, before + item + after, windows))
+  }
+  const file = globParts(windows ? value.replaceAll('\\', '/') : value, windows)
+  const parts = globParts(pattern.replaceAll('\\', '/'), windows, true)
+  if (windows && /^[a-z]:$/i.test(file[0]) && /^[a-z]:$/i.test(parts[0])) {
+    file[0] = file[0].toLowerCase()
+    parts[0] = parts[0].toLowerCase()
+  }
+  const tests = parts.map(part => globTest(part, windows))
+  // ** 先尝试消耗零段，失败才逐段扩展，不能越过隐藏目录。
+  let i = 0
+  let j = 0
+  let retry = -1
+  let start = 0
+  while (i < file.length) {
+    if (tests[j] === null) {
+      retry = ++j
+      start = i
+    } else if (tests[j]?.(file[i])) {
+      i++
+      j++
+    } else if (j === tests.length && i === file.length - 1 && !file[i]) {
+      return true
+    } else if (retry >= 0 && !file[start].startsWith('.')) {
+      i = ++start
+      j = retry
+    } else {
+      return false
+    }
+  }
+  return j === tests.length
+}
+
 path.win32 = win32
 win32.posix = path
 path.toNamespacedPath = path._makeLong
@@ -54,11 +130,7 @@ for (const api of [path, win32]) {
   api.matchesGlob = (value, pattern) => {
     if (typeof value !== 'string') invalidArgumentType('path', 'of type string', value)
     if (typeof pattern !== 'string') invalidArgumentType('pattern', 'of type string', pattern)
-    const windows = api === win32
-    const normalize = text => windows ? text.replaceAll('\\', '/') : text
-    if (!value) return !pattern || pattern === '**'
-    if (!pattern) return false
-    return picomatch(normalize(pattern), { nonegate: true, nocase: windows, posix: true })(normalize(value))
+    return matchesGlob(value, pattern, api === win32)
   }
   api.format = value => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) invalidArgumentType('pathObject', 'of type object', value)

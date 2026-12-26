@@ -4,16 +4,16 @@ export function prepareRealm(root) {
 }
 
 // 函数源码也在独立 isolate 中执行。只依赖 ECMAScript 内建对象，不捕获会话端口或宿主模块。
-export function contextValues(root, remote, ports, slots) {
+export function contextValues(root, remote, ports, slots, compileBody) {
   const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf, hasOwn, getOwnPropertyNames, getOwnPropertySymbols } = Object
   const { stringify } = JSON
   const original = new Set(remote ? getOwnPropertyNames(root) : [])
   const array = Array.isArray
   const plain = Object.prototype
   const { is } = Object
-  const { deleteProperty } = Reflect
+  const { deleteProperty, apply } = Reflect
   const stackGetter = getOwnPropertyDescriptor(new Error(), 'stack')?.get
-  const types = { Object, Array, Date, Map, Set, RegExp, BigInt, TypeError, Error, Promise }
+  const types = { Object, Array, Date, Map, Set, RegExp, BigInt, TypeError, Error, Promise, Function }
   // 使用内建的拆箱操作，避免调用脚本自定义的 valueOf 或把包装对象压成原始值。
   const unbox = new Map([String, Number, Boolean, BigInt].map(Type => [Type.prototype, Type.prototype.valueOf]))
   const errors = [Error, TypeError, RangeError, ReferenceError, SyntaxError, EvalError, URIError, AggregateError]
@@ -297,6 +297,36 @@ export function contextValues(root, remote, ports, slots) {
       input = undefined
     }
   }
+  // 函数只保存在编译它的上下文，返回父端的是上下文内编号及可观察的签名。
+  const functions = new types.Map()
+  const functionIds = new WeakMap()
+  let nextFunction = 0
+  function forget(ids) {
+    for (const id of ids) {
+      functionIds.delete(functions.get(id))
+      functions.delete(id)
+    }
+  }
+  async function invoke(packet) {
+    try {
+      const command = unpack(packet)
+      let value = command.id
+        ? apply(functions.get(command.id), command.receiver, command.args)
+        : compileBody(command.body, command.params, command.extensions, types.Function, defineProperty)
+      if (value instanceof types.Promise) value = await value
+      if (typeof value !== 'function') return done([0, value])
+      let id = functionIds.get(value)
+      if (!id) {
+        id = ++nextFunction
+        functions.set(id, value)
+        functionIds.set(value, id)
+      }
+      return done([id, getOwnPropertyDescriptor(value, 'name')?.value, getOwnPropertyDescriptor(value, 'length')?.value])
+    } catch (error) {
+      return failed(error)
+    }
+  }
+
   let completion
   let thrown = false
   const saved = new types.Map()
@@ -317,7 +347,7 @@ export function contextValues(root, remote, ports, slots) {
     return rejected ? failed(value) : done(value, repl)
   }
   return {
-    pack, unpack, done, failed, begin, finish, trap,
+    pack, unpack, done, failed, begin, finish, trap, invoke, forget,
     installPorts(group) {
       ports = group
     },

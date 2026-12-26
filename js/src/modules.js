@@ -11,6 +11,7 @@ import { prepareContexts } from './context-calls'
 import { moduleAPI } from './module-api'
 import { typeScriptFile } from './module-types'
 import { markNamespace } from './util-types'
+import { isContextFunction } from './vm'
 import { installTestDiscovery } from './test-run'
 
 function moduleFiles(sources, fs, links = {}, nativeAddons = [], moduleData) {
@@ -99,6 +100,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     [builtins.inspector, 'inspector'], [builtins['inspector/promises'], 'inspector'],
     [builtins.inspector.open, 'inspectorOpen'], [builtins.inspector.waitForDebugger, 'control'], [builtins.inspector.close, 'control'],
     [builtins.vm, 'vm'], [builtins.vm.Script, 'scriptFactory'], [builtins.vm.createScript, 'scriptFactory'],
+    [builtins.vm.compileFunction, 'vmCompiler'],
     [builtins.vm.runInContext, 'control'], [builtins.vm.runInNewContext, 'control'],
     [builtins.child_process, 'child_process'],
     [builtins.zlib, 'zlib'],
@@ -127,6 +129,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, name)
     if (!descriptor || !Object.hasOwn(descriptor, 'value')) return
     const value = descriptor.value
+    if (isContextFunction(value)) return 'vmCallable'
     return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
   }
   const platformCall = text => contextPattern.test(text) || inspectorPattern.test(text) || socketPattern.test(text) ||

@@ -2,7 +2,7 @@ import { parse } from 'acorn'
 import { inspect } from 'node-inspect-extracted'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
-import { readline } from './readline'
+import { clearOnEOF, readline } from './readline'
 import { createReplContext } from './vm'
 import { historyFile } from './repl-history'
 
@@ -159,12 +159,15 @@ class Server extends readline.Interface {
         code: 'ERR_INVALID_REPL_EVAL_CONFIG',
       })
     }
-    if (options.terminal ?? output.isTTY) unsupported('Only non-terminal REPL streams are supported')
     if (options.breakEvalOnSigint) unsupported('Signal interruption is unavailable in this session')
     if (options.eval !== undefined && typeof options.eval !== 'function') {
       invalidArgumentType('eval', 'of type function', options.eval)
     }
-    super({ input, output, prompt: options.prompt, terminal: false, completer: options.completer ?? complete })
+    // 终端模式只改变当前流的按键解析与回显，输入、输出和关闭仍由 readline 管理。
+    super({
+      input, output, prompt: options.prompt, terminal: options.terminal, [clearOnEOF]: true,
+      historySize: options.historySize, completer: options.completer ?? complete,
+    })
     this.useGlobal = !!options.useGlobal
     this.#isolated = !this.useGlobal && !options.eval
     this.ignoreUndefined = !!options.ignoreUndefined
@@ -187,8 +190,24 @@ class Server extends readline.Interface {
     }
     this.resetContext()
     commands(this)
+    let interrupted = false
+    if (this.terminal) {
+      // Ctrl+C 是输入流里的按键，取消当前行或未完成的命令，不发送进程信号。
+      this.on('SIGINT', () => {
+        if (this.#closing) return
+        const empty = !this.line && !this.#buffer
+        this.clearLine()
+        if (empty && interrupted) return this.close()
+        if (empty) this.output.write('(To exit, press Ctrl+C again or Ctrl+D or type .exit)\n')
+        interrupted = empty
+        this.clearBufferedCommand()
+        this.lines.level = []
+        this.displayPrompt()
+      })
+    }
     this.on('line', line => {
       if (this.#closing) return
+      interrupted = false
       if (!this.#isolated) return this.#accept(line)
       this.#pending.push(line)
       this.#drain()

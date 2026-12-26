@@ -1,7 +1,7 @@
 import { parse } from 'acorn'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
-import { hostMethod, hostOperation } from './host-sync'
+import { alternateCall, hostMethod, hostOperation } from './host-sync'
 import { contextValues, prepareRealm } from './vm-values'
 import { contextPorts } from './vm-ports'
 
@@ -109,7 +109,16 @@ class Script {
 }
 constructorNames({ Script })
 
-function compileFunction(code, params, options = {}) {
+const callables = new WeakSet()
+export const isContextFunction = value => callables.has(value)
+
+function unsupportedContextCall() {
+  throw Object.assign(new Error('Context function requires a supported script call site'), {
+    code: 'ERR_SYNC_CALL_UNSUPPORTED',
+  })
+}
+
+function compile(code, params, options, contexts, invoke) {
   if (typeof code !== 'string') invalidArgumentType('code', 'of type string', code)
   object(options, 'options')
   if (params === undefined) params = []
@@ -128,24 +137,36 @@ function compileFunction(code, params, options = {}) {
   integer(columnOffset, 'columnOffset', -2147483648, 2147483647)
   integer(lineOffset, 'lineOffset', -2147483648, 2147483647)
   validateCache(cachedData, produceCachedData)
-  if (parsingContext !== undefined) invalidArgumentType('options.parsingContext', 'an instance of Context', parsingContext)
+  if (parsingContext !== undefined && !contexts.has(parsingContext)) {
+    invalidArgumentType('options.parsingContext', 'an instance of Context', parsingContext)
+  }
   if (!Array.isArray(contextExtensions)) invalidArgumentType('options.contextExtensions', 'an instance of Array', contextExtensions)
   for (const [index, entry] of contextExtensions.entries()) object(entry, 'options.contextExtensions[' + index + ']')
   validateImport(importModuleDynamically)
   if (invalidName) throw new SyntaxError('Invalid function parameter name')
   const body = code + sourceLabel(filename)
+  function finish(fn) {
+    // Node 的函数封装在请求生成但拿不到缓存时仍复制未定义的产出标记。
+    if (produceCachedData) fn.cachedDataProduced = undefined
+    if (cachedData !== undefined) fn.cachedDataRejected = true
+    return fn
+  }
+  if (parsingContext === undefined) return finish(compileBody(body, params, contextExtensions))
+  if (!invoke) unsupportedContextCall()
+  return invoke(parsingContext, { body, params, extensions: contextExtensions }).then(finish)
+}
+
+// 在所属引擎内执行，不捕获父会话的模块、对象或函数。
+function compileBody(body, params, contextExtensions, Constructor = Function, define = Object.defineProperty) {
   // Function 独立解析形参与函数体，先完成语法检查，编译时不能运行用户代码。
-  let fn = new Function(...params, body)
+  let fn = new Constructor(...params, body)
   if (contextExtensions.length) {
     const scopes = contextExtensions.map((_, index) => 'with(this[' + index + ']) {').join('')
-    const factory = new Function(scopes + 'return function(' + params.join(',') + '){\n' + body +
+    const factory = new Constructor(scopes + 'return function(' + params.join(',') + '){\n' + body +
       '\n}' + '}'.repeat(contextExtensions.length))
     fn = factory.call(contextExtensions)
   }
-  Object.defineProperty(fn, 'name', { value: '' })
-  // Node 的函数封装在请求生成但拿不到缓存时仍复制未定义的产出标记。
-  if (produceCachedData) fn.cachedDataProduced = undefined
-  if (cachedData !== undefined) fn.cachedDataRejected = true
+  define(fn, 'name', { value: '' })
   return fn
 }
 
@@ -158,7 +179,6 @@ export const vm = {
     if (typeof options === 'string') options = { filename: options }
     return new Script(code, options).runInThisContext(options)
   },
-  compileFunction,
   constants,
 }
 
@@ -439,12 +459,14 @@ export function createVM(request) {
   function release(state) {
     if (state.closed) return
     state.closed = true
+    state.handles?.clear()
+    state.stale?.clear()
     state.ports?.dispose()
     registry?.unregister(state)
     if (state.started) return close(state.id)
   }
 
-  async function execute(state, sandbox, script, timeout) {
+  async function execute(state, sandbox, script, timeout, command) {
     checkOpen(state)
     const { id, helper, values, ports, binding } = state
     const invoke = (source, limit) => {
@@ -452,20 +474,25 @@ export function createVM(request) {
       state.started = true
       return request('context', ['evaluate', id, source, limit, state.ready ? null : binding]).promise
     }
-    const input = JSON.stringify(values.pack())
-    const program = contextSource(script, helper)
+    const input = JSON.stringify(values.pack(command))
+    const program = command ? helper + '.invoke(' + input + ')' : contextSource(script, helper)
     let output
     try {
       // 只有初次实际执行时才创建子会话。输入是纯数据，编解码器只持有子会话内建能力。
       const init = state.ready ? '' : '(' + prepareRealm.toString() + ')(this);\n' +
-        'const ' + helper + ' = (' + contextValues.toString() + ')(this, true, undefined, ' + !ports + ');\n'
-      const { statements, bindings } = programs.get(script)
+        'const ' + helper + ' = (' + contextValues.toString() + ')(this, true, undefined, ' + !ports +
+        ', (' + compileBody.toString() + '));\n'
+      const { statements, bindings } = command ? { statements: [] } : programs.get(script)
       const directive = statements.filter(node => node.directive !== undefined).at(-1)
       const initial = directive ? JSON.stringify(directive.expression.value) : ''
-      const setup = init + (ports?.install(helper, binding) ?? '') + helper + '.begin(' + initial + ');' +
-        helper + '.unpack(' + input + ',' + JSON.stringify(bindings) + '); ""'
+      // 归还已经离开父端作用域的函数编号，复用原有串行通道，不在终结回调里发消息。
+      const stale = state.stale?.size ? Array.from(state.stale) : undefined
+      const cleanup = stale ? helper + '.forget(' + JSON.stringify(stale) + ');' : ''
+      const setup = init + (ports?.install(helper, binding) ?? '') + cleanup + helper + '.begin(' + initial + ');' +
+        (command ? '' : helper + '.unpack(' + input + ',' + JSON.stringify(bindings) + ');') + ' ""'
       await invoke(setup, state.ready ? timeout : 0)
       checkOpen(state)
+      if (stale) for (const value of stale) state.stale.delete(value)
       if (!state.ready) registry?.register(sandbox, id, state)
       state.ready = true
       ports?.activate()
@@ -493,14 +520,55 @@ export function createVM(request) {
     return result
   }
 
-  function run(script, sandbox, options) {
+  function run(script, sandbox, options, command) {
     const state = stateFor(sandbox)
     runOptions(options)
     // 一次执行由多条有序消息构成，同一上下文的下一次执行必须等待写回完成。
-    const work = state.pending.then(() => execute(state, sandbox, script, options?.timeout ?? 0))
+    const work = state.pending.then(() => execute(state, sandbox, script, options?.timeout ?? 0, command))
     state.pending = work.then(() => {}, () => {})
     return work
   }
+
+  function handleCleanup(state) {
+    return new FinalizationRegistry(id => {
+      if (state.closed || state.handles.get(id)?.deref()) return
+      state.handles.delete(id)
+      state.stale ??= new Set()
+      state.stale.add(id)
+    })
+  }
+
+  async function invoke(sandbox, command) {
+    const state = stateFor(sandbox)
+    const [id, result, length] = await run(undefined, sandbox, undefined, command)
+    if (!id) return result
+    const handles = state.handles ??= new Map()
+    state.stale?.delete(id)
+    const previous = handles.get(id)?.deref()
+    if (previous) return previous
+    // 句柄不能在父端解释函数源码。没有经静态转换的同步调用点直接拒绝。
+    const handle = function () {
+      unsupportedContextCall()
+    }
+    Object.defineProperties(handle, { name: { value: result }, length: { value: length } })
+    const roots = command.extensions ?? [command.roots, command.receiver, command.args]
+    alternateCall(handle, function () {
+      'use strict'
+      return invoke(sandbox, { id, args: Array.from(arguments), receiver: this, roots })
+    })
+    callables.add(handle)
+    if (typeof WeakRef === 'function' && typeof FinalizationRegistry === 'function') {
+      state.cleanup ??= handleCleanup(state)
+      handles.set(id, new WeakRef(handle))
+      state.cleanup.register(handle, id)
+    } else handles.set(id, { deref: () => handle })
+    return handle
+  }
+
+  function compileFunction(code, params, options = {}) {
+    return compile(code, params, options, contexts)
+  }
+  alternateCall(compileFunction, (code, params, options = {}) => compile(code, params, options, contexts, invoke))
 
   async function fresh(script, sandbox, options) {
     const context = createContext(sandbox, contextOptions(options))
@@ -546,6 +614,6 @@ export function createVM(request) {
     Object.defineProperty(Script.prototype, name, { value: method, writable: true, configurable: true })
   }
   for (const operation of [runInContext, runInNewContext]) Object.defineProperty(operation, 'length', { value: 3 })
-  constructorNames({ isContext, createContext })
-  return { ...vm, createContext, isContext, runInContext, runInNewContext }
+  constructorNames({ isContext, createContext, compileFunction })
+  return { ...vm, createContext, isContext, runInContext, runInNewContext, compileFunction }
 }

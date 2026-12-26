@@ -147,6 +147,14 @@ export const runtimeEvidence = {
     'global.URL': 'constructor',
     'global.TextDecoder': 'constructor',
   },
+  'parity-source-map-ranges': {
+    'node:module.SourceMap': 'constructor',
+    ...paths('module', 'call', 'SourceMap.prototype.findEntry SourceMap.prototype.findOrigin findSourceMap'),
+    ...paths('module', 'getter', 'SourceMap.prototype.payload SourceMap.prototype.lineLengths'),
+  },
+  'parity-vm-compile-context': {
+    ...paths('vm', 'call', 'createContext compileFunction runInContext'),
+  },
   'parity-vm-context': {
     'node:vm.Script': 'constructor',
     ...paths('vm', 'call', 'createContext isContext runInContext runInNewContext createScript'),
@@ -202,6 +210,7 @@ const hostFiles = new Map([
   ['parity-module-register', 'parity-module-register'],
   ['parity-memory-module-register-files', 'parity-memory-module-register'],
   ['parity-vm-context', 'parity-vm-context'],
+  ['parity-vm-compile-context', 'parity-vm-compile-context'],
   ['parity-module-register-vm', 'parity-module-register-vm'],
   ['parity-vm-completion', 'parity-vm-completion'],
   ['parity-vm-descriptors', 'parity-vm-descriptors'],
