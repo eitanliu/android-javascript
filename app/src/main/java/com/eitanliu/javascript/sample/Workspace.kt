@@ -1,0 +1,55 @@
+package com.eitanliu.javascript.sample
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
+import android.os.storage.StorageManager
+import com.eitanliu.javascript.FileAccess
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** 四个入口共用选中的工作目录。打开时重新检查真实路径和授权，失效时由用户重新选择。 */
+object Workspace {
+    private const val KEY = "directory"
+    private fun settings(context: Context) = context.getSharedPreferences("workspace", Context.MODE_PRIVATE)
+    fun appDirectory(context: Context) = File(context.filesDir, "terminal")
+    fun selected(context: Context) = settings(context).getString(KEY, null)?.let(::File) ?: appDirectory(context)
+
+    fun canBrowse(context: Context) = if (Build.VERSION.SDK_INT >= 30) {
+        Environment.isExternalStorageManager()
+    } else {
+        context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun roots(context: Context): List<File> = if (Build.VERSION.SDK_INT >= 30) {
+        context.getSystemService(StorageManager::class.java).storageVolumes.mapNotNull { it.directory }
+    } else {
+        listOf(Environment.getExternalStorageDirectory())
+    }
+
+    private fun checked(context: Context, folder: File): File {
+        val dir = folder.canonicalFile
+        if (dir == appDirectory(context).canonicalFile) {
+            check(dir.isDirectory || dir.mkdirs()) { context.getString(R.string.workspace_unavailable) }
+        } else {
+            check(canBrowse(context) && roots(context).any { dir.startsWith(it.canonicalFile) }) {
+                context.getString(R.string.workspace_unavailable)
+            }
+        }
+        check(dir.isDirectory && dir.canRead() && dir.canWrite()) { context.getString(R.string.workspace_unavailable) }
+        return dir
+    }
+
+    suspend fun select(context: Context, folder: File) = withContext(Dispatchers.IO) {
+        val dir = checked(context, folder)
+        val path = dir.path.takeUnless { dir == appDirectory(context).canonicalFile }
+        settings(context).edit().putString(KEY, path).apply()
+    }
+
+    suspend fun directory(context: Context) = withContext(Dispatchers.IO) { checked(context, selected(context)) }
+
+    suspend fun access(context: Context) = FileAccess(directory(context), writable = true, exposeRealPaths = true)
+}

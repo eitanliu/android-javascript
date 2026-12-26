@@ -176,7 +176,10 @@ private val codeModeScript = """
 suspend fun runExample(context: Context, example: Example, code: String): String {
     val options = when (example) {
         Example.Sandbox -> SessionOptions(functions = mapOf("echo" to { args -> args.first() }))
-        Example.Node -> SessionOptions(modules = NodeProject.load(context.assets, "node-demo"))
+        Example.Node -> SessionOptions(
+            modules = NodeProject.load(context.assets, "node-demo"),
+            fileAccess = Workspace.access(context),
+        )
         Example.PiAi, Example.PiDurable -> SessionOptions(modules = piModules(context))
         Example.PiRecovery, Example.PiSqlite -> return runDurable(context, code, example == Example.PiSqlite)
         Example.CodeMode -> SessionOptions(

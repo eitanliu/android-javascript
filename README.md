@@ -70,8 +70,12 @@ JavaScriptRuntime.connect(context).use { runtime ->
 
 示例的代码编辑区只按手动换行分行，长行可横向滚动。进入「Node.js」可选择两种交互示例。
 
-- **REPL** 使用 `node:repl`。输入 `let n = 6` 再输入 `n * 7` 得到 42。支持多行输入、历史、`_`、`.help`、`.clear` 和 `.exit`，独立上下文的限制见[模块验证](docs/NODE_OFFICIAL.md)。
-- **终端** 使用真实 PTY 启动 `/system/bin/sh`，可用 `tty`、`pwd` 和 `id` 检查终端、工作目录和身份。命令具有示例应用自身的权限，起始目录为应用私有目录。采用按行交互，支持 Ctrl+C 和 Ctrl+D，不提供全屏终端仿真。旋转保留会话，返回或重启时关闭会话。
+- **REPL** 使用 `node:repl` 的 `useGlobal` 模式。输入 `let n = 6` 再输入 `n * 7` 得到 42。支持多行输入、历史、`_`、`.help` 和 `.exit`。示例的 `.clear` 会重建会话，保留工作文件。
+- **终端** 使用真实 PTY 启动 `/system/bin/sh`，可用 `tty`、`pwd` 和 `id` 检查终端、工作目录和身份。命令具有示例应用自身的全部权限。采用按行交互，支持 Ctrl+C 和 Ctrl+D，不提供全屏终端仿真。旋转保留会话，返回或重启时关闭会话。
+
+在「Node.js → 工作目录」选择应用私有目录或手机共享目录，编辑器、REPL 和终端直接读写同一批文件。默认使用应用私有目录。用终端执行 `echo hello > note.txt` 后，可在 REPL 输入 `await require('node:fs/promises').readFile('note.txt', 'utf8')`。脚本的 `/` 对应选中的目录，终端从真实路径启动。
+
+Android 11 起，选择手机目录需在系统中为示例应用开启[所有文件访问权限](https://developer.android.com/training/data-storage/manage-all-files)，旧系统按需申请存储权限。授权失效时请重新选择。该权限仅在示例应用声明，应用身份的 Shell 可访问所选目录之外的其他已授权位置，普通 Node.js 文件接口仍受会话目录约束。
 
 在开发机安装项目依赖后，将所需的纯 JavaScript 项目放入应用私有目录。只导入明确要交给脚本的代码与 JSON，目录中的配置文件也可能被脚本读取。
 

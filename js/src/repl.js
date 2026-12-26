@@ -1,4 +1,6 @@
 import { parse } from 'acorn'
+import { bindingNames } from './esm'
+import { execute } from './execute'
 import { createInspect, inspect } from 'node-inspect-extracted'
 import { getColorDepth } from './non-terminal'
 import { invalidArgumentType } from './platform-operations'
@@ -12,6 +14,43 @@ const REPL_MODE_STRICT = Symbol('repl-strict')
 const syntax = { ecmaVersion: 'latest', allowAwaitOutsideFunction: true }
 let sequence = 0
 const localContexts = new WeakMap()
+let loader
+
+export function installReplLoader(current) {
+  loader = current
+}
+
+// useGlobal 明确使用本会话。把跨行声明保留在当前全局，静态文件操作复用脚本入口的等待转换。
+function globalLine(code, callback, failure) {
+  const plan = loader.prepare(code)
+  let source = plan?.source ?? code
+  const program = parse(source, syntax)
+  const declarations = []
+  for (const node of program.body) {
+    if (node.type === 'VariableDeclaration') {
+      for (const item of node.declarations) {
+        for (const name of bindingNames(item.id)) declarations.push([name, node.kind])
+      }
+    } else if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') {
+      declarations.push([node.id.name, 'let'])
+    }
+  }
+  if (declarations.length) {
+    const last = program.body.at(-1)
+    const position = last.type === 'ExpressionStatement' ? last.start : source.length
+    const publish = declarations.map(([name, kind]) => {
+      const arg = name === 'v' ? 'next' : 'v'
+      const fields = kind === 'const' ? 'value:' + name + ',writable:false'
+        : 'get:()=>' + name + ',set(' + arg + '){' + name + '=' + arg + '}'
+      return 'Object.defineProperty(globalThis,' + JSON.stringify(name) + ',{configurable:true,enumerable:true,' + fields + '});'
+    }).join('')
+    source = source.slice(0, position) + '\n;' + publish + 'void 0;\n' + source.slice(position)
+  }
+  if (plan || declarations.length || /\b(await|import)\b/.test(code)) {
+    return execute(source, loader.execute, plan).then(value => callback(null, value), failure)
+  }
+  callback(null, globalThis.eval(code))
+}
 
 function unsupported(message) {
   throw Object.assign(new Error(message), { code: 'ERR_NOT_SUPPORTED' })
@@ -69,12 +108,12 @@ function evaluate(code, context, filename, callback) {
   let value
   try {
     const prefix = this.replMode === REPL_MODE_STRICT ? '"use strict";\n' : ''
-    value = local ? local.evaluate(prefix + code, context, filename) : globalThis.eval(prefix + code)
+    if (!local) return globalLine(prefix + code, callback, failure)
+    value = local.evaluate(prefix + code, context, filename)
   } catch (error) {
     return failure(error)
   }
-  if (local) value.then(result => callback(null, result), failure)
-  else callback(null, value)
+  value.then(result => callback(null, result), failure)
 }
 
 // 补全只读取数据属性，不为枚举候选值执行用户 getter。
@@ -146,7 +185,7 @@ function commands(server) {
 class Server extends readline.Interface {
   #buffer = ''
   #closing = false
-  #isolated
+  #serialized
   #pending = []
   #busy = false
   #ended = false
@@ -175,7 +214,7 @@ class Server extends readline.Interface {
       historySize: options.historySize, completer: options.completer ?? complete,
     })
     this.useGlobal = !!options.useGlobal
-    this.#isolated = !this.useGlobal && !options.eval
+    this.#serialized = !options.eval
     this.ignoreUndefined = !!options.ignoreUndefined
     this.useColors = !!(this.terminal && options.useColors === undefined ? shouldColorize(output) : options.useColors)
     this.allowBlockingCompletions = !!options.allowBlockingCompletions
@@ -215,7 +254,7 @@ class Server extends readline.Interface {
     this.on('line', line => {
       if (this.#closing) return
       interrupted = false
-      if (!this.#isolated) return this.#accept(line)
+      if (!this.#serialized) return this.#accept(line)
       this.#pending.push(line)
       this.#drain()
     })
@@ -242,10 +281,10 @@ class Server extends readline.Interface {
     const input = this.#buffer + line + '\n'
     this.lines.push(line)
     const context = this.context
-    this.#busy = this.#isolated
+    this.#busy = this.#serialized
     const finish = (error, ...results) => {
       if (this.closed) return
-      if (this.#isolated) {
+      if (this.#serialized) {
         this.#busy = false
         queueMicrotask(() => this.#drain())
         if (this.#closing || context !== this.context) return
@@ -268,7 +307,7 @@ class Server extends readline.Interface {
 
   createContext() {
     if (this.useGlobal) return globalThis
-    if (!this.#isolated) return Object.create(null)
+    if (!this.#serialized) return Object.create(null)
     const local = createReplContext(createInspect)
     localContexts.set(local.context, local)
     return local.context
@@ -345,7 +384,7 @@ class Server extends readline.Interface {
   close() {
     if (this.#closing || this.closed) return
     // 输入自然结束时先处理已收到的行；主动关闭则立即终止正在运行的子上下文。
-    if (this.#isolated && this.input.readableEnded && this.#busy && !this.#ended) {
+    if (this.#serialized && this.input.readableEnded && this.#busy && !this.#ended) {
       this.#ended = true
       return
     }

@@ -28,6 +28,15 @@
     <string name="dom">DOM</string>
     <string name="sandbox_hint">支持 await，默认返回最后一个表达式的值。</string>
     <string name="node_hint">加载内置示例包，可使用 require 和 Node.js 兼容模块。</string>
+    <string name="workspace">工作目录</string>
+    <string name="workspace_private">应用目录</string>
+    <string name="workspace_shared">手机目录</string>
+    <string name="workspace_current">当前目录\n%1$s</string>
+    <string name="workspace_access">选择手机目录需要在系统中允许访问所有文件。Node.js 和 REPL 只读写选中的目录，终端命令具有应用的全部权限。</string>
+    <string name="workspace_unavailable">无法访问该目录，请检查权限或重新选择。</string>
+    <string name="workspace_parent">上级目录</string>
+    <string name="workspace_select">使用此目录</string>
+    <string name="workspace_cancel">取消</string>
     <string name="repl">REPL</string>
     <string name="repl_hint">连续输入 JavaScript，使用 .help 查看命令，.clear 重置上下文。</string>
     <string name="shell">终端</string>

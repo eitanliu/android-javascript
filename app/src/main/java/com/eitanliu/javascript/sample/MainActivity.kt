@@ -423,6 +423,7 @@ private fun Editor(
                             },
                         ) { Text(stringResource(kind.title)) }
                     }
+                    WorkspaceButton(enabled = !running, modifier = Modifier.weight(1.25f))
                 }
             }
             if (example.tab == Example.PiAi) {

@@ -10,8 +10,16 @@ module.exports = async function run(terminal) {
   }
   output.setEncoding('utf8')
   output.on('data', print)
+  let reset = false
   const server = require('node:repl').start({
-    input, output, prompt: '> ', terminal: false, useColors: false,
+    input, output, prompt: '> ', terminal: false, useColors: false, useGlobal: true,
+  })
+  server.defineCommand('clear', {
+    help: 'Reset the session and keep working files',
+    action() {
+      reset = true
+      this.close()
+    },
   })
   const exit = once(server, 'exit')
   async function pump() {
@@ -27,6 +35,7 @@ module.exports = async function run(terminal) {
   try {
     await Promise.race([pump(), exit])
     await writes
+    return reset
   } finally {
     if (!server.closed) server.close()
     input.destroy()

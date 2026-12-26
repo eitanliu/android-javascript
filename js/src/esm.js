@@ -7,7 +7,7 @@ const commonParameters = ['exports', 'require', 'module', '__filename', '__dirna
 const quote = JSON.stringify
 const nameOf = node => node.name ?? node.value
 
-function bindingNames(node) {
+export function bindingNames(node) {
   if (node.type === 'Identifier') return [node.name]
   if (node.type === 'AssignmentPattern') return bindingNames(node.left)
   if (node.type === 'RestElement') return bindingNames(node.argument)

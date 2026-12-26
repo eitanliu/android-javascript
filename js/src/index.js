@@ -39,7 +39,7 @@ import { createVM } from './vm'
 import { v8 } from './v8-serialization'
 import { v8Runtime } from './v8-runtime'
 import { createCoverage } from './v8-coverage'
-import { repl } from './repl'
+import { installReplLoader, repl } from './repl'
 import { socketModules } from './sockets'
 import { memoryPipes } from './memory-pipes'
 import { dnsModules } from './dns'
@@ -254,6 +254,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   }
   lazy(crypto.constants, 'defaultCipherList', () => constants.defaultCoreCipherList, true)
   globalThis.require = loader.require
+  installReplLoader(loader)
   installTestIsolation(system, request)
   if (system.worker) globalThis.startWorker = () => startWorker(system.worker, request, loader)
   if (system.scriptCommand) globalThis.startCommand = () => startCommand(request, loader, host)

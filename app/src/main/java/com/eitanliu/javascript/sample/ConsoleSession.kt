@@ -12,7 +12,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
-import java.io.File
 
 enum class ConsoleKind(val title: Int, val hint: Int) {
     Repl(R.string.repl, R.string.repl_hint),
@@ -47,6 +46,7 @@ class ConsoleSession(val kind: ConsoleKind) : AutoCloseable {
         }
         val options = SessionOptions(
             modules = mapOf("repl.cjs" to source),
+            fileAccess = Workspace.access(context),
             functions = mapOf(
                 "read" to { JsonPrimitive(input.receiveCatching().getOrNull()) },
                 "print" to { args ->
@@ -56,17 +56,17 @@ class ConsoleSession(val kind: ConsoleKind) : AutoCloseable {
             ),
         )
         JavaScriptRuntime.connect(context).use { runtime ->
-            runtime.openSession(options).use { session ->
-                session.execute("await require('./repl.cjs')(host)")
-            }
+            do {
+                val reset = runtime.openSession(options).use { session ->
+                    session.execute("await require('./repl.cjs')(host)") == "true"
+                }
+            } while (reset && !closed)
         }
         return 0
     }
 
     private suspend fun shell(context: Context, print: suspend (String) -> Unit): Int = withContext(Dispatchers.IO) {
-        val directory = File(context.filesDir, "terminal")
-        check(directory.isDirectory || directory.mkdirs())
-        ShellTerminal(directory).use { shell ->
+        ShellTerminal(Workspace.directory(context)).use { shell ->
             synchronized(this@ConsoleSession) {
                 check(!closed)
                 terminal = shell
