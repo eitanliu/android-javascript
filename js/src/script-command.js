@@ -4,11 +4,13 @@ import { Console } from './console'
 import { uncaught } from './session-process'
 import { waitForIdle } from './worker-threads'
 import { configureArguments } from './startup-options'
+import { scriptIpc } from './script-ipc'
+import { initializeClusterWorker } from './cluster'
 
 // 独立会话只接收宿主重新核准的参数和环境。直接执行脚本，不经 shell 拼接或展开参数。
 export async function startCommand(request, loader, host) {
   delete globalThis.startCommand
-  const { args, env, cwd } = await host.command()
+  const { args, env, cwd, ipc, serialization, clusterId } = await host.command()
   const bytes = Buffer
   const stdin = new Readable({
     read() {
@@ -31,6 +33,19 @@ export async function startCommand(request, loader, host) {
   process.cwd = () => directory
   const failure = Promise.withResolvers()
   uncaught.onFatal = failure.reject
+  let channel
+  if (ipc) {
+    channel = scriptIpc(process, {
+      child: true, serialization, send: host.ipcSend,
+      receive() {
+        const task = request('call', ['ipcReceive', []])
+        task.unref()
+        return task.promise
+      },
+    })
+    if (Number.isInteger(clusterId) && clusterId > 0) initializeClusterWorker(process, clusterId)
+    channel.pump().catch(failure.reject)
+  }
 
   async function run() {
     const imports = []
@@ -76,6 +91,7 @@ export async function startCommand(request, loader, host) {
     console.error(error?.stack || String(error))
     return 1
   } finally {
+    await channel?.flush()
     await Promise.all([stdout, stderr].map(stream => new Promise(resolve => stream.end(resolve))))
   }
 }

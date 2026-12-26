@@ -124,7 +124,30 @@ class NodeCompatibilityTest {
                 NodeProject.load(context.assets, "npm-fixture/project")
             } else emptyMap()
             // 仅允许脚本命令用例启动各自的 CommonJS 样本，不授权系统命令和运行期磁盘访问。
-            val scripts = if (mode == "script-command") {
+            val scripts = if (mode == "fork") {
+                val name = when (test.getValue("id").jsonPrimitive.content) {
+                    "integration/fork-child" -> "child"
+                    "integration/fork-advanced" -> "advanced"
+                    "integration/fork-cluster" -> "cluster"
+                    else -> error("Unknown fork case")
+                }
+                val file = "$name.cjs"
+                check(fixtures.single().jsonObject.getValue("path").jsonPrimitive.content == file)
+                val project = mapOf(file to directory.resolve(file).readText())
+                val arguments = if (name == "advanced") listOf("./$file") else listOf("./$file", "ping")
+                val environment = mapOf("FORK_TEST" to name)
+                val serialization = if (name == "advanced") "advanced" else "json"
+                val clusterId = if (name == "cluster") 1 else null
+                runtime.scriptProcesses { request ->
+                    if (request.file == "/android-javascript" && request.arguments == arguments &&
+                        request.cwd == "/" && request.environment == environment && !request.detached &&
+                        request.stdio == listOf("pipe", "pipe", "pipe", "ipc") && request.ipc &&
+                        request.serialization == serialization && request.clusterId == clusterId
+                    ) {
+                        ScriptCommand(arguments = arguments, modules = project, environment = environment, ipc = true)
+                    } else null
+                }
+            } else if (mode == "script-command") {
                 val project = NodeProject.load(directory)
                 val id = test.getValue("id").jsonPrimitive.content
                 val permitted = when (id) {
@@ -167,7 +190,7 @@ class NodeCompatibilityTest {
                 processAccess = ProcessAccess(resources = mode == "app-process-cpu" || mode == "app-main-thread-cpu"),
                 childProcessAccess = scripts,
                 fileAccess = when {
-                    mode == "script-command" -> null
+                    mode == "script-command" || mode == "fork" -> null
                     mode == "links" -> FileAccess(directory, writable = true, links = true)
                     mode == "files" || fixtures.isNotEmpty() -> FileAccess(directory, writable = true)
                     else -> null

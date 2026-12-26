@@ -26,7 +26,11 @@
 
 `child.pid` 是当前会话的逻辑编号。Android 14 起可通过 `allowSystemPid(request)` 为某条已批准的命令额外接受其直接子进程自报的正 PID。[process.kill](https://nodejs.org/docs/latest-v24.x/api/process.html#processkillpid-signal) 根据本会话的存活句柄发信号，编号冲突时拒绝，进程退出后撤销。系统进程组与信号退出状态同样需要 Android 14。较早系统的 ProcessBuilder 只能请求终止直接子进程，不能保证实际信号或进程组行为。
 
-使用 `runtime.scriptProcesses` 可由宿主检查请求并返回 [ScriptCommand](../runtime/src/main/java/com/eitanliu/javascript/ScriptProcess.kt)，在独立的系统 JavaScriptEngine 会话运行项目入口或 `-e` 脚本。仅注入核准的模块、参数、逻辑目录和环境，支持 `--import`、`--max-heap-size` 和标准流。父会话的目录、网络、宿主函数与命令授权不会传给子脚本。脚本授权器返回 null 时才检查可选的系统命令授权。该模式不创建操作系统进程，不提供完整 Node CLI、运行时 TypeScript 编译、`fork`、IPC 或继承宿主描述符。
+使用 `runtime.scriptProcesses` 可由宿主检查请求并返回 [ScriptCommand](../runtime/src/main/java/com/eitanliu/javascript/ScriptProcess.kt)，在独立的系统 JavaScriptEngine 会话运行项目入口或 `-e` 脚本。仅注入核准的模块、参数、逻辑目录和环境，支持 `--import`、`--max-heap-size` 和标准流。父会话的目录、网络、宿主函数与命令授权不会传给子脚本。普通脚本命令被拒绝后才检查可选的系统命令授权。
+
+`child_process.fork` 和 `cluster.fork` 需要第四个标准流为 `ipc`，且宿主逐条核准入口、参数、环境、`serialization` 和 `clusterId`，明确返回 `ScriptCommand(ipc = true, ...)`。未获准的 IPC 不会回退为系统命令。父子会话支持 JSON 和 `advanced` 数据传递、双向消息、主动断开和退出清理。高级序列化受当前 V8 序列化子集限制。集群编号只在当前父会话内有效，不共享监听句柄。
+
+脚本子会话没有独立系统 PID，不能传递操作系统句柄或继承宿主描述符。继承输出通过父会话的脚本流转发，继承输入按 EOF 处理。事件顺序和拒绝分支见[双端 IPC 契约](../js/compat/fork-modes.mjs)。
 
 可识别的 `spawnSync`、`execFileSync` 和 `execSync` 调用等命令结束并读完管道，交付普通值或抛出错误。覆盖文本和二进制输入、编码、超时、maxBuffer、非零退出及宿主拒绝。等待期间事件循环仍可执行其他任务。调度器明确等待的已登记回调可调用这些接口，动态生成代码和必须立即取值的未知调用仍在启动前报 `ERR_SYNC_CALL_UNSUPPORTED`。详见[默认权限](../js/test/contracts/parity-child-process.js)、[管道及退出](../js/test/host-contracts/child-commands.js)和[设备授权检查](../runtime/src/androidTest/java/com/eitanliu/javascript/ChildProcessTest.kt)。
 

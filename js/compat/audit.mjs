@@ -63,6 +63,7 @@ const modes = {
   'inspector-loopback': '宿主仅允许当前 Inspector 监听指定 IPv4 回环端口',
   pty: '当前会话独占的伪终端，不重定向应用或用户的标准流',
   'script-command': '仅授权指定的本地脚本命令',
+  fork: '仅允许指定脚本建立父子会话 IPC，不能执行系统命令或共享系统句柄',
   'app-process-cpu': 'resources 授权，计数归属宿主应用进程',
   'app-main-thread-cpu': 'resources 授权，计数归属宿主应用主线程',
 }

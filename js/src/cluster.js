@@ -1,5 +1,6 @@
 import EventEmitter from './events'
 import { constructorNames } from './properties'
+import { forkScript } from './child-process'
 
 const pending = new EventEmitter()
 const SCHED_NONE = 1
@@ -7,11 +8,19 @@ const SCHED_RR = 2
 let owner
 let commandsEnabled = false
 let initialized = false
+let nextId = 0
+let sequence = 0
 
-function unsupported() {
-  throw Object.assign(new Error('Cluster IPC and shared server handles are not supported'), {
-    code: 'ERR_METHOD_NOT_IMPLEMENTED',
-  })
+function control(child, fields) {
+  if (!child.connected) return
+  const seq = sequence++
+  child.send({ cmd: 'NODE_CLUSTER', ...fields, seq })
+  return seq
+}
+
+function removeWorker(worker) {
+  delete cluster.workers[worker.id]
+  if (!Object.keys(cluster.workers).length) pending.emit('disconnect')
 }
 
 // Worker 可包装调用方已经持有的进程对象，单独构造不会派生子进程，也不会加入主进程的工作列表。
@@ -47,9 +56,8 @@ Object.assign(Worker.prototype, {
   },
   disconnect() {
     this.exitedAfterDisconnect = true
-    if (this.isConnected()) unsupported()
-    delete cluster.workers[this.id]
-    if (!Object.keys(cluster.workers).length) pending.emit('disconnect')
+    control(this.process, { act: 'disconnect' })
+    removeWorker(this)
     return this
   },
   destroy(signal) {
@@ -101,6 +109,7 @@ cluster.setupMaster = cluster.setupPrimary
 
 cluster.fork = function (env) {
   cluster.setupPrimary()
+  const id = ++nextId
   if (cluster.settings.inspectPort === null) {
     throw Object.assign(new RangeError('Port should be >= 0 and < 65536. Received null.'), {
       code: 'ERR_SOCKET_BAD_PORT',
@@ -112,11 +121,52 @@ cluster.fork = function (env) {
       code: 'ERR_CHILD_PROCESS_IPC_REQUIRED',
     })
   }
-  // 允许执行命令并不提供 Node 的进程间通信通道，不用普通命令替代集群派生。
-  if (commandsEnabled) unsupported()
-  throw Object.assign(new Error('Access to this API has been restricted. Use --allow-child-process to manage permissions.'), {
-    code: 'ERR_ACCESS_DENIED', permission: 'ChildProcess', resource: (owner ?? process).execPath,
+  if (!commandsEnabled) {
+    throw Object.assign(new Error('Access to this API has been restricted. Use --allow-child-process to manage permissions.'), {
+      code: 'ERR_ACCESS_DENIED', permission: 'ChildProcess', resource: (owner ?? process).execPath,
+    })
+  }
+  const { exec, args, cwd, serialization, silent, windowsHide, execArgv, gid, uid } = cluster.settings
+  // 角色编号独立于脚本可控的环境变量。仅进入宿主审核的项目命令入口，不提供系统命令回退。
+  const variables = { ...owner.env, ...env }
+  delete variables.NODE_UNIQUE_ID
+  const child = forkScript(exec, args, {
+    cwd, env: variables, serialization, silent, windowsHide, execArgv: [...execArgv], stdio, gid, uid,
+  }, id)
+  const worker = new Worker({ id, process: child })
+  worker.on('message', (message, handle) => cluster.emit('message', worker, message, handle))
+  child.on('internalMessage', message => {
+    if (message?.cmd !== 'NODE_CLUSTER') return
+    if (message.act === 'online' && worker.state === 'none') {
+      worker.state = 'online'
+      worker.emit('online')
+      cluster.emit('online', worker)
+    } else if (message.act === 'exitedAfterDisconnect') {
+      worker.exitedAfterDisconnect = true
+      control(child, { ack: message.seq })
+    }
   })
+  child.once('disconnect', () => {
+    if (worker.isDead()) removeWorker(worker)
+    worker.exitedAfterDisconnect = !!worker.exitedAfterDisconnect
+    worker.state = 'disconnected'
+    worker.emit('disconnect')
+    cluster.emit('disconnect', worker)
+  })
+  child.once('exit', (code, signal) => {
+    if (!worker.isConnected()) removeWorker(worker)
+    worker.exitedAfterDisconnect = !!worker.exitedAfterDisconnect
+    worker.state = 'dead'
+    worker.emit('exit', code, signal)
+    cluster.emit('exit', worker, code, signal)
+  })
+  // 启动失败的 ChildProcess 可以只触发 error 和 close，不伪造 exit 事件。
+  child.once('close', () => {
+    if (cluster.workers[id] === worker) removeWorker(worker)
+  })
+  cluster.workers[id] = worker
+  owner.nextTick(() => cluster.emit('fork', worker))
+  return worker
 }
 
 cluster.disconnect = function (callback) {
@@ -128,4 +178,51 @@ cluster.disconnect = function (callback) {
     }
   }
   if (typeof callback === 'function') pending.once('disconnect', callback)
+}
+
+// 仅由已经建立 IPC 的独立 ScriptCommand 会话调用。子进程只拥有自己的 Worker，不持有主进程的注册表。
+export function initializeClusterWorker(runtime, id) {
+  if (!Number.isSafeInteger(id) || id < 1 || !runtime.connected) {
+    throw Object.assign(new Error('Invalid cluster command channel'), { code: 'ERR_IPC_CHANNEL_CLOSED' })
+  }
+  owner = runtime
+  commandsEnabled = false
+  for (const name of ['workers', 'settings', 'SCHED_NONE', 'SCHED_RR', 'schedulingPolicy',
+    'setupPrimary', 'setupMaster', 'fork', 'disconnect', 'Worker']) {
+    delete cluster[name]
+  }
+  const worker = new Worker({ id, process: runtime, state: 'online' })
+  Object.assign(cluster, { isWorker: true, isMaster: false, isPrimary: false, worker, Worker })
+  let confirmation
+  function disconnect() {
+    if (worker.state !== 'disconnecting' && worker.state !== 'destroying') {
+      worker.state = 'disconnecting'
+      worker.exitedAfterDisconnect = true
+      confirmation = control(runtime, { act: 'exitedAfterDisconnect' })
+    }
+    return worker
+  }
+  function destroy() {
+    if (worker.state === 'destroying') return
+    worker.exitedAfterDisconnect = true
+    if (!runtime.connected) return runtime.exit(0)
+    worker.state = 'destroying'
+    confirmation ??= control(runtime, { act: 'exitedAfterDisconnect' })
+  }
+  Object.assign(Worker.prototype, { disconnect, destroy })
+  runtime.once('disconnect', () => {
+    worker.emit('disconnect')
+    if (!worker.exitedAfterDisconnect || worker.state === 'destroying') runtime.exit(0)
+  })
+  runtime.on('internalMessage', message => {
+    if (!runtime.connected || message?.cmd !== 'NODE_CLUSTER') return
+    if (message.act === 'disconnect') {
+      worker.exitedAfterDisconnect = true
+      runtime.disconnect()
+    } else if (confirmation !== undefined && message.ack === confirmation) {
+      confirmation = undefined
+      runtime.disconnect()
+    }
+  })
+  control(runtime, { act: 'online' })
 }

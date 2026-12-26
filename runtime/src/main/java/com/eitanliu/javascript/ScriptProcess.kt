@@ -27,12 +27,15 @@ import java.util.concurrent.atomic.AtomicInteger
  * 宿主核准的脚本参数不含可执行文件名。只装入传入的模块和环境，cwd 是项目内的逻辑路径。
  * 支持 -e、项目入口和 --import 预加载。--max-heap-size 按 MiB 配置系统引擎，需提供程序支持。
  * 子会话没有真实目录、网络或再启动命令的授权。标准流的管道与忽略模式沿用原请求。
+ * ipc 默认禁用。仅当宿主逐条批准含 ipc 的请求并显式设为 true，才开放本次父子会话间的消息通道。
+ * 通道只承载编码后的字符串，不能移交系统句柄。断开时保留已入队消息，取消父会话时丢弃积压消息。
  */
 data class ScriptCommand(
     val arguments: List<String>,
     val modules: Map<String, String> = emptyMap(),
     val environment: Map<String, String> = emptyMap(),
     val cwd: String = "/",
+    val ipc: Boolean = false,
 )
 
 /** 由 JavaScriptRuntime.scriptProcesses 绑定到当前运行库，系统命令仍需分别授权。 */
@@ -41,9 +44,47 @@ class ScriptProcessAccess(
     val authorize: (ChildProcessRequest) -> ScriptCommand?,
     val open: suspend (SessionOptions) -> JavaScriptSession,
 ) : ChildProcessAccess {
-    override fun prepare(request: ChildProcessRequest) = systemCommands?.prepare(request)
+    override fun prepare(request: ChildProcessRequest) = if (request.ipc) null else systemCommands?.prepare(request)
 
-    override fun allowSystemPid(request: ChildProcessRequest) = systemCommands?.allowSystemPid(request) == true
+    override fun allowSystemPid(request: ChildProcessRequest) = !request.ipc && systemCommands?.allowSystemPid(request) == true
+}
+
+// 每次启动独占两个方向的队列，不与标准流或其他命令复用。字符串 "null" 是消息，只有 JSON null 表示断开。
+private class ScriptIpc : AutoCloseable {
+    private val toChild = Channel<JsonPrimitive>(Channel.UNLIMITED)
+    private val toParent = Channel<JsonPrimitive>(Channel.UNLIMITED)
+
+    val functions = mapOf<String, HostFunction>(
+        "ipcSend" to { send(toParent, it.single().jsonPrimitive) },
+        "ipcReceive" to { toChild.receiveCatching().getOrNull() ?: JsonNull },
+    )
+
+    @Synchronized
+    private fun send(channel: Channel<JsonPrimitive>, frame: JsonPrimitive): JsonElement {
+        if (frame == JsonNull) {
+            disconnect()
+        } else {
+            require(frame.isString)
+            if (!channel.trySend(frame).isSuccess) error("EPIPE")
+        }
+        return JsonNull
+    }
+
+    fun post(frame: JsonPrimitive) = send(toChild, frame)
+
+    suspend fun receive() = toParent.receiveCatching().getOrNull() ?: JsonNull
+
+    @Synchronized
+    fun disconnect() {
+        toChild.close()
+        toParent.close()
+    }
+
+    @Synchronized
+    override fun close() {
+        toChild.cancel()
+        toParent.cancel()
+    }
 }
 
 /** 每条命令使用新 isolate。管道在父子两侧传递原始字节，读取不会阻塞沙箱消息调度器。 */
@@ -52,12 +93,16 @@ class ScriptProcess(
     command: ScriptCommand,
     stdio: List<String>,
     open: suspend (SessionOptions) -> JavaScriptSession,
+    serialization: String = "json",
+    clusterId: Int? = null,
 ) : AutoCloseable {
     private val input = Channel<JsonPrimitive>(Channel.BUFFERED)
     private val output = Channel<JsonPrimitive>(Channel.BUFFERED)
     private val errors = Channel<JsonPrimitive>(Channel.BUFFERED)
     private val status = CompletableDeferred<Int>()
     private val signal = AtomicInteger()
+    private val ipc = if (command.ipc && stdio.getOrNull(3) == "ipc") ScriptIpc() else null
+    private var exitCode: Int? = null
 
     // 堆参数必须在创建 isolate 前确定。跳过预加载模块名，不把脚本内容或用户参数当作启动选项。
     private fun heapBytes(args: List<String>): Long {
@@ -78,18 +123,23 @@ class ScriptProcess(
     }
 
     private val job = scope.launch(Dispatchers.IO) {
-        val code = try {
+        exitCode = try {
             if (stdio[0] == "ignore") input.close()
             val args = command.arguments.toList()
             val spec = buildJsonObject {
                 put("args", JsonArray(args.map(::JsonPrimitive)))
                 put("env", JsonObject(command.environment.mapValues { JsonPrimitive(it.value) }))
                 put("cwd", command.cwd)
+                if (ipc != null) {
+                    put("ipc", true)
+                    put("serialization", serialization)
+                    if (clusterId != null) put("clusterId", clusterId)
+                }
             }
             val options = SessionOptions(
                 modules = command.modules,
                 heapBytes = heapBytes(args),
-                functions = mapOf(
+                functions = mapOf<String, HostFunction>(
                     "command" to { spec },
                     "stdin" to { input.receiveCatching().getOrNull() ?: JsonNull },
                     "stdout" to { data ->
@@ -100,7 +150,7 @@ class ScriptProcess(
                         if (stdio[2] == "pipe") errors.send(data.single().jsonPrimitive)
                         JsonNull
                     },
-                ),
+                ) + ipc?.functions.orEmpty(),
             )
             open(options).use { it.evaluate("startCommand()").toInt() and 255 }
         } catch (exit: JavaScriptExitException) {
@@ -114,7 +164,6 @@ class ScriptProcess(
             }
             1
         }
-        status.complete(code)
     }
 
     init {
@@ -122,14 +171,17 @@ class ScriptProcess(
             input.cancel()
             output.close()
             errors.close()
+            ipc?.disconnect()
             val stopped = signal.get()
-            status.complete(if (stopped > 0) -stopped else -OsConstants.SIGKILL)
+            status.complete(exitCode ?: if (stopped > 0) -stopped else -OsConstants.SIGKILL)
         }
     }
 
     suspend fun perform(operation: String, args: JsonArray): JsonElement {
         when (operation) {
             "wait" -> return JsonPrimitive(status.await())
+            "ipcSend" -> return checkNotNull(ipc).post(args[2].jsonPrimitive)
+            "ipcReceive" -> return checkNotNull(ipc).receive()
             "stdout" -> return output.receiveCatching().getOrNull() ?: JsonNull
             "stderr" -> return errors.receiveCatching().getOrNull() ?: JsonNull
             "stdin" -> {
@@ -157,6 +209,7 @@ class ScriptProcess(
     }
 
     override fun close() {
+        ipc?.close()
         job.cancel()
     }
 }

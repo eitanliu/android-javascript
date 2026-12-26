@@ -7,6 +7,7 @@ import { alternateCall } from './host-sync'
 import { ResourceReference } from './resources'
 import { uncaught } from './session-process'
 import { diagnostics } from './channels'
+import { scriptIpc } from './script-ipc'
 
 // 每份引导脚本只属于一个 isolate。未配置授权时沿用 Node --permission 的同步拒绝行为。
 let port
@@ -279,9 +280,19 @@ for (const method of [exec, execFile]) {
 }
 
 function fork(modulePath, args = [], options) {
+  return forkScript(modulePath, args, options)
+}
+
+export function forkScript(modulePath, args, options, clusterId) {
   if (modulePath instanceof URL) modulePath = pathModules.url.fileURLToPath(modulePath)
+  if (Buffer.isBuffer(modulePath)) modulePath = modulePath.toString()
+  if (typeof modulePath !== 'string') {
+    invalidArgumentType('modulePath', 'of type string or an instance of Buffer or URL', modulePath)
+  }
   validateName('modulePath', modulePath)
+  if (args != null && typeof args !== 'object') invalidArgumentType('args', 'an instance of Array', args)
   const settings = parameters(args, options)
+  if (Array.isArray(settings)) invalidArgumentType('options', 'of type object', settings)
   if (Array.isArray(settings.stdio) && !settings.stdio.includes('ipc')) {
     throw Object.assign(new Error("Forked processes must have an IPC channel, missing value 'ipc' in options.stdio"), {
       code: 'ERR_CHILD_PROCESS_IPC_REQUIRED',
@@ -289,7 +300,31 @@ function fork(modulePath, args = [], options) {
   }
   const file = settings.execPath || process.execPath
   validate(file, { ...settings, shell: false })
-  deny(file)
+  const { serialization = 'json' } = settings
+  if (!['json', 'advanced'].includes(serialization)) {
+    throw Object.assign(new TypeError("The property 'options.serialization' must be one of: undefined, 'json', 'advanced'. Received " +
+      inspect(serialization)), { code: 'ERR_INVALID_ARG_VALUE' })
+  }
+  const stdio = settings.stdio ?? (settings.silent ? 'pipe' : 'inherit')
+  if (Array.isArray(stdio)) {
+    if (stdio.filter(value => value === 'ipc').length > 1) {
+      throw Object.assign(new Error('Child process can have only one IPC pipe'), { code: 'ERR_IPC_ONE_PIPE' })
+    }
+    if (stdio[3] !== 'ipc' || stdio.length !== 4) invalid('stdio', stdio)
+  }
+  const execArgv = settings.execArgv || process.execArgv
+  const argv = [...execArgv, modulePath, ...(Array.isArray(args) ? args : [])].map(String)
+  for (const [index, value] of argv.entries()) {
+    if (value.includes('\0')) {
+      throw Object.assign(new TypeError("The property 'options.execArgv[" + index +
+        "]' must be a string without null bytes. Received " + inspect(value)), { code: 'ERR_INVALID_ARG_VALUE' })
+    }
+  }
+  // 自定义可执行文件不能退回系统命令授权。宿主仍需逐条核准 ScriptCommand 和 IPC。
+  if (!port || file !== process.execPath) deny(file)
+  const child = new ChildProcess()
+  child[start](file, argv, { ...settings, stdio }, { serialization, clusterId })
+  return child
 }
 
 function inputStream(call) {
@@ -379,10 +414,16 @@ class ChildProcess extends EventEmitter {
     this[start](options.file, options.args?.slice(1) ?? [], options)
     return 0
   }
-  [start](file, args, options) {
+  [start](file, args, options, ipc) {
     const { stdio, signal, timeout, detached = false } = options
+    if (!ipc && Array.isArray(stdio) && stdio.includes('ipc')) deny(file)
+    const inherit = new Set()
     const streams = [0, 1, 2].map(i => {
       const mode = (Array.isArray(stdio) ? stdio[i] : stdio) ?? 'pipe'
+      if (ipc && mode === 'inherit') {
+        inherit.add(i)
+        return i === 0 ? 'ignore' : 'pipe'
+      }
       if (mode === 'overlapped') return 'pipe'
       if (!['ignore', 'pipe'].includes(mode)) invalid('stdio', mode)
       return mode
@@ -396,10 +437,13 @@ class ChildProcess extends EventEmitter {
       env[key] = String(value)
       validateName('options.env', env[key])
     }
-    const launch = port('child', ['start', { file, args, cwd, env, detached, stdio: streams }])
+    if (ipc) streams.push('ipc')
+    const launch = port('child', ['start', { file, args, cwd, env, detached, stdio: streams, ...ipc }])
     const call = this.#call = async (operation, ...params) => {
       await launch.promise
-      return port('child', [operation, launch.id, ...params]).promise
+      const task = port('child', [operation, launch.id, ...params])
+      if (ipc && (operation === 'ipcReceive' || operation === 'wait')) task.unref()
+      return task.promise
     }
     this.spawnfile = file
     this.spawnargs = [options.argv0 ?? file, ...args]
@@ -411,8 +455,23 @@ class ChildProcess extends EventEmitter {
     this.stdin = streams[0] === 'pipe' ? inputStream(call) : null
     this.stdout = streams[1] === 'pipe' ? outputStream(this, call, 'stdout') : null
     this.stderr = streams[2] === 'pipe' ? outputStream(this, call, 'stderr') : null
+    const outputs = [this.stdout, this.stderr]
+    const pipes = Promise.all(outputs.map(finished))
+    if (inherit.has(1)) {
+      this.stdout.pipe(process.stdout, { end: false })
+      this.stdout = null
+    }
+    if (inherit.has(2)) {
+      this.stderr.pipe(process.stderr, { end: false })
+      this.stderr = null
+    }
     this.stdio = [this.stdin, this.stdout, this.stderr]
-    const pipes = Promise.all([finished(this.stdout), finished(this.stderr)])
+    const channel = ipc && scriptIpc(this, {
+      serialization: ipc.serialization,
+      send: frame => call('ipcSend', frame),
+      receive: () => call('ipcReceive'),
+    })
+    if (ipc) this.stdio.push(null)
     const stop = () => this.kill(options.killSignal)
     const abort = () => {
       if (stop()) this.emit('error', Object.assign(new Error('The operation was aborted'), {
@@ -428,19 +487,20 @@ class ChildProcess extends EventEmitter {
         alias = await launch.promise
         if (alias > 0) systemChildren.set(alias, this)
         this.emit('spawn')
-        const status = await call('wait')
+        // 子会话退出可能先于最后一个回包。必须等断开标记前的消息全部交付，才能发布退出并回收通道。
+        const [status] = await Promise.all([call('wait'), channel?.pump()])
         if (systemChildren.get(alias) === this) systemChildren.delete(alias)
         if (status < 0) this.signalCode = signalName(-status)
         else if (!nativeSignals && this.#stopping && (status === 137 || status === 143)) this.signalCode = signalName(status - 128)
         else this.exitCode = status
         this.emit('exit', this.exitCode, this.signalCode)
-        for (const stream of [this.stdout, this.stderr]) {
+        for (const stream of outputs) {
           if (stream && stream.readableFlowing == null) stream.resume()
         }
         await pipes
       } catch (error) {
-        this.stdout?.destroy()
-        this.stderr?.destroy()
+        channel?.abandon()
+        for (const stream of outputs) stream?.destroy()
         const code = error.code || error.message
         this.exitCode = -({ EACCES: 13, ENOENT: 2, ENOTDIR: 20 }[code] ?? 5)
         this.emit('error', Object.assign(error, {

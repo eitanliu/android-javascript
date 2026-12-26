@@ -24,7 +24,10 @@ import kotlinx.serialization.json.long
 import java.io.File
 import java.io.IOException
 
-/** 均为脚本请求的内容。cwd 是脚本路径，环境、参数、输入管道和程序本身均须由宿主核准。 */
+/**
+ * 均为脚本请求的内容。cwd 是脚本路径，环境、参数、输入管道和程序本身均须由宿主核准。
+ * 第四项 ipc 仅支持脚本命令，serialization 为 json 或 advanced，clusterId 是可选的集群逻辑编号。
+ */
 data class ChildProcessRequest(
     val file: String,
     val arguments: List<String>,
@@ -32,7 +35,11 @@ data class ChildProcessRequest(
     val environment: Map<String, String>,
     val detached: Boolean,
     val stdio: List<String>,
-)
+    val serialization: String = "json",
+    val clusterId: Int? = null,
+) {
+    val ipc: Boolean get() = stdio.getOrNull(3) == "ipc"
+}
 
 /**
  * 默认没有子进程授权。每次启动前在 IO 线程调用，返回 null 拒绝，允许时提供独立的 ProcessBuilder。
@@ -56,7 +63,20 @@ class SessionChildren @JvmOverloads constructor(
     private val scripts = mutableMapOf<Long, ScriptProcess>()
     private var closed = false
 
-    suspend fun perform(id: Long, args: JsonArray): JsonElement = withContext(Dispatchers.IO) {
+    suspend fun perform(id: Long, args: JsonArray): JsonElement {
+        val operation = args[0].jsonPrimitive.content
+        if (operation == "ipcSend" || operation == "ipcReceive") {
+            // 沿用父会话的串行调度，避免相邻消息切换到 IO 线程后与断开请求乱序。等待消息时不持锁。
+            val key = args[1].jsonPrimitive.long
+            val script = synchronized(this) { scripts[key] }
+            if (script != null) return script.perform(operation, args)
+            if (operation == "ipcSend" && args[2] != JsonNull) error("EPIPE")
+            return JsonNull
+        }
+        return performProcess(id, args)
+    }
+
+    private suspend fun performProcess(id: Long, args: JsonArray): JsonElement = withContext(Dispatchers.IO) {
         val operation = args[0].jsonPrimitive.content
         if (operation == "start") {
             val spec = args[1].jsonObject
@@ -67,19 +87,30 @@ class SessionChildren @JvmOverloads constructor(
                 environment = spec.getValue("env").jsonObject.mapValues { it.value.jsonPrimitive.content },
                 detached = spec.getValue("detached").jsonPrimitive.boolean,
                 stdio = spec.getValue("stdio").jsonArray.map { it.jsonPrimitive.content },
+                serialization = spec["serialization"]?.jsonPrimitive?.contentOrNull ?: "json",
+                clusterId = spec["clusterId"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.int,
             )
-            require(request.stdio.size == 3 && request.stdio.all { it == "pipe" || it == "ignore" })
+            val ipc = request.ipc
+            require(request.stdio.size == if (ipc) 4 else 3)
+            require(request.stdio.take(3).all { it == "pipe" || it == "ignore" })
+            require(request.serialization == "json" || request.serialization == "advanced")
+            require(request.clusterId == null || ipc && request.clusterId > 0)
             if (access is ScriptProcessAccess) {
                 val command = access.authorize(request)
                 if (command != null) {
+                    if (ipc && !command.ipc) throw SecurityException("Script IPC denied")
                     ensureActive()
                     synchronized(this@SessionChildren) {
                         check(!closed) { "Session closed" }
-                        scripts[id] = ScriptProcess(scope, command, request.stdio, access.open)
+                        scripts[id] = ScriptProcess(
+                            scope, command, request.stdio, access.open, request.serialization, request.clusterId,
+                        )
                     }
                     return@withContext JsonNull
                 }
             }
+            // IPC 不能降级为系统进程，也不向系统命令授权器传递此类请求。
+            if (ipc) throw SecurityException("Script IPC denied")
             val builder = access.prepare(request) ?: throw SecurityException("Child process denied")
             val allowPid = Build.VERSION.SDK_INT >= 34 && access.allowSystemPid(request)
             ensureActive()

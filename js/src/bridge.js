@@ -55,7 +55,11 @@ export function connect(port) {
         request.onIdle?.()
       }
     }
-    return { id, promise, cancel }
+    function unref() {
+      const task = pending.get(id)
+      if (task) task.tracked = false
+    }
+    return { id, promise, cancel, unref }
   }
   request.exit = (code, signal, trace) => {
     terminated = true

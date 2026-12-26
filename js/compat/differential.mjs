@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { evidence } from './behavior-evidence.mjs'
+import { forkCases } from './fork-modes.mjs'
 import { cryptoEvidence } from './crypto-evidence.mjs'
 import { inheritedEvidence } from './inherited-evidence.mjs'
 import { positiveEvidence } from './positive-evidence.mjs'
@@ -240,5 +241,6 @@ export async function differentialCases() {
     return JSON.stringify(checks)
   `))
   cases.push(...await runtimeCases())
+  cases.push(...forkCases())
   return cases
 }
