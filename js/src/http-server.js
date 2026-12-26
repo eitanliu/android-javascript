@@ -481,6 +481,7 @@ class ServerResponse extends OutgoingMessage {
   #chunked = false
   #noBody = false
   #expected
+  #directHeaders
 
   constructor(request, options) {
     super(options)
@@ -528,7 +529,31 @@ class ServerResponse extends OutgoingMessage {
     this.statusCode = status
     if (typeof message === 'string') this.statusMessage = message
     else headers = message ?? headers
-    for (const [name, value] of Object.entries(headers ?? {})) this.setHeader(name, value)
+    if (Array.isArray(headers)) {
+      const direct = !this._fields.size
+      const pairs = direct && Array.isArray(headers[0])
+      if (!pairs && headers.length % 2) {
+        throw Object.assign(new TypeError("The argument 'headers' is invalid"), { code: 'ERR_INVALID_ARG_VALUE' })
+      }
+      // writeHead 可直接接收 rawHeaders。已暂存的同名字段只替换一次，后续值保持独立。
+      const seen = new Set()
+      for (let i = 0; i < headers.length; i += pairs ? 1 : 2) {
+        const [name, value] = pairs ? headers[i] : [headers[i], headers[i + 1]]
+        if (typeof name !== 'string') invalidArgumentType('name', 'of type string', name)
+        const key = name.toLowerCase()
+        if (direct) {
+          checkHeader(name, value)
+          this.#directHeaders ??= []
+          this.#directHeaders.push([name, value])
+        } else if (seen.has(key)) this.appendHeader(name, value)
+        else {
+          this.setHeader(name, value)
+          seen.add(key)
+        }
+      }
+    } else {
+      for (const [name, value] of Object.entries(headers ?? {})) this.setHeader(name, value)
+    }
     this._markHeadersSent()
     return this
   }
@@ -572,24 +597,35 @@ class ServerResponse extends OutgoingMessage {
     const empty = status < 200 || status === 204 || status === 304
     this.#noBody = head || empty
     // 提前发头时只有长度已知或分块两种形式。始终避免同时传输两种长度声明。
-    this._fields.set('connection', 'close')
-    this._fields.delete('transfer-encoding')
-    if (empty) this._fields.delete('content-length')
+    const fields = new Map(this._fields)
+    const lines = ['HTTP/1.1 ' + status + ' ' + message]
+    let date = fields.has('date')
+    for (const [name, value] of this.#directHeaders ?? []) {
+      const key = name.toLowerCase()
+      if (key === 'connection' || key === 'transfer-encoding') continue
+      if (key === 'content-length') fields.set(key, value)
+      else {
+        if (key === 'date') date = true
+        lines.push(name + ': ' + value)
+      }
+    }
+    fields.set('connection', 'close')
+    fields.delete('transfer-encoding')
+    if (empty) fields.delete('content-length')
     else if (early && !head) {
-      if (this.hasHeader('content-length')) {
-        const header = String(this.getHeader('content-length'))
+      if (fields.has('content-length')) {
+        const header = String(fields.get('content-length'))
         if (!/^\d+$/.test(header) || this.#size > Number(header)) {
           throw new RangeError('Invalid response length')
         }
         this.#expected = Number(header)
       } else {
         this.#chunked = true
-        this._fields.set('transfer-encoding', 'chunked')
+        fields.set('transfer-encoding', 'chunked')
       }
-    } else if (!head || !this.hasHeader('content-length')) this._fields.set('content-length', this.#size)
-    if (this.sendDate && !this.hasHeader('date')) this._fields.set('date', new Date().toUTCString())
-    const lines = ['HTTP/1.1 ' + status + ' ' + message]
-    for (const [name, value] of this._fields) {
+    } else if (!head || !fields.has('content-length')) fields.set('content-length', this.#size)
+    if (this.sendDate && !date) fields.set('date', new Date().toUTCString())
+    for (const [name, value] of fields) {
       for (const part of Array.isArray(value) ? value : [value]) {
         checkHeader(name, String(part))
         lines.push(name + ': ' + part)
