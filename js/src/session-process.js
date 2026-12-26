@@ -246,13 +246,28 @@ export function hasExited() {
   return exited
 }
 
-export function sessionProcess(process, os, fs, request, resources) {
+export function sessionProcess(process, os, fs, request, resources, coverage) {
   installSourceMaps(process)
   function stop(value, signal, trace) {
     if (!exited) {
       exited = true
       milestone('loopExit')
-      request.exit(value, signal, trace)
+      const terminate = () => request.exit(value, signal, trace)
+      if (coverage) {
+        const failed = error => {
+          try {
+            console.error(error)
+          } finally {
+            terminate()
+          }
+        }
+        try {
+          coverage.snapshot()
+          coverage.flush().then(terminate, failed)
+        } catch (error) {
+          failed(error)
+        }
+      } else terminate()
     }
     throw new Error('Session exited')
   }

@@ -67,7 +67,7 @@ function validateAttributes(file, attributes = {}) {
   }
 }
 
-export function createLoader(sources, builtins, memory, resources = false, links, nativeAddons, moduleData = new Map()) {
+export function createLoader(sources, builtins, memory, resources = false, links, nativeAddons, moduleData = new Map(), coverage) {
   const files = moduleFiles(sources, memory ? builtins.fs : null, links, nativeAddons, moduleData)
   const wasmPaths = new Set(moduleData.keys())
   const lazyReads = memory && wasmPaths.size > 0
@@ -157,14 +157,19 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
     if (compiled) return { ...compiled, target: operationTarget }
   }
+  function sourcePlan(file, source, module = false) {
+    const profile = coverage?.compile(file, source, module)
+    const host = prepare(profile?.source ?? source, path.dirname(file), module)
+    return profile ? { ...host, source: host?.source ?? profile.source, profile } : host
+  }
   function plan(file) {
     // 启动时尚未注册的钩子可能生成新的宿主调用，必须以本次实际源码为准。
-    if (!hasHostCalls && !lookup.hasSource(file)) return
+    if (!coverage && !hasHostCalls && !lookup.hasSource(file)) return
     if (wasmPaths.has(file) || file.endsWith('.json') || file.endsWith('.node') || file.startsWith('node:')) return
     if (plans.has(file)) return plans.get(file) ?? undefined
     plans.set(file, null)
     try {
-      const compiled = prepare(files.get(file), path.dirname(file), resolve.isModule(file))
+      const compiled = sourcePlan(file, files.get(file), resolve.isModule(file))
       plans.set(file, compiled)
       return compiled
     } catch (error) {
@@ -504,13 +509,16 @@ export function createLoader(sources, builtins, memory, resources = false, links
 
     _compile(source, file) {
       const filename = sourceFile(file)
-      const host = source === files.get(filename) ? plan(filename) : prepare(source, path.dirname(filename))
+      const host = source === files.get(filename) ? plan(filename) : sourcePlan(filename, source)
       const body = (host?.source ?? source).replace(/^#![^\n]*/, '') + '\n//# sourceURL=' + encodeURI(file)
-      const compile = !host && lookup.customWrapper()
-        ? new Function('return ' + Module.wrap(body))()
+      const profile = host?.profile
+      const compile = !host?.target && lookup.customWrapper()
+        ? profile
+          ? new Function(profile.binding, 'return ' + Module.wrap(body))(profile.hit)
+          : new Function('return ' + Module.wrap(body))()
         : compileCommonJs(body, context(filename, {}), host)
       const args = [this.exports, loader(moduleDirectory(this), this), this, file, path.dirname(file)]
-      if (host) args.push(host.target)
+      if (host?.target) args.push(host.target)
       const result = compile.apply(this.exports, args)
       if (host?.suspends) return result
     }

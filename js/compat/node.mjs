@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { availableParallelism, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { eventFlags, runtimeVersion, unavailable, validateCases } from './protocol.mjs'
 
@@ -29,6 +29,13 @@ export class NodeReferenceAdapter {
         await writeFile(file, Buffer.from(fixture.base64, 'base64'))
       }
       const output = join(folder, 'result.json')
+      const env = { HOME: folder, TMPDIR: folder, TEMP: folder, TMP: folder, TZ: 'UTC' }
+      if (test.coverageDirectory != null) {
+        // 参考端的覆盖文件始终留在该用例独占的工作目录内。
+        const relative = posix.resolve('/', test.coverageDirectory).slice(1)
+        if (/[\\:\0]/.test(relative)) throw Error('Invalid coverage directory')
+        env.NODE_V8_COVERAGE = join(cwd, relative)
+      }
       const flags = test.denyChildren ? ['--permission', '--allow-fs-read=' + entry, '--allow-fs-write=' + output] : []
       if (test.flags?.includes('--pending-deprecation')) flags.push('--pending-deprecation')
       flags.push(...eventFlags(test))
@@ -36,7 +43,7 @@ export class NodeReferenceAdapter {
       const pty = test.mode === 'pty' && ['behavior/parity-tty-loopback', 'behavior/parity-tty-cancel'].includes(test.id)
       const args = ['--no-warnings', ...flags, entry]
       const child = spawn(pty ? 'python3' : process.execPath, pty ? ['-I', ptyLauncher, process.execPath, ...args] : args, {
-        cwd, env: { HOME: folder, TMPDIR: folder, TEMP: folder, TMP: folder, TZ: 'UTC' },
+        cwd, env,
         stdio: 'pipe',
       })
       const stdout = []

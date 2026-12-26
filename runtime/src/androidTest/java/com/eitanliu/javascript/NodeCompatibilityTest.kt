@@ -156,6 +156,9 @@ class NodeCompatibilityTest {
                     setOf("behavior/parity-tty-loopback", "behavior/parity-tty-cancel"),
                 useNodeReleaseMetadata = mode == "node-release-metadata",
                 noProcessWarnings = mode == "no-warnings",
+                coverageDirectory = if (mode == "memory" &&
+                    test.getValue("id").jsonPrimitive.content == "integration/parity-memory-v8-coverage"
+                ) "coverage" else null,
                 allowWorkerInspector = if (mode == "worker-inspector" &&
                     test.getValue("id").jsonPrimitive.content == "integration/parity-inspector-worker"
                 ) {

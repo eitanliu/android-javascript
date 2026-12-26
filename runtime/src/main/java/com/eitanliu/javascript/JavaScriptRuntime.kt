@@ -70,6 +70,9 @@ data class WorkerInspectorRequest(
  * inspectorLoopbackPort 默认不授权。非空时只允许当前脚本的 Inspector 在 127.0.0.1 上监听该端口，0 由系统分配。
  * 能连接该端点的本机客户端可以在脚本中求值并使用会话权限。只应在受信任的调试环境中启用。
  * 开启监听不授予普通网络权限。端口随 Inspector 或会话关闭释放，监听失败由脚本调用接收。
+ * coverageDirectory 为当前会话的卷内目录，默认不采集。启用时要求内存卷或可写的授权目录。
+ * 仅为经加载器执行的项目脚本记录源码覆盖计数，不能读取原生引擎内部计数。Worker 不继承。
+ * 目录写入在交付结果前完成，错误由本轮求值报告。取消或强制关闭不能保证生成最后一份文件。
  */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),
@@ -89,10 +92,15 @@ data class SessionOptions(
     val noProcessWarnings: Boolean = false,
     val pseudoTerminal: Boolean = false,
     val inspectorLoopbackPort: Int? = null,
+    val coverageDirectory: String? = null,
 ) {
     init {
         require(timeoutMillis >= 0 && heapBytes >= 0)
         require(inspectorLoopbackPort == null || inspectorLoopbackPort in 0..65535)
+        if (coverageDirectory != null) {
+            require(coverageDirectory.isNotEmpty()) { "Expected a coverage directory" }
+            require(memoryFileSystem || fileAccess?.writable == true) { "Coverage requires a writable volume" }
+        }
         require(!memoryFileSystem || fileAccess == null) { "Choose either in-memory files or a host directory" }
     }
 }
@@ -348,6 +356,7 @@ private class Session(
                 put("nativeChildSignals", Build.VERSION.SDK_INT >= 34)
                 put("useNodeReleaseMetadata", options.useNodeReleaseMetadata)
                 put("noProcessWarnings", options.noProcessWarnings)
+                options.coverageDirectory?.let { put("coverageDirectory", it) }
                 put("release", Build.VERSION.RELEASE)
                 put("parallelism", Runtime.getRuntime().availableProcessors())
                 put("heapBytes", options.heapBytes)

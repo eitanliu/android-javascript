@@ -91,6 +91,12 @@ export const runtimeEvidence = {
     // 普通启动状态下的对象身份、isBuildingSnapshot 和注册失败，不代表能够生成启动快照。
     'node:v8.startupSnapshot': 'value',
   },
+  'parity-v8-coverage-idle': {
+    ...paths('v8', 'call', 'takeCoverage stopCoverage'),
+  },
+  'parity-memory-v8-coverage': {
+    'node:v8.takeCoverage': 'call',
+  },
   'parity-memory-module-register': {
     'node:module.register': 'error',
     'node:module.registerHooks': 'call',
@@ -151,6 +157,7 @@ export const runtimeEvidence = {
 
 // host-contracts 的同名文件验证真正的本地加载，必须与仅验证注册失败的契约分开。
 const hostFiles = new Map([
+  ['parity-memory-v8-coverage', 'parity-memory-v8-coverage'],
   ['parity-inspector-worker', 'parity-inspector-worker'],
   ['parity-inspector-protocol', 'parity-inspector-protocol'],
   ['parity-worker-delivery', 'parity-worker-delivery'],
@@ -184,6 +191,10 @@ export async function runtimeCases() {
     if (name.startsWith('parity-memory-')) item.mode = 'memory'
     if (name === 'parity-inspector-worker') item.mode = 'worker-inspector'
     if (name === 'parity-inspector-protocol') item.flags = [...inspectorEventFlags]
+    if (name === 'parity-memory-v8-coverage') {
+      item.coverageDirectory = 'coverage'
+      item.measurement = { node: 'V8 原生覆盖计数', android: '项目模块源码插桩计数' }
+    }
     cases.push(item)
   }
   return cases

@@ -92,21 +92,24 @@ export function detectsModule(source) {
 
 export function compileCommonJs(source, context, host) {
   const args = commonParameters.slice()
-  if (host) args.push(host.name)
+  const profile = host?.profile
+  if (host?.target) args.push(host.name)
   const compile = () => {
     context.sourceMap(source, encodeURI(context.meta.filename), 2)
     const Constructor = host?.suspends ? AsyncFunction : Function
     return new Constructor(...args, source)
   }
-  if (!source.includes('import')) return compile()
+  if (!profile && !source.includes('import')) return compile()
   const program = parse(source, { ecmaVersion: 'latest', allowReturnOutsideFunction: true, allowAwaitOutsideFunction: !!host?.suspends })
   const name = identifier(source)
   const edits = []
   importEdits(program, name, edits)
-  if (!edits.length) return compile()
+  if (!profile && !edits.length) return compile()
   context.sourceMap(source, encodeURI(context.meta.filename), 3)
   const prefix = host?.suspends ? 'return async function(' : 'return function('
-  return new Function(name, prefix + args.join(',') + '){\n' + applyEdits(source, edits) + '\n}')(context)
+  const body = prefix + args.join(',') + '){\n' + applyEdits(source, edits) + '\n}'
+  if (profile) return new Function(name, profile.binding, body)(context, profile.hit)
+  return new Function(name, body)(context)
 }
 
 // require 必须先检查整个静态依赖图，不能在发现异步依赖之前执行其他模块的副作用。
@@ -219,6 +222,11 @@ export function executeModule(source, context, script = false, host, synchronous
   context.sourceMap(source, context.meta.url, imports.length + declarations.length + 3)
   const code = ['"use strict";', ...declarations, ...imports, body, '//# sourceURL=' + context.meta.url].join('\n')
   const Constructor = synchronous ? Function : AsyncFunction
+  if (host?.profile) {
+    const { binding, hit } = host.profile
+    if (host.target) return new Constructor(name, host.name, binding, code)(context, host.target, hit)
+    return new Constructor(name, binding, code)(context, hit)
+  }
   if (host) return new Constructor(name, host.name, code)(context, host.target)
   return new Constructor(name, code)(context)
 }

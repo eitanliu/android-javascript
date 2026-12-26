@@ -501,6 +501,7 @@ async function runContract(name, source) {
   const result = await adapter.execute({
     id: terminal ? 'behavior/' + name.slice(0, -3) : name,
     mode: terminal ? 'pty' : 'default', filename: name, flags, source: source + '\nreturn "done"',
+    coverageDirectory: name === 'parity-memory-v8-coverage.js' ? 'coverage' : undefined,
   })
   assert.equal(result.status, 'pass', result.error?.stack ?? result.error?.message ?? result.stderr)
   assert.equal(result.value, 'done')

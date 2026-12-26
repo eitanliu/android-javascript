@@ -61,7 +61,7 @@ private fun imageVersion(bytes: ByteArray) =
  */
 class FileAccess(
     directory: File,
-    private val writable: Boolean = false,
+    val writable: Boolean = false,
     private val links: Boolean = false,
     private val changeMode: Boolean = false,
     private val changeOwner: Boolean = false,

@@ -37,6 +37,7 @@ import { wasi } from './wasi'
 import { createVM } from './vm'
 import { v8 } from './v8-serialization'
 import { v8Runtime } from './v8-runtime'
+import { createCoverage } from './v8-coverage'
 import { repl } from './repl'
 import { socketModules } from './sockets'
 import { dnsModules } from './dns'
@@ -175,14 +176,16 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   }
   accessors(fs, ['promises', 'Utf8Stream'])
   accessors(fs, ['ReadStream', 'WriteStream', 'FileReadStream', 'FileWriteStream'], { writable: true })
-  const checkpoint = sessionProcess(process, os, fs, request, system.resources)
+  const recorder = createCoverage(fs, system)
+  const coverage = system.coverageDirectory == null ? undefined : recorder
+  const checkpoint = sessionProcess(process, os, fs, request, system.resources, coverage)
   if (system.childProcesses) installChildProcesses(request, os.constants, system.nativeChildSignals)
   processInfo(process, os, request, system)
   const sockets = socketModules(request, system)
   const diagnosticNet = system.inspectorLoopback ? socketModules(request, {}, 'inspectorSocket').net : sockets.net
   installInspectorLoopback(diagnosticNet, inspector, inspectorPromises, system.inspectorLoopback)
   Object.assign(http2, createHttp2Transport(sockets.net, sockets.tls, http2))
-  Object.assign(v8, v8Runtime)
+  Object.assign(v8, v8Runtime, recorder.api)
   accessors(sockets.net, ['BlockList', 'SocketAddress'])
   constants.defaultCoreCipherList = sockets.tls.DEFAULT_CIPHERS
   crypto.constants.defaultCoreCipherList = constants.defaultCoreCipherList
@@ -235,7 +238,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
       return configureCluster(process, system.childProcesses)
     },
     'timers/promises': timerPromises,
-  }, system.memoryFileSystem, system.resources, system.moduleLinks, system.nativeAddons, moduleData)
+  }, system.memoryFileSystem, system.resources, system.moduleLinks, system.nativeAddons, moduleData, coverage)
   // 全局绑定可以由脚本替换，模块本身继续持有会话创建时的原对象。
   accessors(globalThis, ['process', 'Buffer'], { enumerable: false, writable: true })
   for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(globalThis))) {
@@ -261,7 +264,11 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
       const pending = !hasExited() && checkpoint()
       if (pending) await pending
       if (!hasExited() && sqlite.flush) await sqlite.flush()
-      endTurn()
+      try {
+        if (!hasExited() && coverage) await coverage.flush()
+      } finally {
+        endTurn()
+      }
     }
     // 退出由宿主销毁 isolate，并把退出码交给调用方。即使脚本捕获了异常也不再交付求值结果。
     return new Promise(() => {})

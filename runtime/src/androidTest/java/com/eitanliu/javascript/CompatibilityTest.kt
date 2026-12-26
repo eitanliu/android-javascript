@@ -56,6 +56,7 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
                     } else null,
                     timeoutMillis = if (script.endsWith("parity-x509.js")) 45_000 else 10_000,
                     memoryFileSystem = memory,
+                    coverageDirectory = if (script == "host-contracts/parity-memory-v8-coverage.js") "coverage" else null,
                     fileAccess = root?.takeUnless { memory }?.let {
                         FileAccess(it, writable = true, links = true, changeMode = true, changeOwner = true)
                     },
