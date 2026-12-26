@@ -1,5 +1,5 @@
 import path from 'path-browserify'
-import { Superblock } from '@jsonjoy.com/fs-core'
+import { Node, Superblock } from '@jsonjoy.com/fs-core'
 import { utf8Stream } from './utf8-stream'
 import { splitSeconds, Stats, StatFs, umask, volumeStats } from './file-metadata'
 import { attachFileStreams } from './file-streams'
@@ -86,17 +86,28 @@ function directoryEntries(fs) {
   fs.Dirent.prototype.constructor = fs.Dirent
 }
 
-export function memoryVolume(heapBytes = 0) {
+export function memoryVolume(heapBytes = 0, owner) {
   const { Volume, createFsFromVolume } = require('memfs')
   let cwd = '/'
   process.cwd = () => cwd
-  class MemoryStore extends Superblock {
-    createNode(mode) {
-      return super.createNode(mode & ~(umask() & 0o777))
+  // 默认卷独立于宿主。显式选择应用身份时，目录遍历和节点自身的权限检查使用同一组有效 ID。
+  const ids = owner && { getuid: () => owner.euid, getgid: () => owner.egid }
+  const checks = {}
+  if (owner) {
+    for (const name of ['canRead', 'canWrite', 'canExecute']) {
+      checks[name] = function (uid = owner.euid, gid = owner.egid) {
+        return Node.prototype[name].call(this, uid, gid)
+      }
     }
   }
-  // 内存卷使用独立的文件身份，不能继承宿主应用获准查询的用户或组。
+  class MemoryStore extends Superblock {
+    createNode(mode) {
+      const node = super.createNode(mode & ~(umask() & 0o777))
+      return owner ? Object.assign(node, checks) : node
+    }
+  }
   const store = new MemoryStore({ process: {
+    ...ids,
     cwd: () => cwd, env: process.env, platform: process.platform, emitWarning: process.emitWarning.bind(process),
   } })
   // 在真正执行 mkdir 的同一轮查找首个缺失父目录，避免并发创建时提前计算回调结果。

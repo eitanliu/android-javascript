@@ -151,7 +151,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     Object.defineProperty(globalThis, 'crypto', { get: () => crypto.webcrypto, enumerable: true, configurable: true })
   }
   const fs = system.memoryFileSystem
-    ? memoryFiles(sources, system.heapBytes, system.moduleLinks, system.wasmFiles)
+    ? memoryFiles(sources, system.heapBytes, system.moduleLinks, system.wasmFiles, system.useProcessFileOwner && system.identity)
     : fileSystem(request, system.fileRoot)
   if (process.chdir.length !== 1) Object.defineProperty(process.chdir, 'length', { value: 1 })
   const moduleData = installModuleData(fs, request, system)

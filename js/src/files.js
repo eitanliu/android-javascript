@@ -56,9 +56,9 @@ export function rawPath(value) {
   return value
 }
 
-export function memoryFiles(sources, heapBytes, links = {}, wasmFiles = []) {
+export function memoryFiles(sources, heapBytes, links = {}, wasmFiles = [], owner) {
   // 仅选择内存模式时创建虚拟卷，不调用宿主文件端口。
-  const fs = memoryVolume(heapBytes)
+  const fs = memoryVolume(heapBytes, owner)
   installFileBlobs(fs, value => {
     const file = rawPath(value)
     if (!file) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT', path: file })

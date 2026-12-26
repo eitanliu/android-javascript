@@ -162,7 +162,7 @@
 
 | 显式授权 | 数据和归属 |
 | --- | --- |
-| `identity = true` | 用户、组与补充组来自宿主应用。os.userInfo 同步使用应用真实用户和组。应用所有文件的 uid、gid 来自系统文件元数据，缓存目录的组可能与进程有效组不同。内存卷保留独立身份。 |
+| `identity = true` | 用户、组与补充组来自宿主应用。os.userInfo 同步使用应用真实用户和组。应用所有文件的 uid、gid 来自系统文件元数据，缓存目录的组可能与进程有效组不同。内存卷默认保留独立身份。同时设置 `memoryFileSystem = true`、`useProcessFileOwner = true` 时，文件创建与卷内访问检查使用已授权的应用有效用户和组。 |
 | `resources = true` | cpuUsage、resourceUsage 和 memoryUsage.rss 来自宿主应用进程。threadCpuUsage 只读应用主线程。availableMemory、memoryUsage.heapTotal 和 heapUsed 为应用 Java 堆口径。无法取得 V8 的 external、arrayBuffers 和单个 isolate 实际占用。 |
 | `changeIdentity = true` | 对当前应用请求变更用户、组和补充组。已满足的单项身份请求直接成功。Android 应用的系统调用过滤可能直接终止进程，过滤生效时对受阻的变更返回 EPERM。该选项不会授予系统特权。 |
 | `changePriority = true` | 设置当前 Android 应用主线程的 nice 值并实际回读。传入的逻辑 PID 只能表示自身，不能控制其他系统进程。 |

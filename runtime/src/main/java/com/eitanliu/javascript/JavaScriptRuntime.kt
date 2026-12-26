@@ -73,6 +73,8 @@ data class WorkerInspectorRequest(
  * coverageDirectory 为当前会话的卷内目录，默认不采集。启用时要求内存卷或可写的授权目录。
  * 仅为经加载器执行的项目脚本记录源码覆盖计数，不能读取原生引擎内部计数。Worker 不继承。
  * 目录写入在交付结果前完成，错误由本轮求值报告。取消或强制关闭不能保证生成最后一份文件。
+ * useProcessFileOwner 仅在内存卷和 processAccess.identity 同时开启时可用。
+ * 启用后以应用的有效用户和组创建和访问内存文件。文件仍只属于当前会话，关闭后释放，不授予磁盘访问权。
  */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),
@@ -93,6 +95,7 @@ data class SessionOptions(
     val pseudoTerminal: Boolean = false,
     val inspectorLoopbackPort: Int? = null,
     val coverageDirectory: String? = null,
+    val useProcessFileOwner: Boolean = false,
 ) {
     init {
         require(timeoutMillis >= 0 && heapBytes >= 0)
@@ -102,6 +105,9 @@ data class SessionOptions(
             require(memoryFileSystem || fileAccess?.writable == true) { "Coverage requires a writable volume" }
         }
         require(!memoryFileSystem || fileAccess == null) { "Choose either in-memory files or a host directory" }
+        require(!useProcessFileOwner || memoryFileSystem && processAccess.identity) {
+            "Process file ownership requires an in-memory volume and identity access"
+        }
     }
 }
 
@@ -393,6 +399,7 @@ private class Session(
                 if (manager != null) put("tlsTrustedRoots", trustedRoots(manager))
                 put("tlsCustomContext", ssl !== SSLContext.getDefault())
                 put("memoryFileSystem", options.memoryFileSystem)
+                put("useProcessFileOwner", options.useProcessFileOwner)
                 put("testFileAccess", options.fileAccess != null)
                 options.fileAccess?.exposedRoot?.let { put("fileRoot", it) }
                 put("wasmCodecs", wasmCodecs)

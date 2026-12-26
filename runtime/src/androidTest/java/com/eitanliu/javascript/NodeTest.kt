@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -195,6 +196,42 @@ class NodeTest {
                 runtime.openSession(options).use { session ->
                     assertEquals("ok", session.evaluate("require('./loader/check.cjs')()"))
                     assertEquals("4", session.execute("import { value, advance } from './loader/counter.mjs'; advance(); value"))
+                }
+            }
+        }
+    }
+
+    // 读取应用身份与用该身份创建卷文件分别授权。目录和新建的私有文件都使用同一对有效 ID。
+    @Test
+    fun memoryVolumeOwner() = runBlocking {
+        val options = SessionOptions(memoryFileSystem = true, processAccess = ProcessAccess(identity = true))
+        assertThrows(IllegalArgumentException::class.java) {
+            SessionOptions(memoryFileSystem = true, useProcessFileOwner = true)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            options.copy(memoryFileSystem = false, useProcessFileOwner = true)
+        }
+        JavaScriptRuntime.connect(context).use { runtime ->
+            for (useOwner in listOf(true, false)) {
+                runtime.openSession(options.copy(useProcessFileOwner = useOwner)).use { session ->
+                    val result = session.execute(
+                        """
+                        const fs = require('node:fs')
+                        const assert = require('node:assert/strict')
+                        const uid = $useOwner ? process.geteuid() : 0
+                        const gid = $useOwner ? process.getegid() : 0
+                        const dir = '/private'
+                        fs.mkdirSync(dir, { mode: 0o700 })
+                        const file = dir + '/value'
+                        await fs.promises.writeFile(file, 'hello', { mode: 0o600 })
+                        for (const path of ['/', dir, file]) {
+                          const stat = fs.statSync(path)
+                          assert.deepEqual([stat.uid, stat.gid], [uid, gid])
+                        }
+                        fs.readFileSync(file, 'utf8')
+                        """.trimIndent(),
+                    )
+                    assertEquals("hello", result)
                 }
             }
         }
