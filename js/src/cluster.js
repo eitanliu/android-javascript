@@ -116,23 +116,13 @@ cluster.fork = function (env) {
     })
   }
   const { stdio } = cluster.settings
-  if (Array.isArray(stdio) && !stdio.includes('ipc')) {
-    throw Object.assign(new Error("Forked processes must have an IPC channel, missing value 'ipc' in options.stdio"), {
-      code: 'ERR_CHILD_PROCESS_IPC_REQUIRED',
-    })
-  }
-  if (!commandsEnabled) {
-    throw Object.assign(new Error('Access to this API has been restricted. Use --allow-child-process to manage permissions.'), {
-      code: 'ERR_ACCESS_DENIED', permission: 'ChildProcess', resource: (owner ?? process).execPath,
-    })
-  }
   const { exec, args, cwd, serialization, silent, windowsHide, execArgv, gid, uid } = cluster.settings
   // 角色编号独立于脚本可控的环境变量。仅进入宿主审核的项目命令入口，不提供系统命令回退。
   const variables = { ...owner.env, ...env }
   delete variables.NODE_UNIQUE_ID
   const child = forkScript(exec, args, {
     cwd, env: variables, serialization, silent, windowsHide, execArgv: [...execArgv], stdio, gid, uid,
-  }, id)
+  }, id, commandsEnabled)
   const worker = new Worker({ id, process: child })
   worker.on('message', (message, handle) => cluster.emit('message', worker, message, handle))
   child.on('internalMessage', message => {

@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 const { SlowBuffer, Blob, File } = require('node:buffer')
-const { ChildProcess, exec, execFile } = require('node:child_process')
+const { ChildProcess, exec, execFile, spawn, fork } = require('node:child_process')
+const cluster = require('node:cluster')
 const { promisify } = require('node:util')
 const { MessageChannel } = require('node:worker_threads')
 const { ReadableStream } = require('node:stream/web')
@@ -36,6 +37,33 @@ for (const [fn, name] of [[exec, 'command'], [execFile, 'file']]) {
     message: 'The "' + name + '" argument must be of type string. Received null',
   })
 }
+
+// 只传入必定在创建进程前失败的参数。校验失败同步抛错，既不调用回调也不返回被拒绝的 Promise。
+const invalidFile = 'fixture-invalid'
+const callback = () => assert.fail('Unexpected child callback')
+assert.throws(() => spawn(null, ['\0']), { code: 'ERR_INVALID_ARG_TYPE', message: /"file"/ })
+assert.throws(() => spawn('', 42), { code: 'ERR_INVALID_ARG_VALUE', message: /'file'/ })
+assert.throws(() => spawn(invalidFile, [], null), { code: 'ERR_INVALID_ARG_TYPE', message: /"options"/ })
+assert.throws(() => spawn(invalidFile, { timeout: -1, signal: {} }), { code: 'ERR_OUT_OF_RANGE', message: /"timeout"/ })
+assert.throws(() => spawn(invalidFile, { uid: '1', gid: false }), { code: 'ERR_INVALID_ARG_TYPE', message: /"options.uid"/ })
+assert.throws(() => spawn(invalidFile, { argv0: 'a\0b' }), { code: 'ERR_INVALID_ARG_VALUE', message: /'options.argv0'/ })
+assert.throws(() => spawn(invalidFile, { killSignal: 'NOT_A_SIGNAL' }), { code: 'ERR_UNKNOWN_SIGNAL' })
+assert.throws(() => execFile(invalidFile, [], false, 1), { code: 'ERR_INVALID_ARG_TYPE', message: /"options"/ })
+assert.throws(() => execFile(invalidFile, [], { cwd: 0 }, 1), { code: 'ERR_INVALID_ARG_TYPE', message: /"callback"/ })
+for (const fn of [exec, execFile]) {
+  const options = { maxBuffer: -1, cwd: false }
+  const error = { code: 'ERR_OUT_OF_RANGE', message: /"options.maxBuffer"/ }
+  assert.throws(() => fn(invalidFile, options, callback), error)
+  assert.throws(() => promisify(fn)(invalidFile, options), error)
+  assert.throws(() => fn(invalidFile, { env: { SAMPLE: 'x\0y' } }), { code: 'ERR_INVALID_ARG_VALUE' })
+}
+assert.throws(() => fork(invalidFile, { execArgv: ['a\0b'], stdio: ['ignore'] }), {
+  code: 'ERR_INVALID_ARG_VALUE', message: /options.execArgv\[0\]/,
+})
+assert.throws(() => fork(invalidFile, ['a\0b'], { stdio: ['ignore'] }), { code: 'ERR_CHILD_PROCESS_IPC_REQUIRED' })
+cluster.setupPrimary({ exec: invalidFile, args: [], execArgv: [], gid: 1.25 })
+assert.throws(() => cluster.fork(), { code: 'ERR_INVALID_ARG_TYPE', message: /"options.gid"/ })
+assert.deepEqual(cluster.workers, {})
 
 // 不读取应用计数，只验证前次采样值的类型、范围和报错字段。
 for (const key of ['cpuUsage', 'threadCpuUsage']) {

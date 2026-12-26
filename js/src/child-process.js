@@ -48,7 +48,8 @@ function deny(resource) {
 }
 
 function invalid(name, value, message = 'is invalid') {
-  throw Object.assign(new TypeError("The argument '" + name + "' " + message + '. Received ' + inspect(value)), {
+  const type = name.includes('.') ? 'property' : 'argument'
+  throw Object.assign(new TypeError("The " + type + " '" + name + "' " + message + '. Received ' + inspect(value)), {
     code: 'ERR_INVALID_ARG_VALUE',
   })
 }
@@ -58,52 +59,123 @@ function validateName(name, value) {
   if (value.includes('\0')) invalid(name, value, 'must be a string without null bytes')
 }
 
+function validateOptions(options) {
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    invalidArgumentType('options', 'of type object', options)
+  }
+}
+
+function validateArguments(args, name) {
+  for (let index = 0; index < args.length; index++) {
+    const value = args[index]
+    if (typeof value === 'string') validateName(name + '[' + index + ']', value)
+  }
+}
+
 function parameters(args, options) {
   if (args != null && !Array.isArray(args)) {
     if (typeof args !== 'object') invalidArgumentType('args', 'of type object', args)
     options = args
-  } else if (args) {
-    for (const [index, arg] of args.entries()) {
-      if (typeof arg === 'string') validateName('args[' + index + ']', arg)
-    }
-  }
-  if (options != null && typeof options !== 'object') invalidArgumentType('options', 'of type object', options)
+  } else if (args) validateArguments(args, 'args')
+  if (options !== undefined) validateOptions(options)
   return options ?? {}
 }
 
-function validate(file, options, shellCommand = false) {
+function validateFile(file) {
   validateName('file', file)
   if (!file) invalid('file', file, 'cannot be empty')
-  const { cwd, signal, timeout, maxBuffer, stdio } = options
+}
+
+function validateTimeout(timeout) {
+  if (timeout != null && (!Number.isInteger(timeout) || timeout < 0)) {
+    throw Object.assign(new RangeError('The value of "timeout" is out of range. It must be an unsigned integer. Received ' +
+      inspect(timeout)), { code: 'ERR_OUT_OF_RANGE' })
+  }
+}
+
+function checkSignal(signal) {
+  const available = signals ?? globalThis.require('node:os').constants.signals
+  const known = typeof signal === 'string'
+    ? signal.toUpperCase().startsWith('SIG') && Object.hasOwn(available, signal.toUpperCase())
+    : Object.keys(available).some(key => key.startsWith('SIG') && available[key] === signal)
+  if (!known) {
+    throw Object.assign(new TypeError('Unknown signal: ' + (typeof signal === 'string' ? signal : inspect(signal))), {
+      code: 'ERR_UNKNOWN_SIGNAL',
+    })
+  }
+}
+
+function validateKillSignal(signal) {
+  if (signal == null) return
+  if (typeof signal !== 'string' && typeof signal !== 'number') {
+    invalidArgumentType('options.killSignal', 'one of type string or number', signal)
+  }
+  checkSignal(signal)
+}
+
+function validateMaxBuffer(value) {
+  if (value != null && !(typeof value === 'number' && value >= 0)) {
+    const message = 'The value of "options.maxBuffer" is out of range. It must be a positive number. Received '
+    throw Object.assign(new RangeError(message + inspect(value)), { code: 'ERR_OUT_OF_RANGE' })
+  }
+}
+
+function validate(options, shellCommand = false) {
+  const { cwd, signal, timeout, stdio } = options
   if (cwd != null && typeof cwd !== 'string' && !Buffer.isBuffer(cwd) && !(cwd instanceof URL)) {
     invalidArgumentType('options.cwd', 'of type string or an instance of Buffer or URL', cwd)
   }
   if (cwd instanceof URL) pathModules.url.fileURLToPath(cwd)
-  if (typeof cwd === 'string') validateName('options.cwd', cwd)
-  for (const key of ['detached', 'windowsHide', 'windowsVerbatimArguments']) {
+  if (typeof cwd === 'string' ? cwd.includes('\0') : Buffer.isBuffer(cwd) && cwd.includes(0)) {
+    invalid('options.cwd', cwd, 'must be a string, Uint8Array, or URL without null bytes')
+  }
+  if (options.detached != null && typeof options.detached !== 'boolean') {
+    invalidArgumentType('options.detached', 'of type boolean', options.detached)
+  }
+  for (const key of ['uid', 'gid']) {
+    const value = options[key]
+    if (value != null && (!Number.isInteger(value) || (value | 0) !== value)) {
+      invalidArgumentType('options.' + key, 'int32', value)
+    }
+  }
+  const shell = shellCommand && typeof options.shell !== 'string' ? true : options.shell
+  if (shell != null && typeof shell !== 'string' && typeof shell !== 'boolean') {
+    invalidArgumentType('options.shell', 'one of type boolean or string', shell)
+  }
+  if (options.argv0 != null) validateName('options.argv0', options.argv0)
+  for (const key of ['windowsHide', 'windowsVerbatimArguments']) {
     const value = options[key]
     if (value != null && typeof value !== 'boolean') invalidArgumentType('options.' + key, 'of type boolean', value)
   }
+  if (typeof shell === 'string') validateName('options.shell', shell)
+  if (options.env != null) {
+    for (const key in options.env) {
+      const value = options.env[key]
+      if (value === undefined) continue
+      const name = "options.env['" + key + "']"
+      validateName(name, key)
+      if (typeof value === 'string') validateName(name, value)
+    }
+  }
+  validateTimeout(timeout)
   if (signal !== undefined && typeof signal?.aborted !== 'boolean') {
     invalidArgumentType('options.signal', 'an instance of AbortSignal', signal)
   }
-  if (timeout != null && (!Number.isInteger(timeout) || timeout < 0 || timeout > 0xffffffff)) {
-    throw Object.assign(new RangeError('The value of "timeout" is out of range. It must be an unsigned integer. Received ' +
-      inspect(timeout)), { code: 'ERR_OUT_OF_RANGE' })
-  }
-  if (maxBuffer != null && !(typeof maxBuffer === 'number' && maxBuffer >= 0)) {
-    throw Object.assign(new RangeError('Invalid options.maxBuffer'), { code: 'ERR_OUT_OF_RANGE' })
-  }
+  validateKillSignal(options.killSignal)
   if (typeof stdio === 'string' && !['ignore', 'pipe', 'overlapped', 'inherit'].includes(stdio)) invalid('stdio', stdio)
-  const shell = shellCommand && typeof options.shell !== 'string' ? true : options.shell
-  if (typeof shell === 'string') validateName('options.shell', shell)
-  else if (shell != null && typeof shell !== 'boolean') invalidArgumentType('options.shell', 'one of type boolean or string', shell)
+  if (Array.isArray(stdio) && stdio.filter(value => value === 'ipc').length > 1) {
+    throw Object.assign(new Error('Child process can have only one IPC pipe'), { code: 'ERR_IPC_ONE_PIPE' })
+  }
+  if (options.serialization !== undefined && !['json', 'advanced'].includes(options.serialization)) {
+    invalid('options.serialization', options.serialization, "must be one of: undefined, 'json', 'advanced'")
+  }
   return shell === true ? '/system/bin/sh' : shell
 }
 
 function spawn(file, args, options) {
+  validateFile(file)
   const config = parameters(args, options)
-  const shell = validate(file, config)
+  const shell = validate(config)
   if (!port) deny(shell || file)
   const argv = Array.isArray(args) ? args.map(String) : []
   const child = new ChildProcess()
@@ -111,8 +183,16 @@ function spawn(file, args, options) {
   return child
 }
 
+function syncTarget(file, args, options, shell = false) {
+  validateFile(file)
+  const config = parameters(args, options)
+  const executable = validate(config, shell)
+  validateMaxBuffer(config.maxBuffer)
+  return executable || file
+}
+
 function spawnSync(file, args, options) {
-  unsupported('spawnSync', validate(file, parameters(args, options)) || file)
+  unsupported('spawnSync', syncTarget(file, args, options))
 }
 
 function unsupported(name, file) {
@@ -124,8 +204,10 @@ function unsupported(name, file) {
 
 // 静态转换的调用等到进程和两条管道都结束才交付结果。宿主仍对每次启动单独授权。
 async function capture(file, args, options) {
+  validateFile(file)
   const config = parameters(args, options)
-  validate(file, config)
+  validate(config)
+  validateMaxBuffer(config.maxBuffer)
   const { encoding, timeout, killSignal, maxBuffer = 1024 * 1024 } = config
   let input = config.input
   if (typeof input === 'string') input = Buffer.from(input, encoding)
@@ -203,13 +285,23 @@ function execFile(file, args, options, callback) {
   if (typeof args === 'function') {
     callback = args
     args = undefined
-  } else if (typeof options === 'function' || (args && !Array.isArray(args))) {
+    options = undefined
+  } else if (args != null && typeof args === 'object' && !Array.isArray(args)) {
+    callback = options
+    options = args
+    args = undefined
+  }
+  if (typeof options === 'function') {
     callback = options
     options = undefined
-  }
+  } else if (options != null) validateOptions(options)
   if (callback != null && typeof callback !== 'function') invalidArgumentType('callback', 'of type function', callback)
-  const config = parameters(args, options)
-  const child = spawn(file, Array.isArray(args) ? args : [], { ...config, stdio: 'pipe' })
+  const config = options ?? {}
+  if (config.argv0 != null) validateName('options.argv0', config.argv0)
+  validateTimeout(config.timeout)
+  validateMaxBuffer(config.maxBuffer)
+  validateKillSignal(config.killSignal)
+  const child = spawn(file, args ?? [], { ...config, stdio: 'pipe' })
   const { maxBuffer = 1024 * 1024, encoding = 'utf8' } = config
   let error
   const capture = name => {
@@ -246,7 +338,7 @@ function execFile(file, args, options, callback) {
 }
 
 function execFileSync(file, args, options) {
-  unsupported('execFileSync', validate(file, parameters(args, options)) || file)
+  unsupported('execFileSync', syncTarget(file, args, options))
 }
 
 function exec(command, options, callback) {
@@ -256,13 +348,13 @@ function exec(command, options, callback) {
     options = undefined
   }
   if (callback != null && typeof callback !== 'function') invalidArgumentType('callback', 'of type function', callback)
-  const config = parameters(null, options)
+  const config = options ?? {}
   return execFile(command, [], { ...config, shell: typeof config.shell === 'string' ? config.shell : true }, callback)
 }
 
 function execSync(command, options) {
   validateName('command', command)
-  unsupported('execSync', validate(command, parameters(null, options), true) || command)
+  unsupported('execSync', syncTarget(command, null, options, true))
 }
 
 // 原生自定义 promisify 包装在构造返回的 Promise 之前创建子进程，权限错误仍同步抛出。
@@ -283,45 +375,36 @@ function fork(modulePath, args = [], options) {
   return forkScript(modulePath, args, options)
 }
 
-export function forkScript(modulePath, args, options, clusterId) {
+export function forkScript(modulePath, args, options, clusterId, enabled = true) {
   if (modulePath instanceof URL) modulePath = pathModules.url.fileURLToPath(modulePath)
   if (Buffer.isBuffer(modulePath)) modulePath = modulePath.toString()
   if (typeof modulePath !== 'string') {
     invalidArgumentType('modulePath', 'of type string or an instance of Buffer or URL', modulePath)
   }
-  validateName('modulePath', modulePath)
+  if (modulePath.includes('\0')) invalid('modulePath', modulePath, 'must be a string, Uint8Array, or URL without null bytes')
   if (args != null && typeof args !== 'object') invalidArgumentType('args', 'an instance of Array', args)
-  const settings = parameters(args, options)
-  if (Array.isArray(settings)) invalidArgumentType('options', 'of type object', settings)
+  const settings = (args != null && !Array.isArray(args) ? args : options) ?? {}
+  validateOptions(settings)
+  const file = settings.execPath || process.execPath
+  if (typeof file === 'string') validateName('options.execPath', file)
+  const execArgv = settings.execArgv || process.execArgv
+  validateArguments(execArgv, 'options.execArgv')
   if (Array.isArray(settings.stdio) && !settings.stdio.includes('ipc')) {
     throw Object.assign(new Error("Forked processes must have an IPC channel, missing value 'ipc' in options.stdio"), {
       code: 'ERR_CHILD_PROCESS_IPC_REQUIRED',
     })
   }
-  const file = settings.execPath || process.execPath
-  validate(file, { ...settings, shell: false })
+  const argv = [...execArgv, modulePath, ...(Array.isArray(args) ? args : [])].map(String)
+  validateFile(file)
+  validateArguments(argv, 'args')
+  validate({ ...settings, shell: false })
   const { serialization = 'json' } = settings
-  if (!['json', 'advanced'].includes(serialization)) {
-    throw Object.assign(new TypeError("The property 'options.serialization' must be one of: undefined, 'json', 'advanced'. Received " +
-      inspect(serialization)), { code: 'ERR_INVALID_ARG_VALUE' })
-  }
   const stdio = settings.stdio ?? (settings.silent ? 'pipe' : 'inherit')
   if (Array.isArray(stdio)) {
-    if (stdio.filter(value => value === 'ipc').length > 1) {
-      throw Object.assign(new Error('Child process can have only one IPC pipe'), { code: 'ERR_IPC_ONE_PIPE' })
-    }
     if (stdio[3] !== 'ipc' || stdio.length !== 4) invalid('stdio', stdio)
   }
-  const execArgv = settings.execArgv || process.execArgv
-  const argv = [...execArgv, modulePath, ...(Array.isArray(args) ? args : [])].map(String)
-  for (const [index, value] of argv.entries()) {
-    if (value.includes('\0')) {
-      throw Object.assign(new TypeError("The property 'options.execArgv[" + index +
-        "]' must be a string without null bytes. Received " + inspect(value)), { code: 'ERR_INVALID_ARG_VALUE' })
-    }
-  }
   // 自定义可执行文件不能退回系统命令授权。宿主仍需逐条核准 ScriptCommand 和 IPC。
-  if (!port || file !== process.execPath) deny(file)
+  if (!enabled || !port || file !== process.execPath) deny(file)
   const child = new ChildProcess()
   child[start](file, argv, { ...settings, stdio }, { serialization, clusterId })
   return child
@@ -523,17 +606,7 @@ class ChildProcess extends EventEmitter {
   }
   kill(signal) {
     // 即使没有活动进程，Node 仍会先检查信号名称。校验不会发出系统信号。
-    if (signal !== undefined && signal !== 0) {
-      const available = signals ?? globalThis.require('node:os').constants.signals
-      const known = typeof signal === 'string'
-        ? signal.toUpperCase().startsWith('SIG') && Object.hasOwn(available, signal.toUpperCase())
-        : Object.keys(available).some(key => key.startsWith('SIG') && available[key] === signal)
-      if (!known) {
-        throw Object.assign(new TypeError('Unknown signal: ' + (typeof signal === 'string' ? signal : inspect(signal))), {
-          code: 'ERR_UNKNOWN_SIGNAL',
-        })
-      }
-    }
+    if (signal !== undefined && signal !== 0) checkSignal(signal)
     return this[stopProcess](signal, false)
   }
   [stopProcess](signal = 'SIGTERM', group) {

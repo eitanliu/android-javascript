@@ -1,6 +1,8 @@
 import events from './events'
 import { asyncHooks, observeDomain } from './async-hooks'
 import { constructorNames } from './properties'
+import { failure } from './platform-operations'
+import { resetCapture } from './session-process'
 
 // 首次请求 domain 时才切换异常捕获规则。栈按异步资源保存，跨会话不共享。
 export function domains(process) {
@@ -8,24 +10,31 @@ export function domains(process) {
   return () => {
     if (api) return api
     if (process.hasUncaughtExceptionCaptureCallback()) {
-      throw Object.assign(new Error('An exception capture callback is already installed'), {
-        code: 'ERR_DOMAIN_CALLBACK_NOT_AVAILABLE',
-      })
+      throw failure(Error, 'ERR_DOMAIN_CALLBACK_NOT_AVAILABLE',
+        'A callback was registered through process.setUncaughtExceptionCaptureCallback(), which is mutually exclusive with using the `domain` module')
     }
+    const requiredAt = new Error('require(`domain`) at this point').stack
     const stack = new asyncHooks.AsyncLocalStorage({ defaultValue: null })
     function active() {
       const current = stack.getStore()
       return current && current.at(-1)
+    }
+    function updateCapture() {
+      resetCapture(process.report, stack.getStore()?.some(owner => owner.listenerCount('error') > 0))
     }
     class Domain extends events {
       constructor() {
         super()
         this.domain = null
         this.members = []
+        // newListener 在监听器加入前触发，removeListener 在移除后触发。
+        this.on('removeListener', updateCapture)
+        this.on('newListener', updateCapture)
       }
       enter() {
         stack.enterWith([...(stack.getStore() ?? []), this])
         api.active = this
+        updateCapture()
       }
       exit() {
         const current = stack.getStore()
@@ -33,6 +42,7 @@ export function domains(process) {
         if (index < 0) return
         stack.enterWith(current.slice(0, index))
         api.active = active()
+        updateCapture()
       }
       add(member) {
         if (member.domain === this || member === this) return
@@ -99,12 +109,11 @@ export function domains(process) {
         stack.enterWith(value ? [value] : value === null ? null : [])
       },
     })
-    process.hasUncaughtExceptionCaptureCallback = () =>
-      stack.getStore()?.some(owner => owner.listenerCount('error') > 0) ?? false
-    process.setUncaughtExceptionCaptureCallback = () => {
-      throw Object.assign(new Error('Cannot set exception capture after loading domain'), {
-        code: 'ERR_DOMAIN_CANNOT_SET_UNCAUGHT_EXCEPTION_CAPTURE',
-      })
+    process.setUncaughtExceptionCaptureCallback = function (fn) {
+      const error = failure(Error, 'ERR_DOMAIN_CANNOT_SET_UNCAUGHT_EXCEPTION_CAPTURE',
+        'The `domain` module is in use, which is mutually exclusive with calling process.setUncaughtExceptionCaptureCallback()')
+      error.stack += '\n' + '-'.repeat(40) + '\n' + requiredAt
+      throw error
     }
     const create = () => new Domain()
     api = {
@@ -114,7 +123,11 @@ export function domains(process) {
         return stack.getStore() ?? []
       },
     }
-    observeDomain(() => { api.active = active() })
+    observeDomain(() => {
+      const previous = api.active
+      api.active = active()
+      if (previous || api.active) updateCapture()
+    })
     return api
   }
 }

@@ -4,6 +4,7 @@ import { alternateCall, operationTarget } from './host-sync'
 import { installSignals } from './signals'
 import { milestone } from './diagnostics'
 import { lazy } from './properties'
+import { failure, invalidArgumentType } from './platform-operations'
 
 function invalid(name, code = 'ERR_INVALID_ARG_TYPE') {
   throw Object.assign(new TypeError('Invalid ' + name), { code })
@@ -224,6 +225,17 @@ class EnvironmentFlags extends Set {
 }
 
 let capture
+let capturedByDomain = false
+let savedFlag = false
+
+// domain 与普通回调共用捕获槽。域错误仍由现有的 _errorHandler 分发，避免再次交给普通回调。
+export function resetCapture(report, domain = false) {
+  capture = null
+  capturedByDomain = domain
+  const enabled = domain ? false : savedFlag
+  if (report.reportOnUncaughtException !== enabled) report.reportOnUncaughtException = enabled
+}
+
 let exiting = false
 let exited = false
 export function uncaught(error, domain) {
@@ -273,7 +285,6 @@ export function sessionProcess(process, os, fs, request, resources, coverage) {
   }
   installSignals(process, os, stop)
   let code
-  let savedFlag
   const { api: report, checkpoint } = diagnostics(process, os, fs, request, resources)
   const config = Object.freeze({
     variables: Object.freeze({
@@ -313,17 +324,20 @@ export function sessionProcess(process, os, fs, request, resources, coverage) {
   lazy(process, 'allowedNodeEnvironmentFlags', () => Object.freeze(new EnvironmentFlags()), true)
   Object.assign(process, {
     domain: null,
-    hasUncaughtExceptionCaptureCallback: () => capture != null,
+    hasUncaughtExceptionCaptureCallback: () => capture != null || capturedByDomain,
     setUncaughtExceptionCaptureCallback(fn) {
-      if (fn !== null && typeof fn !== 'function') invalid('fn')
-      if (fn && capture) {
-        throw Object.assign(new Error('Capture callback already set'), { code: 'ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET' })
+      if (fn === null) {
+        resetCapture(report)
+        return
       }
-      if (fn) {
-        savedFlag = report.reportOnUncaughtException
-        report.reportOnUncaughtException = false
-      } else if (capture) report.reportOnUncaughtException = savedFlag
+      if (typeof fn !== 'function') invalidArgumentType('fn', 'of type function or null', fn)
+      if (capture || capturedByDomain) {
+        throw failure(Error, 'ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET',
+          '`process.setupUncaughtExceptionCapture()` was called while a capture callback was already active')
+      }
       capture = fn
+      savedFlag = report.reportOnUncaughtException
+      report.reportOnUncaughtException = false
     },
     exit(value) {
       if (arguments.length) process.exitCode = value

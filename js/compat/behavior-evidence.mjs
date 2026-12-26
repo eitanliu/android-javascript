@@ -24,6 +24,11 @@ export const evidence = {
     'node:process.setUncaughtExceptionCaptureCallback': 'call',
     'node:process.hasUncaughtExceptionCaptureCallback': 'call',
   },
+  'parity-process-capture': {
+    ...paths('process', 'call', 'setUncaughtExceptionCaptureCallback hasUncaughtExceptionCaptureCallback'),
+    'node:domain.create': 'call',
+    ...paths('domain.Domain.prototype', 'call', 'enter exit'),
+  },
   'parity-diagnostics-channel': {
     ...paths('diagnostics_channel', 'call', 'channel hasSubscribers subscribe unsubscribe tracingChannel'),
     'node:diagnostics_channel.Channel': 'prototype',
