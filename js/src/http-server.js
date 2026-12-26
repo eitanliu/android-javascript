@@ -650,6 +650,7 @@ enumerableMethods(OutgoingMessage, ['headersSent', '_implicitHeader', 'cork', 'u
 enumerableMethods(ServerResponse, ['assignSocket', 'detachSocket', 'writeInformation', 'writeContinue',
   'writeProcessing', 'writeEarlyHints', 'writeHead'])
 const processing = new WeakSet()
+const upgraded = new WeakSet()
 
 function handleConnection(server, socket) {
   const parser = idle.pop() ?? new HTTPParser(HTTPParser.REQUEST)
@@ -673,8 +674,14 @@ function handleConnection(server, socket) {
     parser.initialize(HTTPParser.REQUEST)
     idle.push(parser)
   })
-  socket.on('error', error => server.emit('clientError', error, socket))
+  const onError = error => server.emit('clientError', error, socket)
+  const onEnd = () => {
+    if (!done) socket.destroy()
+  }
+  socket.on('error', onError)
+  socket.once('end', onEnd)
   let request
+  let upgrade
   let received = 0
   let previousBytes = 0
   let done = false
@@ -688,13 +695,21 @@ function handleConnection(server, socket) {
     return line
   }
   parser[HTTPParser.kOnHeadersComplete] = info => {
-    if (done || info.upgrade || info.versionMajor !== 1 || info.versionMinor > 1) throw new Error('Invalid HTTP request')
+    if (done || info.versionMajor !== 1 || info.versionMinor > 1) throw new Error('Invalid HTTP request')
     clearTimeout(headerTimeout)
     if (previousBytes + parser.offset > parser.maxHeaderSize) {
       throw Object.assign(new Error('Request headers too large'), { code: 'HPE_HEADER_OVERFLOW' })
     }
     request = new IncomingMessage(socket, info, server.joinDuplicateHeaders)
     processing.add(socket)
+    const tunnel = request.method === 'CONNECT'
+    request.upgrade = tunnel || info.upgrade && (
+      server.shouldUpgradeCallback ? server.shouldUpgradeCallback(request) : server.listenerCount('upgrade') > 0
+    )
+    if (request.upgrade) {
+      upgrade = tunnel ? 'connect' : 'upgrade'
+      return 2
+    }
     const response = new ServerResponse(request)
     response.assignSocket(socket)
     response.on('error', () => socket.destroy())
@@ -716,17 +731,27 @@ function handleConnection(server, socket) {
     clearTimeout(timeout)
     request.complete = true
     request.push(null)
+    if (upgrade) return
     // 不把同一数据块内剩余的字节解析成第二个请求。
     parser.offset = parser.end
     socket.pause()
   }
-  socket.on('data', chunk => {
+  function onData(chunk) {
     if (done) return
     try {
       previousBytes = received
       received += chunk.length
       const result = parser.execute(chunk)
       if (result instanceof Error) throw result
+      if (upgrade) {
+        // 剩余字节可能已包含第一帧。交由协议使用者读取，不能再送入 HTTP 解析器。
+        socket.off('data', onData)
+        socket.off('error', onError)
+        socket.off('end', onEnd)
+        socket.readableFlowing = null
+        upgraded.add(socket)
+        if (!server.emit(upgrade, request, socket, chunk.subarray(result))) socket.destroy()
+      }
     } catch (error) {
       done = true
       if (request) request.destroy()
@@ -736,10 +761,8 @@ function handleConnection(server, socket) {
       socket.end('HTTP/1.1 ' + status + ' ' + STATUS_CODES[status] + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
         () => socket.destroy())
     }
-  })
-  socket.once('end', () => {
-    if (!done) socket.destroy()
-  })
+  }
+  socket.on('data', onData)
 }
 
 export function httpServer(base, secure) {
@@ -748,6 +771,12 @@ export function httpServer(base, secure) {
       const [settings, handler] = serverOptions(options, listener)
       super({ ...settings, allowHalfOpen: true })
       this.joinDuplicateHeaders = settings.joinDuplicateHeaders
+      if (settings.shouldUpgradeCallback !== undefined) {
+        if (typeof settings.shouldUpgradeCallback !== 'function') {
+          invalidArgumentType('options.shouldUpgradeCallback', 'of type function', settings.shouldUpgradeCallback)
+        }
+        this.shouldUpgradeCallback = settings.shouldUpgradeCallback
+      }
       this.maxHeaderSize = httpInteger('maxHeaderSize', settings.maxHeaderSize)
       this.requestTimeout = httpInteger('requestTimeout', settings.requestTimeout) ?? 300000
       this.headersTimeout = httpInteger('headersTimeout', settings.headersTimeout) ?? Math.min(60000, this.requestTimeout)
@@ -768,7 +797,7 @@ export function httpServer(base, secure) {
       await disposeListener(this)
     }
     closeAllConnections() {
-      this._destroyConnections()
+      this._destroyConnections(socket => !upgraded.has(socket))
     }
     closeIdleConnections() {
       this._destroyConnections(socket => !processing.has(socket))

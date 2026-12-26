@@ -129,7 +129,7 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 
 服务创建与端口绑定分开处理。默认拒绝监听，宿主可按本机 IPv4 或 IPv6 地址、端口和传输方式分别授权。未传主机时选用 IPv4 回环。端口 0 仅匹配临时分配请求。明文与 TLS 授权互不替代。通配地址需要单独列入授权，可能让其他设备访问服务。实际接口可用性和网络访问由 Android 决定。
 
-调用 close 会停止接受新连接，既有连接退出后触发关闭回调。会话销毁时同时回收监听器和客户端。HTTP 服务处理 HTTP/1.x，支持提前发送响应头及分块响应。接收头部默认采用 Node.js 的 16 KiB，可通过 maxHeaderSize 调整。该入口不支持长连接复用或协议升级。独立的 `node:http2` 入口支持授权套接字上的明文和系统 TLS 传输。详见 [HTTP 服务端测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt) 和 [HTTP/2 互通测试](../runtime/src/androidTest/java/com/eitanliu/javascript/Http2TransportTest.kt)。
+调用 close 会停止接受新连接，既有连接退出后触发关闭回调。会话销毁时同时回收监听器和客户端。HTTP 服务处理 HTTP/1.x，支持提前发送响应头及分块响应。接收头部默认采用 Node.js 的 16 KiB，可通过 maxHeaderSize 调整。支持 `upgrade`、`connect` 事件和 `shouldUpgradeCallback`。升级时由监听器接收套接字和头部后的首批字节，`closeAllConnections()` 不会回收已升级连接。普通 HTTP 请求仍不复用长连接。独立的 `node:http2` 入口支持授权套接字上的明文和系统 TLS 传输。详见 [HTTP 服务端测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt) 和 [HTTP/2 互通测试](../runtime/src/androidTest/java/com/eitanliu/javascript/Http2TransportTest.kt)。
 
 ## 宿主授权与运行条件
 
