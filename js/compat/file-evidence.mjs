@@ -107,6 +107,82 @@ async function fileEntries(require) {
   return 'ok'
 }
 
+// 同一份只读夹具区分空路径、显式工作目录和有效文件。宿主卷中的同步入口仍使用真实调用点。
+async function emptyPaths() {
+  const assert = require('node:assert/strict')
+  const fs = require('node:fs')
+  const io = require('node:fs/promises')
+  const file = 'file/entry.txt'
+  for (const path of ['.', process.cwd()]) {
+    assert.equal(fs.statSync(path).isDirectory(), true)
+    assert.equal((await io.stat(path)).isDirectory(), true)
+  }
+  assert.equal(fs.existsSync(file), true)
+  assert.equal(fs.accessSync(file), undefined)
+  assert.equal(await io.access(file), undefined)
+  assert.equal(fs.lstatSync(file).isFile(), true)
+  assert.equal((await io.lstat(file)).isFile(), true)
+  assert.ok(fs.statfsSync(file).bsize > 0)
+  assert.ok((await io.statfs(file)).bsize > 0)
+  assert.equal(fs.readFileSync(file, 'utf8'), 'entry')
+  assert.equal(await io.readFile(file, 'utf8'), 'entry')
+  const fd = fs.openSync(file, 'r')
+  try {
+    assert.ok(Number.isInteger(fd) && fd >= 0)
+  } finally {
+    fs.closeSync(fd)
+  }
+  const handle = await io.open(file, 'r')
+  try {
+    assert.ok(Number.isInteger(handle.fd) && handle.fd >= 0)
+  } finally {
+    await handle.close()
+  }
+  assert.deepEqual(fs.readdirSync('file'), ['entry.txt'])
+  assert.deepEqual(await io.readdir('file'), ['entry.txt'])
+  const sync = fs.opendirSync('file')
+  try {
+    assert.equal(sync.readSync().name, 'entry.txt')
+  } finally {
+    sync.closeSync()
+  }
+  const dir = await io.opendir('file')
+  try {
+    assert.equal((await dir.read()).name, 'entry.txt')
+  } finally {
+    await dir.close()
+  }
+  for (const path of ['', Buffer.alloc(0)]) {
+    assert.equal(fs.existsSync(path), false)
+    assert.equal(fs.statSync(path, { throwIfNoEntry: false }), undefined)
+    assert.equal(fs.lstatSync(path, { throwIfNoEntry: false }), undefined)
+    assert.equal(await io.stat(path, { throwIfNoEntry: false }), undefined)
+    function expect(syscall, sync = false) {
+      return error => {
+        assert.equal(error.code, 'ENOENT')
+        assert.equal(error.errno, -2)
+        assert.equal(error.syscall, syscall)
+        const noPath = sync && syscall === 'opendir'
+        assert.equal(Object.hasOwn(error, 'path'), !noPath)
+        if (!noPath) assert.equal(error.path, '')
+        assert.equal(error.message, 'ENOENT: no such file or directory, ' + syscall + (noPath ? '' : " ''"))
+        return true
+      }
+    }
+    for (const name of ['access', 'stat', 'lstat', 'statfs', 'readFile', 'open', 'readdir', 'opendir']) {
+      const syscall = name === 'readFile' ? 'open' : name === 'readdir' ? 'scandir' : name
+      assert.throws(() => fs[name + 'Sync'](path), expect(syscall, true))
+      await assert.rejects(io[name](path), expect(syscall))
+    }
+    const signal = AbortSignal.abort('cancel')
+    await assert.rejects(io.readFile(path, { signal }), { code: 'ABORT_ERR', cause: 'cancel' })
+    assert.throws(() => fs.readFileSync(path, { signal }), expect('open'))
+    assert.throws(() => fs.openSync(path, 'bad'), { code: 'ERR_INVALID_ARG_VALUE' })
+    await assert.rejects(io.open(path, 'bad'), { code: 'ERR_INVALID_ARG_VALUE' })
+  }
+  return 'ok'
+}
+
 export function fileEvidenceCases() {
   const apis = [
     'node:fs.access', 'node:fs.mkdir', 'node:fs.readFile', 'node:fs.open', 'node:fs.readv', 'node:fs.write',
@@ -114,9 +190,22 @@ export function fileEvidenceCases() {
     'node:fs.promises.access', 'node:fs.promises.open', 'node:fs.promises.readdir', 'node:fs.promises.realpath',
   ]
   const verificationTypes = Object.fromEntries(apis.map(id => [id, 'call']))
-  return ['memory', 'files'].map(mode => ({
+  const modes = ['memory', 'files']
+  const cases = modes.map(mode => ({
     id: 'behavior/file-entries-' + mode, filename: 'behavior/file-entries-' + mode + '.cjs',
     category: 'behavior', mode, modules: ['node:fs'], apis, verifiedApis: apis, verificationTypes,
     source: 'return await (' + fileEntries.toString() + ')(require)',
   }))
+  const reads = ['access', 'stat', 'lstat', 'statfs', 'readFile', 'open', 'readdir', 'opendir']
+  const paths = ['node:fs.existsSync', ...reads.flatMap(name => ['node:fs.' + name + 'Sync', 'node:fs/promises.' + name])]
+  for (const mode of modes) {
+    const id = 'behavior/empty-path-' + mode
+    cases.push({
+      id, filename: id + '.cjs', category: 'behavior', mode, modules: ['node:fs', 'node:fs/promises'],
+      apis: paths, verifiedApis: paths, verificationTypes: Object.fromEntries(paths.map(id => [id, 'call'])),
+      fixtures: [{ path: 'file/entry.txt', base64: Buffer.from('entry').toString('base64') }],
+      source: 'return await (' + emptyPaths.toString() + ')()',
+    })
+  }
+  return cases
 }

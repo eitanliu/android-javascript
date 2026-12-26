@@ -1,7 +1,7 @@
 import path from 'path-browserify'
 import { hostMethod } from './host-sync'
 import { invalidArgumentType } from './platform-operations'
-import { directoryError, validateFileCall } from './file-api'
+import { directoryError, emptyPath, missingPath, validateFileCall } from './file-api'
 
 function closed() {
   return Object.assign(new Error('Directory handle was closed'), { code: 'ERR_DIR_CLOSED' })
@@ -277,6 +277,7 @@ export function installDirectories(fs, rawPath, memory) {
     fs.opendirSync = function opendirSync(file, options) {
       const folder = file instanceof URL ? rawPath(file) : file
       const config = settings(folder, options)
+      if (emptyPath(folder)) throw directoryError(missingPath('opendir'), true)
       return new Dir(new Cursor(folder, openVolume(rawPath(folder))), folder, config)
     }
   }
@@ -288,6 +289,10 @@ export function installDirectories(fs, rawPath, memory) {
     callbackType(callback)
     const folder = file instanceof URL ? rawPath(file) : file
     const config = settings(folder, options)
+    if (emptyPath(folder)) {
+      setImmediate(callback, missingPath('opendir'))
+      return
+    }
     if (memory) {
       openAsync(rawPath(folder), (error, directory) => {
         if (error) callback(error)

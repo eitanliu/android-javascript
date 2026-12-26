@@ -160,13 +160,30 @@ function defaultClose(error) {
   if (error) throw error
 }
 
-// 路径为空不代表当前工作目录。与文件系统操作一致，路径错误异步交给回调。
-function emptyPath(name, value) {
-  if (value !== '' && !(ArrayBuffer.isView(value) && !value.byteLength)) return
-  const syscall = name === 'readFile' ? 'open' : name
+// 在路径归一化之前判断空输入。空字符串和空字节视图都不代表当前工作目录。
+const lookups = new Set(['access', 'stat', 'lstat', 'open', 'readFile', 'readdir', 'statfs'])
+
+export function emptyPath(value) {
+  return value === '' || (ArrayBuffer.isView(value) && !value.byteLength)
+}
+
+export function missingPath(name) {
+  const syscall = name === 'readFile' ? 'open' : name === 'readdir' ? 'scandir' : name
   return Object.assign(new Error("ENOENT: no such file or directory, " + syscall + " ''"), {
     code: 'ENOENT', errno: -2, syscall, path: '',
   })
+}
+
+export function checkEmptyLookup(name, args, sync) {
+  if (name === 'opendir') throw directoryError(missingPath(name), sync)
+  if (!lookups.has(name)) return
+  const options = args[1]
+  if (name === 'readFile') {
+    if (!sync) checkAbort(options?.signal)
+    validateFlags(options?.flag, 'options.flag')
+  }
+  if ((name === 'stat' || (sync && name === 'lstat')) && options?.throwIfNoEntry === false) return
+  throw missingPath(name)
 }
 
 function validateWrite(args) {
@@ -242,12 +259,9 @@ function callbackApi(name, slots, original, memory) {
       }
       validateFlags(args[1]?.flag, 'options.flag')
     }
-    if (name === 'access' || name === 'readFile' || name === 'open' || name === 'mkdir') {
-      const error = emptyPath(name, args[0])
-      if (error) {
-        setImmediate(callback, error)
-        return
-      }
+    if ((lookups.has(name) || name === 'mkdir') && emptyPath(args[0])) {
+      setImmediate(callback, missingPath(name))
+      return
     }
     // 内存卷把回调放入微任务。文件 I/O 完成通知需要等本轮微任务排空。
     const done = memory ? (...values) => setImmediate(callback, ...values) : callback
@@ -312,23 +326,37 @@ export function installFileApi(fs, memory) {
     fs[name] = callbackApi(name, slots, fs[name], memory)
     // 宿主转译器以函数身份识别同步调用，因此保留原方法，仅还原公开签名。
     const key = name + 'Sync'
+    if (memory && lookups.has(name)) {
+      const original = fs[key]
+      fs[key] = (...args) => {
+        if (!emptyPath(args[0])) return original(...args)
+        validateOptions(name, args)
+        return checkEmptyLookup(name, args, true)
+      }
+    }
     signature(fs[key], key, defaults.has(name) ? 1 : slots)
+  }
+  if (memory) {
+    const exists = fs.existsSync
+    fs.existsSync = file => !emptyPath(file) && exists(file)
   }
   signature(fs.existsSync, 'existsSync', 1)
   signature(fs.mkdtempDisposableSync, 'mkdtempDisposableSync', 2)
   const io = fs.promises
-  if (memory) {
-    // 内存卷部分入口是通用回调适配器。按异步函数约定，将同步参数错误转成 Promise 拒绝。
-    for (const name of ['access', 'open', 'rename', 'truncate', 'rm', 'rmdir', 'mkdir', 'readlink',
-      'symlink', 'lstat', 'stat', 'link', 'unlink', 'chmod', 'lchmod', 'lchown', 'chown', 'utimes',
-      'lutimes', 'realpath', 'mkdtemp', 'copyFile', 'cp']) {
-      const original = io[name]
-      const arity = defaults.has(name) || name === 'access' || name === 'truncate' ? 1 : signatures[name]
-      io[name] = signature(async (...args) => {
-        validateOptions(name, args)
-        return original(...args)
-      }, name, arity)
-    }
+  // 两种卷都在路径解析前拒绝空输入。内存卷还需把同步参数错误转换为 Promise 拒绝。
+  const methods = memory ? [...lookups, 'rename', 'truncate', 'rm', 'rmdir', 'mkdir', 'readlink', 'symlink',
+    'link', 'unlink', 'chmod', 'lchmod', 'lchown', 'chown', 'utimes', 'lutimes', 'realpath', 'mkdtemp', 'copyFile', 'cp'] : lookups
+  for (const name of methods) {
+    const original = io[name]
+    const arity = memory && name !== 'readFile' && name !== 'readdir'
+      ? defaults.has(name) || name === 'access' || name === 'truncate' ? 1 : signatures[name]
+      : original.length
+    io[name] = signature(async (...args) => {
+      const missing = lookups.has(name) && emptyPath(args[0])
+      if (memory || missing) validateOptions(name, args)
+      if (missing) return checkEmptyLookup(name, args, false)
+      return original(...args)
+    }, name, arity)
   }
   return fs
 }
