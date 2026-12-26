@@ -202,7 +202,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const locks = workerLocks(request, system.worker?.threadId ?? 0)
   installNavigatorLocks(locks)
   const loader = createLoader(sources, {
-    ...coreModules(constants, sockets.net.Socket),
+    ...coreModules(constants, sockets.net.Socket, request, system.pseudoTerminal),
     ...streams,
     ...diagnosticModules,
     ...sockets,

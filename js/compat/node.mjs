@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { eventFlags, runtimeVersion, unavailable, validateCases } from './protocol.mjs'
 
 const entry = fileURLToPath(new URL('./node-entry.cjs', import.meta.url))
+const ptyLauncher = fileURLToPath(new URL('./pty-runner.py', import.meta.url))
 
 // 每次使用工程锁定的 Node 版本。不会把宿主凭据或 NODE_OPTIONS 传给子进程。
 export class NodeReferenceAdapter {
@@ -32,7 +33,9 @@ export class NodeReferenceAdapter {
       if (test.flags?.includes('--pending-deprecation')) flags.push('--pending-deprecation')
       flags.push(...eventFlags(test))
       const start = performance.now()
-      const child = spawn(process.execPath, ['--no-warnings', ...flags, entry], {
+      const pty = test.mode === 'pty' && ['behavior/parity-tty-loopback', 'behavior/parity-tty-cancel'].includes(test.id)
+      const args = ['--no-warnings', ...flags, entry]
+      const child = spawn(pty ? 'python3' : process.execPath, pty ? ['-I', ptyLauncher, process.execPath, ...args] : args, {
         cwd, env: { HOME: folder, TMPDIR: folder, TEMP: folder, TMP: folder, TZ: 'UTC' },
         stdio: 'pipe',
       })

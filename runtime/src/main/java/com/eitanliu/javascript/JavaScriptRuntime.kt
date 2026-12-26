@@ -65,6 +65,8 @@ data class WorkerInspectorRequest(
  * 可执行拥有父会话权限的代码。子线程不会直接继承这些权限。内部模块加载器、孙线程和脚本命令不参与授权。
  * 宿主回调抛错会使本次启动失败，线程退出或会话关闭时断开全部相关检查连接。
  * noProcessWarnings 对应 Node 的 --no-warnings，只关闭警告的默认输出，仍交付 warning 事件。
+ * pseudoTerminal 仅在显式开启时为当前会话创建一对伪终端。node:tty 使用逻辑编号 65536（主端）和 65537（从端）。
+ * 不接入宿主标准流，不启动命令，Worker 不继承授权。创建失败时打开会话失败，关闭会话取消读写并释放两端。
  */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),
@@ -82,6 +84,7 @@ data class SessionOptions(
     val childProcessAccess: ChildProcessAccess? = null,
     val allowWorkerInspector: ((WorkerInspectorRequest) -> Boolean)? = null,
     val noProcessWarnings: Boolean = false,
+    val pseudoTerminal: Boolean = false,
 ) {
     init {
         require(timeoutMillis >= 0 && heapBytes >= 0)
@@ -332,6 +335,7 @@ private class Session(
                 put("changeIdentity", options.processAccess.changeIdentity)
                 put("changePriority", options.processAccess.changePriority)
                 put("childProcesses", options.childProcessAccess != null)
+                if (options.pseudoTerminal) put("pseudoTerminal", bridge.openTerminal())
                 put("scriptCommand", command)
                 put("nativeChildSignals", Build.VERSION.SDK_INT >= 34)
                 put("useNodeReleaseMetadata", options.useNodeReleaseMetadata)

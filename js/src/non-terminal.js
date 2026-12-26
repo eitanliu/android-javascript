@@ -85,13 +85,78 @@ function unavailable(fd) {
   })
 }
 
-// 系统 isolate 的标准流是管道，逻辑文件编号不能指向应用或设备的终端。
-export function createTty(Socket, readline) {
-  function ReadStream(fd, options) { unavailable(fd) }
-  function WriteStream(fd) { unavailable(fd) }
+// 逻辑编号只在 node:tty 中有效。两端都属于同一个会话，不访问宿主描述符或标准流。
+export function createTty(Socket, readline, request, terminal, cancelled) {
+  const endpoints = new WeakMap()
+  let configured = Promise.resolve()
+  function isatty(fd) {
+    return !!terminal && (fd === 65536 || fd === 65537)
+  }
+  function open(Type, fd, options) {
+    if (!isatty(fd)) unavailable(fd)
+    const stream = Reflect.construct(Socket, [{
+      readableHighWaterMark: 0, ...options, handle: undefined,
+    }], Type)
+    endpoints.set(stream, { side: fd - 65536 })
+    return stream
+  }
+  function ReadStream(fd, options) {
+    const stream = open(new.target ?? ReadStream, fd, options)
+    stream.isTTY = true
+    stream.isRaw = false
+    stream.rawMode = false
+    return stream
+  }
+  function WriteStream(fd) {
+    const stream = open(new.target ?? WriteStream, fd)
+    stream.columns = terminal.columns
+    stream.rows = terminal.rows
+    return stream
+  }
+  function read() {
+    const endpoint = endpoints.get(this)
+    if (!endpoint || endpoint.pending || this.destroyed) return
+    const task = request('terminal', ['read', endpoint.side])
+    endpoint.pending = task
+    task.promise.then(data => {
+      endpoint.pending = undefined
+      if (!this.destroyed) this.push(data == null ? null : Buffer.from(data, 'base64'))
+    }, error => this.destroy(error))
+  }
+  function write(chunk, encoding, done) {
+    const endpoint = endpoints.get(this)
+    let task
+    function finish(error) {
+      if (endpoint.writing !== cancel) return
+      endpoint.writing = undefined
+      done(error)
+    }
+    // 桥取消只丢弃迟到的答复。显式结算当前写入，Writable 才能释放其余排队的回调和字节。
+    function cancel() {
+      endpoint.writing = undefined
+      task?.cancel()
+      const failure = Object.assign(new Error('write ECANCELED'), { code: 'ECANCELED', syscall: 'write' })
+      if (cancelled !== undefined) failure.errno = -cancelled
+      process.nextTick(done, failure)
+    }
+    endpoint.writing = cancel
+    configured.then(() => {
+      if (endpoint.writing !== cancel) return
+      task = request('terminal', ['write', endpoint.side, Buffer.from(chunk).toString('base64')])
+      return task.promise
+    }).then(() => finish(), finish)
+  }
+  function destroy(error, done) {
+    const endpoint = endpoints.get(this)
+    endpoint?.pending?.cancel()
+    endpoint?.writing?.()
+    endpoints.delete(this)
+    Socket.prototype._destroy.call(this, error, done)
+  }
   for (const type of [ReadStream, WriteStream]) {
     Object.setPrototypeOf(type, Socket)
     Object.setPrototypeOf(type.prototype, Socket.prototype)
+    Object.assign(type.prototype, { _read: read, _write: write, _destroy: destroy })
   }
   constructorNames({ ReadStream, WriteStream })
   // 借用原型方法的非终端对象只更新模式。只有调用方已提供句柄时才转发模式变更。
@@ -101,7 +166,13 @@ export function createTty(Socket, readline) {
         inspect(mode)), { code: 'ERR_INVALID_ARG_VALUE' })
     }
     const raw = mode === 'io' ? 'io' : mode ? 'raw' : false
-    const errno = this._handle?.setRawMode(raw === 'io' ? 2 : raw ? 3 : 0)
+    const value = raw === 'io' ? 2 : raw ? 3 : 0
+    if (endpoints.has(this)) {
+      // 端口只有异步回包。后续写入必须等真实终端设置完成，失败通过流的 error 事件报告。
+      configured = configured.then(() => request('terminal', ['mode', value]).promise)
+        .catch(error => this.destroy(error))
+    }
+    const errno = endpoints.has(this) ? 0 : this._handle?.setRawMode(value)
     if (errno) {
       const code = util.getSystemErrorName(errno)
       this.emit('error', Object.assign(new Error('setRawMode ' + code), { errno, code, syscall: 'setRawMode' }))
@@ -119,5 +190,5 @@ export function createTty(Socket, readline) {
     clearLine(direction, callback) { return readline.clearLine(this, direction, callback) },
     clearScreenDown(callback) { return readline.clearScreenDown(this, callback) },
   })
-  return { isatty(fd) { return false }, ReadStream, WriteStream }
+  return { isatty, ReadStream, WriteStream }
 }

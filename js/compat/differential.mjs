@@ -7,7 +7,8 @@ import { runtimeCases } from './runtime-evidence.mjs'
 import { transportEvidence } from './transport-evidence.mjs'
 import { utilEvidence } from './util-behavior-evidence.mjs'
 
-const hostFiles = new Set(['parity-fs-overloads', 'parity-stream-write', 'parity-path-component'])
+const terminalCases = new Set(['parity-tty-loopback', 'parity-tty-cancel'])
+const hostFiles = new Set(['parity-fs-overloads', 'parity-stream-write', 'parity-path-component', ...terminalCases])
 const checks = {
   ...evidence,
   ...cryptoEvidence,
@@ -179,6 +180,7 @@ export async function differentialCases() {
     const test = example('behavior', name, [...paths], source + "\nreturn 'ok'")
     if (name === 'parity-memory' || name.startsWith('parity-memory-')) test.mode = 'memory'
     if (host) test.mode = name === 'parity-path-component' ? 'links' : 'files'
+    if (terminalCases.has(name)) test.mode = 'pty'
     if (verification) {
       test.verifiedApis = Object.keys(verification)
       test.verificationTypes = verification

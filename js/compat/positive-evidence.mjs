@@ -1,4 +1,19 @@
 export const positiveEvidence = {
+  'parity-tty-cancel': {
+    'node:tty.ReadStream': 'constructor',
+    'node:tty.ReadStream.prototype.setRawMode': 'call',
+    'node:tty.ReadStream.prototype.write': 'call',
+    'node:tty.ReadStream.prototype.destroy': 'call',
+  },
+  'parity-tty-loopback': {
+    'node:tty.isatty': 'call',
+    'node:tty.ReadStream': 'constructor',
+    'node:tty.WriteStream': 'constructor',
+    'node:tty.ReadStream.prototype.setRawMode': 'call',
+    'node:tty.WriteStream.prototype.getWindowSize': 'call',
+    ...Object.fromEntries(['ReadStream', 'WriteStream'].flatMap(type =>
+      ['read', 'pause', 'resume', 'compose', 'end'].map(name => ['node:tty.' + type + '.prototype.' + name, 'call']))),
+  },
   'parity-memory-directory-callbacks': {
     'node:fs.access': 'call',
     'node:fs.mkdir': 'call',

@@ -1,6 +1,7 @@
 package com.eitanliu.javascript
 
 import android.content.Context
+import android.jsruntime.platform.SessionTerminal
 import android.util.Base64
 import androidx.javascriptengine.JavaScriptIsolate
 import androidx.javascriptengine.JavaScriptSandbox
@@ -15,6 +16,7 @@ import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -59,6 +61,7 @@ class HostBridge(
     private val handles = options.fileAccess?.Handles(options.processAccess.identity)
     private val watches = options.fileAccess?.watches()
     private val children = options.childProcessAccess?.let { SessionChildren(it, scope) }
+    private var terminal: SessionTerminal? = null
     private val network = options.networkAccess?.Session()
     private val sockets = options.socketAccess?.let { SessionSockets(it, app, options.onConsole) }
     private val webSockets = options.webSocketAccess?.let(::SessionWebSockets)
@@ -70,6 +73,14 @@ class HostBridge(
         private set
 
     suspend fun reserveSockets() = sockets?.reserve() ?: JsonArray(emptyList())
+
+    @Synchronized
+    fun openTerminal(): JsonObject {
+        check(options.pseudoTerminal && scope.isActive && terminal == null)
+        val opened = SessionTerminal()
+        terminal = opened
+        return opened.describe()
+    }
 
     fun terminated(info: TerminationInfo, complete: () -> Unit) {
         scope.launch {
@@ -182,6 +193,7 @@ class HostBridge(
                     "usage" -> options.processAccess.query(args.single().jsonPrimitive.content)
                     "processControl" -> options.processAccess.control(args)
                     "child" -> children?.perform(id, args) ?: throw SecurityException("Child process denied")
+                    "terminal" -> terminal?.perform(args) ?: throw SecurityException("Terminal access denied")
                     "fatalReport" -> {
                         report.configure(args.single() as? JsonObject)
                         null
@@ -280,6 +292,7 @@ class HostBridge(
         handles?.close()
         watches?.close()
         children?.close()
+        terminal?.close()
         network?.close()
         sockets?.close()
         webSockets?.close()

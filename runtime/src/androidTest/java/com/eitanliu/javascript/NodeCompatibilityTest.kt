@@ -137,6 +137,8 @@ class NodeCompatibilityTest {
             val options = SessionOptions(
                 modules = modules,
                 memoryFileSystem = mode == "memory",
+                pseudoTerminal = mode == "pty" && test.getValue("id").jsonPrimitive.content in
+                    setOf("behavior/parity-tty-loopback", "behavior/parity-tty-cancel"),
                 useNodeReleaseMetadata = mode == "node-release-metadata",
                 noProcessWarnings = mode == "no-warnings",
                 allowWorkerInspector = if (mode == "worker-inspector" &&

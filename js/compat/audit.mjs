@@ -29,6 +29,7 @@ const modes = {
   'node-release-metadata': '显式启用 useNodeReleaseMetadata',
   'no-warnings': '显式关闭默认警告输出，仍交付脚本事件',
   'worker-inspector': '仅在宿主同意后允许直接子 Worker 调试父环境',
+  pty: '当前会话独占的伪终端，不重定向应用或用户的标准流',
   'script-command': '仅授权指定的本地脚本命令',
   'app-process-cpu': 'resources 授权，计数归属宿主应用进程',
   'app-main-thread-cpu': 'resources 授权，计数归属宿主应用主线程',
@@ -55,7 +56,7 @@ const reasons = {
 function condition(id) {
   if (legacy.has(id)) return legacy.get(id)[1]
   if (Object.hasOwn(reasons, id)) return reasons[id]
-  if (id.startsWith('node:tty.')) return '当前会话没有真实终端句柄。借用方法只验证指定接收者上的流行为。'
+  if (id.startsWith('node:tty.')) return '显式开启 pseudoTerminal 后使用会话独占的终端对。未授权时保留无终端环境。'
   if (id.startsWith('node:inspector')) {
     if (id.endsWith('.waitForDebugger')) return '需先启用调试监听，未监听时只能核对 ERR_INSPECTOR_NOT_ACTIVE。'
     if (id.endsWith('.connectToMainThread')) return '需在 Worker 中连接主线程调试后端。主线程只验证 ERR_INSPECTOR_NOT_WORKER。'

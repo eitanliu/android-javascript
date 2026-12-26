@@ -13,7 +13,7 @@ import { readline, readlinePromises } from './readline'
 import { nodeTest } from './node-test'
 import { testReporters } from './test-reporters'
 
-export function coreModules(constants, Socket) {
+export function coreModules(constants, Socket, request, terminal) {
   installConsole(process)
   util.types = utilityTypes()
   // 已有脚本仍会从 types 调用旧的 util.isString 等别名，不把它们混入标准 ESM 命名导出。
@@ -32,7 +32,7 @@ export function coreModules(constants, Socket) {
   accessors(util, ['aborted', 'debounce', 'throttle', 'transferableAbortController', 'transferableAbortSignal'])
   return {
     ...pathModules,
-    punycode, sea, tty: createTty(Socket, readline),
+    punycode, sea, tty: createTty(Socket, readline, request, terminal, constants.ECANCELED),
     readline, 'readline/promises': readlinePromises,
     test: nodeTest, 'test/reporters': testReporters,
     querystring, assert, 'assert/strict': assert.strict,

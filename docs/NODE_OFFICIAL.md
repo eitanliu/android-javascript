@@ -4,7 +4,7 @@
 
 ## 复测
 
-在仓库根目录使用锁定版本的 Node.js、npm、支持 xz 的 tar、Android CLI 和 adb。将 `ANDROID_SERIAL` 指向本次测试的设备，同一设备串行执行。
+在仓库根目录使用锁定版本的 Node.js、npm、支持 xz 的 tar、Android CLI 和 adb。原生伪终端用例另需提供 `openpty` 的 POSIX 系统和 Python 3。将 `ANDROID_SERIAL` 指向本次测试的设备，同一设备串行执行。
 
 ```sh
 npm --prefix js ci --ignore-scripts
@@ -51,6 +51,7 @@ node js/compat/run.mjs --device "$ANDROID_SERIAL" --check-latest --strict
 
 | 专项模式 | 实际验证范围 |
 | --- | --- |
+| `pty` | 两端各新建一对伪终端。Android 显式设置 `SessionOptions(pseudoTerminal = true)` 后，`node:tty` 使用逻辑编号 65536 和 65537 访问本会话的主从端，不接入宿主标准流，也不启动命令。验证双向收发、暂停、恢复、管道组合、结束与取消写入 |
 | `script-command` | 核对 `ChildProcess.spawn` 和 `exec`、`execFile` 的 Promise 版本，检查输出、退出和关闭顺序。Android 按完整参数匹配固定测试脚本，`exec` 请求交给独立脚本会话，不向脚本授予通用 shell 执行权 |
 | `app-process-cpu`、`app-main-thread-cpu` | `process.cpuUsage` 对应 Node.js 参考进程与 Android 宿主应用进程。`threadCpuUsage` 对应 Node.js 脚本线程与 Android 宿主应用主线程。检查各自以微秒计的快照和差值关系，不能用作系统沙箱线程计量 |
 | `websocket-loopback` | 对照连接状态、协议、文本与二进制消息、待发送字节数和正常关闭。大帧和连续消息另在设备专项验证 |

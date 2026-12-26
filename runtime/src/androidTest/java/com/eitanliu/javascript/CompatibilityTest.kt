@@ -50,6 +50,7 @@ class CompatibilityTest(private val script: String, private val memory: Boolean)
         try {
             JavaScriptRuntime.connect(context).use { runtime ->
                 val options = SessionOptions(
+                    pseudoTerminal = script in setOf("host-contracts/parity-tty-loopback.js", "host-contracts/parity-tty-cancel.js"),
                     allowWorkerInspector = if (script == "host-contracts/parity-inspector-worker.js") {
                         { worker -> worker.evaluate }
                     } else null,

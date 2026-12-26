@@ -497,7 +497,11 @@ async function runContract(name, source) {
   const adapter = new NodeReferenceAdapter()
   await adapter.initialize()
   const flags = name === 'parity-inspector-protocol.js' ? inspectorEventFlags : []
-  const result = await adapter.execute({ id: name, filename: name, flags, source: source + '\nreturn "done"' })
+  const terminal = name === 'parity-tty-loopback.js' || name === 'parity-tty-cancel.js'
+  const result = await adapter.execute({
+    id: terminal ? 'behavior/' + name.slice(0, -3) : name,
+    mode: terminal ? 'pty' : 'default', filename: name, flags, source: source + '\nreturn "done"',
+  })
   assert.equal(result.status, 'pass', result.error?.stack ?? result.error?.message ?? result.stderr)
   assert.equal(result.value, 'done')
 }
