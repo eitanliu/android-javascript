@@ -24,7 +24,7 @@
 
 授权后支持 `spawn`、`ChildProcess.spawn`、`execFile`、`exec` 的异步调用、管道和忽略标准流。按 [Node.js 的退出与关闭事件](https://nodejs.org/api/child_process.html#event-close)区分进程退出和管道排空。输出流恢复时先交付已缓冲的数据，再运行下一轮定时器。会话关闭会终止仍存活的直接子进程。
 
-`child.pid` 是当前会话的逻辑编号。Android 14 起可通过 `allowSystemPid(request)` 为某条已批准的命令额外接受其直接子进程自报的正 PID。[process.kill](https://nodejs.org/docs/latest-v24.x/api/process.html#processkillpid-signal) 根据本会话的存活句柄发信号，编号冲突时拒绝，进程退出后撤销。系统进程组与信号退出状态同样需要 Android 14。较早系统的 ProcessBuilder 只能请求终止直接子进程，不能保证实际信号或进程组行为。
+`child.pid` 是当前会话的逻辑编号。Android 14 起可通过 `allowSystemPid(request)` 为某条已批准的命令额外接受其直接子进程自报的正 PID。[process.kill](https://nodejs.org/docs/latest-v24.x/api/process.html#processkillpid-signal) 根据本会话的存活句柄发信号，编号冲突时拒绝，进程退出后撤销系统 PID 别名。使用 `detached: true` 时，如果组长已退出而后代仍持有管道，`process.kill(-child.pid, signal)` 仍可终止该组，直至 `close` 释放逻辑编号。此时 `child.kill()` 返回 false，组长原退出码不变。系统进程组与信号退出状态均需要 Android 14。较早系统的 ProcessBuilder 只能请求终止直接子进程，不能保证实际信号或进程组行为。
 
 使用 `runtime.scriptProcesses` 可由宿主检查请求并返回 [ScriptCommand](../runtime/src/main/java/com/eitanliu/javascript/ScriptProcess.kt)，在独立的系统 JavaScriptEngine 会话运行项目入口或 `-e` 脚本。仅注入核准的模块、参数、逻辑目录和环境，支持 `--import`、`--max-heap-size` 和标准流。父会话的目录、网络、宿主函数与命令授权不会传给子脚本。普通脚本命令被拒绝后才检查可选的系统命令授权。
 

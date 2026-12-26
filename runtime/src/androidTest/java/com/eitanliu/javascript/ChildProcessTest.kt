@@ -196,6 +196,44 @@ class ChildProcessTest {
         }
     }
 
+    // 组长已退出时仍可结束占用管道的同组进程。close 后该逻辑编号必须失效。
+    @Test
+    @SdkSuppress(minSdkVersion = 34)
+    fun signalGroupUntilPipesClose() = runBlocking {
+        val options = SessionOptions(
+            childProcessAccess = ChildProcessAccess { request ->
+                if (request.file != "background" || !request.detached || request.arguments.isNotEmpty()) {
+                    return@ChildProcessAccess null
+                }
+                ProcessBuilder("/system/bin/sh", "-c", "/system/bin/sleep 30 & exit 3").apply {
+                    directory(context.cacheDir)
+                    environment().clear()
+                }
+            },
+            timeoutMillis = 5000,
+        )
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(options).use { session ->
+                val result = session.execute(
+                    """
+                    const assert = require('node:assert/strict')
+                    const { once } = require('node:events')
+                    const child = require('node:child_process').spawn('background', { detached: true })
+                    const closed = once(child, 'close')
+                    assert.deepEqual(await once(child, 'exit'), [3, null])
+                    assert.equal(child.kill('SIGKILL'), false)
+                    assert.equal(process.kill(-child.pid, 'SIGKILL'), true)
+                    assert.deepEqual(await closed, [3, null])
+                    assert.equal(child.killed, false)
+                    assert.throws(() => process.kill(-child.pid, 0), { code: 'ESRCH' })
+                    'ok'
+                    """.trimIndent(),
+                )
+                assertEquals("ok", result)
+            }
+        }
+    }
+
     // 真实 PID 只有在授权它的会话内可用。其他会话、负 PID、默认模式和子进程退出后均不可用。
     @Test
     @SdkSuppress(minSdkVersion = 34)

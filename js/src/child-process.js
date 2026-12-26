@@ -612,10 +612,13 @@ class ChildProcess extends EventEmitter {
   [stopProcess](signal = 'SIGTERM', group) {
     if (!this.#call) return false
     const name = signalName(signal)
-    if (this.exitCode !== null || this.signalCode !== null) return false
+    const exited = this.exitCode !== null || this.signalCode !== null
+    if (exited && !(group && nativeSignals)) return false
     if (name === 0) return true
-    this.#stopping = name
-    this.killed = true
+    if (!exited) {
+      this.#stopping = name
+      this.killed = true
+    }
     this.#call('stop', signals[name], group).catch(error => this.emit('error', error))
     return true
   }

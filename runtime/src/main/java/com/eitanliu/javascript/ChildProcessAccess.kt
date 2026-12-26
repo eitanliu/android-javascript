@@ -177,7 +177,7 @@ class SessionChildren @JvmOverloads constructor(
                 JsonNull
             }
             "release" -> {
-                dispose(process)
+                dispose(process, cancel = false)
                 JsonNull
             }
             else -> error("Unknown child process operation")
@@ -193,8 +193,12 @@ class SessionChildren @JvmOverloads constructor(
         return builder.start()
     }
 
-    private fun dispose(process: Process) {
-        if (process.isAlive) process.destroyForcibly()
+    private fun dispose(process: Process, cancel: Boolean = true) {
+        try {
+            if (process.isAlive || cancel && Build.VERSION.SDK_INT >= 34) process.destroyForcibly()
+        } finally {
+            if (Build.VERSION.SDK_INT >= 34) NativeChild.release(process)
+        }
         for (stream in listOf(process.outputStream, process.inputStream, process.errorStream)) {
             try {
                 stream.close()

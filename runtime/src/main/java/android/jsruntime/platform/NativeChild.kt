@@ -77,12 +77,14 @@ object NativeChild {
         private val reader = ParcelFileDescriptor.AutoCloseInputStream(stdout)
         private val errors = ParcelFileDescriptor.AutoCloseInputStream(stderr)
         private val result = CompletableFuture<Int>()
+        private var released = false
 
         init {
             Dispatchers.IO.asExecutor().execute {
                 val ready = status(pid, false)
                 synchronized(result) {
-                    if (ready == Int.MIN_VALUE || status(pid, true) == Int.MIN_VALUE) {
+                    // 组长先退出时，后代仍可能持有输出管道。保留组长 PID，直到句柄释放才回收。
+                    if (ready == Int.MIN_VALUE || ((!group || released) && status(pid, true) == Int.MIN_VALUE)) {
                         result.completeExceptionally(IOException("ECHILD"))
                     } else result.complete(ready)
                 }
@@ -98,7 +100,7 @@ object NativeChild {
 
         fun signal(number: Int, tree: Boolean) {
             synchronized(result) {
-                if (!result.isDone) {
+                if (!released && (!result.isDone || tree && group && !result.isCompletedExceptionally)) {
                     try {
                         Os.kill(if (tree && group) -pid else pid, number)
                     } catch (error: ErrnoException) {
@@ -108,12 +110,23 @@ object NativeChild {
             }
         }
 
+        fun release() {
+            synchronized(result) {
+                if (released) return
+                released = true
+                if (group && result.isDone && !result.isCompletedExceptionally) status(pid, true)
+            }
+        }
+
         override fun destroy() = signal(OsConstants.SIGTERM, false)
         override fun destroyForcibly() = apply { signal(OsConstants.SIGKILL, true) }
     }
 
     /** 仅查询已启动的直接子进程。发信号仍须持有同一个 Handle，不能用数字创建句柄。 */
     fun systemPid(process: Process) = (process as Handle).pid
+
+    /** 释放后禁止再向进程或进程组发送信号。等待中的进程由原来的等待线程回收。 */
+    fun release(process: Process) = (process as Handle).release()
 
     fun signal(process: Process, number: Int, group: Boolean) {
         require(number > 0)
