@@ -17,6 +17,7 @@ export const socketPattern = /\b(?:bindSync|connectSync|(?:add|drop)(?:SourceSpe
 export const randomPattern = /\b(?:randomBytes|prng|pseudoRandomBytes|rng|randomFillSync|getRandomValues|checkPrimeSync|generatePrimeSync|createDiffieHellman|DiffieHellman)\b/
 export const processPattern = /\b(?:setuid|seteuid|setgid|setegid|setgroups|initgroups|setPriority|getPriority)\b/
 export const contextPattern = /\b(?:runInContext|runInNewContext)\b/
+export const inspectorPattern = /\b(?:inspector|waitForDebugger)\b/
 
 function property(node) {
   const key = node.property ?? node.key
@@ -26,6 +27,7 @@ function property(node) {
 }
 
 function moduleName(name) {
+  if (typeof name === 'string' && /^(?:node:)?inspector(?:\/promises)?$/.test(name)) return 'inspector'
   if (name === 'node:vm' || name === 'vm') return 'vm'
   if (name === 'node:sqlite') return 'sqlite'
   if (name === 'child_process' || name === 'node:child_process') return 'child_process'
@@ -42,6 +44,12 @@ function moduleName(name) {
 }
 
 function builtinMember(kind, key) {
+  if (kind === 'inspector') {
+    if (key === 'default') return kind
+    if (key === 'open') return 'inspectorOpen'
+    if (key === 'close' || key === 'waitForDebugger') return 'control'
+  }
+  if (kind === 'inspectorHandle' && key === 'dispose') return 'control'
   if (kind === 'vm' && key === 'default') return 'vm'
   if (kind === 'vm' && (key === 'Script' || key === 'createScript')) return 'scriptFactory'
   if (kind === 'vm' && (key === 'runInContext' || key === 'runInNewContext')) return 'control'
@@ -116,7 +124,9 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (lazyReads && owner === 'fs' && key === 'readFileSync') return 'moduleRead'
     return builtinMember(owner, key)
   }
-  if (!source.includes('Atomics') && !socketPattern.test(source) && !randomPattern.test(source) && !processPattern.test(source) && !contextPattern.test(source) && !(globalKind && source.includes('(')) &&
+  if (!source.includes('Atomics') && !socketPattern.test(source) && !randomPattern.test(source) &&
+      !processPattern.test(source) && !contextPattern.test(source) && !inspectorPattern.test(source) &&
+      !(globalKind && source.includes('(')) &&
       !/Sync\b|\b(?:await|Promise|then|catch|finally|chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|memoryUsage|import)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
@@ -319,7 +329,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     return property(node) ?? (node.computed ? staticText(node.property) : undefined)
   }
   function indirect(kind) {
-    return ['usage', 'memoryUsage', 'control', 'reportCall', 'published', 'random', 'codec', 'moduleRead', 'atomic'].includes(kind) ||
+    return ['usage', 'memoryUsage', 'control', 'inspectorOpen', 'reportCall', 'published', 'random', 'codec', 'moduleRead', 'atomic'].includes(kind) ||
       (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(kind))
   }
   // 跟踪实际递归链，循环别名在重入时停止，合法别名不设层数上限。
@@ -412,6 +422,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       if (callee === 'filesArray' || callee === 'asyncArray') return 'array'
       if (callee === 'udpFactory') return 'udp'
       if (callee === 'scriptFactory') return 'vmScript'
+      if (callee === 'inspectorOpen') return 'inspectorHandle'
       if (callee === 'tlsFactory') return 'tlsSocket'
       if (callee === 'openDir' || callee === 'openDirSync') return 'dir'
       if (callee === 'require') return dependency(staticText(node.arguments[0]))
@@ -562,7 +573,8 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       owner.active = true
       continue
     }
-    if (callee === 'usage' || callee === 'memoryUsage' || callee === 'control' || callee === 'reportCall' || callee === 'published' ||
+    if (callee === 'usage' || callee === 'memoryUsage' || callee === 'control' || callee === 'inspectorOpen' ||
+        callee === 'reportCall' || callee === 'published' ||
         callee === 'codec' || callee === 'moduleRead' || callee === 'atomic' || callee === 'random' || (callee === 'randomBytes' && node.arguments.length <= 1) ||
         callee?.exposed?.has('default') ||
         (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(callee)) ||

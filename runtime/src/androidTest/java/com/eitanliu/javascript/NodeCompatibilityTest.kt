@@ -89,6 +89,21 @@ class NodeCompatibilityTest {
                 file.writeBytes(Base64.decode(entry.jsonObject.getValue("base64").jsonPrimitive.content, Base64.DEFAULT))
             }
             val mode = test.getValue("mode").jsonPrimitive.content
+            if (mode == "inspector-loopback") {
+                check(test.getValue("id").jsonPrimitive.content == "behavior/inspector-loopback")
+                val value = withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {
+                    InspectorLoopbackClient().use { client ->
+                        val options = SessionOptions(
+                            inspectorLoopbackPort = 0,
+                            functions = mapOf("resumeInspector" to client::resume),
+                        )
+                        runtime.openSession(options).use { session ->
+                            session.execute(test.getValue("source").jsonPrimitive.content)
+                        }
+                    }
+                }
+                return Json.parseToJsonElement(value).jsonObject
+            }
             if (mode == "tls-loopback") {
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runTlsLoopback(runtime, test) }
             }

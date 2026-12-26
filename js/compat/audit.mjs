@@ -29,6 +29,7 @@ const modes = {
   'node-release-metadata': '显式启用 useNodeReleaseMetadata',
   'no-warnings': '显式关闭默认警告输出，仍交付脚本事件',
   'worker-inspector': '仅在宿主同意后允许直接子 Worker 调试父环境',
+  'inspector-loopback': '宿主仅允许当前 Inspector 监听指定 IPv4 回环端口',
   pty: '当前会话独占的伪终端，不重定向应用或用户的标准流',
   'script-command': '仅授权指定的本地脚本命令',
   'app-process-cpu': 'resources 授权，计数归属宿主应用进程',

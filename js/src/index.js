@@ -31,6 +31,7 @@ import { httpServer } from './http-server'
 import { http2 } from './http2-settings'
 import { createHttp2Transport } from './http2-transport'
 import { inspector, inspectorPromises } from './inspector'
+import { installInspectorLoopback } from './inspector-loopback'
 import { configureCluster } from './cluster'
 import { wasi } from './wasi'
 import { createVM } from './vm'
@@ -178,6 +179,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   if (system.childProcesses) installChildProcesses(request, os.constants, system.nativeChildSignals)
   processInfo(process, os, request, system)
   const sockets = socketModules(request, system)
+  const diagnosticNet = system.inspectorLoopback ? socketModules(request, {}, 'inspectorSocket').net : sockets.net
+  installInspectorLoopback(diagnosticNet, inspector, inspectorPromises, system.inspectorLoopback)
   Object.assign(http2, createHttp2Transport(sockets.net, sockets.tls, http2))
   Object.assign(v8, v8Runtime)
   accessors(sockets.net, ['BlockList', 'SocketAddress'])

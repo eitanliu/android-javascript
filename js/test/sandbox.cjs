@@ -11,7 +11,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   const codecRequests = []
   const runtimeRequests = []
   const modules = new Map()
-  const { wasmFiles = {}, fetchTransport, ...features } = system
+  const { wasmFiles = {}, fetchTransport, inspectorTransport, ...features } = system
   let exit
   const termination = new Promise(resolve => { exit = resolve })
   const port = {
@@ -31,7 +31,14 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
         queueMicrotask(() => reply({}))
         return
       }
-      if (method === 'socket' || method === 'websocket') {
+      if (method === 'inspectorSocket' && inspectorTransport) {
+        Promise.resolve().then(() => inspectorTransport(...args)).then(
+          result => reply({ result }),
+          error => reply({ error: error.message, code: error.code }),
+        )
+        return
+      }
+      if (method === 'socket' || method === 'websocket' || method === 'inspectorSocket') {
         queueMicrotask(() => reply({ error: 'Socket access denied', code: 'EACCES' }))
         return
       }

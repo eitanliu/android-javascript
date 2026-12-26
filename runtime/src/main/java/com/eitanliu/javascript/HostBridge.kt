@@ -64,6 +64,11 @@ class HostBridge(
     private var terminal: SessionTerminal? = null
     private val network = options.networkAccess?.Session()
     private val sockets = options.socketAccess?.let { SessionSockets(it, app, options.onConsole) }
+    // 调试服务只获得指定回环端口，监听句柄和连接编号均不与普通套接字互通。
+    private val inspectorSockets = options.inspectorLoopbackPort?.let { port ->
+        val access = SocketAccess(listeners = setOf(ListenEndpoint(port)))
+        SessionSockets(access, app, options.onConsole)
+    }
     private val webSockets = options.webSocketAccess?.let(::SessionWebSockets)
     private val report = TerminationReport(options)
     private var port: MessagePort? = null
@@ -205,6 +210,7 @@ class HostBridge(
                     "context" -> checkNotNull(contexts).perform(args)
                     "atomic" -> checkNotNull(workers).memory.atomic(args)
                     "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
+                    "inspectorSocket" -> inspectorSockets?.perform(id, args) ?: throw SecurityException("Inspector access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
                     "fetch" -> checkNotNull(network) { "Network access denied" }.fetch(args)
                     "fetchStream" -> checkNotNull(network) { "Network access denied" }.fetchStream(id, args)
@@ -295,6 +301,7 @@ class HostBridge(
         terminal?.close()
         network?.close()
         sockets?.close()
+        inspectorSockets?.close()
         webSockets?.close()
         port?.close()
     }

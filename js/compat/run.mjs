@@ -5,6 +5,7 @@ import { AndroidAdapter } from './android.mjs'
 import { writeAudit } from './audit.mjs'
 import { ecosystemCases } from './ecosystem.mjs'
 import { fileEvidenceCases } from './file-evidence.mjs'
+import { inspectorModeCases } from './inspector-modes.mjs'
 import { processModeCases } from './process-modes.mjs'
 import { tlsModeCases } from './tls-modes.mjs'
 import { webSocketModeCases } from './websocket-modes.mjs'
@@ -49,7 +50,7 @@ const [sources, catalog, ecosystem, differential] = await Promise.all([
 const official = await officialCases(sourceDir, catalog)
 const tests = selectTests([
   ...official, ...ecosystem, ...differential, ...fileEvidenceCases(), ...processModeCases(),
-  ...webSocketModeCases(), ...tlsModeCases(),
+  ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
 ], filters)
 if (!tests.length) throw Error('No tests selected')
 const probes = reflectionCases()

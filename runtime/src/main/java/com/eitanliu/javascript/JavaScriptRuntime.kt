@@ -67,6 +67,9 @@ data class WorkerInspectorRequest(
  * noProcessWarnings 对应 Node 的 --no-warnings，只关闭警告的默认输出，仍交付 warning 事件。
  * pseudoTerminal 仅在显式开启时为当前会话创建一对伪终端。node:tty 使用逻辑编号 65536（主端）和 65537（从端）。
  * 不接入宿主标准流，不启动命令，Worker 不继承授权。创建失败时打开会话失败，关闭会话取消读写并释放两端。
+ * inspectorLoopbackPort 默认不授权。非空时只允许当前脚本的 Inspector 在 127.0.0.1 上监听该端口，0 由系统分配。
+ * 能连接该端点的本机客户端可以在脚本中求值并使用会话权限。只应在受信任的调试环境中启用。
+ * 开启监听不授予普通网络权限。端口随 Inspector 或会话关闭释放，监听失败由脚本调用接收。
  */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),
@@ -85,9 +88,11 @@ data class SessionOptions(
     val allowWorkerInspector: ((WorkerInspectorRequest) -> Boolean)? = null,
     val noProcessWarnings: Boolean = false,
     val pseudoTerminal: Boolean = false,
+    val inspectorLoopbackPort: Int? = null,
 ) {
     init {
         require(timeoutMillis >= 0 && heapBytes >= 0)
+        require(inspectorLoopbackPort == null || inspectorLoopbackPort in 0..65535)
         require(!memoryFileSystem || fileAccess == null) { "Choose either in-memory files or a host directory" }
     }
 }
@@ -336,6 +341,9 @@ private class Session(
                 put("changePriority", options.processAccess.changePriority)
                 put("childProcesses", options.childProcessAccess != null)
                 if (options.pseudoTerminal) put("pseudoTerminal", bridge.openTerminal())
+                options.inspectorLoopbackPort?.let { port ->
+                    put("inspectorLoopback", buildJsonObject { put("port", port) })
+                }
                 put("scriptCommand", command)
                 put("nativeChildSignals", Build.VERSION.SDK_INT >= 34)
                 put("useNodeReleaseMetadata", options.useNodeReleaseMetadata)

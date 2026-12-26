@@ -44,7 +44,7 @@ export function connect(port) {
       if (buffers) for (const bytes of buffers) port.postMessage(bytes)
       port.postMessage(data)
       Promise.resolve().then(endTurn)
-      const tracked = method !== 'delay' && (method !== 'socket' || !['read', 'accept'].includes(args[0]))
+      const tracked = method !== 'delay' && (!['socket', 'inspectorSocket'].includes(method) || !['read', 'accept'].includes(args[0]))
         && (method !== 'worker' || !['read', 'receive'].includes(args[0]))
         && (method !== 'context' || args[0] !== 'receive')
       pending.set(id, { resolve, reject, method, tracked })

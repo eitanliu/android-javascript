@@ -38,8 +38,8 @@ function optionsFor(args) {
   return [{ ...options, port, host }, callback]
 }
 
-export function socketModules(request, system) {
-  const call = (...args) => request('socket', args).promise
+export function socketModules(request, system, channel = 'socket') {
+  const call = (...args) => request(channel, args).promise
   const close = (id, retained = false) => call('close', id, retained).catch(() => {})
   const familyDefaults = familyOptions()
   const offered = new WeakMap()
