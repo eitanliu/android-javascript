@@ -25,6 +25,10 @@
     <string name="sandbox">沙箱</string>
     <string name="node">Node.js</string>
     <string name="pi_ai">Pi AI</string>
+    <string name="pi_roam">Pi Roam</string>
+    <string name="roam_starting">正在启动本机服务并加载插件…</string>
+    <string name="roam_opening">正在打开本机网页…</string>
+    <string name="roam_retry">重新启动</string>
     <string name="dom">DOM</string>
     <string name="sandbox_hint">支持 await，默认返回最后一个表达式的值。</string>
     <string name="node_hint">加载内置示例包，可使用 require 和 Node.js 兼容模块。</string>

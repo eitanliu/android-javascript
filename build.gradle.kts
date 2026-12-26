@@ -50,6 +50,14 @@ val testPiAi = tasks.register<NpmTask>("testPiAi") {
     npmCommand.set(listOf("test"))
 }
 
+val piRoam = layout.projectDirectory.dir("js/examples/pi-roam")
+tasks.register<NpmTask>("installPiRoam") {
+    workingDir.set(piRoam.asFile)
+    inputs.files(piRoam.file("package.json"), piRoam.file("package-lock.json"))
+    outputs.dir(piRoam.dir("node_modules"))
+    npmCommand.set(listOf("ci", "--ignore-scripts", "--no-audit", "--no-fund"))
+}
+
 subprojects {
     pluginManager.withPlugin("com.android.library") {
         extensions.configure<LibraryExtension> {

@@ -1,0 +1,12 @@
+{
+  "name": "android-javascript-pi-roam",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.12.0",
+    "@earendil-works/pi-roam": "1.12.0"
+  }
+}

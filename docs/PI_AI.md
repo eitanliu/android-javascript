@@ -1,4 +1,4 @@
-# Pi AI 与 Pi Durable 在 Android 系统引擎上的验证
+# Pi AI、Pi Durable 与 Pi Roam 在 Android 系统引擎上的验证
 
 ## 运行示例
 
@@ -45,6 +45,8 @@ node js/examples/pi-ai/live.mjs --model "$MODEL_ID" --device "$ANDROID_SERIAL"
 ### 离线脚本
 
 在「Pi AI」页通过下拉菜单选择示例，每项独立保留草稿。「运行」只执行离线示例。可编辑脚本不接收连接配置或网络授权。选择「模型查询」可重跑原来的模型目录示例。
+
+同一菜单的「Pi Roam」直接打开独立的本机服务与官方网页。服务端、会话 Worker、插件和实际文件访问见 [Pi Roam 双端验证](PI_ROAM.md)。
 
 [入口脚本](../app/src/main/java/com/eitanliu/javascript/sample/Examples.kt)导入官方 `fauxProvider()`。[本地工具](../js/examples/pi-ai/lookup.mjs)用 `complete()` 生成工具调用，用 `validateToolCall()` 校验参数，查出 `builtinModels()` 中的实际模型，再将工具结果提交给 `stream()` 并逐段拼接文本。默认结果如下。
 
@@ -116,7 +118,7 @@ text(products.join(','))
 
 [依赖锁](../js/examples/pi-ai/package-lock.json)固定 `@earendil-works/pi-ai`、`pi-durable`、`pi-codemode` 和 `chord` 1.12.0。Code Mode 使用上游锁定的 `quickjs-wasi` 3.6.2。[准备脚本](../js/examples/pi-ai/prepare.mjs)跟踪构建时 Node.js 加载的文件，逐个复制到 APK 的 `assets/pi-ai/` 下。入口、依赖、包清单、`.manifest.json`、`_vendor/` 和 `quickjs.wasm` 均保留相对路径。Android 使用 `NodeProject.load(context.assets, "pi-ai")` 登记项目，在运行时解析 `exports` 的 `import` 条件、子路径、重导出及带类型属性的 JSON。WASM 通过官方 `loadQuickJSWasm()` 按需读取和编译。
 
-Debug 和 Release 的 `assets/pi-ai/` 各有 743 个文件，运行库测试 APK 有 762 个，均不计许可文件。回环数据、挂起日志、SQLite 样本和图片单独位于测试 APK 的 `assets/pi-fixtures/`，不会作为项目模块加载。
+Debug 和 Release 的 `assets/pi-ai/` 各有 743 个文件，运行库测试 APK 有 1073 个，均不计许可文件。回环数据、挂起日志、SQLite 样本和图片单独位于测试 APK 的 `assets/pi-fixtures/`，不会作为项目模块加载。
 
 应用声明联网权限，在线会话只授权用户选择的来源。示例包含 OpenAI 7.59.0、Anthropic SDK 0.129.0 及对应依赖。Android 直接运行原始 npm 文件，SDK 通过标准 `fetch` 读写请求。应用包与测试包分别生成 `assets/pi-ai/NOTICE.txt`，包含[对应版本的上游许可](https://github.com/earendil-works/pi/blob/v1.12.0/LICENSE)和实际所用的第三方声明。三个发布 AAR 不包含示例模块。
 

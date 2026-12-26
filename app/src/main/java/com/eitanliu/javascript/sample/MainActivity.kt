@@ -86,20 +86,21 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     private val chat by viewModels<PiChatViewModel>()
     private val console by viewModels<ConsoleViewModel>()
+    private val roam by viewModels<RoamViewModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             SampleTheme {
-                Playground(chat, console)
+                Playground(chat, console, roam)
             }
         }
     }
 }
 
 @Composable
-private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel) {
+private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: RoamViewModel) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val resources = LocalResources.current
@@ -225,6 +226,10 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel) {
         }
         return
     }
+    if (roam.visible) {
+        RoamPage(roam)
+        return
+    }
     if (chatting) {
         PiChatPage(
             state = if (example == Example.PiAi) chat.state else chat.durable,
@@ -240,6 +245,7 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel) {
         pending = kernel.needsRestart(),
         onKernel = { choosing = true },
         onConsole = console::start,
+        onRoam = roam::start,
         example = example,
         code = currentScript(),
         pageUrl = pageUrl,
@@ -345,6 +351,7 @@ private fun Editor(
     onPageUrl: (String) -> Unit = {},
     onKernel: () -> Unit = {},
     onConsole: (ConsoleKind) -> Unit = {},
+    onRoam: () -> Unit = {},
     onSelect: (Example) -> Unit = {},
     onReset: () -> Unit = {},
     onRun: () -> Unit = {},
@@ -432,7 +439,7 @@ private fun Editor(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PiExamples(example, !running, Modifier.weight(1f)) {
+                    PiExamples(example, !running, Modifier.weight(1f), onRoam) {
                         focus.clearFocus()
                         onSelect(it)
                     }
@@ -533,7 +540,13 @@ private fun Editor(
 }
 
 @Composable
-private fun PiExamples(example: Example, enabled: Boolean, modifier: Modifier, onSelect: (Example) -> Unit) {
+private fun PiExamples(
+    example: Example,
+    enabled: Boolean,
+    modifier: Modifier,
+    onRoam: () -> Unit,
+    onSelect: (Example) -> Unit,
+) {
     var expanded by remember { mutableStateOf(false) }
     fun label(item: Example) = if (item == Example.PiAi) R.string.pi_lookup else item.title
     Box(modifier) {
@@ -558,6 +571,13 @@ private fun PiExamples(example: Example, enabled: Boolean, modifier: Modifier, o
                     },
                 )
             }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.pi_roam)) },
+                onClick = {
+                    expanded = false
+                    onRoam()
+                },
+            )
         }
     }
 }

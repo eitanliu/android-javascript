@@ -30,16 +30,48 @@ android {
 
 val nodeExecutable = rootProject.extra["nodeExecutable"] as File
 val installPiAi = rootProject.tasks.named("installPiAi")
+val piRoam = rootProject.layout.projectDirectory.dir("js/examples/pi-roam")
+
+abstract class RoamAssets : Exec() {
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    override fun exec() {
+        args("prepare.mjs", outputDirectory.get().asFile)
+        super.exec()
+    }
+}
 
 androidComponents.onVariants { variant ->
     variant.androidResources.ignoreAssetsPatterns.set(npmAssetExcludes)
     val variantName = variant.name.replaceFirstChar { it.uppercase() }
     val bundle = piAiAssets(variantName, "sample", nodeExecutable, installPiAi)
     variant.sources.assets?.addGeneratedSourceDirectory(bundle, PiAiAssets::outputDirectory)
+    val roam = tasks.register<RoamAssets>("prepare${variantName}PiRoamAssets") {
+        dependsOn(":installPiRoam")
+        executable(nodeExecutable)
+        workingDir(piRoam)
+        inputs.files(
+            piRoam.file("package-lock.json"), piRoam.file("prepare.mjs"),
+            piRoam.file("server.mjs"), piRoam.file("android.mjs"),
+            piRoam.file("../pi-ai/LICENSE.pi"), piRoam.file("../pi-ai/LICENSE.quickjs"),
+        )
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(roam, RoamAssets::outputDirectory)
+    if (variant.name == "debug") {
+        tasks.register<Exec>("testPiRoam") {
+            dependsOn(roam, ":testJavaScript")
+            workingDir(piRoam)
+            executable(nodeExecutable)
+            args("--test", "test/server.test.mjs")
+            environment("ROAM_ASSETS", roam.get().outputDirectory.get().asFile)
+        }
+    }
 }
 
 tasks.named("check").configure {
-    dependsOn(":testPiAi")
+    dependsOn(":testPiAi", "testPiRoam")
 }
 
 dependencies {

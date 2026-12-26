@@ -73,7 +73,7 @@ JavaScriptRuntime.connect(context).use { runtime ->
 - **REPL** 使用 `node:repl` 的 `useGlobal` 模式。输入 `let n = 6` 再输入 `n * 7` 得到 42。支持多行输入、历史、`_`、`.help` 和 `.exit`。示例的 `.clear` 会重建会话，保留工作文件。
 - **终端** 使用真实 PTY 启动 `/system/bin/sh`，可用 `tty`、`pwd` 和 `id` 检查终端、工作目录和身份。命令具有示例应用自身的全部权限。采用按行交互，支持 Ctrl+C 和 Ctrl+D，不提供全屏终端仿真。旋转保留会话，返回或重启时关闭会话。
 
-在「Node.js → 工作目录」选择应用私有目录或手机共享目录，编辑器、REPL 和终端直接读写同一批文件。默认使用应用私有目录。用终端执行 `echo hello > note.txt` 后，可在 REPL 输入 `await require('node:fs/promises').readFile('note.txt', 'utf8')`。脚本的 `/` 对应选中的目录，终端从真实路径启动。
+在「Node.js → 工作目录」选择应用私有目录或手机共享目录，Node.js 编辑器、REPL、终端和 Pi Roam直接读写同一批文件。默认使用应用私有目录。用终端执行 `echo hello > note.txt` 后，可在 REPL 输入 `await require('node:fs/promises').readFile('note.txt', 'utf8')`。编辑器和 REPL 的 `/`、Roam 的 `/home` 对应选定目录，终端从真实路径启动。
 
 Android 11 起，选择手机目录需在系统中为示例应用开启[所有文件访问权限](https://developer.android.com/training/data-storage/manage-all-files)，旧系统按需申请存储权限。授权失效时请重新选择。该权限仅在示例应用声明，应用身份的 Shell 可访问所选目录之外的其他已授权位置，普通 Node.js 文件接口仍受会话目录约束。
 
@@ -115,7 +115,7 @@ runtime.openSession(SessionOptions(fileAccess = FileAccess(dataDir))).use { sess
 }
 ```
 
-消息端口等待期间，其他事件仍可执行。动态生成的代码、无法追踪的别名和要求即时返回的同步回调可能无法转换，详见[同步调用条件与逐项限制](docs/NODE_API_144.md)。要在会话内直接同步读写，可使用 `SessionOptions(modules = NodeProject.load(projectDir), memoryFileSystem = true)`。虚拟目录由项目内容初始化，写入只保留在当前会话，不能与宿主目录授权并用。
+消息端口等待期间，其他事件仍可执行。动态生成的代码、无法追踪的别名和要求即时返回的同步回调可能无法转换，详见[同步调用条件与逐项限制](docs/NODE_API_144.md)。要在会话内直接同步读写，可使用 `SessionOptions(modules = NodeProject.load(projectDir), memoryFileSystem = true)`。虚拟目录由项目内容初始化，写入默认只保留在当前会话。需要同时访问磁盘时，可用 `fileAccess` 和 `fileMount = "/work"` 将授权目录挂到空的 `/work`。
 
 进程相关权限默认关闭。通过 `ProcessAccess(identity = true)` 读取宿主应用自身的用户、组和补充组，或用 `ProcessAccess(resources = true)` 读取应用进程、主线程和 Java 堆统计。
 
@@ -230,6 +230,8 @@ Gecko 提供页面与 DOM，不实现 AndroidX JavaScriptEngine 的独立沙箱�
 选择「Pi AI → 在线对话 → 配置连接」，填写 Base URL、API Key 和模型。可从服务获取模型列表，也可手动输入。应用配置后发送消息，或点击「工具示例」再发送，查看工具调用、结果回传和模型回复。连接信息只保存在内存中。原有「运行」仍执行无需密钥的离线示例。
 
 在「Pi AI」的示例菜单选择「Pi Durable」提交消息并读取助手记录，选择「挂起与恢复」或「SQLite 恢复」在新会话中接续工具任务，选择「Code Mode」在默认 Worker 的内置 QuickJS 沙箱中执行可编辑代码。进入「Durable 对话」可用同一份连接配置测试真实模型、流式回复和嵌套工具。原生 Node.js 与 Android 双向恢复及复测命令见 [Pi Durable 接入说明](docs/PI_AI.md)。
+
+选择「Pi AI → 示例菜单 → Pi Roam」启动本机服务并进入官方网页。工作文件直接读写「Node.js → 工作目录」中选定的目录。退出示例后服务停止，工作文件保留，Roam 会话状态随内存卷释放。服务端、插件、独立 Worker 和 WebView 的双端测试见 [Pi Roam 运行说明](docs/PI_ROAM.md)。
 
 主分支与 `sqlite-wasm` 使用官方 SQLite WASM，支持 `node:sqlite` 的同步语句和回调。文件写入在脚本交付结果前完成。独立的 `sqlite-native` 分支使用宿主 SQLite 实时访问文件。选型、共享内存和同步调用限制见 [Worker 与 SQLite 双端对照](docs/WORKER_SQLITE.md)。
 

@@ -11,7 +11,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   const codecRequests = []
   const runtimeRequests = []
   const modules = new Map()
-  const { wasmFiles = {}, fetchTransport, inspectorTransport, childTransport, testFileTransport, ...features } = system
+  const { wasmFiles = {}, fetchTransport, inspectorTransport, socketTransport, childTransport, testFileTransport, ...features } = system
   let exit
   const termination = new Promise(resolve => { exit = resolve })
   const port = {
@@ -38,8 +38,9 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
         queueMicrotask(() => reply({}))
         return
       }
-      if (method === 'inspectorSocket' && inspectorTransport) {
-        Promise.resolve().then(() => inspectorTransport(...args)).then(
+      const socket = method === 'inspectorSocket' ? inspectorTransport : method === 'socket' ? socketTransport : undefined
+      if (socket) {
+        Promise.resolve().then(() => socket(...args)).then(
           result => reply({ result }),
           error => reply({ error: error.message, code: error.code }),
         )
