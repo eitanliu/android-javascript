@@ -200,7 +200,7 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
   files.get = file => sources.get(file)?.source ?? moduleText(file)
   resolve.isModule = file => sources.has(file) ? sources.get(file).format === 'module' : isModule(file)
   const virtual = new Map()
-  const toURL = file => virtual.get(file) ?? (file.startsWith('node:') ? file : url.pathToFileURL(file).href)
+  const toURL = file => virtual.get(file) ?? (/^(?:node|data):/.test(file) ? file : url.pathToFileURL(file).href)
   const toFile = name => name.startsWith('file:') ? url.fileURLToPath(name) : name
   function format(file) {
     if (file.startsWith('node:')) return 'builtin'
@@ -218,11 +218,13 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
   }
   function dataFile(name, attributes, loading = true) {
     const address = new URL(name).href
+    // import.meta.resolve 仅返回规范化地址。实际加载通过校验后才保留映射。
+    if (!loading) return address
     const file = virtualFile(address, attributes)
-    virtual.set(file, address)
-    if (loading && !cached(file)) {
+    if (!cached(file)) {
       const record = dataModule(address, attributes)
       sources.set(file, normalizeSource(address, {}, record))
+      virtual.set(file, address)
     }
     return file
   }

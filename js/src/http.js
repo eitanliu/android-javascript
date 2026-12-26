@@ -294,6 +294,7 @@ export function httpClient(protocol, hostRequest) {
     #pool
     #transferred = false
     #socketError = failure => this.destroy(failure)
+    #socketClosed
 
     constructor(input, options, callback) {
       super({ autoDestroy: false })
@@ -386,7 +387,9 @@ export function httpClient(protocol, hostRequest) {
         return
       }
       this.socket = socket
+      this.#socketClosed = () => socket.off('error', this.#socketError)
       socket.once('error', this.#socketError)
+      socket.once('close', this.#socketClosed)
       queueMicrotask(() => {
         if (this.destroyed) return socket.destroy()
         if (this.#options.noDelay != null) socket.setNoDelay(this.#options.noDelay)
@@ -501,7 +504,9 @@ export function httpClient(protocol, hostRequest) {
 
     async #send() {
       const body = this.#upload?.readable ?? (this.#chunks.length ? Buffer.concat(this.#chunks) : null)
-      if (this.socket) return exchangeHttp(hostRequest, this, this.#url, body, this.#tls, () => this.#activity())
+      if (this.socket) {
+        return exchangeHttp(hostRequest, this, this.#url, body, this.#tls, () => this.#activity(), this.#controller.signal)
+      }
       if (this._trailers.length) {
         throw Object.assign(new Error('Request trailers require an explicit socket'), { code: 'ERR_HTTP_TRAILER_INVALID' })
       }
@@ -570,11 +575,19 @@ export function httpClient(protocol, hostRequest) {
             }
             return
           }
-          this.#transferred = true
           this.upgradeOrConnect = true
-          socket.off('error', this.#socketError)
           socket.emit('agentRemove')
+          if (!socket.destroyed) {
+            socket.off('close', this.#socketClosed)
+            socket.off('error', this.#socketError)
+          }
           socket._httpMessage = null
+          // 移除代理时，监听器可能抛错、取消请求或移除接收方。真正交付之前仍由请求负责关闭。
+          if (this.destroyed || socket.destroyed || !this.listenerCount(event)) {
+            this.destroy()
+            return
+          }
+          this.#transferred = true
           this.emit(event, response, socket, head)
           this.destroy()
           return

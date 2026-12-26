@@ -82,6 +82,23 @@ class HttpUpgradeTest {
         }
     }
 
+    // 交付前的移除回调可能抛错、取消请求或移除接收方。超时由请求监听器主动取消。
+    @Test
+    fun releaseUntransferredSocket() = runBlocking(Dispatchers.IO) {
+        val source = context.assets.open("system-only/http-upgrade-cancel.js").bufferedReader().use { it.readText() }
+        JavaScriptRuntime.connect(context).use { runtime ->
+            for (action in listOf("throw", "abort", "signal", "unlisten", "timeout", "opening")) {
+                val mode = when (action) {
+                    "timeout", "opening" -> null
+                    "abort", "unlisten" -> "connect-ignored"
+                    else -> "ignored"
+                }
+                val script = "const action = '$action'\n$source"
+                assertEquals(action, "ok", runHttpUpgradeLoopback(runtime, mode, script))
+            }
+        }
+    }
+
     // 即使 URL 和端口均已授权，目标无法核验的普通双工流也不能收到 HTTP 请求字节。
     private val unmatchedConnection = """
         const { Duplex } = require('node:stream')

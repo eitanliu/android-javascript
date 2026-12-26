@@ -7,7 +7,7 @@ import { matchesDestination } from './sockets'
 import { proxyFor, proxyOption } from './proxy'
 
 // 显式传入的套接字同时受 SocketAccess 和 NetworkAccess 限制。每次只接收一个 HTTP/1.x 响应。
-export async function exchangeHttp(request, outgoing, target, body, policy, activity) {
+export async function exchangeHttp(request, outgoing, target, body, policy, activity, signal) {
   const socket = outgoing.socket
   const method = outgoing.method
   const url = new URL(target)
@@ -24,7 +24,8 @@ export async function exchangeHttp(request, outgoing, target, body, policy, acti
   }
   const headers = outgoing.getHeaders()
   await request('authorizeHttp', [url.href, method, headers]).promise
-  if (socket.connecting) await events.once(socket, tls ? 'secureConnect' : 'connect')
+  // 请求在连接建立前取消时不会再有 connect 事件。中止等待并一起移除错误监听器。
+  if (socket.connecting) await events.once(socket, tls ? 'secureConnect' : 'connect', { signal })
   if (!matchesDestination(socket, url, policy) || socket.destroyed || socket.remotePort !== Number(port) ||
       !!socket.encrypted !== tls || (tls && !socket.authorized)) {
     throw Object.assign(new Error('Unexpected HTTP socket'), { code: 'EACCES' })

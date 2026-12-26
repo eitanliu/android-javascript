@@ -6,6 +6,40 @@ const sandbox = require('./sandbox.cjs')
 const bytes = Buffer.from('0061736d010000000105016000017f03020100070a0106616e7377657200000a06010400412a0b', 'hex')
 const name = 'node_modules/sample/answer.wasm'
 
+// 仅解析地址或导入校验失败时，不应在会话中保留 data: 地址映射。
+test('dataAddressesAreRetainedOnlyAfterValidation', async t => {
+  const run = await sandbox({ 'resolver.mjs': 'export const resolve = name => import.meta.resolve(name)' })
+  t.after(run.close)
+  const result = await run(`
+    const { resolve } = await import('./resolver.mjs')
+    const data = 'data:application/json,42'
+    const text = 'data:text/plain,none'
+    const saved = []
+    const set = Map.prototype.set
+    Map.prototype.set = function (key, value) {
+      if (value === data || value === text) saved.push(value)
+      return set.call(this, key, value)
+    }
+    const errors = []
+    let before, first, again
+    try {
+      for (const url of [data, text]) {
+        if (resolve(url) !== url) throw new Error('Incorrect URL')
+        try { await import(url) } catch (error) { errors.push(error.code) }
+      }
+      before = saved.length
+      first = await import(data, { with: { type: 'json' } })
+      again = await import(data, { with: { type: 'json' } })
+    } finally {
+      Map.prototype.set = set
+    }
+    ;[errors, before, saved, first.default, first === again]
+  `, true)
+  assert.deepEqual(JSON.parse(result), [
+    ['ERR_IMPORT_ATTRIBUTE_MISSING', 'ERR_UNKNOWN_MODULE_FORMAT'], 0, ['data:application/json,42'], 42, true,
+  ])
+})
+
 // 本地调度器只等待回调时，嵌套的同步读取可以挂起。原样交给同步消费者的回调仍须报错。
 test('awaitedLocalInitialization', async t => {
   let reads = 0
