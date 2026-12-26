@@ -1,6 +1,8 @@
 import { Parser } from 'acorn'
 import { tsPlugin } from '@sveltejs/acorn-typescript'
 import { invalidArgumentType } from './platform-operations'
+import { alternateCall } from './host-sync'
+import { inspect } from 'node-inspect-extracted'
 
 let TypeScriptParser
 const declarations = new Set(['TSTypeAliasDeclaration', 'TSInterfaceDeclaration', 'TSDeclareFunction', 'TSIndexSignature'])
@@ -174,17 +176,92 @@ function strip(code) {
   return result
 }
 
-export function stripTypeScriptTypes(code, options = {}) {
+let transformSync
+let warned = false
+
+// 引导阶段只安装调用点映射。首次实际转换时才读取并初始化同一会话的 Amaro 和 SWC。
+export function installTypeScript(request) {
+  let initializing
+  async function read(name) {
+    const token = await request('runtimeData', [name]).promise
+    return android.consumeNamedDataAsArrayBuffer(token)
+  }
+  async function initialize() {
+    const [source, bytes] = await Promise.all([read('amaro.js'), read('amaro.wasm')])
+    const module = { exports: {} }
+    const load = new Function('module', 'require', 'amaroBytes', new TextDecoder().decode(new Uint8Array(source)))
+    load(module, name => {
+      if (name === 'util') return { TextEncoder, TextDecoder }
+      if (name === 'node:buffer') return { Buffer }
+      throw new Error('Unexpected Amaro dependency: ' + name)
+    }, bytes)
+    transformSync = module.exports.transformSync
+  }
+  function ready() {
+    return initializing ??= initialize().catch(error => {
+      initializing = undefined
+      throw error
+    })
+  }
+  alternateCall(stripTypeScriptTypes, (code, options = {}) => processTypes(code, options, ready))
+}
+
+function transform(code, sourceMap, filename) {
+  let result
+  try {
+    result = transformSync(code, { mode: 'transform', sourceMap, filename })
+  } catch (failure) {
+    if (!['InvalidSyntax', 'UnsupportedSyntax'].includes(failure?.code)) throw failure
+    const error = new SyntaxError(failure.message)
+    error.code = failure.code === 'InvalidSyntax' ? 'ERR_INVALID_TYPESCRIPT_SYNTAX' : 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX'
+    Object.defineProperty(error, 'toString', {
+      configurable: true, writable: true,
+      value() { return this.name + ' [' + this.code + ']: ' + this.message },
+    })
+    error.stack = failure.filename + ':' + failure.startLine + '\n' + failure.snippet + '\n' +
+      error.stack.replace(/^SyntaxError:/, 'SyntaxError [' + error.code + ']:')
+    throw error
+  }
+  if (result.map) {
+    return result.code + '\n\n//# sourceMappingURL=data:application/json;base64,' + Buffer.from(result.map).toString('base64')
+  }
+  return filename ? result.code + '\n\n//# sourceURL=' + filename : result.code
+}
+
+function processTypes(code, options, ready) {
+  if (!warned) {
+    warned = true
+    process.emitWarning('stripTypeScriptTypes is an experimental feature and might change at any time', 'ExperimentalWarning')
+  }
   if (typeof code !== 'string') invalidArgumentType('code', 'of type string', code)
   if (!options || typeof options !== 'object' || Array.isArray(options)) invalidArgumentType('options', 'of type object', options)
   const { sourceMap = false, sourceUrl = '', mode = 'strip' } = options
   if (mode !== 'strip' && mode !== 'transform') {
-    throw Object.assign(new TypeError('Invalid options.mode'), { code: 'ERR_INVALID_ARG_VALUE' })
+    throw Object.assign(new TypeError("The property 'options.mode' must be one of: 'strip', 'transform'. Received " +
+      inspect(mode)), { code: 'ERR_INVALID_ARG_VALUE' })
   }
   if (typeof sourceMap !== 'boolean') invalidArgumentType('options.sourceMap', 'of type boolean', sourceMap)
   if (typeof sourceUrl !== 'string') invalidArgumentType('options.sourceUrl', 'of type string', sourceUrl)
-  if (mode === 'transform') reject('TypeScript transform mode is unavailable in this engine')
-  if (sourceMap) throw Object.assign(new TypeError('Invalid options.sourceMap in strip mode'), { code: 'ERR_INVALID_ARG_VALUE' })
+  if (mode === 'transform') {
+    if (transformSync) return transform(code, sourceMap, sourceUrl)
+    if (ready) return ready().then(() => transform(code, sourceMap, sourceUrl))
+    throw Object.assign(new Error('TypeScript transformation requires a supported initial call site'), {
+      code: 'ERR_SYNC_CALL_UNSUPPORTED',
+    })
+  }
+  if (sourceMap) {
+    throw Object.assign(new TypeError("The property 'options.sourceMap' must be one of: false, undefined. Received true"), {
+      code: 'ERR_INVALID_ARG_VALUE',
+    })
+  }
+  return stripSource(code, sourceUrl)
+}
+
+export function stripTypeScriptTypes(code, options = {}) {
+  return processTypes(code, options)
+}
+
+function stripSource(code, sourceUrl) {
   try {
     const out = strip(code)
     return sourceUrl ? out + '\n\n//# sourceURL=' + sourceUrl : out
@@ -210,7 +287,7 @@ export function typeScriptLoader() {
     }
     const previous = compiled.get(file)
     if (previous?.source === source) return previous.code
-    const code = stripTypeScriptTypes(source)
+    const code = stripSource(source)
     compiled.set(file, { source, code })
     return code
   }

@@ -27,6 +27,7 @@ function property(node) {
 }
 
 function moduleName(name) {
+  if (name === 'node:module' || name === 'module') return 'moduleApi'
   if (typeof name === 'string' && /^(?:node:)?inspector(?:\/promises)?$/.test(name)) return 'inspector'
   if (name === 'node:vm' || name === 'vm') return 'vm'
   if (name === 'node:sqlite') return 'sqlite'
@@ -44,6 +45,10 @@ function moduleName(name) {
 }
 
 function builtinMember(kind, key) {
+  if (kind === 'moduleApi') {
+    if (key === 'default' || key === 'Module') return kind
+    if (key === 'stripTypeScriptTypes') return 'stripTypes'
+  }
   if (kind === 'inspector') {
     if (key === 'default') return kind
     if (key === 'open') return 'inspectorOpen'
@@ -330,8 +335,17 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     return property(node) ?? (node.computed ? staticText(node.property) : undefined)
   }
   function indirect(kind) {
-    return ['usage', 'memoryUsage', 'control', 'vmCallable', 'inspectorOpen', 'reportCall', 'published', 'random', 'codec', 'moduleRead', 'atomic'].includes(kind) ||
+    return ['usage', 'memoryUsage', 'control', 'vmCallable', 'inspectorOpen', 'reportCall', 'published', 'random', 'codec', 'moduleRead', 'atomic', 'stripTypes'].includes(kind) ||
       (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(kind))
+  }
+  // 已知的纯擦除选项不改变同步调用边界。展开参数、计算键和运行期传入的模式在实际调用时再判断。
+  function mayTransform(args) {
+    if (args.some(arg => arg.type === 'SpreadElement')) return true
+    const options = args[1]
+    if (!options || options.type === 'Literal') return false
+    if (options.type !== 'ObjectExpression') return true
+    return options.properties.some(item => item.type === 'SpreadElement' || item.computed ||
+      (property(item) === 'mode' && staticText(item.value) !== 'strip'))
   }
   function contextCompiler(node) {
     // 普通编译必须保持同步。仅显式的 parsingContext 及可静态解析的常量选项需要转接。
@@ -593,6 +607,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       continue
     }
     if (callee === 'vmCallable' || (callee === 'vmCompiler' && contextCompiler(node)) ||
+        (callee === 'stripTypes' && mayTransform(node.arguments)) ||
         callee === 'usage' || callee === 'memoryUsage' || callee === 'control' || callee === 'inspectorOpen' ||
         callee === 'reportCall' || callee === 'published' ||
         callee === 'codec' || callee === 'moduleRead' || callee === 'atomic' || callee === 'random' || (callee === 'randomBytes' && node.arguments.length <= 1) ||

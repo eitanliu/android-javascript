@@ -51,6 +51,7 @@ import { mainThreadInspector } from './worker-inspector'
 import { workerLocks } from './worker-locks'
 import { installNavigatorLocks } from './navigator'
 import { installWasmModules } from './wasm-modules'
+import { installTypeScript } from './module-types'
 import { installWorkerMemory } from './worker-memory'
 
 function queueMicrotask(callback) {
@@ -118,6 +119,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   })
   globalThis.Buffer = buffer.Buffer
   installWasmModules()
+  installTypeScript(request)
   const zlib = compression(system.wasmCodecs, request)
   globalThis.performance ??= performance
   constructorNames({ URL, URLSearchParams, URLPattern, FormData, Headers, Request, Response }, true)

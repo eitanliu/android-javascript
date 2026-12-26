@@ -134,7 +134,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   }
   const platformCall = text => contextPattern.test(text) || inspectorPattern.test(text) || socketPattern.test(text) ||
     randomPattern.test(text) || processPattern.test(text) ||
-    /\b(?:zlib|Atomics|node:sqlite|child_process|AsyncLocalStorage|async_hooks)\b/.test(text)
+    /\b(?:zlib|Atomics|node:sqlite|child_process|AsyncLocalStorage|async_hooks|stripTypeScriptTypes)\b/.test(text)
   const hasHostCalls = resources || lazyReads || Object.values(sources).some(text =>
     platformCall(text) || !memory && /Sync\b|\b(?:chdir|loadEnvFile|writeReport|Utf8Stream)\b/.test(text))
 
@@ -735,6 +735,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
     plans.delete(file)
     requirements.delete(file)
   }, builtins.worker_threads.Worker)
+  aliases.set(Module, 'moduleApi')
+  aliases.set(Module.stripTypeScriptTypes, 'stripTypes')
   for (const key of ['isBuiltin', 'createRequire', 'runMain']) {
     Object.defineProperty(Module, key, { enumerable: true })
   }

@@ -151,7 +151,8 @@ node "$PROJECT/js/compat/audit.mjs" --report reports/compatibility.json \
 | `node:module` | 支持实例加载、父子关系、预加载、同步钩子和虚拟模块。`register()` 在独立 Worker 中初始化异步钩子，后续 `import()` 等待就绪并接收初始化错误。同步 `require()` 和 `import.meta.resolve()` 不等待异步钩子。内存卷的钩子依赖取登记时的快照，不跨 Worker 转移端口。全局安装目录、完整导入属性和部分缓存时序尚未覆盖 |
 | 编译缓存 | 系统引擎没有公开字节码缓存接口。`enableCompileCache()` 返回禁用状态，`getCompileCacheDir()` 没有目录，`flushCompileCache()` 不落盘。按 Node.js 禁用缓存时的结果对照 |
 | 二进制与类型 | `buffer.constants.MAX_LENGTH` 表示当前架构的长度校验上限，实际分配仍受引擎和设备内存影响。`util.types.isProxy` 只识别当前会话安装代理跟踪后创建的对象。Promise 和迭代器检测不触发 then 或 next，修改或借用内建原型仍可能影响识别 |
-| TypeScript | 从 APK 资源或目录导入 `.ts`、`.cts`、`.mts`，加载时按语法树擦除类型，保留行列和字节位置。不推断后缀或重写 `.js`，按真实路径拒绝在 node_modules 内擦除。尚未提供 JSX、tsconfig、transform 模式、运行时代码生成和源映射生成 |
+| TypeScript 模块 | 从 APK 资源或目录导入 `.ts`、`.cts`、`.mts`，加载时按语法树擦除类型，保留行列和字节位置。不推断后缀或重写 `.js`，按真实路径拒绝在 node_modules 内擦除。不会自动转换枚举或读取 tsconfig，不支持 JSX |
+| `module.stripTypeScriptTypes` | 默认 `strip` 不读取转换器。显式 `mode: 'transform'` 按需加载与 Node.js 24.24.0 同版本的 Amaro 1.1.11，支持枚举、命名空间、参数属性、`sourceUrl` 和内联 `sourceMap`。系统引擎需支持命名 ArrayBuffer 和 WASM 编译。首次转换需经可识别的调用点，动态代码或无法改写的同步回调若首次调用会收到 `ERR_SYNC_CALL_UNSUPPORTED`。初始化后可直接同步调用 |
 | 测试运行器 | `node:test.run` 默认及 `isolation: 'process'` 按文件创建独立系统会话，支持并发、显式文件和自动发现。各文件的输出和用例结果在结束后按输入顺序交付，顶层异常或非零退出计作该文件失败。取消或关闭父会话会回收子会话。`isolation: 'none'` 使用当前会话串行执行 |
 | 测试隔离范围 | 独立会话只获得私有内存卷和选取的源码快照。导入项目和内存卷会解析静态模块依赖，未导入项目的授权目录只取工作目录内的普通入口和静态相对依赖。子会话不继承宿主函数、文件、网络或命令权限，写入不回传。没有独立系统进程，动态拼接的依赖、实时事件传输、监视和测试运行器的原生覆盖率开关仍受限 |
 | `node:test` | 支持函数、方法、访问器、属性和计时器替身，按测试清理。测试上下文区分宽松与严格断言，支持检查模拟函数的调用次数和指定次序的参数。部分替换全局定时器时，已解构的 Promise 计时器和间接调用仍可能使用模拟时钟。Symbol 方法恢复原始描述符，未复现参考版本遗留失效代理的行为 |

@@ -11,6 +11,10 @@ import { utilEvidence } from './util-behavior-evidence.mjs'
 const terminalCases = new Set(['parity-tty-loopback', 'parity-tty-cancel'])
 const hostFiles = new Set(['parity-fs-overloads', 'parity-stream-write', 'parity-path-component', ...terminalCases])
 const checks = {
+  'parity-module-transform': {
+    'node:module.stripTypeScriptTypes': 'call',
+    'node:module.Module.stripTypeScriptTypes': 'call',
+  },
   'parity-memory-test-discovery': {
     'node:test.run': 'call',
     'node:fs.writeFileSync': 'call',

@@ -110,6 +110,25 @@ for (const dir of [...packages].sort()) {
   notices.push(name + '@' + version + '\n' + await readFile(dir + '/' + license, 'utf8'))
 }
 if (!page) {
+  // 使用与目标 Node 相同的 Amaro 发布包。把内嵌 SWC 字节移到独立资源，不进入引导脚本。
+  const amaro = 'node_modules/amaro'
+  const metadata = JSON.parse(await readFile(amaro + '/package.json', 'utf8'))
+  if (metadata.version !== process.versions.amaro) {
+    throw Error('Expected amaro@' + process.versions.amaro + ' for ' + process.version)
+  }
+  const sourceText = await readFile(amaro + '/dist/index.js', 'utf8')
+  const embedded = /var bytes = Buffer2\.from\("([A-Za-z0-9+/=]+)", "base64"\);/.exec(sourceText)
+  if (!embedded) throw Error('Cannot locate embedded SWC module in amaro@' + metadata.version)
+  const wasm = Buffer.from(embedded[1], 'base64')
+  if (!WebAssembly.validate(wasm)) throw Error('Invalid SWC module in amaro@' + metadata.version)
+  const adapter = sourceText.slice(0, embedded.index) + 'var bytes = amaroBytes;' +
+    sourceText.slice(embedded.index + embedded[0].length)
+  await writeFile(output + '/amaro.js', '// Modified: load SWC bytes from amaro.wasm.\n' + adapter)
+  await writeFile(output + '/amaro.wasm', wasm)
+  notices.push('amaro@' + metadata.version + ' https://github.com/nodejs/amaro\n' +
+    'Modified dist/index.js to load SWC from a separate asset.\n' + await readFile(amaro + '/LICENSE.md', 'utf8'))
+  notices.push('SWC (distributed with amaro@' + metadata.version + ')\n' + await readFile(amaro + '/dist/LICENSE', 'utf8'))
+
   // 引导代码与二进制分开，未打开数据库的会话不需要读取或运行 SQLite。
   const pkg = 'node_modules/@sqlite.org/sqlite-wasm'
   const { name, version } = JSON.parse(await readFile(pkg + '/package.json', 'utf8'))

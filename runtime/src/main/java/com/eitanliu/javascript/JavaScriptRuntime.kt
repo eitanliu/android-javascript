@@ -302,7 +302,7 @@ private class Session(
         bridge.attach(sandbox, isolate) { resource, name ->
             val file = when (resource) {
                 "brotli", "zstd" -> "$resource.wasm"
-                "sqlite3.js", "sqlite3.wasm" -> resource
+                "sqlite3.js", "sqlite3.wasm", "amaro.js", "amaro.wasm" -> resource
                 else -> error("Unknown runtime resource")
             }
             if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER) &&

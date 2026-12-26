@@ -60,7 +60,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
         const key = 'resource-' + id
         runtimeRequests.push(args[0])
         modules.set(key, () => {
-          if (!['sqlite3.wasm', 'sqlite3.js'].includes(args[0])) throw Error('Unknown test asset')
+          if (!['sqlite3.wasm', 'sqlite3.js', 'amaro.js', 'amaro.wasm'].includes(args[0])) throw Error('Unknown test asset')
           return fs.readFileSync(path.join(assets, args[0]))
         })
         queueMicrotask(() => reply({ result: key }))
