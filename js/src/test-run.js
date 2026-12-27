@@ -6,6 +6,7 @@ import { operationTarget } from './host-sync'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 import { canIsolateTests, fileContext, runIsolatedFiles } from './test-isolation'
+import { selectOnly } from './test-context'
 import { staticImports, testSources } from './test-sources'
 
 function unsupported(message) {
@@ -122,7 +123,7 @@ class TestReport {
   constructor(options) {
     this.include = patterns(options.testNamePatterns, 'testNamePatterns')
     this.exclude = patterns(options.testSkipPatterns, 'testSkipPatterns')
-    this.only = options.only === true
+    this.filterOnly = options.only === true || (!options[fileContext] && !process.env.NODE_TEST_CONTEXT)
     this.capture = options[fileContext]?.events
   }
 
@@ -131,16 +132,13 @@ class TestReport {
     const discover = group => {
       group.included = !this.include || group.parent.included || matches(this.include, group)
       group.excluded = group.parent.excluded || matches(this.exclude, group)
-      group.focused = group.options.only ?? group.parent.focused
-      if (group.options.only) this.only = true
       for (const child of group.children) discover(child)
       group.hasMatch = group.included || group.children.some(child => child.hasMatch)
-      group.hasFocus = group.focused || group.children.some(child => child.hasFocus)
     }
     for (const group of scope.children) discover(group)
     const prune = parent => {
       parent.children = parent.children.filter(group => {
-        if (group.excluded || !group.hasMatch || group.options.only === false || (this.only && !group.hasFocus)) return false
+        if (group.excluded || !group.hasMatch || !selectOnly(group)) return false
         prune(group)
         return true
       })
@@ -182,13 +180,15 @@ class TestReport {
   register(group) {
     const { parent, name, depth: nesting, options } = group
     group.patternName = parent.patternName ? parent.patternName + ' ' + name : name
-    const tags = Array.isArray(options.tags) ? options.tags.slice() : []
+    const tags = group.tags
     group.location = location(group.context.filePath)
     group.info = { nesting, name, testId: ++this.#id, parentId: parent.info?.testId ?? 0, tags, ...group.location }
     group.messages = []
+    if (!this.filterOnly && (options.only || parent.runOnlySubtests)) {
+      group.messages.push("'only' and 'runOnly' require the --test-only command-line option.")
+    }
     if (parent.parent && !parent.suite) {
-      if (matches(this.exclude, group) || options.only === false ||
-          (this.only && !parent.focused && !options.only)) return false
+      if (matches(this.exclude, group) || !selectOnly(group)) return false
       this.enqueue(group)
     }
     return true

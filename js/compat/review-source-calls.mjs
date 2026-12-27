@@ -1,11 +1,11 @@
 // 资料中的二级命名空间和弃用入口单独执行，不加入默认反射清单或 verifiedApis。
-function sample(name, apis, run, fixtures = {}) {
+function sample(name, apis, run, fixtures = {}, ...options) {
   const id = 'behavior/source-' + name
   const inputs = Object.entries(fixtures)
   return {
     id, category: 'behavior', filename: id + '.cjs', apis,
     modules: [...new Set(apis.map(key => key.split('.')[0]))],
-    source: 'return await (' + run.toString() + ')(require)',
+    source: 'return await (' + run.toString() + ')(require, ...' + JSON.stringify(options) + ')',
     ...(inputs.length ? {
       mode: 'memory',
       fixtures: inputs.map(([path, content]) => ({ path, base64: Buffer.from(content).toString('base64') })),
@@ -121,6 +121,89 @@ async function runTests(require) {
   return passed.join(', ')
 }
 
+function contextFixture(require, only) {
+  const { test, describe, it } = require('node:test')
+  const assert = require('node:assert/strict')
+  const pass = () => {}
+  for (const tags of [[''], ['Or'], ['two words'], ['bad*']]) {
+    assert.throws(() => test('bad', { tags }, pass), { code: 'ERR_INVALID_ARG_VALUE' })
+  }
+  assert.throws(() => test('bad', { tags: [false] }, pass), { code: 'ERR_INVALID_ARG_TYPE' })
+  test('outer', { only: only || undefined, tags: ['Top', 'TOP', 'group'] }, async t => {
+    assert.equal(t.workerId, 1)
+    assert.deepEqual(t.tags, ['top', 'group'])
+    assert.ok(Object.isFrozen(t.tags))
+    await t.test('base', pass)
+    assert.equal(t.runOnly('yes'), undefined)
+    await t.test('plain', pass)
+    await t.test('inner', { only: true, tags: ['inner', 'Group'] }, async child => {
+      assert.deepEqual(child.tags, ['top', 'group', 'inner'])
+      await child.test('implicit', pass)
+      await child.test('special', { only: true }, pass)
+      await child.test('later', pass)
+      child.runOnly(false)
+      await child.test('last', pass)
+    })
+    await t.test('still filtered', pass)
+    t.runOnly(0)
+    await t.test('resumed', pass)
+    await t.test('excluded', { only: false }, pass)
+    await t.test('skipped', { skip: true }, () => assert.fail('explicit skip'))
+  })
+  if (only) {
+    describe.only('suite', { tags: ['SUITE'] }, s => {
+      assert.equal(s.runOnly, undefined)
+      assert.equal(s.assert, undefined)
+      it('plain suite', () => assert.fail('unselected'))
+      it.only('picked', pass)
+    })
+  }
+}
+
+async function runContext(require, isolation, only) {
+  const assert = require('node:assert/strict')
+  const { run } = require('node:test')
+  const names = []
+  const numbers = []
+  let warnings = 0
+  let summary
+  for await (const { type, data } of run({ files: ['probe.cjs'], isolation, only })) {
+    if (type === 'test:fail') throw data.details.error
+    if (type === 'test:pass') {
+      names.push(data.name)
+      if (data.nesting === 1) numbers.push(data.testNumber)
+      if (data.name === 'inner') assert.deepEqual(data.tags, ['top', 'group', 'inner'])
+      if (data.name === 'skipped') assert.equal(data.skip, true)
+    }
+    if (type === 'test:diagnostic' && data.message.includes('runOnly')) warnings++
+    if (type === 'test:summary') summary = data
+  }
+  const filter = isolation === 'none' || only
+  const expected = filter
+    ? ['base', 'implicit', 'special', 'last', 'inner', 'resumed', 'skipped', 'outer']
+    : ['base', 'plain', 'implicit', 'special', 'later', 'last', 'inner', 'still filtered', 'resumed', 'excluded', 'skipped', 'outer']
+  const positions = filter ? [1, 2, 3, 4] : [1, 2, 3, 4, 5, 6, 7]
+  if (only) {
+    expected.push('picked', 'suite')
+    positions.push(1)
+  }
+  assert.deepEqual(names, expected)
+  assert.deepEqual(numbers, positions)
+  assert.equal(summary.success, true)
+  assert.equal(summary.counts.skipped, 1)
+  assert.equal(warnings, filter ? 0 : 4)
+  return { isolation, only, passed: summary.counts.passed, skipped: summary.counts.skipped, warnings }
+}
+
+function contextCases() {
+  return [['none', false], ['none', true], ['process', false], ['process', true]].map(([isolation, only]) =>
+    sample('test-run-only-' + isolation + '-' + only, [
+      'node:test.TestContext.prototype.runOnly', 'node:test.TestContext.prototype.tags', 'node:test.TestContext.prototype.workerId',
+    ], runContext, {
+      'probe.cjs': '(' + contextFixture.toString() + ')(require, ' + only + ')',
+    }, isolation, only))
+}
+
 export function sourceCallCases() {
   return [
     sample('punycode-ucs2-roundtrip', ['node:punycode.ucs2.decode', 'node:punycode.ucs2.encode'], unicode),
@@ -134,5 +217,6 @@ export function sourceCallCases() {
       'probe.cjs': '(' + snapshots.toString() + ')(require)',
       'expected.snapshot': 'exports["format 1"] = "\\nvalue=42\\n";\nexports["format 2"] = "\\nvalue=7\\n";\n',
     }),
+    ...contextCases(),
   ]
 }

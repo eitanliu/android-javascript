@@ -1,9 +1,13 @@
 import { encode, Tokenizer, Type } from 'cborg'
+import { inspect } from 'node-inspect-extracted'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
+import { checkConfidence, meanInterval, percentileRanks, ranks, welch } from './histogram-statistics'
+import { qrde } from './histogram-density'
 
 const empty = 2n ** 63n - 1n
 const states = new WeakMap()
+const permission = Symbol()
 
 function invalid(code = 'ERR_INVALID_ARG_VALUE', message = 'Invalid histogram export data') {
   const ErrorType = code === 'ERR_OUT_OF_RANGE' ? RangeError : code === 'ERR_INVALID_STATE' ? Error : TypeError
@@ -161,9 +165,37 @@ function subtract(state, source, strict) {
   refreshBounds(state)
 }
 
+function otherState(value) {
+  if (!states.has(value)) invalidArgumentType('other', 'an instance of Histogram', value)
+  return states.get(value)
+}
+
+function compareRanks(receiver, other) {
+  const left = stateOf(receiver)
+  const right = otherState(other)
+  if (left === right || !left.count || !right.count) return ranks([], [], 0, 0)
+  return ranks(entries(left, true), entries(right, true), Number(left.count), Number(right.count))
+}
+
+// 统计检验使用样本方差，而公开 stddev 返回总体标准差。
+function statistics(state) {
+  const count = Number(state.count)
+  const bins = entries(state).map(([key, size]) => [Number(state.layout.range(key).mid), Number(size)])
+  const mean = bins.reduce((sum, [value, weight]) => sum + value * weight, 0) / count
+  const variance = bins.reduce((sum, [value, weight]) => sum + (value - mean) ** 2 * weight, 0) / (count - 1)
+  return { mean, count, variance }
+}
+
 class Histogram {
-  constructor(state) {
+  constructor(token = undefined, state) {
+    if (token !== permission) invalid('ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor')
     states.set(this, state)
+  }
+  [inspect.custom](depth, options) {
+    if (depth < 0) return options.stylize('[' + this.constructor.name + ']', 'special')
+    const { min, max, mean, exceeds, stddev, skewness, kurtosis, count, percentiles } = this
+    const values = { min, max, mean, exceeds, stddev, skewness, kurtosis, count, percentiles }
+    return 'Histogram ' + inspect(values, { ...options, depth: options.depth == null ? null : options.depth - 1 })
   }
   get count() {
     return Number(this.countBigInt)
@@ -199,6 +231,40 @@ class Histogram {
   }
   get mean() {
     return this.#moment(0, 1)
+  }
+  meanCI(options = {}) {
+    const state = stateOf(this)
+    const confidence = checkConfidence(options)
+    const { mean, count, variance } = statistics(state)
+    return meanInterval(mean, count, variance, confidence)
+  }
+  welchTest(other, options = {}) {
+    const left = stateOf(this)
+    const right = otherState(other)
+    const confidence = checkConfidence(options)
+    if (left === right) return welch({ count: 0 }, { count: 0 }, confidence)
+    return welch(statistics(left), statistics(right), confidence)
+  }
+  cohensD(other) {
+    const left = stateOf(this)
+    const right = otherState(other)
+    if (left === right || left.count < 2n || right.count < 2n) return 0
+    const a = statistics(left)
+    const b = statistics(right)
+    const pooled = ((a.count - 1) * a.variance + (b.count - 1) * b.variance) / (a.count + b.count - 2)
+    return pooled ? (a.mean - b.mean) / Math.sqrt(pooled) : 0
+  }
+  ksTest(other) {
+    return compareRanks(this, other).distance
+  }
+  cliffsD(other) {
+    return compareRanks(this, other).cliffs
+  }
+  mannWhitneyTest(other) {
+    return compareRanks(this, other).mannWhitney
+  }
+  qrde(options = {}) {
+    return qrde(stateOf(this), options)
   }
   get stddev() {
     return Math.sqrt(this.#moment(this.mean, 2))
@@ -266,6 +332,16 @@ class Histogram {
   percentile(percent) {
     return Number(this.percentileBigInt(percent))
   }
+  percentileCI(percentile, options = {}) {
+    const state = stateOf(this)
+    checkPercent(percentile)
+    const confidence = checkConfidence(options)
+    const value = Number(binAt(state, percentile).high)
+    if (state.count < 2n) return { __proto__: null, value, lower: value, upper: value }
+    const [first, last] = percentileRanks(state.count, percentile, confidence)
+    const at = rank => Number(binAt(state, rank)[rank === 0 ? 'low' : 'high'])
+    return { __proto__: null, value, lower: at(first), upper: at(last) }
+  }
   percentileBigInt(percent) {
     checkPercent(percent)
     return binAt(states.get(this), percent).high
@@ -293,7 +369,7 @@ class Histogram {
   }
   snapshot() {
     const state = stateOf(this)
-    return new Histogram({ ...state, bins: new Map(state.bins) })
+    return new Histogram(permission, { ...state, bins: new Map(state.bins) })
   }
   diff(other) {
     const current = stateOf(this)
@@ -309,7 +385,7 @@ class Histogram {
     const delta = { ...current, bins: new Map(current.bins), resets: 0, last: undefined,
       alpha: 0, average: 0, variance: 0, rate: 0, threshold: 0 }
     subtract(delta, previous, true)
-    return new Histogram(delta)
+    return new Histogram(permission, delta)
   }
   export() {
     const state = states.get(this)
@@ -381,7 +457,64 @@ class RecordableHistogram extends Histogram {
   }
 }
 
-constructorNames({ Histogram, RecordableHistogram })
+const monitors = new WeakMap()
+
+function monitorOf(value) {
+  const monitor = monitors.get(value)
+  if (!monitor) invalid('ERR_INVALID_THIS', 'Value of "this" must be of type ELDHistogram')
+  return monitor
+}
+
+class ELDHistogram extends Histogram {
+  enable() {
+    const monitor = monitorOf(this)
+    if (monitor.timer !== undefined) return false
+    let last = monitor.now()
+    const sample = () => {
+      const current = monitor.now()
+      const elapsed = Math.round((current - last) * 1e6)
+      if (elapsed > 0) monitor.recorder.record(elapsed)
+      last = current
+    }
+    if (monitor.turns) {
+      monitor.turns.add(sample)
+      monitor.timer = sample
+    } else {
+      monitor.timer = setInterval(sample, monitor.resolution)
+      monitor.timer.unref()
+    }
+    return true
+  }
+  disable() {
+    const monitor = monitorOf(this)
+    if (monitor.timer === undefined) return false
+    if (monitor.turns) monitor.turns.delete(monitor.timer)
+    else clearInterval(monitor.timer)
+    monitor.timer = undefined
+    return true
+  }
+  [Symbol.dispose]() {
+    this.disable()
+  }
+}
+
+// 与记录器共享真实采样状态，调用方获得只允许查询、启停和释放的延迟直方图。
+export function delayHistogram(resolution, now, turns) {
+  const recorder = createHistogram()
+  const result = new ELDHistogram(permission, states.get(recorder))
+  monitors.set(result, { recorder, resolution, now, turns })
+  return result
+}
+
+constructorNames({ Histogram, RecordableHistogram, ELDHistogram })
+
+// 同一会话中的结构化克隆共享底层计数。snapshot() 则复制计数，监控器副本不能控制采样。
+export function cloneHistogram(value) {
+  const state = states.get(value)
+  if (!state) return
+  const Type = value instanceof RecordableHistogram ? RecordableHistogram : Histogram
+  return new Type(permission, state)
+}
 
 export function createHistogram(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) invalid('ERR_INVALID_ARG_TYPE')
@@ -392,7 +525,7 @@ export function createHistogram(options = {}) {
   }
   const alpha = halfLife > 0 ? 1 - 2 ** (-1 / halfLife) : 0
   const state = { layout: layout(options), bins: new Map(), resets: -1, alpha, threshold }
-  const histogram = new RecordableHistogram(state)
+  const histogram = new RecordableHistogram(permission, state)
   histogram.reset()
   return histogram
 }

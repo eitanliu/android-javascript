@@ -7,6 +7,7 @@ import { mockAssertions, MockTracker } from './test-mock'
 import { runFiles } from './test-run'
 import { fileContext } from './test-isolation'
 import { finishSnapshots, snapshot, snapshotAssertions } from './test-snapshot'
+import { selectOnly, testTags } from './test-context'
 
 // 每个 isolate 拥有独立的测试注册表。默认隔离的文件在各自的会话中注册。
 const custom = new Map()
@@ -70,9 +71,7 @@ function createContext(group) {
     filePath: group.parent?.file ?? group.parent?.context?.filePath ?? process.argv[1],
     attempt: 0,
     get passed() { return group.passed },
-    get error() { return group.error },
     get signal() { return group.controller.signal },
-    get mock() { return group.mock ??= new MockTracker() },
     diagnostic(message) {
       if (group.report) group.messages.push(String(message))
       else write(group.depth + 1, '# ' + message)
@@ -83,6 +82,14 @@ function createContext(group) {
         group.report.send('test:log', { ...group.info, message, data })
       } else this.diagnostic(messages.join(' '))
     },
+  }
+  if (group.suite) return context
+  Object.defineProperties(context, Object.getOwnPropertyDescriptors({
+    get error() { return group.error },
+    get mock() { return group.mock ??= new MockTracker() },
+    get tags() { return group.tags },
+    get workerId() { return Number(process.env.NODE_TEST_WORKER_ID) || undefined },
+    runOnly(value) { group.runOnlySubtests = !!value },
     skip(reason) { group.options.skip = reason || true },
     todo(reason) { group.options.todo = reason || true },
     plan(count) {
@@ -111,7 +118,7 @@ function createContext(group) {
         }
       }
     },
-  }
+  }))
   for (const name of hookNames) context[name] = (fn, options) => registerHook(group, name, fn, options)
   return context
 }
@@ -193,6 +200,7 @@ function executeBefore(group) {
 
 async function execute(group) {
   const { parent, options, depth } = group
+  if (!group.report && !selectOnly(group)) return
   const previous = active
   active = group
   const parents = []
@@ -291,6 +299,8 @@ function endBatch() {
     finish = undefined
     header = false
     root.count = 0
+    root.runOnlySubtests = false
+    root.hasOnlyTests = false
   })
 }
 
@@ -315,9 +325,17 @@ function register(parent, suite, mode, name, options, fn) {
   if (parent.options.todo && !options.todo) options.todo = true
   validate(options)
   const group = createScope(parent, name || fn?.name || '<anonymous>', options, fn, suite)
+  group.tags = testTags(parent.tags, options.tags)
+  if (options.only && group.report?.filterOnly !== false) {
+    parent.runOnlySubtests = true
+    // 声明套件时保留命中子项的祖先。运行中的 t.test() 只影响所属测试的后续同级子项。
+    if (!parent.parent || parent.suite) {
+      for (let owner = parent; owner && !owner.hasOnlyTests; owner = owner.parent) owner.hasOnlyTests = true
+    }
+  }
   group.context = createContext(group)
   if (group.report && !group.report.register(group)) return Promise.resolve()
-  if (options.plan !== undefined) group.context.plan(options.plan)
+  if (!suite && options.plan !== undefined) group.context.plan(options.plan)
   if (suite && fn && !options.skip) {
     const previous = building
     building = group
@@ -355,6 +373,7 @@ function run(options = {}) {
   return runFiles(options, async (report, entries, load) => {
     if (active || building || running) throw failure('ERR_INVALID_STATE', 'A test run is already active')
     const scope = createScope(null, '', options, undefined, false)
+    scope.runOnlySubtests = !!options.only
     scope.context = { name: '<root>', fullName: '<root>', signal: scope.controller.signal }
     scope.report = report
     const worker = process.env.NODE_TEST_WORKER_ID

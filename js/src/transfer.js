@@ -1,4 +1,5 @@
 import { copyBlob, isFileBlob } from './blob'
+import { cloneHistogram } from './histogram'
 import { isModule, moduleSource, restoreModule } from './wasm-modules'
 
 const marked = new WeakSet()
@@ -130,7 +131,11 @@ function clone(input, list = [], source, ports) {
     if (value == null || typeof value !== 'object') return value
     if (seen.has(value)) return seen.get(value)
     checkCloneable(value)
-    let target
+    let target = cloneHistogram(value)
+    if (target) {
+      seen.set(value, target)
+      return target
+    }
     if (marked.has(value)) {
       if (!transfers.has(value)) cloneError()
       const controller = transferableAbortController()

@@ -12,6 +12,7 @@ test('sourceCallsStayOutsideReflection', async () => {
   assert.deepEqual(new Set(paths), new Set([
     'node:punycode.ucs2.decode', 'node:punycode.ucs2.encode', 'node:util._extend', 'node:test.assert.register',
     'node:test.snapshot.setResolveSnapshotPath', 'node:test.snapshot.setDefaultSnapshotSerializers',
+    'node:test.TestContext.prototype.runOnly', 'node:test.TestContext.prototype.tags', 'node:test.TestContext.prototype.workerId',
   ]))
   for (const row of cases) {
     assert.equal(row.verifiedApis, undefined)

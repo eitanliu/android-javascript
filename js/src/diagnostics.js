@@ -1,7 +1,7 @@
 import { diagnostics } from './channels'
 import { defineEventAttribute } from 'event-target-shim'
 import { Event, EventTarget } from './event-target'
-import { createHistogram, importHistogram } from './histogram'
+import { createHistogram, delayHistogram, importHistogram } from './histogram'
 import { inspect } from 'node-inspect-extracted'
 import { failure, invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
@@ -70,6 +70,7 @@ function now() {
 // 将脚本交还给宿主到下一次端口消息或求值开始的时间作为空闲时间。
 let idleTime = 0
 let idleStart
+const turnObservers = new Set()
 const milestones = { nodeStart: -1, v8Start: -1, environment: -1, bootstrapComplete: -1, loopStart: -1, loopExit: -1 }
 export function milestone(name) {
   if (milestones[name] >= 0) return
@@ -80,6 +81,8 @@ export function milestone(name) {
   }
 }
 export function beginTurn() {
+  // 按轮次采样时使用真实的脚本求值和宿主回包边界，不额外启动定时器驱动统计。
+  for (const sample of turnObservers) sample()
   if (idleStart == null) return
   idleTime += now() - idleStart
   idleStart = undefined
@@ -443,27 +446,12 @@ function createSlidingWindowHistogram(options) {
 
 function monitorEventLoopDelay(options = {}) {
   checkOptions(options)
-  const { resolution = 10 } = options
+  const { resolution = 10, samplePerIteration = false } = options
+  if (typeof samplePerIteration !== 'boolean') {
+    invalidArgumentType('options.samplePerIteration', 'of type boolean', samplePerIteration)
+  }
   positiveInteger('options.resolution', resolution)
-  const histogram = createHistogram()
-  let id
-  histogram.enable = () => {
-    if (id !== undefined) return false
-    let last = now()
-    id = setInterval(() => {
-      const current = now()
-      histogram.record(Math.max(1, Math.round((current - last) * 1e6)))
-      last = current
-    }, resolution)
-    return true
-  }
-  histogram.disable = () => {
-    if (id === undefined) return false
-    clearInterval(id)
-    id = undefined
-    return true
-  }
-  return histogram
+  return delayHistogram(resolution, now, samplePerIteration ? turnObservers : undefined)
 }
 
 class PerformanceNodeEntry extends PerformanceEntry {
