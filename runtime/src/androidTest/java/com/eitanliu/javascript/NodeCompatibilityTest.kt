@@ -221,6 +221,31 @@ class NodeCompatibilityTest {
                 file.parentFile?.mkdirs()
                 file.writeBytes(Base64.decode(entry.jsonObject.getValue("base64").jsonPrimitive.content, Base64.DEFAULT))
             }
+            if (mode == "web-storage") {
+                check(test.getValue("id").jsonPrimitive.content == "integration/web-storage-persistent" && fixtures.isEmpty())
+                check(test.getValue("experimentalWebStorage").jsonPrimitive.boolean)
+                val stages = test.getValue("stages").jsonArray
+                check(stages.size == 4)
+                val storage = SessionOptions(
+                    experimentalWebStorage = true,
+                    localStorageFile = directory.resolve("local-storage.db"),
+                )
+                return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {
+                    var result = JsonObject(emptyMap())
+                    for ((index, stage) in stages.withIndex()) {
+                        val record = runtime.openSession(storage).use { session -> session.execute(stage.jsonPrimitive.content) }
+                        result = Json.parseToJsonElement(record).jsonObject
+                        if (result.getValue("status").jsonPrimitive.content != "pass") return@withTimeout result
+                        check(result.getValue("returnType").jsonPrimitive.content == "string" &&
+                            result.getValue("value").jsonPrimitive.content == "ok" &&
+                            result.getValue("stdout").jsonPrimitive.content.isEmpty() &&
+                            result.getValue("stderr").jsonPrimitive.content.isEmpty() &&
+                            result.getValue("exitCode").jsonPrimitive.int == 0
+                        ) { "Unexpected Web Storage result in stage $index" }
+                    }
+                    result
+                }
+            }
             if (mode == "certificate-exchange") {
                 check(test.getValue("id").jsonPrimitive.content == "behavior/crypto-rsa-exchange" && fixtures.isEmpty())
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {

@@ -6,6 +6,7 @@ import { writeAudit } from './audit.mjs'
 import { writeDeclarations } from './declarations.mjs'
 import { directoryCases } from './directory-cases.mjs'
 import { linkCases } from './link-cases.mjs'
+import { localStorageCases } from './local-storage-cases.mjs'
 import { watchCases } from './watch-cases.mjs'
 import { isolatedTestCases } from './isolated-test-cases.mjs'
 import { ecosystemCases } from './ecosystem.mjs'
@@ -84,7 +85,8 @@ const selected = selectTests([
   ...linkCases(), ...watchCases(), ...processModeCases(), ...processOptionCases(),
   ...httpLifecycleCases(), ...httpUpgradeCases(), ...http2FileCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
   ...reviewCases(sourceDir), ...sourceCallCases(), ...secondaryMemberCases(),
-  ...globalMemberCases(), ...instanceCases(), ...networkPerformanceCases(), ...eventSourceCases(), ...webStorageCases(),
+  ...globalMemberCases(), ...instanceCases(), ...networkPerformanceCases(),
+  ...eventSourceCases(), ...webStorageCases(), ...localStorageCases(),
   ...iterCases(), ...vmModuleCases(), ...mockModuleCases(),
   ...returnedObjectCases(), ...streamEventCases(),
   ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),

@@ -41,6 +41,7 @@ function write(state, name, value) {
   if (previous === undefined) state.ordered = undefined
   state.values.set(name, text)
   state.used = size
+  state.update?.(name)
 }
 
 function remove(state, name) {
@@ -49,6 +50,7 @@ function remove(state, name) {
     state.used -= 2 * (name.length + value.length)
     state.values.delete(name)
     state.ordered = undefined
+    state.update?.(name)
   }
 }
 
@@ -66,6 +68,7 @@ Storage.prototype = Object.defineProperty({
     state.values.clear()
     state.ordered = undefined
     state.used = 0
+    state.update?.()
   },
   getItem() {
     const state = storage(this, 'getItem', arguments.length, 1)
@@ -94,8 +97,7 @@ function namedKey(name) {
   return index !== 0xffffffff && String(index) === name ? String(index | 0) : name
 }
 
-function createSessionStorage() {
-  const state = { values: new Map(), used: 0 }
+function createStorage(state = { values: new Map(), used: 0 }) {
   const symbols = new Map()
   function assign(name, value) {
     if (typeof name === 'symbol') {
@@ -146,8 +148,8 @@ function createSessionStorage() {
   return proxy
 }
 
-// 仅由显式启用实验选项的会话调用。没有持久化位置时不读取任何宿主路径。
-export function installWebStorage() {
+// 仅由显式启用实验选项的会话调用。脚本和 Worker 不能自行指定宿主文件。
+export function installWebStorage(local) {
   const process = globalThis.process
   let warned = false
   function warn() {
@@ -174,11 +176,11 @@ export function installWebStorage() {
       get [name]() {
         if (!initialized) {
           warn()
-          if (name === 'localStorage') {
+          if (name === 'localStorage' && !local) {
             throw failure(TypeError, 'ERR_INVALID_ARG_VALUE',
               "The argument '--localstorage-file' is an invalid localStorage location. Received ''")
           }
-          value = createSessionStorage()
+          value = createStorage(name === 'localStorage' ? local : undefined)
           initialized = true
         }
         return value

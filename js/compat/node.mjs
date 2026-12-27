@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { localStorageFileFlag, localStorageStages } from './local-storage-cases.mjs'
 import { fixedPriorityCase } from './process-modes.mjs'
 import {
   eventFlags, eventSourceFlag, runtimeVersion, streamIteratorEnabled, streamIteratorFlag, testModuleMocksFlag,
@@ -34,6 +35,33 @@ export class NodeReferenceAdapter {
         await mkdir(dirname(file), { recursive: true })
         await writeFile(file, Buffer.from(fixture.base64, 'base64'))
       }
+      const stages = localStorageStages(test)
+      if (!stages) return await this.#run(test, folder, cwd, false)
+      const start = performance.now()
+      let result
+      for (const stage of stages) {
+        // 文件只在本用例的专用目录内复用。上一次的结果不得作为提前退出阶段的成功回包。
+        await rm(join(folder, 'result.json'), { force: true })
+        result = await this.#run(stage, folder, cwd, true)
+        result.durationMs = performance.now() - start
+        if (result.status !== 'pass' || result.stdout || result.stderr || result.exitCode !== 0 ||
+            result.returnType !== 'string' || result.value !== 'ok') {
+          const error = result.error ?? { name: 'StorageStageError', message: 'Unexpected Web Storage output' }
+          result.error = { ...error, message: 'Web Storage stage ' + stage.args[0] + ': ' + error.message }
+          if (result.status === 'pass') result.status = 'fail'
+          break
+        }
+      }
+      return result
+    } catch (error) {
+      return unavailable(test, this.metadata, 'error', error.message)
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  }
+
+  async #run(test, folder, cwd, persistent) {
+    try {
       const output = join(folder, 'result.json')
       const env = { HOME: folder, TMPDIR: folder, TEMP: folder, TMP: folder, TZ: 'UTC' }
       if (test.coverageDirectory != null) {
@@ -50,6 +78,7 @@ export class NodeReferenceAdapter {
       if (test.flags?.includes(testModuleMocksFlag)) flags.push(testModuleMocksFlag)
       if (test.flags?.includes(eventSourceFlag)) flags.push(eventSourceFlag)
       if (test.flags?.includes(webStorageFlag)) flags.push(webStorageFlag)
+      if (persistent) flags.push(localStorageFileFlag)
       const start = performance.now()
       const pty = test.mode === 'pty' && [
         'behavior/parity-tty-loopback', 'behavior/parity-tty-cancel',
@@ -117,8 +146,6 @@ export class NodeReferenceAdapter {
       return { ...result, ...record }
     } catch (error) {
       return unavailable(test, this.metadata, 'error', error.message)
-    } finally {
-      await rm(folder, { recursive: true, force: true })
     }
   }
 

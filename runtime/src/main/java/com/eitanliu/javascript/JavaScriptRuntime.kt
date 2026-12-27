@@ -27,6 +27,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -73,7 +74,9 @@ data class WorkerInspectorRequest(
  * experimentalEventSource 默认关闭。事件流及重连使用本会话的 networkAccess，未授权时触发错误后关闭。
  * 关闭连接或会话会取消在途读取和重连。Worker 不继承网络授权。
  * experimentalWebStorage 默认关闭。sessionStorage 仅存于当前会话，关闭后丢弃，Worker 有独立存储。
- * 未指定持久化位置时读取 localStorage 抛出 ERR_INVALID_ARG_VALUE。
+ * localStorageFile 仅在 experimentalWebStorage 开启时可指定。未指定时读取 localStorage 抛出 ERR_INVALID_ARG_VALUE。
+ * 指定后授权该专用文件与其 SQLite 伴随文件，不授予目录访问。文件未加密，不传递给 Worker 或子脚本。
+ * 每次求值前读取已提交状态，正常交付结果前提交变更。读写错误使本次求值失败，取消或强制关闭不保证最后一次写入完成。
  * pseudoTerminal 仅在显式开启时为当前会话创建一对伪终端。node:tty 使用逻辑编号 65536（主端）和 65537（从端）。
  * 不接入宿主标准流，不启动命令，Worker 不继承授权。创建失败时打开会话失败，关闭会话取消读写并释放两端。
  * inspectorLoopbackPort 默认不授权。非空时只允许当前脚本的 Inspector 在 127.0.0.1 上监听该端口，0 由系统分配。
@@ -120,12 +123,14 @@ data class SessionOptions(
     val experimentalTestModuleMocks: Boolean = false,
     val experimentalEventSource: Boolean = false,
     val experimentalWebStorage: Boolean = false,
+    val localStorageFile: File? = null,
 ) {
     val usesMemoryFiles get() = memoryFileSystem || fileAccess is NodeStorage.MemoryDirectory ||
         fileMount != null || fileMounts.isNotEmpty()
 
     init {
         require(timeoutMillis >= 0 && heapBytes >= 0)
+        require(localStorageFile == null || experimentalWebStorage) { "localStorageFile requires experimentalWebStorage" }
         require(inspectorLoopbackPort == null || inspectorLoopbackPort in 0..65535)
         if (coverageDirectory != null) {
             require(coverageDirectory.isNotEmpty()) { "Expected a coverage directory" }
@@ -433,6 +438,7 @@ private class Session(
                 if (options.experimentalTestModuleMocks) put("experimentalTestModuleMocks", true)
                 if (options.experimentalEventSource) put("experimentalEventSource", true)
                 if (options.experimentalWebStorage) put("experimentalWebStorage", true)
+                if (options.localStorageFile != null) put("localStorageFile", true)
                 options.coverageDirectory?.let { put("coverageDirectory", it) }
                 put("release", Build.VERSION.RELEASE)
                 put("parallelism", Runtime.getRuntime().availableProcessors())

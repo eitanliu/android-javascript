@@ -89,6 +89,7 @@ class HostBridge(
     private val children = options.childProcessAccess?.let { SessionChildren(it, scope) }
     private var terminal: SessionTerminal? = null
     private val network = options.networkAccess?.Session()
+    private val localStorage = options.localStorageFile?.let(::WebStorageFile)
     private val sockets = options.socketAccess?.let { SessionSockets(it, app, options.onConsole) }
     // 调试服务只获得指定回环端口，监听句柄和连接编号均不与普通套接字互通。
     private val inspectorSockets = options.inspectorLoopbackPort?.let { port ->
@@ -169,7 +170,7 @@ class HostBridge(
         val id = request.getValue("id").jsonPrimitive.long
         val method = request.getValue("method").jsonPrimitive.content
         require((request["binary"]?.jsonPrimitive?.int ?: 0) == buffers.size)
-        require(buffers.isEmpty() || method == "worker")
+        require(buffers.isEmpty() || method == "worker" || method == "localStorage")
         if (method == "confirmSocket") {
             attempts.remove(id)?.complete(request["skip"]?.jsonPrimitive?.boolean != true)
             return
@@ -222,6 +223,8 @@ class HostBridge(
                         JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
                     }
                     "fs" -> checkNotNull(disk) { "File access denied" }.perform(args, options.processAccess.identity)
+                    "localStorage" -> localStorage?.perform(args, buffers) { output = listOf(it) }
+                        ?: throw SecurityException("localStorage access denied")
                     "sqliteImage" -> checkNotNull(disk) { "File access denied" }.sqliteImage(args)
                     "memory" -> memory[args[0].jsonPrimitive.content]?.perform(args)
                         ?: throw SecurityException("File access denied")
@@ -316,6 +319,7 @@ class HostBridge(
                 val code = when {
                     method == "memory" && error.message == "EBUSY" -> "EBUSY"
                     error is SessionContexts.Failure -> error.code
+                    error is WebStorageFile.Failure -> "ERR_INVALID_STATE"
                     error is SecurityException -> "EACCES"
                     error is BindException -> "EADDRINUSE"
                     method == "socket" && error.message == "ENOTFOUND" -> "ENOTFOUND"

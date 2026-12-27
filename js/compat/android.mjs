@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { posix } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { localStorageStages } from './local-storage-cases.mjs'
 import { fixedPriorityCase } from './process-modes.mjs'
 import {
   eventFlags, eventSourceFlag, statuses, streamIteratorEnabled, testModuleMocksFlag, unavailable, validateCases,
@@ -186,8 +187,10 @@ export class AndroidAdapter {
       const input = pending.map(test => {
         const fixed = fixedPriorityCase(test)
         if (fixed) return JSON.stringify({ id: fixed.id, mode: fixed.mode })
+        const stages = localStorageStages(test)
         return JSON.stringify({
-          id: test.id, source: deviceSource(test), timeoutMs: test.timeoutMs ?? 15000,
+          id: test.id, source: stages ? undefined : deviceSource(test), timeoutMs: test.timeoutMs ?? 15000,
+          stages: stages?.map(deviceSource),
           mode: test.mode ?? 'default', npm: !!test.npm, expectedExit: test.expectedExit,
           experimentalStreamIter: streamIteratorEnabled(test) || undefined,
           experimentalVmModules: test.flags?.includes(vmModulesFlag) || undefined,

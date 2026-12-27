@@ -278,7 +278,7 @@ export function sessionProcess(process, os, fs, request, resources, coverage) {
       exited = true
       milestone('loopExit')
       const terminate = () => request.exit(value, signal, trace)
-      if (coverage) {
+      if (coverage || request.flushWebStorage) {
         const failed = error => {
           try {
             console.error(error)
@@ -287,8 +287,10 @@ export function sessionProcess(process, os, fs, request, resources, coverage) {
           }
         }
         try {
-          coverage.snapshot()
-          coverage.flush().then(terminate, failed)
+          coverage?.snapshot()
+          const pending = request.flushWebStorage?.()
+          const flushed = pending ? pending.then(() => coverage?.flush()) : coverage.flush()
+          flushed.then(terminate, failed)
         } catch (error) {
           failed(error)
         }

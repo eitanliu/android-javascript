@@ -50,6 +50,7 @@ import { dnsModules } from './dns'
 import { webSockets } from './websocket'
 import { installEventSource } from './event-source'
 import { installWebStorage } from './web-storage'
+import { storageFile } from './web-storage-file'
 import { execute } from './execute'
 import { accessors, constructorNames, lazy } from './properties'
 import { BroadcastChannel, MessageChannel, MessagePort } from './message-channel'
@@ -217,8 +218,13 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   if (system.experimentalEventSource === true && process.execArgv.includes('--experimental-eventsource')) {
     installEventSource()
   }
+  let storage
   if (system.experimentalWebStorage === true && process.execArgv.includes('--experimental-webstorage')) {
-    installWebStorage()
+    if (system.localStorageFile === true) {
+      storage = storageFile(request)
+      request.flushWebStorage = storage.flush
+    }
+    installWebStorage(storage?.state)
   }
   Object.defineProperty(globalThis, 'BroadcastChannel', {
     value: BroadcastChannel, configurable: true, writable: true,
@@ -292,6 +298,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     milestone('loopStart')
     beginTurn()
     try {
+      if (storage) await storage.refresh()
       const plan = loader.prepare(source)
       const result = await (body || plan ? execute(plan?.source ?? source, loader.execute, plan) : (0, eval)(source))
       if (!hasExited()) return typeof result === 'object' ? JSON.stringify(result) : String(result)
@@ -301,6 +308,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
       try {
         const pending = !hasExited() && checkpoint()
         if (pending) await pending
+        if (!hasExited() && storage) await storage.flush()
         if (!hasExited() && sqlite.flush) await sqlite.flush()
         if (!hasExited() && coverage) await coverage.flush()
         if (!hasExited() && request.flushMemory) await request.flushMemory()
