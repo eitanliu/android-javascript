@@ -80,3 +80,40 @@ test('memoryCommitConflict', async t => {
   await assert.rejects(other("fs.writeFileSync('/n', 'old')"), /EBUSY/)
   assert.equal(await (await open())("fs.readFileSync('/n', 'utf8')"), 'new')
 })
+
+// 改名先于前一次写入的回执，旧目录已被移走的子文件不能重新出现。
+test('renameDuringMemoryCommit', async t => {
+  const open = sessions(t)
+  await (await open())(`
+    fs.mkdirSync('/before')
+    fs.writeFileSync('/before/item', 'hello')
+    await Promise.resolve()
+    fs.renameSync('/before', '/after')
+  `)
+  const next = await open()
+  assert.equal(await next("!fs.existsSync('/before') && fs.readFileSync('/after/item', 'utf8')"), 'hello')
+})
+
+// 项目资源只在当前会话按需读取。宿主更新后能读到新版，用户覆盖则优先使用卷内文件。
+test('reopenWithLazyResource', async t => {
+  const memoryTransport = store()
+  let loads = 0
+  async function open(value) {
+    const run = await sandbox({}, {}, {
+      memoryFileSystem: true, memoryMounts: ['/'], memoryTransport,
+      wasmFiles: { 'data/item.wasm': () => { loads++; return Buffer.from(value) } },
+    })
+    t.after(run.close)
+    return run
+  }
+  const read = "await require('node:fs/promises').readFile('/data/item.wasm', 'utf8')"
+  const first = await open('first')
+  assert.equal(loads, 0)
+  assert.equal(await first(read, true), 'first')
+  const second = await open('next')
+  assert.equal(loads, 1)
+  assert.equal(await second(read, true), 'next')
+  await second("require('node:fs').writeFileSync('/data/item.wasm', 'saved')", true)
+  assert.equal(await (await open('last'))(read, true), 'saved')
+  assert.equal(loads, 2)
+})

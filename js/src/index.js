@@ -89,13 +89,16 @@ function atob(value) {
   return buffer.Buffer.from(text, 'base64').toString('latin1')
 }
 
+async function namedJson(name) {
+  const bytes = await android.consumeNamedDataAsArrayBuffer(name)
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes)))
+}
+
 globalThis.installRuntime = async (sources, functions, system = {}) => {
   milestone('environment')
   delete globalThis.installRuntime
-  if (sources === null) {
-    const bytes = await android.consumeNamedDataAsArrayBuffer('project-sources')
-    sources = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes)))
-  }
+  if (system === null) system = await namedJson('runtime-environment')
+  if (sources === null) sources = await namedJson('project-sources')
   const request = connect(await android.getNamedPort('runtime'))
   mainThreadInspector(request, system, inspector.Session)
   const host = Object.create(null)

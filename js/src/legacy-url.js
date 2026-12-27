@@ -1,5 +1,4 @@
 import legacyUrl from '@jspm/core/nodelibs/url'
-import tr46 from 'tr46'
 import { invalidArgumentType } from './platform-operations'
 import { querystring } from './querystring'
 
@@ -27,7 +26,7 @@ function authority(target, raw, input) {
   if (name.length > 255) name = ''
   if (name) {
     name = name.toLowerCase()
-    if (!ipv6 && /[^\x00-\x7f]/.test(name)) name = tr46.toASCII(name)
+    if (!ipv6 && /[^\x00-\x7f]/.test(name)) name = require('tr46').toASCII(name)
     const forbidden = ipv6 ? /[\0\t\n\r #%/<>?@\\^|]/ : /[\0\t\n\r #%/:<>?@[\\\]^|]/
     if (!name || forbidden.test(name)) {
       throw Object.assign(new TypeError('Invalid URL'), { code: 'ERR_INVALID_URL', input })

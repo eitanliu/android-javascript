@@ -41,7 +41,15 @@ export function installModuleData(fs, request, { wasmFiles: names = [], memoryFi
       const token = await request('wasm', [paths.get(key)]).promise
       const bytes = Buffer.from(await android.consumeNamedDataAsArrayBuffer(token))
       if (memory) {
-        if (!fs.existsSync(key)) fs.writeFileSync(key, bytes)
+        if (!fs.existsSync(key)) {
+          // 项目二进制按需装入当前视图，后续脚本写入才属于可复用卷的修改。
+          request.loadingResource = key
+          try {
+            fs.writeFileSync(key, bytes)
+          } finally {
+            delete request.loadingResource
+          }
+        }
         paths.delete(key)
       }
       return bytes

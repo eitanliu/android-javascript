@@ -23,6 +23,42 @@ class NodeStorageTest {
         root.deleteRecursively()
     }
 
+    // 未修改的 WASM 不进入持久内存卷。改名过程中收到的旧写入回执不能让子文件回到原目录。
+    @Test
+    fun preserveEditsWithoutCachingProjectResources() = runBlocking {
+        val modules = NodeProject.Sources(emptyMap())
+        var reads = 0
+        modules.wasmFiles["assets/part.wasm"] = { (++reads).toString().encodeToByteArray() }
+        val options = SessionOptions(modules = modules, fileAccess = memory.writableDirectory(state))
+        val read = "await require('node:fs/promises').readFile('/assets/part.wasm', 'utf8')"
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(options).use { session ->
+                assertEquals(0, reads)
+                assertEquals("1", session.execute(read))
+                session.execute(
+                    """
+                    const fs = require('node:fs')
+                    fs.mkdirSync('/before')
+                    fs.writeFileSync('/before/data', 'hello')
+                    await Promise.resolve()
+                    fs.renameSync('/before', '/after')
+                    """.trimIndent(),
+                )
+            }
+            assertNull(memory.read(state.resolve("assets/part.wasm")))
+            runtime.openSession(options).use { session ->
+                assertEquals("2", session.execute(read))
+                assertEquals("false", session.execute("require('node:fs').existsSync('/before')"))
+                assertEquals("hello", session.execute("require('node:fs').readFileSync('/after/data', 'utf8')"))
+                session.execute("require('node:fs').writeFileSync('/assets/part.wasm', 'changed')")
+            }
+            runtime.openSession(options).use { session ->
+                assertEquals("changed", session.execute(read))
+                assertEquals(2, reads)
+            }
+        }
+    }
+
     // 同一份脚本在两种存储中分别打开原路径，验证普通文件、SQLite 提交、回滚与重新打开。
     @Test
     fun reopenByStorage() = runBlocking {
@@ -56,7 +92,35 @@ class NodeStorageTest {
         assertNull(NodeStorage(NodeStorage.Mode.Memory).read(state.resolve("notes")))
     }
 
-    // 实盘工作目录始终实时读写。显式授权子会话的子目录可复用，不能取得上级文件。
+    // 只替换存储实例，两种挂载均不需要调用方手动启用内存卷，工作目录始终实时读写。
+    @Test
+    fun selectMountedDirectory() = runBlocking {
+        val work = root.resolve("work").apply { mkdir() }
+        JavaScriptRuntime.connect(context).use { runtime ->
+            for ((index, store) in listOf(NodeStorage.Disk, memory, NodeStorage.Disk, memory).withIndex()) {
+                val options = SessionOptions(
+                    fileMount = "/work",
+                    fileAccess = FileAccess(work, writable = true),
+                    fileMounts = mapOf("/data" to store.writableDirectory(state)),
+                )
+                runtime.openSession(options).use { session ->
+                    val result = session.execute(
+                        """
+                        const fs = require('node:fs/promises')
+                        await fs.appendFile('/data/notes', '$index')
+                        await fs.appendFile('/work/notes', '$index')
+                        await fs.readFile('/data/notes', 'utf8')
+                        """.trimIndent(),
+                    )
+                    assertEquals(listOf("0", "1", "02", "13")[index], result)
+                }
+            }
+        }
+        assertEquals("0123", work.resolve("notes").readText())
+        assertEquals("02", state.resolve("notes").readText())
+    }
+
+    // 显式授权子会话的子目录可复用，不能取得上级文件。
     @Test
     fun shareGrantedChildDirectory() = runBlocking {
         val home = root.resolve("home").apply { mkdir() }

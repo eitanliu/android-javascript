@@ -78,7 +78,7 @@ data class WorkerInspectorRequest(
  * fileMount 在内存卷的指定绝对路径挂载 fileAccess 目录。挂载目录必须为空，宿主权限仍由 fileAccess 决定。
  * 路径异步读写直接访问磁盘，Worker 不继承挂载。打开失败、取消或关闭会话时释放句柄，已完成的写入保留。
  * fileMounts 可分别授权多个不重叠的宿主目录。每个目录保留自己的权限，文件编号在本会话内统一分配。
- * fileAccess 和 fileMounts 接受 NodeStorage 授权的目录。内存目录根据授权路径自动启用同步卷，
+ * fileAccess 和 fileMounts 接受 NodeStorage 授权的目录。使用内存目录或挂载点时自动启用同步卷，
  * 在求值交付前向该存储实例提交变更。真实工作目录可单独挂载，脚本子进程需要重新授权。
  * synchronousDatabases 为已授权挂载中的指定 SQLite 文件保留同步打开所需的卷内视图，用于不能暂停的动态代码。
  * 首次打开必须在可等待的入口执行。SQL 提交写回磁盘，视图不用于外部文件编辑，关闭会话后释放。
@@ -108,19 +108,19 @@ data class SessionOptions(
     val synchronousDatabases: Set<String> = emptySet(),
 ) {
     val usesMemoryFiles get() = memoryFileSystem || fileAccess is NodeStorage.MemoryDirectory ||
-        fileMounts.values.any { it is NodeStorage.MemoryDirectory }
+        fileMount != null || fileMounts.isNotEmpty()
 
     init {
         require(timeoutMillis >= 0 && heapBytes >= 0)
         require(inspectorLoopbackPort == null || inspectorLoopbackPort in 0..65535)
         if (coverageDirectory != null) {
             require(coverageDirectory.isNotEmpty()) { "Expected a coverage directory" }
-            require(memoryFileSystem || fileAccess?.writable == true) { "Coverage requires a writable volume" }
+            require(usesMemoryFiles || fileAccess?.writable == true) { "Coverage requires a writable volume" }
         }
         if (fileMount == null) {
             require(!usesMemoryFiles || fileAccess !is FileAccess) { "Mount the host directory at a separate path" }
         } else {
-            require(usesMemoryFiles && fileAccess != null) { "A mount requires both volumes" }
+            require(fileAccess != null) { "A mount requires a directory" }
         }
         val points = fileMounts.keys.toList() + listOfNotNull(fileMount)
         for (database in synchronousDatabases) {
@@ -128,7 +128,6 @@ data class SessionOptions(
                 database.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." }
             ) { "Expected a database in a mounted directory" }
         }
-        require(usesMemoryFiles || points.isEmpty()) { "Mounts require an in-memory volume" }
         for ((index, point) in points.withIndex()) {
             require(point.startsWith('/') && '\u0000' !in point &&
                 point.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." }
@@ -446,7 +445,12 @@ private class Session(
                 (options.fileAccess as? FileAccess)?.exposedRoot?.let { put("fileRoot", it) }
                 put("wasmCodecs", wasmCodecs)
             }
-            check(run("$source\ninstallRuntime($projectData, $names, $system)") == "ready") { "Bootstrap failed" }
+            // 大型证书列表和平台常量作为数据交付，避免和整个运行库一起编译成脚本字面量。
+            val environment = if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER)) {
+                isolate.provideNamedData("runtime-environment", system.toString().encodeToByteArray())
+                "null"
+            } else system.toString()
+            check(run("$source\ninstallRuntime($projectData, $names, $environment)") == "ready") { "Bootstrap failed" }
         }
     }
 

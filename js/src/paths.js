@@ -4,7 +4,6 @@ import { legacyUrl } from './legacy-url'
 import { inspect } from 'node-inspect-extracted'
 import { percentDecodeString } from 'whatwg-url'
 import { URL, URLSearchParams, URLPattern } from './node-url'
-import tr46 from 'tr46'
 import picomatch from 'picomatch/posix.js'
 import { invalidArgumentType } from './platform-operations'
 
@@ -298,7 +297,7 @@ const url = {
   },
   domainToUnicode(domain) {
     const ascii = domainToASCII(...arguments)
-    return ascii.startsWith('[') ? ascii : tr46.toUnicode(ascii).domain
+    return ascii.startsWith('[') ? ascii : require('tr46').toUnicode(ascii).domain
   },
 }
 

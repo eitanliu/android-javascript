@@ -46,17 +46,18 @@ export async function attachMemory(request, fs, { memoryMounts: points, sessionI
       node.mtime = new Date(value.mtime)
       node.atime = new Date(value.atime ?? value.mtime)
     }
-    mounts.push({ point, prefix, versions, dirty: new Set() })
+    mounts.push({ point, prefix, versions, dirty: new Set(), writing: [] })
   }
   mounts.sort((a, b) => b.prefix.length - a.prefix.length)
   function mark(file, recursive = false) {
     if (request.volume?.(file)) return
-    const mount = mounts.find(({ prefix }) => file.startsWith(prefix))
+    const mount = mounts.find(({ point, prefix }) => file === point || file.startsWith(prefix))
     if (!mount) return
     const name = file.slice(mount.prefix.length)
     if (name) mount.dirty.add(name)
     if (!recursive) return
-    for (const old of mount.versions.keys()) {
+    // 上一次提交可能还没拿到版本号。目录改名时也要删除正在写入的旧子路径。
+    for (const old of [...mount.versions.keys(), ...mount.writing]) {
       if (!name || old.startsWith(name + '/')) mount.dirty.add(old)
     }
     function children(link, key) {
@@ -98,11 +99,15 @@ export async function attachMemory(request, fs, { memoryMounts: points, sessionI
         }
         dirty.clear()
         if (!changes.length) continue
+        mount.writing = changes.map(([name]) => name)
         pending = request('memory', [point, 'commit', changes]).promise.then(version => {
           for (const [name, , value] of changes) {
             if (value) versions.set(name, version)
             else versions.delete(name)
           }
+        }).finally(() => {
+          mount.writing = []
+        }).then(() => {
           pending = undefined
         })
       }
@@ -119,10 +124,15 @@ export async function attachMemory(request, fs, { memoryMounts: points, sessionI
   request.flushMemory = flush
   onVolumeChange(fs, ({ steps, oldSteps, node }) => {
     const file = steps.join('/')
+    if (file === request.loadingResource) return
     if (oldSteps) mark(oldSteps.join('/'), node.isDirectory())
     if (node.isFile()) {
       remember(node, file)
-      for (const alias of byInode.get(node)) mark(alias)
+      const aliases = byInode.get(node)
+      for (const alias of aliases) {
+        if (alias === file || lookup(alias)?.getNode() === node) mark(alias)
+        else aliases.delete(alias)
+      }
     } else mark(file, !!oldSteps)
     if (!queued) {
       queued = true
