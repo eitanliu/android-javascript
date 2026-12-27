@@ -67,7 +67,7 @@ androidComponents.onVariants { variant ->
             dependsOn(roam, ":testJavaScript")
             workingDir(piRoam)
             executable(nodeExecutable)
-            args("--test", "test/server.test.mjs", "test/mcp.test.mjs")
+            args("--test", "test/server.test.mjs", "test/mcp.test.mjs", "test/sdk.test.mjs")
             environment("ROAM_ASSETS", roam.get().outputDirectory.get().asFile)
         }
     }

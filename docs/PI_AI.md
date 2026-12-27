@@ -211,6 +211,19 @@ Debug 和 Release 的 `assets/pi-ai/` 各有 744 个文件，运行库测试 APK
 
 协议字段和统计逻辑另用[固定回放](../js/examples/pi-ai/test/record.mjs)验证。原生 Node.js 记录两组各三次回环请求，设备运行相同的原始 npm 文件。两端逐项比对请求方法、路径、完整 JSON 正文、增量文字、工具参数、结果和用量。两种协议在固定响应下的首轮均为 8 个 Token，工具回合均为 16 个 Token，包含拆在数字中间的参数片段。
 
+### 工作目录、工具调用和多轮恢复
+
+2026-12-27 使用 Pi 1.12.0、Node.js 26.15.1、Android API 35 arm64 系统 JavaScriptEngine 和项目配置的 `deepseek-flash`。Responses、Anthropic Messages 在两个入口和两端都完成普通对话与乘法调用，每个工具回合只执行一次并回复 `1702`。Pi AI 的首轮各收到 3 次文本增量，Durable 的短回复各观察到 1 次文本更新。
+
+[工作目录测试](../js/examples/pi-roam/test/assets/sdk-workspace.mjs)使用与 [Roam](PI_ROAM.md) 相同的[七轮步骤和断言](../js/examples/pi-roam/test/assets/workspace-turns.mjs)，不启动 Roam 服务。前三轮分别读取随机编号、写入草稿、定点编辑状态。第四轮让 `bash` 工具在目录内执行命令并核对实际文件。第五轮通过 stdio MCP 读取命令输出文件，第六轮把结果交给 Streamable HTTP MCP，最后删除工作文件，重新打开历史，要求模型直接复述上一轮的数字。
+
+| 入口 | 工具如何执行 | 重开后读到的消息 |
+| --- | --- | --- |
+| [Pi AI](https://docs.earendil.com/pi/latest/ai) | 调用方用 `validateToolCall` 校验参数，执行官方编码工具或调用 MCP 客户端，按原调用编号发送 `toolResult` | 测试宿主保存并重读 24 条消息，其中用户 6 条、助手 12 条、工具回执 6 条 |
+| [Pi Durable](https://docs.earendil.com/pi/latest/durable) | `Harness` 安装 `CodingTools` 并使用 `NodeExecutionEnv`。两项 MCP 工具通过默认 Code Mode Worker 调用 | 直接重开原 JSONL，共 25 条消息，包含一条系统消息 |
+
+两个入口各用两种协议，在原生磁盘、Android 磁盘与 Android 内存模式下共完成 12 组七轮对话。磁盘模式在新进程中恢复，内存模式在同一进程复用存储并重建系统会话。工作文件始终读写真实目录，内存模式未在磁盘状态目录创建会话文件。第七轮均没有调用工具。两端的 MCP 均使用官方 `@earendil-works/pi-mcp` 客户端和本地测试服务，核对实际握手、工具清单、参数和回执。Android 上的 Shell 使用系统 `sh`。这些程序和命令授权仅供 SDK 测试使用，普通 Pi AI 与 Durable 示例仍只提供原有工具。
+
 ### Chat Completions 验证记录
 
 2026-12-24 以 Chat Completions 协议和服务返回的 `deepseek-flash` 模型验证。本文不记录实际地址、个人密钥或其他本机参数。
@@ -285,6 +298,18 @@ node js/examples/pi-ai/live.mjs --device "$ANDROID_SERIAL" --model deepseek-flas
 两条结果都应有 `match=true` 和 `stop=stop`。工具回合还要求 `code=1 nested=1 products=1`，分别表示成功的 Code Mode 调用、已提交的嵌套乘法和本地工具实际执行次数。只想配置应用并手动测试时使用[设置脚本](AI本地代理配置.md)的 `--durable` 选项。
 
 验证普通 Pi AI 对话时，给同一仪器测试加 `-e ordinary true`，使用同一配置管道。工具回合应有 `code=0 nested=0 products=1`。两种模式都可将 `--api` 切换为 `anthropic-messages`。
+
+### 两个 SDK 的工作目录对照
+
+使用 Node.js 26.15.1 和已构建的调试应用、配套测试 APK。以下命令会消耗模型额度，默认分别测试 Responses 和 Anthropic Messages。将 `ai` 换为 `durable` 可改用 Durable。用 `--api openai-responses` 或 `--api anthropic-messages` 选择单个协议。
+
+```sh
+node js/examples/pi-roam/test/live.mjs --live --tools --sdk ai
+node js/examples/pi-roam/test/live.mjs --live --tools --sdk ai --device "$ANDROID_SERIAL"
+node js/examples/pi-roam/test/live.mjs --live --tools --sdk ai --device "$ANDROID_SERIAL" --memory
+```
+
+原生测试可追加 `--workspace` 指向已有目录。Android 使用示例当前选中的真实工作目录。每组只操作独立子目录并在结束后清理。无密钥回归由 [SDK 脚本测试](../js/examples/pi-roam/test/sdk.test.mjs)提供，随 `:app:testPiRoam` 运行，只有模型回复使用固定数据。
 
 ### 真实推理
 

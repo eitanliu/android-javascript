@@ -68,6 +68,8 @@
 
 1.12.0 复测使用本项目配置和 `deepseek-flash`，Responses 与 Anthropic Messages 均在原生和 Android 上完成对话、Code Mode 工具调用和结果回传。每组工具回合只执行一次乘法并返回 `1702`，详见[协议与用量](PI_AI.md)。
 
+2026-12-27 补充[工作目录七轮验证](PI_AI.md)。两种协议均在 Node.js 26.15.1 和 Android 上实际执行 `read`、`write`、`edit`、`bash`，然后通过默认 Code Mode Worker 依次调用 stdio 和 HTTP MCP 工具。磁盘模式跨进程重开，Android 内存模式在同一进程重建系统会话。从原 JSONL 恢复 25 条消息后，可以继续回答，无需重跑工具。
+
 1.11.0 的 15 号保留原提示、提示段、提交和订阅逻辑。固定回放检查原请求的 `gpt-6-sol` 和流式开关。真实请求在发送时改用项目配置的 Responses 接口和 `deepseek-flash`，没有调用 OpenAI 官方模型。每端各请求一次，均返回 HTTP 200 并完成。Node.js 收到 63 次增量，去除首尾空白后长度为 4298，Android 收到 29 次增量，长度为 3498。两次独立生成的文本和分段不要求相同，长度按 UTF-16 码元计，统计文件不含正文或密钥。
 
 ## 官方一致性检查
@@ -150,15 +152,17 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 
 ## 存储与平台差异
 
-- SQLite 版本分别为 Node.js 内置 3.54.1 和 Android WASM 3.55.0。同一条筛选、排序语句改变分页大小后，两端结果行一致，SQLite 重新编译时产生的 SELECT 授权回调次数不同。原生 Vitest 和双端入口均复现下表的两项失败。保留数据库的实际回调，不补发或过滤。
+- SQLite 版本分别为 Node.js 24.24.0 和 26.15.1 内置 3.54.1 和 Android WASM 3.55.0。同一条筛选、排序语句改变分页大小后，三者返回的行一致。Node.js 24.24.0 额外触发 SELECT 授权回调，原生 Vitest 和双端入口均复现下表的两项失败。保留数据库的实际回调，不补发或过滤。
 - 主分支的 `node:fs` 能读取当前会话 SQLite VFS 的真实 WAL 字节和长度。自动检查点、截断、最后一个连接关闭后的移除均有验证。宿主授权目录只保存合并后的主库，其他进程看不到这个活动日志，也不能通过它参与文件锁。
 - 未注入驱动时，两端 `IndexedDbStorage.open()` 均报 `IndexedDB is not available`。上游测试注入 `fake-indexeddb` 后验证适配器协议。1.11.0 另在 Android WebView 的临时页面用真实 IndexedDB 复测 73 项，全部通过。持有独占 Web Lock 时同页第二次非等待申请未获锁，未测跨标签页。该临时来源申请 `navigator.storage.persist()` 返回 false，收尾时剩余数据库数为 0。此页面结果不计入系统 JavaScriptEngine。
 - 双端的 Durable Object 适配器使用上游基于 `node:sqlite` 的测试驱动。1.11.0 另在[本地 workerd](https://github.com/earendil-works/pi/tree/968e93846beaa5c881d32ed95dd8b7be072e323f/packages/durable/test-workers)使用同版发布依赖运行，存储 34 项、图像 5 项、实例驱逐和闹钟唤醒 3 项通过。这 42 项单独计数。原生 Node.js 和 Android 系统引擎均不提供这些平台服务，未部署到云端。
 
-| 上游断言 | Node.js 实测 | Android 实测 | 上游期望 |
-| --- | --- | --- | --- |
-| sqlite-storage 更换分页大小后的行数与额外授权回调次数 | `[1, 4]` | `[1, 0]` | `[1, 0]` |
-| store-storage 更换分页大小及读取首行后的同一指标 | `[1, 5]` | `[1, 0]` | `[1, 0]` |
+2026-12-27 分别用两个原生 Node.js 版本重跑这两个测试文件。两者的 `sqlite_source_id()` 相同，均提供 `setAuthorizer`。Node.js 24.24.0 有 165/167 项通过，26.15.1 有 167/167 项通过。下表保留两次实际结果。
+
+| 上游断言 | Node.js 24.24.0 | Node.js 26.15.1 | Android | 上游期望 |
+| --- | --- | --- | --- | --- |
+| sqlite-storage 更换分页大小后的行数与额外授权回调次数 | `[1, 4]` | `[1, 0]` | `[1, 0]` | `[1, 0]` |
+| store-storage 更换分页大小及读取首行后的同一指标 | `[1, 5]` | `[1, 0]` | `[1, 0]` | `[1, 0]` |
 
 ## 执行环境差异
 
