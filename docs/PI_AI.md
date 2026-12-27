@@ -26,6 +26,8 @@ android run --device="$ANDROID_SERIAL" --apks=app/build/outputs/apk/debug/app-de
 
 Pi AI、Durable 和 Roam 共用一份[连接设置](../app/src/main/java/com/eitanliu/javascript/sample/PiSettings.kt)。点击「应用」后，协议、地址、密钥和模型以明文写入应用私有的 `SharedPreferences`，重启自动恢复。配置不参与备份和设备迁移。应用身份的终端能读取这些偏好。点击「清除配置」会移除共用连接，保留磁盘上的历史和工作文件。
 
+在 Pi 示例页、对话页或 Roam 页点击「磁盘」或「内存」可切换会话存储，三个入口共用同一选择。默认磁盘模式，重启后恢复原有数据。内存模式通过[通用 Node 目录授权](NODE_MODULES.md)重开临时记录，切回磁盘或进程退出后丢弃。应用会记住模式，重新启动内存模式时得到空卷。两种模式不互相复制数据，连接、脚本草稿和真实工作目录不随模式切换。
+
 普通对话按连接保存模型消息、界面记录和工具开关。切换连接会载入对应的历史，切回原配置可以接续。点击「新对话」会归档当前会话并从空白开始。在线模式使用固定的[对话脚本](../js/examples/pi-ai/chat.mjs)，不会把连接参数注入可编辑示例。
 
 ### 开发机导入
@@ -48,7 +50,7 @@ node js/examples/pi-ai/live.mjs --model "$MODEL_ID" --device "$ANDROID_SERIAL"
 
 ### 离线脚本
 
-在「Pi AI」页通过下拉菜单选择示例，每项的修改会单独保存到应用私有目录，重启后恢复。「恢复示例」只移除当前脚本的草稿。「运行」只执行离线示例。可编辑脚本不接收连接配置或网络授权。「模型查询」可通过 `node:fs` 访问「Node.js → 工作目录」中的真实文件。Durable 和 Code Mode 分别在应用私有目录保存示例数据。
+在「Pi AI」页通过下拉菜单选择示例，每项的修改会单独保存到应用私有目录，重启后恢复。「恢复示例」只移除当前脚本的草稿。「运行」只执行离线示例。可编辑脚本不接收连接配置或网络授权。「模型查询」可通过 `node:fs` 访问「Node.js → 工作目录」中的真实文件。Durable 和 Code Mode 使用当前模式下的独立目录。
 
 同一菜单的「Pi Roam」直接打开独立的本机服务与官方网页。服务端、会话 Worker、插件和实际文件访问见 [Pi Roam 双端验证](PI_ROAM.md)。
 
@@ -64,7 +66,7 @@ openai-responses · 128000 tokens
 
 ## Pi Durable
 
-按 [Pi Durable 官方文档](https://docs.earendil.com/pi/latest/durable)接入。Durable 对话与普通对话按连接分别存储，离线示例各用独立目录，应用重启后仍可读取已提交的数据。
+按 [Pi Durable 官方文档](https://docs.earendil.com/pi/latest/durable)接入。Durable 对话与普通对话按连接分别存储，离线示例各用独立目录，磁盘模式在应用重启后仍可读取已提交的数据。
 
 [逐项对照](PI_DURABLE.md)收录官方 00–48 号示例、四种存储后端、执行环境、真实流式推理和平台差异。
 
@@ -116,7 +118,7 @@ text(products.join(','))
 
 在「Pi Durable」「挂起与恢复」或「Code Mode」下进入「Durable 对话」。先配置连接，再发送普通问题。点击「工具示例」会开启 Code Mode 并填入乘法请求，发送后可核对工具输出、回复、成功次数和用量。模型决定是否调用工具。这里的代码由模型提供，离线编辑器里的草稿不会上传。
 
-[在线入口](../js/examples/pi-ai/durable-chat.mjs)通过 `root.watch()` 读取生成中的文本，使用已提交的助手记录补齐尾段。每轮直接重开私有目录中的 `conversation/`，通过官方 JSONL 存储写入提交，启用 `fsync`。界面记录和工具开关在回合成功后另行保存。中断请求不会回滚已经提交的日志，正在生成的文本可能尚未保存。
+[在线入口](../js/examples/pi-ai/durable-chat.mjs)通过 `root.watch()` 读取生成中的文本，使用已提交的助手记录补齐尾段。每轮直接重开所选存储中的 `conversation/`，通过官方 JSONL 存储写入提交，启用 `fsync`。界面记录和工具开关在回合成功后另行保存。中断请求不会回滚已经提交的日志，正在生成的文本可能尚未保存。
 
 ## 包和加载
 

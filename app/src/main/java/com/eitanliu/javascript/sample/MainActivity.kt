@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -208,7 +209,7 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: R
                     val active = page ?: openPage()
                     active.execute(code)
                 } else {
-                    runExample(context, example, code)
+                    runExample(context, example, code, files = chat.files)
                 }
             } catch (error: Exception) {
                 if (page?.isClosed == true || error is CancellationException) reset()
@@ -243,21 +244,39 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: R
         }
         return
     }
+    val piReady = chat.ready && !chat.switching
+    fun selectStorage(next: PiStorage) {
+        if (!piReady || task != null || chat.storage == next) return
+        chat.viewModelScope.launch {
+            try {
+                chat.select(piSettings, next)
+                if (chat.storage == next) {
+                    if (roam.visible) roam.start(chat.connection, chat.files)
+                    if (example.tab == Example.PiAi) reset()
+                }
+            } catch (failure: PiFailure) {
+                Toast.makeText(context.applicationContext, failure.messageId, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     if (editingPi) {
         PiSettingsDialog(chat.connection, onDismiss = { editingPi = false }, roam = roam.visible) { next ->
             val previous = chat.connection
             chat.save(piSettings, next)
-            if (roam.visible && !previous.sameAs(chat.connection)) roam.start(chat.connection)
+            if (roam.visible && !previous.sameAs(chat.connection)) roam.start(chat.connection, chat.files)
         }
     }
     if (roam.visible) {
-        RoamPage(roam, chat.connection, onSettings = { editingPi = true })
+        RoamPage(roam, chat.connection, chat.files, piReady, ::selectStorage, onSettings = { editingPi = true })
         return
     }
     if (chatting) {
         PiChatPage(
             state = if (example == Example.PiAi) chat.state else chat.durable,
             scope = chat.viewModelScope,
+            storage = chat.storage,
+            available = piReady,
+            onStorage = ::selectStorage,
             onSettings = { editingPi = true },
             onBack = { chatting = false },
         )
@@ -269,9 +288,11 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: R
         pending = kernel.needsRestart(),
         onKernel = { choosing = true },
         onConsole = console::start,
-        piReady = chat.ready,
+        piReady = piReady,
+        piStorage = chat.storage,
+        onStorage = ::selectStorage,
         onPiSettings = { editingPi = true },
-        onRoam = { roam.start(chat.connection) },
+        onRoam = { roam.start(chat.connection, chat.files) },
         example = example,
         code = currentScript(),
         pageUrl = pageUrl,
@@ -378,6 +399,8 @@ private fun Editor(
     onKernel: () -> Unit = {},
     onConsole: (ConsoleKind) -> Unit = {},
     piReady: Boolean = true,
+    piStorage: PiStorage = PiStorage.Disk,
+    onStorage: (PiStorage) -> Unit = {},
     onPiSettings: () -> Unit = {},
     onRoam: () -> Unit = {},
     onSelect: (Example) -> Unit = {},
@@ -483,7 +506,12 @@ private fun Editor(
                     }
                 }
             }
-            Text(stringResource(example.hint), style = type.bodyMedium, color = colors.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(example.hint), Modifier.weight(1f), style = type.bodyMedium, color = colors.onSurfaceVariant)
+                if (example.tab == Example.PiAi) {
+                    PiStorageMenu(piStorage, enabled = !running && piReady, onSelect = onStorage)
+                }
+            }
             if (example == Example.Dom) {
                 OutlinedTextField(
                     value = pageUrl,
@@ -514,7 +542,7 @@ private fun Editor(
                 TextButton(enabled = !running, colors = actionColors, onClick = onReset) {
                     Text(stringResource(R.string.reset))
                 }
-                Button(onClick = {
+                Button(enabled = example.tab != Example.PiAi || piReady, onClick = {
                     focus.clearFocus()
                     onRun()
                 }) {

@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.eitanliu.javascript.NodeStorage
 import com.eitanliu.javascript.SandboxConnectionException
 import com.eitanliu.javascript.sample.theme.SampleTheme
 import com.eitanliu.javascript.webview.WebPage
@@ -49,7 +50,7 @@ class RoamViewModel(private val app: Application) : AndroidViewModel(app) {
         private set
     private var task: Job? = null
 
-    fun start(connection: PiConnection = PiConnection()) {
+    fun start(connection: PiConnection = PiConnection(), files: NodeStorage = NodeStorage.Disk) {
         val previous = task
         close()
         visible = true
@@ -57,7 +58,7 @@ class RoamViewModel(private val app: Application) : AndroidViewModel(app) {
         task = viewModelScope.launch {
             try {
                 previous?.join()
-                server = RoamServer.start(app, connection)
+                server = RoamServer.start(app, connection, files = files)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SandboxConnectionException) {
@@ -79,7 +80,14 @@ class RoamViewModel(private val app: Application) : AndroidViewModel(app) {
 }
 
 @Composable
-fun RoamPage(model: RoamViewModel, connection: PiConnection, onSettings: () -> Unit) {
+fun RoamPage(
+    model: RoamViewModel,
+    connection: PiConnection,
+    files: NodeStorage,
+    enabled: Boolean,
+    onStorage: (PiStorage) -> Unit,
+    onSettings: () -> Unit,
+) {
     val context = LocalContext.current
     val service = model.server
     var web by remember(service) { mutableStateOf<WebView?>(null) }
@@ -99,7 +107,10 @@ fun RoamPage(model: RoamViewModel, connection: PiConnection, onSettings: () -> U
     }
     BackHandler(onBack = model::close)
     val message = model.failure ?: failure?.let { stringResource(R.string.failure, it) }
-    RoamContent(web, service != null, message, model::close, { model.start(connection) }, onSettings)
+    RoamContent(
+        web, service != null, message, model::close,
+        { model.start(connection, files) }, onSettings, files.mode, enabled, onStorage,
+    )
 }
 
 @Composable
@@ -110,13 +121,17 @@ private fun RoamContent(
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onSettings: () -> Unit,
+    storage: PiStorage,
+    enabled: Boolean,
+    onStorage: (PiStorage) -> Unit,
 ) {
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding()) {
             Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ActionIconButton(R.drawable.ic_arrow_back, R.string.console_back, onClick = onBack)
                 Text(stringResource(R.string.pi_roam), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, onClick = onSettings)
+                PiStorageMenu(storage, enabled, roam = true, onSelect = onStorage)
+                ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, enabled = enabled, onClick = onSettings)
             }
             if (web != null) {
                 AndroidView(
@@ -149,5 +164,5 @@ private fun RoamContent(
 @Preview
 @Composable
 private fun RoamPreview() {
-    SampleTheme { RoamContent(null, false, null, {}, {}, {}) }
+    SampleTheme { RoamContent(null, false, null, {}, {}, {}, PiStorage.Disk, true, {}) }
 }

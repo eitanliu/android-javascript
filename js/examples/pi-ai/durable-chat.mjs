@@ -7,7 +7,7 @@ import { openNodeJsonlStorage } from '@earendil-works/pi-durable/storage/jsonl/n
 import { provider } from './chat.mjs'
 import { installArithmetic } from './durable.mjs'
 
-// 应用直接重开同一磁盘目录。可选快照输入供隔离测试和跨环境对照使用。
+// 应用直接重开同一授权目录。可选快照输入供隔离测试和跨环境对照使用。
 async function openStorage(directory, history, context) {
   if (!directory) return new MemoryStorage()
   await mkdir(directory, { recursive: true })

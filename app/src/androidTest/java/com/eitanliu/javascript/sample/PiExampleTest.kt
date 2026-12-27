@@ -34,6 +34,52 @@ class PiExampleTest {
 
     private suspend fun example(item: Example, code: String = item.code) = runExample(context, item, code, directory)
 
+    // 三个入口共用当前存储，切换不复制历史、不移除密钥，重开进程只恢复磁盘记录。
+    @Test
+    fun switchStorage() = runBlocking {
+        val settings = PiSettings(context, preferences, directory)
+        val connection = PiConnection("https://example.com/v1", "temporary-key", "model", PiProtocol.Responses)
+        val chat = PiChatViewModel()
+        chat.restore(settings)
+        assertEquals(PiStorage.Disk, chat.storage)
+        chat.save(settings, connection)
+        chat.state.lines.add(PiLine(R.string.pi_user, "disk"))
+        chat.state.save()
+        chat.select(settings, PiStorage.Memory)
+        assertTrue(chat.state.lines.isEmpty())
+        assertTrue(chat.connection.sameAs(connection))
+        chat.state.lines.add(PiLine(R.string.pi_user, "memory"))
+        chat.state.save()
+        assertEquals("memory", chat.state.records?.load()?.lines?.single()?.text)
+        val restarted = PiChatViewModel()
+        restarted.restore(settings)
+        assertTrue(restarted.connection.sameAs(connection))
+        assertEquals(PiStorage.Memory, restarted.storage)
+        assertTrue(restarted.state.lines.isEmpty())
+        restarted.select(settings, PiStorage.Disk)
+        assertEquals("disk", restarted.state.lines.single().text)
+        restarted.select(settings, PiStorage.Memory)
+        restarted.save(settings, null)
+        assertEquals(PiStorage.Memory, settings.storage())
+        assertTrue(settings.read().apiKey.isEmpty())
+    }
+
+    // 相同的应用脚本在临时卷连续运行，包含两次打开存储的日志恢复、SQLite 与默认 Worker。
+    @Test
+    fun runInMemory() = runBlocking {
+        val settings = PiSettings(context, preferences, directory)
+        val chat = PiChatViewModel()
+        chat.restore(settings)
+        chat.select(settings, PiStorage.Memory)
+        suspend fun run(item: Example, source: String = item.code) = runExample(context, item, source, directory, chat.files)
+        assertEquals("assistant · done\nEcho · Pi Durable", run(Example.PiDurable))
+        assertEquals("42 + 1 = 43\n42 × 2 = 84", run(Example.PiRecovery))
+        assertEquals("SQLite · done\n47 → 84", run(Example.PiSqlite))
+        assertEquals("multiply · ok\n42", run(Example.CodeMode))
+        assertEquals("42", run(Example.CodeMode, "text(load('product'))"))
+        assertTrue(directory.list().orEmpty().isEmpty())
+    }
+
     // 用户改动可在全新编辑器恢复。还原默认脚本时仅删除当前示例的草稿。
     @Test
     fun restoreEditedExamples() = runBlocking {

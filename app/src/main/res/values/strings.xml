@@ -26,6 +26,13 @@
     <string name="node">Node.js</string>
     <string name="pi_ai">Pi AI</string>
     <string name="pi_roam">Pi Roam</string>
+    <string name="pi_storage">会话存储</string>
+    <string name="pi_disk">磁盘</string>
+    <string name="pi_memory">内存</string>
+    <string name="pi_disk_hint">重启后继续原会话</string>
+    <string name="pi_memory_hint">临时会话，不覆盖磁盘记录</string>
+    <string name="pi_storage_note">三个 Pi 入口共用。切换会丢弃临时会话，连接和工作目录不变。</string>
+    <string name="pi_storage_roam_note">切换会重启 Roam，丢弃临时会话。共用连接和工作目录不变。</string>
     <string name="roam_starting">正在启动本机服务并加载插件…</string>
     <string name="roam_opening">正在打开本机网页…</string>
     <string name="roam_retry">重新启动</string>
@@ -108,6 +115,7 @@
     <string name="pi_ready">开始对话</string>
     <string name="pi_ready_hint">回复会逐段显示。试试工具示例，查看模型如何调用本地乘法工具。</string>
     <string name="pi_durable_ready">会话记录保存在应用私有目录。开启 Code Mode 后，模型可以在内置沙箱中调用乘法工具。</string>
+    <string name="pi_durable_temporary">会话记录仅在内存中保留。开启 Code Mode 后，模型可以在内置沙箱中调用乘法工具。</string>
     <string name="pi_prompt">输入消息</string>
     <string name="pi_use_tool">乘法工具</string>
     <string name="pi_tool_example">工具示例</string>

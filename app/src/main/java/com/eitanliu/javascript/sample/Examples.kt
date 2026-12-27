@@ -1,13 +1,12 @@
 package com.eitanliu.javascript.sample
 
 import android.content.Context
-import android.util.AtomicFile
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import com.eitanliu.javascript.FileAccess
 import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.NodeProject
+import com.eitanliu.javascript.NodeStorage
 import com.eitanliu.javascript.SessionOptions
 import com.eitanliu.javascript.webview.PageEngine
 import com.eitanliu.javascript.webview.WebPage
@@ -149,33 +148,32 @@ enum class Example(val title: Int, val hint: Int, val code: String) {
 
 suspend fun piModules(context: Context) = NodeProject.load(context.assets, "pi-ai")
 
-private suspend fun exampleDirectory(root: File, example: Example) = withContext(Dispatchers.IO) {
-    val directory = root.resolve(example.name)
-    check(directory.isDirectory || directory.mkdirs())
-    directory
-}
-
 /** 挂起凭据与实际日志一起保留。前一次中断时优先恢复原任务，不再提交相同计算。 */
-private suspend fun runDurable(context: Context, code: String, example: Example, root: File) = withContext(Dispatchers.IO) {
-    val directory = exampleDirectory(root, example)
-    val pending = AtomicFile(directory.resolve("pending.json"))
+private suspend fun runDurable(
+    context: Context,
+    code: String,
+    example: Example,
+    directory: File,
+    files: NodeStorage,
+) = withContext(Dispatchers.IO) {
+    val pending = directory.resolve("pending.json")
     val options = SessionOptions(
         modules = piModules(context),
-        fileAccess = FileAccess(directory, writable = true),
+        fileAccess = files.writableDirectory(directory),
     )
     JavaScriptRuntime.connect(context).use { runtime ->
-        val ticket = if (pending.baseFile.isFile) {
-            Json.parseToJsonElement(pending.readFully().decodeToString())
-        } else runtime.openSession(options).use { session ->
+        val ticket = files.read(pending)?.let { Json.parseToJsonElement(it.decodeToString()) } ?: runtime.openSession(options).use { session ->
             val id = UUID.randomUUID().toString()
             val input = if (example == Example.PiSqlite) {
                 "park('/session.sqlite', { storage: 'sqlite', requestId: '$id' })"
             } else "park('/state', { requestId: '$id' })"
             val output = session.execute("import { park } from './recovery.mjs'; await $input")
-            Json.parseToJsonElement(output).jsonObject.getValue("ticket").also { pending.writeText(it.toString()) }
+            Json.parseToJsonElement(output).jsonObject.getValue("ticket").also {
+                files.write(pending, it.toString().encodeToByteArray())
+            }
         }
         val resumed = options.copy(functions = mapOf("ticket" to { ticket }))
-        runtime.openSession(resumed).use { session -> session.execute(code) }.also { pending.delete() }
+        runtime.openSession(resumed).use { session -> session.execute(code) }.also { files.delete(pending) }
     }
 }
 
@@ -192,7 +190,9 @@ suspend fun runExample(
     example: Example,
     code: String,
     storage: File = File(context.noBackupFilesDir, "pi/examples"),
+    files: NodeStorage = NodeStorage.Disk,
 ): String {
+    val directory = storage.resolve(example.name)
     val options = when (example) {
         Example.Sandbox -> SessionOptions(functions = mapOf("echo" to { args -> args.first() }))
         Example.Node -> SessionOptions(
@@ -202,12 +202,12 @@ suspend fun runExample(
         Example.PiAi -> SessionOptions(modules = piModules(context), fileAccess = Workspace.access(context))
         Example.PiDurable -> SessionOptions(
             modules = piModules(context),
-            fileAccess = FileAccess(exampleDirectory(storage, example), writable = true),
+            fileAccess = withContext(Dispatchers.IO) { files.writableDirectory(directory) },
         )
-        Example.PiRecovery, Example.PiSqlite -> return runDurable(context, code, example, storage)
+        Example.PiRecovery, Example.PiSqlite -> return runDurable(context, code, example, directory, files)
         Example.CodeMode -> SessionOptions(
             modules = piModules(context),
-            fileAccess = FileAccess(exampleDirectory(storage, example), writable = true),
+            fileAccess = withContext(Dispatchers.IO) { files.writableDirectory(directory) },
             functions = mapOf("script" to { JsonPrimitive(code) }),
         )
         Example.Dom -> error("DOM requires a page")

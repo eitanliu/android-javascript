@@ -117,6 +117,8 @@ runtime.openSession(SessionOptions(fileAccess = FileAccess(dataDir))).use { sess
 
 消息端口等待期间，其他事件仍可执行。动态生成的代码、无法追踪的别名和要求即时返回的同步回调可能无法转换，详见[同步调用条件与逐项限制](docs/NODE_API_144.md)。要在会话内直接同步读写，可使用 `SessionOptions(modules = NodeProject.load(projectDir), memoryFileSystem = true)`。虚拟目录由项目内容初始化，写入默认只保留在当前会话。需要同时访问磁盘时，可用 `fileAccess` 和 `fileMount = "/work"` 将授权目录挂到空的 `/work`。 多个目录可用 `fileMounts` 分别授权，详见[文件与 SQLite](docs/NODE_MODULES.md)。
 
+需要切换存储时，为 `SessionOptions` 或 `ScriptCommand` 传入 `fileAccess = storage.writableDirectory(dir)`。`storage` 默认可用 `NodeStorage.Disk`，改用 `NodeStorage(NodeStorage.Mode.Memory)` 并复用该实例即可在内存中连续打开同一目录。两种存储相互独立，切换请重新打开会话。
+
 进程相关权限默认关闭。通过 `ProcessAccess(identity = true)` 读取宿主应用自身的用户、组和补充组，或用 `ProcessAccess(resources = true)` 读取应用进程、主线程和 Java 堆统计。
 
 仅向可信脚本单独授予变更权限，例如 `SessionOptions(processAccess = ProcessAccess(changePriority = true))`。changePriority 可修改应用主线程的 nice 值，changeIdentity 允许请求修改应用自身的用户或组。实际变更受 Android 权限约束，可能影响同一应用的其他会话，关闭后不会自动还原。普通应用不能借此获得额外系统权限。详见[逐项行为和数据来源](docs/NODE_API_144.md)。
@@ -229,9 +231,9 @@ Gecko 提供页面与 DOM，不实现 AndroidX JavaScriptEngine 的独立沙箱�
 
 在「Pi AI」点击「连接设置」，选择协议并填写 Base URL、API Key 和模型。普通对话、Durable 和 Roam 共用一份连接配置，重启后自动恢复。密钥明文保存在应用私有的 Android 偏好中，可在设置中清除。进入「在线对话」发送消息，或用「工具示例」查看乘法调用和结果回传。「运行」执行无需密钥的离线示例。
 
-在「Pi AI」的示例菜单选择「Pi Durable」提交消息并读取助手记录，选择「挂起与恢复」或「SQLite 恢复」在新会话中接续工具任务，选择「Code Mode」在默认 Worker 的内置 QuickJS 沙箱中执行可编辑代码。普通对话、Durable 日志、SQLite 和 Code Mode 状态分别保存到磁盘。进入「Durable 对话」可用同一份连接配置测试真实模型、流式回复和嵌套工具。原生 Node.js 与 Android 双向恢复及复测命令见 [Pi Durable 接入说明](docs/PI_AI.md)。
+在「Pi AI」的示例菜单选择「Pi Durable」提交消息并读取助手记录，选择「挂起与恢复」或「SQLite 恢复」在新会话中接续工具任务，选择「Code Mode」在默认 Worker 的内置 QuickJS 沙箱中执行可编辑代码。普通对话、Durable 日志、SQLite 和 Code Mode 状态默认保存到磁盘。点击「磁盘」可切换到共用的临时内存卷。切回磁盘时恢复原记录，临时数据随之释放。进入「Durable 对话」可用同一份连接配置测试真实模型、流式回复和嵌套工具。原生 Node.js 与 Android 双向恢复及复测命令见 [Pi Durable 接入说明](docs/PI_AI.md)。
 
-选择「Pi AI → 示例菜单 → Pi Roam」启动本机服务并进入官方网页。工作文件直接读写「Node.js → 工作目录」中选定的目录。退出示例后服务停止，工作文件、偏好和会话数据库保留。重开后可以从侧栏继续原会话。服务端、插件、独立 Worker 和 WebView 的双端测试见 [Pi Roam 运行说明](docs/PI_ROAM.md)。
+选择「Pi AI → 示例菜单 → Pi Roam」启动本机服务并进入官方网页。工作文件直接读写「Node.js → 工作目录」中选定的目录。切换存储会重启服务，连接配置和工作目录不变。退出示例后服务停止。重开后可以从侧栏继续原会话。服务端、插件、独立 Worker 和 WebView 的双端测试见 [Pi Roam 运行说明](docs/PI_ROAM.md)。
 
 主分支与 `sqlite-wasm` 使用官方 SQLite WASM，支持 `node:sqlite` 的同步语句和回调。文件写入在脚本交付结果前完成。独立的 `sqlite-native` 分支使用宿主 SQLite 实时访问文件。选型、共享内存和同步调用限制见 [Worker 与 SQLite 双端对照](docs/WORKER_SQLITE.md)。
 

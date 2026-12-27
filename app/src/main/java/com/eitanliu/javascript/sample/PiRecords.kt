@@ -1,6 +1,7 @@
 package com.eitanliu.javascript.sample
 
 import android.util.AtomicFile
+import com.eitanliu.javascript.NodeStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -20,17 +21,20 @@ class PiRecords(
     root: File,
     connection: PiConnection,
     durable: Boolean,
+    private val storage: NodeStorage = NodeStorage.Disk,
 ) {
     private val id = MessageDigest.getInstance("SHA-256")
         .digest(connection.fields().toString().encodeToByteArray()).toHexString()
     val directory = root.resolve(id).resolve(if (durable) "durable" else "chat")
-    private val display = AtomicFile(directory.resolve("messages.json"))
+    private val display = directory.resolve("messages.json")
     private val roles = mapOf(
         "user" to R.string.pi_user,
         "assistant" to if (durable) R.string.pi_durable else R.string.pi_ai,
         "tool" to R.string.pi_tool_done,
         "status" to 0,
     )
+
+    fun files() = storage.writableDirectory(directory)
 
     suspend fun save(history: JsonArray, lines: List<PiLine>, useTool: Boolean) = withContext(Dispatchers.IO) {
         val value = buildJsonObject {
@@ -44,12 +48,12 @@ class PiRecords(
                 })
             })
         }
-        display.writeText(value.toString())
+        storage.write(display, value.toString().encodeToByteArray())
     }
 
     suspend fun load(): SavedConversation? = withContext(Dispatchers.IO) {
-        if (!display.baseFile.isFile) return@withContext null
-        val value = Json.parseToJsonElement(display.readFully().decodeToString()).jsonObject
+        val bytes = storage.read(display) ?: return@withContext null
+        val value = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
         val lines = value.getValue("lines").jsonArray.map { item ->
             val line = item.jsonObject
             PiLine(
@@ -63,10 +67,8 @@ class PiRecords(
 
     /** 新对话切换整个目录，避免显示已清空而下次提交又接回旧的 Durable 日志。 */
     suspend fun startNew() = withContext(Dispatchers.IO) {
-        if (directory.exists()) {
-            val previous = File(directory.parentFile, directory.name + "-" + System.currentTimeMillis())
-            check(directory.renameTo(previous)) { "Cannot archive conversation" }
-        }
+        val previous = File(directory.parentFile, directory.name + "-" + System.currentTimeMillis())
+        storage.moveDirectory(directory, previous)
     }
 }
 

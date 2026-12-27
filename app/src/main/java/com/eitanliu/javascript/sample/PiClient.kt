@@ -2,7 +2,6 @@ package com.eitanliu.javascript.sample
 
 import android.content.Context
 import android.content.res.Resources
-import com.eitanliu.javascript.FileAccess
 import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.NetworkAccess
 import com.eitanliu.javascript.SandboxConnectionException
@@ -119,9 +118,7 @@ class PiClient(private val context: Context) {
     ): JsonObject {
         val network = connection.network()
         val log = if (action == "durable") withContext(Dispatchers.IO) {
-            val folder = (records ?: PiSettings(context).records(connection, true)).directory
-            check(folder.isDirectory || folder.mkdirs())
-            FileAccess(folder, writable = true)
+            (records ?: PiSettings(context).records(connection, true)).files()
         } else null
         val options = SessionOptions(
             modules = piModules(context),

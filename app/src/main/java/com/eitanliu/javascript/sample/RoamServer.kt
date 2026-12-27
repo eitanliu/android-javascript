@@ -6,6 +6,7 @@ import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.JavaScriptSession
 import com.eitanliu.javascript.ListenEndpoint
 import com.eitanliu.javascript.NodeProject
+import com.eitanliu.javascript.NodeStorage
 import com.eitanliu.javascript.ProcessAccess
 import com.eitanliu.javascript.ScriptCommand
 import com.eitanliu.javascript.SessionOptions
@@ -31,6 +32,8 @@ class RoamServer private constructor(
             context: Context,
             connection: PiConnection = PiConnection(),
             storage: File = File(context.noBackupFilesDir, "pi/roam"),
+            files: NodeStorage = NodeStorage.Disk,
+            workspace: FileAccess? = null,
             onConsole: (String) -> Unit = {},
         ): RoamServer {
             val profile = connection.takeIf { it.model.isNotBlank() }
@@ -45,13 +48,11 @@ class RoamServer private constructor(
                 }
             }
             val worker = NodeProject.load(assets, "pi-roam/worker")
-            val directory = Workspace.access(context)
-            val workers = withContext(Dispatchers.IO) {
-                val dir = storage.resolve("roam/workers")
-                check(dir.isDirectory || dir.mkdirs())
-                FileAccess(dir, writable = true, changeMode = true)
+            val directory = workspace ?: Workspace.access(context)
+            val (state, workers) = withContext(Dispatchers.IO) {
+                files.writableDirectory(storage, links = true, changeMode = true) to
+                    files.writableDirectory(storage.resolve("roam/workers"), changeMode = true)
             }
-            val state = FileAccess(storage, writable = true, links = true, changeMode = true)
             val runtime = JavaScriptRuntime.connect(context)
             try {
                 val children = runtime.scriptProcesses { request ->

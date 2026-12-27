@@ -1,6 +1,7 @@
 package com.eitanliu.javascript.sample
 
 import androidx.test.platform.app.InstrumentationRegistry
+import com.eitanliu.javascript.NodeStorage
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
@@ -124,12 +125,24 @@ class RoamTest {
         }
     }
 
+    // 临时授权跨服务重开，工作目录仍是实盘，数据库不写入应用目录。
+    @Test
+    fun temporarySessionWorker() = runBlocking {
+        val files = NodeStorage(PiStorage.Memory)
+        checkWorkerStorage(files)
+        assertTrue(directory.list().orEmpty().isEmpty())
+    }
+
     // 新建和重开同一会话都必须收到官方 Worker 就绪回执，并能重载和退出。
     @Test
     fun startSessionWorker() = runBlocking {
+        checkWorkerStorage(NodeStorage.Disk)
+    }
+
+    private suspend fun checkWorkerStorage(files: NodeStorage) {
         withTimeout(90000) {
             val failed = AtomicBoolean()
-            suspend fun checkWorker(id: String? = null) = RoamServer.start(context, storage = directory) { line ->
+            suspend fun checkWorker(id: String? = null) = RoamServer.start(context, storage = directory, files = files) { line ->
                 if (line.contains("plugins failed") || line.contains("its close did not finish")) failed.set(true)
             }.use { server ->
                 val result = server.session.execute(
@@ -154,9 +167,8 @@ class RoamTest {
                 result
             }
             val sessionId = checkWorker()
-            assertTrue(directory.resolve("roam/workers/$sessionId/store.sqlite").length() > 0)
+            assertTrue(files.read(directory.resolve("roam/workers/$sessionId/store.sqlite"))?.isNotEmpty() == true)
             assertEquals(sessionId, checkWorker(sessionId))
         }
-        Unit
     }
 }

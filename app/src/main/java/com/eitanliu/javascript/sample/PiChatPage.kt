@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
+import com.eitanliu.javascript.NodeStorage
 import com.eitanliu.javascript.sample.theme.SampleTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -64,14 +65,32 @@ class PiChatViewModel : ViewModel() {
         private set
     val state = PiChatState { connection }
     val durable = PiChatState(durable = true) { connection }
+    var files by mutableStateOf(NodeStorage.Disk)
+        private set
+    val storage get() = files.mode
     var ready by mutableStateOf(false)
+        private set
+    var switching by mutableStateOf(false)
         private set
 
     suspend fun restore(settings: PiSettings) {
         if (ready) return
+        files = NodeStorage(settings.storage())
         configure(settings.read())
         openChats(settings)
         ready = true
+    }
+
+    suspend fun select(settings: PiSettings, next: PiStorage) {
+        if (!ready || switching || storage == next || state.task != null || durable.task != null) return
+        switching = true
+        try {
+            settings.select(next)
+            files = NodeStorage(next)
+            openChats(settings)
+        } finally {
+            switching = false
+        }
     }
 
     suspend fun save(settings: PiSettings, next: PiConnection?) {
@@ -83,7 +102,7 @@ class PiChatViewModel : ViewModel() {
 
     private suspend fun openChats(settings: PiSettings) {
         for (chat in listOf(state, durable)) {
-            val records = if (connection.model.isEmpty()) null else settings.records(connection, chat.durable)
+            val records = if (connection.model.isEmpty()) null else settings.records(connection, chat.durable, files)
             try {
                 chat.open(records)
             } catch (error: CancellationException) {
@@ -117,8 +136,10 @@ class PiChatState(val durable: Boolean = false, private val current: () -> PiCon
 
     suspend fun open(store: PiRecords?) {
         records = store
-        val saved = store?.load() ?: return
         lines.clear()
+        history = JsonArray(emptyList())
+        useTool = false
+        val saved = store?.load() ?: return
         lines.addAll(saved.lines)
         history = saved.history
         useTool = saved.useTool
@@ -138,6 +159,9 @@ class PiChatState(val durable: Boolean = false, private val current: () -> PiCon
 fun PiChatPage(
     state: PiChatState,
     scope: CoroutineScope = rememberCoroutineScope(),
+    storage: PiStorage = PiStorage.Disk,
+    available: Boolean = true,
+    onStorage: (PiStorage) -> Unit = {},
     onSettings: () -> Unit = {},
     onBack: () -> Unit,
 ) {
@@ -159,7 +183,7 @@ fun PiChatPage(
 
     fun send() {
         val prompt = state.prompt.trim()
-        if (!ready || state.task != null || prompt.isEmpty()) return
+        if (!available || !ready || state.task != null || prompt.isEmpty()) return
         focus.clearFocus()
         state.prompt = ""
         state.lines.add(PiLine(R.string.pi_user, prompt))
@@ -238,11 +262,12 @@ fun PiChatPage(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                PiStorageMenu(storage, enabled = available && !running, onSelect = onStorage)
                 if (ready) {
                     ActionIconButton(
                         R.drawable.ic_new_chat,
                         R.string.pi_new,
-                        enabled = !running && state.lines.isNotEmpty(),
+                        enabled = available && !running && state.lines.isNotEmpty(),
                         onClick = {
                             val task = scope.launch(start = CoroutineStart.LAZY) {
                                 try {
@@ -260,7 +285,7 @@ fun PiChatPage(
                             task.start()
                         },
                     )
-                    ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, enabled = !running, onClick = onSettings)
+                    ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, enabled = available && !running, onClick = onSettings)
                 }
             }
             if (ready && !wide) {
@@ -284,6 +309,7 @@ fun PiChatPage(
                                 stringResource(
                                     when {
                                         !ready -> R.string.pi_setup_hint
+                                        state.durable && storage == PiStorage.Memory -> R.string.pi_durable_temporary
                                         state.durable -> R.string.pi_durable_ready
                                         else -> R.string.pi_ready_hint
                                     },
@@ -291,7 +317,7 @@ fun PiChatPage(
                                 style = type.bodyLarge, color = colors.onSurfaceVariant,
                             )
                             if (!ready) {
-                                Button(onClick = onSettings) { Text(stringResource(R.string.pi_setup)) }
+                                Button(enabled = available, onClick = onSettings) { Text(stringResource(R.string.pi_setup)) }
                             }
                         }
                     }
@@ -355,7 +381,7 @@ fun PiChatPage(
                         state.prompt = resources.getString(if (state.durable) R.string.pi_code_prompt else R.string.pi_tool_prompt)
                     }) { Text(stringResource(R.string.pi_tool_example)) }
                     FilledIconButton(
-                        enabled = running || state.prompt.isNotBlank(),
+                        enabled = running || available && state.prompt.isNotBlank(),
                         onClick = { if (running) state.task?.cancel() else send() },
                     ) {
                         Icon(
