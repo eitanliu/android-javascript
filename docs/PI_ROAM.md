@@ -24,6 +24,21 @@
 | 连接与对话 | Android 上用官方提供程序接口分别检查 Chat Completions、Responses、Anthropic Messages 的模型、地址和凭据。网页使用项目配置的 `deepseek-flash` 和 Anthropic Messages，发送问题后收到 `42`。强制停止后重新进入编程页，从侧栏打开原会话，能看到原问题、回复和模型 |
 | 打包 | [准备脚本](../js/examples/pi-roam/prepare.mjs)在构建机调用官方插件和网页构建接口，保留原始模块与分开的插件产物。Debug 和 Release 示例的 `assets/pi-roam/` 均含 1171 个服务模块文件、216 个 Worker 文件、630 个资源文件及索引与许可。发布 AAR 不携带这些文件 |
 
+## 真实流式对话与恢复
+
+2026-12-27 使用项目配置和 `deepseek-flash`，在 Node.js 26.15.1 和 API 35 arm64 系统 JavaScriptEngine 运行[同一份会话测试](../js/examples/pi-roam/test/assets/roam-conversation.mjs)。测试通过 Roam 官方服务、会话 Worker 和网页使用的 `AgentConversation` 提交消息并订阅视图。表中是同一段长文本在完整答案到达前观察到的不同前缀数，不按网络分块或 Token 计数。
+
+| 协议 | 原生磁盘 | Android 磁盘 | Android 内存 |
+| --- | --- | --- | --- |
+| Responses | 5 | 2 | 4 |
+| Anthropic Messages | 5 | 7 | 8 |
+
+六组都按顺序收到前缀，最终文本与原文一致。接着让模型通过 `read` 读取独立工作目录的 `proof.txt`。提示中没有文件内的随机八位数。每组恰好一次调用和一次成功的匹配回执，回复与文件一致。
+
+删除文件后，用原会话编号和主对话编号重新打开。两种磁盘环境均更换进程，[Android 内存模式](../app/src/androidTest/java/com/eitanliu/javascript/sample/RoamLiveTest.kt)在同一进程复用存储实例，重建服务和 Worker。六组都读回 7 条历史消息，模型在没有再次调用工具的情况下复述了原数字。内存卷不能跨进程恢复，切回磁盘不会合并两份会话。
+
+短回答可能看不到中间文本。首次短文对照中 Android Responses 只观察到完整结果。锁定版本的[生成进度](https://github.com/earendil-works/pi/blob/145f6b3a1f9239e82e587ad60a17290227ae1b55/packages/durable/src/harness/generation.ts)默认按 100 毫秒间隔提交，中间更新次数随响应速度和调度变化。另有一次原生启动在创建会话前超时，重新启动后通过。
+
 ## 平台差异
 
 | 项目 | Android 行为 |
@@ -34,8 +49,16 @@
 | 设备文件 | `/home` 和 `/state` 分别映射工作目录和当前会话存储目录。独立的内存卷用于同步加载 npm 模块、临时本地套接字和运行时提供的 `models.json`。未授予任意系统命令、SSH、原生扩展或常驻终端服务权限 |
 | SQLite | 同步语句在 SQLite WASM 中执行。搜索插件从动态脚本同步开库，启动时预先打开当前存储中的数据库以供复用。磁盘模式下 SQL 提交后写回主库，交付 IPC 和网络数据前等待写入。没有跨进程事务锁，无法保证强制中断时尚未写完的修改 |
 | 构建与扩展 | 设备直接使用固定版本的插件和网页产物。未验证在设备上安装第三方插件、重新编译插件源文件或更新发行包 |
-| 模型与服务 | 共用的密钥明文保存在 Android 私有偏好中。服务启动时按官方格式生成临时 `models.json`，不把该文件复制到工作区。真实网页推理验证了 Anthropic Messages，另外两种协议在 Roam 中验证了配置解析 |
+| 模型与服务 | 共用的密钥明文保存在 Android 私有偏好中。服务启动时按官方格式生成临时 `models.json`，不把该文件复制到工作区。Responses、Anthropic Messages 在官方会话接口上验证真实推理，Anthropic Messages 另测过网页交互。Chat Completions 验证了配置解析 |
 
 ## 复测
 
 运行 `./gradlew :app:testPiRoam :app:assembleDebug :app:assembleDebugAndroidTest`。项目构建工具链使用 Node.js 24.24.0，安装时 npm 会提示上游要求 Node.js 26.15.1 或更高。基线复测只在启动 Worker 时去掉 Node.js 24 不识别的 `--managed-zone-memory`。用 Node.js 26.15.1 在 `js/examples/pi-roam` 执行 `npm test` 可保留上游全部默认启动参数。设备安装两个 APK 后运行 `RoamTest` 和 `RoamUiTest`。
+
+在根目录用 Node.js 26.15.1 执行以下[真实测试](../js/examples/pi-roam/test/live.mjs)。使用[本项目配置](AI本地代理配置.md)，每条命令默认测试两种协议，会消耗服务额度。可追加 `--api openai-responses` 或 `--api anthropic-messages` 只测一种。原生测试使用独立临时目录中的提供程序配置，结束后删除。设备测试使用调试管道和独立测试目录，不改应用的连接、工作目录或存储选择。
+
+```sh
+node js/examples/pi-roam/test/live.mjs --live
+node js/examples/pi-roam/test/live.mjs --live --device "$ANDROID_SERIAL"
+node js/examples/pi-roam/test/live.mjs --live --device "$ANDROID_SERIAL" --memory
+```

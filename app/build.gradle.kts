@@ -26,6 +26,7 @@ android {
         buildConfig = true
         compose = true
     }
+    sourceSets.getByName("androidTest").assets.directories.add("../js/examples/pi-roam/test/assets")
 }
 
 val nodeExecutable = rootProject.extra["nodeExecutable"] as File

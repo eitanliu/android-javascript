@@ -41,6 +41,7 @@ export async function openServer(directory, home, options = {}, configuration = 
     return { runner, session, release: () => hold.release() }
   }
   return {
+    host: server.runtime.host,
     port: server.port,
     version: version(),
     command,
