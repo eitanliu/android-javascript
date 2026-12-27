@@ -59,12 +59,17 @@ function getDefaultSettings() {
   return Object.assign(Object.create(null), NODE_HTTP2_DEFAULTS)
 }
 
-function getPackedSettings(settings) {
-  if (settings === undefined) return Buffer.alloc(0)
+export function validateSettings(settings) {
+  if (settings === undefined) return
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
     invalidArgumentType('settings', 'of type object', settings)
   }
   validate(settings)
+}
+
+function getPackedSettings(settings) {
+  if (settings === undefined) return Buffer.alloc(0)
+  validateSettings(settings)
   const values = { ...settings }
   const extra = new Map()
   // 与参考版本的扩展设置槽位对应。同一项同时有显式名称时，显式名称优先。

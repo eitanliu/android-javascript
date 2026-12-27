@@ -42,6 +42,35 @@ class Http2TransportTest {
         }
     }
 
+    // 同一个经过系统 TLS 认证的回环会话接收 ORIGIN，421 仅移除发出该请求时指定的来源。
+    @SdkSuppress(minSdkVersion = 29)
+    @Test
+    fun secureOriginSetAndMisdirectedRequest() = runBlocking(Dispatchers.IO) {
+        val (service, trust) = credentials()
+        val script = context.assets.open("system-only/http2-origins.cjs").bufferedReader().use { it.readText() }
+        val modules = mapOf("http2-origins.cjs" to script)
+        val listen = SocketAccess(listeners = setOf(ListenEndpoint(0, tlsContext = service.sslContext())))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(modules = modules, socketAccess = listen, timeoutMillis = 30000)).use { server ->
+                val port = server.execute(
+                    "globalThis.service = await require('./http2-origins.cjs').listen(); service.port",
+                ).toInt()
+                try {
+                    val connect = SocketAccess(
+                        endpoints = setOf(SocketEndpoint("127.0.0.1", port, Transport.TLS)),
+                        tlsTrustManager = trust.trustManager,
+                    )
+                    runtime.openSession(SessionOptions(modules = modules, socketAccess = connect, timeoutMillis = 30000)).use { client ->
+                        assertEquals("ok", client.execute("await require('./http2-origins.cjs').receive($port)"))
+                    }
+                    assertEquals("ok", server.execute("await service.result"))
+                } finally {
+                    server.execute("await service.close()")
+                }
+            }
+        }
+    }
+
     // 再用独立客户端核验服务端 HTTP/2 协商、双向流控和尾部字段，避免两端相同实现掩盖差异。
     @SdkSuppress(minSdkVersion = 29)
     @Test

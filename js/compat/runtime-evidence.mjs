@@ -101,6 +101,11 @@ export const runtimeEvidence = {
     'node:events.once': 'call',
     'node:process.nextTick': 'call',
   },
+  'parity-http2-extensions': {
+    ...paths('http2', 'call', 'connect createServer createSecureServer'),
+    'node:stream.duplexPair': 'call',
+    'node:events.once': 'call',
+  },
   'parity-http2-session': {
     ...paths('http2', 'call', 'connect performServerHandshake createServer createSecureServer'),
     'node:http2.connect[Symbol.for("nodejs.util.promisify.custom")]': 'call',

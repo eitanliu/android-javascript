@@ -4,6 +4,13 @@ import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 
 export function makeHttp2Streams(Duplex, api) {
+  // Node 24 保留优先级接口并按 DEP0194 提示一次，不再发送优先级帧或改变权重。
+  let warned = false
+  function warnPriority(message) {
+    if (warned || process.noDeprecation) return
+    warned = true
+    process.emitWarning(message, 'DeprecationWarning', 'DEP0194')
+  }
   const resetNames = new Map([
     'PROTOCOL_ERROR', 'INTERNAL_ERROR', 'FLOW_CONTROL_ERROR', 'SETTINGS_TIMEOUT', 'STREAM_CLOSED',
     'FRAME_SIZE_ERROR', 'REFUSED_STREAM', 'COMPRESSION_ERROR', 'CONNECT_ERROR', 'ENHANCE_YOUR_CALM',
@@ -45,7 +52,7 @@ export function makeHttp2Streams(Duplex, api) {
       const state = this._localEnd ? this._remoteEnd ? 7 : 5 : this._remoteEnd ? 6 : 2
       return {
         state, localClose: Number(this._localEnd), remoteClose: Number(this._remoteEnd),
-        localWindowSize: this._recvWindow, weight: this._weight ?? 16, sumDependencyWeight: 0,
+        localWindowSize: this._recvWindow, weight: 16, sumDependencyWeight: 0,
       }
     }
 
@@ -200,6 +207,13 @@ export function makeHttp2Streams(Duplex, api) {
     }
   }
 
+  function deprecated(options) {
+    warnPriority('http2Stream.priority is longer supported after priority signalling was deprecated in RFC 9113')
+    if (this.destroyed) throw h2Error('ERR_HTTP2_INVALID_STREAM', 'The stream has been destroyed')
+  }
+  constructorNames({ deprecated })
+  Http2Stream.prototype.priority = deprecated
+
   class ClientHttp2Stream extends Http2Stream {}
 
   class ServerHttp2Stream extends Http2Stream {
@@ -241,5 +255,5 @@ export function makeHttp2Streams(Duplex, api) {
   }
 
   constructorNames({ Http2Stream, ClientHttp2Stream, ServerHttp2Stream })
-  return { ClientHttp2Stream, ServerHttp2Stream }
+  return { ClientHttp2Stream, ServerHttp2Stream, warnPriority }
 }

@@ -5,6 +5,8 @@ import { constructorNames } from './properties'
 import { PREFACE, FRAME, FLAGS, frame, FrameDecoder, HeaderCodec, headersFrames } from './http2-frames'
 import { h2Error, incomingFields, outgoingFields } from './http2-fields'
 import { makeHttp2Streams } from './http2-stream'
+import { altService, originFields, parseOrigins } from './http2-origins'
+import { validateSettings } from './http2-settings'
 
 const bound = new WeakSet()
 const maximumWindow = 0x7fffffff
@@ -59,7 +61,7 @@ function sessionSocket(socket) {
 
 // 每条物理连接只绑定一个会话。网络访问、证书策略和监听权限沿用现有 net / tls 实现。
 export function createHttp2Transport(net, tls, api) {
-  const { ClientHttp2Stream, ServerHttp2Stream } = makeHttp2Streams(Stream.Duplex, api)
+  const { ClientHttp2Stream, ServerHttp2Stream, warnPriority } = makeHttp2Streams(Stream.Duplex, api)
   const defaults = {
     ...api.getDefaultSettings(), maxHeaderSize: 0xffffffff, maxHeaderListSize: 0xffffffff,
   }
@@ -86,6 +88,8 @@ export function createHttp2Transport(net, tls, api) {
     #timer
     #timeout = 0
     #serial = 0
+    #origins
+    #originLimit
 
     constructor(type, socket, options, target) {
       super()
@@ -98,6 +102,7 @@ export function createHttp2Transport(net, tls, api) {
       this.type = type
       this.#next = type ? 1 : 2
       this._target = target
+      this.#originLimit = options.maxOriginSetSize ?? 128
       this._strictFields = options.strictSingleValueFields ?? true
       this._local = { ...defaults }
       this._remote = { ...defaults }
@@ -124,6 +129,7 @@ export function createHttp2Transport(net, tls, api) {
         this.connecting = false
         if (type) this.#send(PREFACE)
         this.settings(options.settings ?? {})
+        if (!type && Array.isArray(options.origins)) this.origin(...options.origins)
         // 保持收到的数据片段顺序，也避免同步 Duplex 在一次写入中重入解码器。
         socket.on('data', data => queueMicrotask(() => {
           if (this.destroyed) return
@@ -158,6 +164,18 @@ export function createHttp2Transport(net, tls, api) {
       if (!this.destroyed) return this.#view ??= sessionSocket(this.#socket)
     }
     get pendingSettingsAck() { return this.#acks.length > 0 }
+    get originSet() {
+      if (this.encrypted && !this.destroyed) return [...this.#originSet()]
+    }
+    #originSet() {
+      if (!this.#origins) {
+        const { servername, remoteFamily, remoteAddress, remotePort } = this.#socket
+        const host = servername || (remoteFamily === 'IPv6' ? '[' + remoteAddress + ']' : remoteAddress)
+        const port = remotePort == null ? '' : ':' + remotePort
+        this.#origins = new Set([new URL('https://' + host + port).origin])
+      }
+      return this.#origins
+    }
     get localSettings() { return this.connecting || this.destroyed ? {} : { ...this._local } }
     get remoteSettings() { return this.connecting || this.destroyed ? {} : { ...this._remote } }
     get state() {
@@ -199,6 +217,7 @@ export function createHttp2Transport(net, tls, api) {
       if (!this.#socket.write(data)) this.#blocked = true
     }
     _writeFrame(type, flags, id, payload) {
+      if (type === FRAME.ALTSVC && id && !this.#streams.has(id)) return
       this.#send(frame(type, flags, id, payload))
     }
     _headers(id, fields, endStream, promisedStreamId) {
@@ -390,14 +409,31 @@ export function createHttp2Transport(net, tls, api) {
             stream.close(payload.readUInt32BE(0))
           } else if (this.#idle(id)) throw protocolError('RST_STREAM on idle stream')
           break
-        case FRAME.PRIORITY: {
-          const dependency = payload.readUInt32BE(0)
-          if ((dependency & maximumWindow) === id) stream?.close(1)
-          else {
-            const weight = payload[4] + 1
-            if (stream) stream._weight = weight
-            this.emit('priority', id, dependency & maximumWindow, weight, !!(dependency >>> 31))
+        case FRAME.PRIORITY:
+          // 与锁定版本的 nghttp2 一致，保留帧边界校验，不再交付旧优先级通知。
+          break
+        case FRAME.ALTSVC: {
+          if (!this.type || payload.length < 2 || id && !stream) break
+          const offset = payload.readUInt16BE(0) + 2
+          if (offset >= payload.length || (id ? offset !== 2 : offset === 2)) break
+          this.emit('altsvc', payload.toString('latin1', offset), payload.toString('latin1', 2, offset), id)
+          break
+        }
+        case FRAME.ORIGIN: {
+          // 明文连接忽略 ORIGIN。收到的来源只用于会话查询，不扩大网络授权。
+          if (!this.type || !this.encrypted || id || flags & 0x0f) break
+          const origins = parseOrigins(payload)
+          if (!origins) break
+          const known = this.#originSet()
+          for (const origin of origins) {
+            if (known.size >= this.#originLimit) {
+              this.destroy(h2Error('ERR_HTTP2_TOO_MANY_ORIGINS',
+                'The server sent more ORIGIN frames than the allowed number of ' + this.#originLimit))
+              return
+            }
+            known.add(origin)
           }
+          this.emit('origin', origins)
           break
         }
         case FRAME.GOAWAY:
@@ -425,7 +461,7 @@ export function createHttp2Transport(net, tls, api) {
       return id % 2 === this.type ? id >= this.#next : id > this.#last
     }
     #receiveHeaders(message, current) {
-      const { flags, streamId, payload, promisedStreamId, priority } = message
+      const { flags, streamId, payload, promisedStreamId } = message
       const push = promisedStreamId !== undefined
       const end = !push && !!(flags & FLAGS.END_STREAM)
       const id = push ? promisedStreamId : streamId
@@ -467,7 +503,6 @@ export function createHttp2Transport(net, tls, api) {
       if (opening) {
         stream = push ? new ClientHttp2Stream(this, id) : new ServerHttp2Stream(this, id)
         this.#streams.set(id, stream)
-        stream._weight = priority?.weight
         stream._inboundHeaders = headers
         stream.headRequest = headers[':method'] === 'HEAD'
         stream.endAfterHeaders = end
@@ -485,6 +520,10 @@ export function createHttp2Transport(net, tls, api) {
           if (status === 100) stream.emit('continue')
         } else {
           stream._response = true
+          if (status === 421 && this.encrypted) {
+            const request = stream.sentHeaders
+            this.#originSet().delete(request[':scheme'] + '://' + request[':authority'])
+          }
           stream._expect(headers)
           stream.endAfterHeaders = end
           stream.emit(id % 2 ? 'response' : 'push', headers, flags, raw)
@@ -617,6 +656,7 @@ export function createHttp2Transport(net, tls, api) {
   class ClientHttp2Session extends Http2Session {
     request(headers = {}, options) {
       const { endStream, waitForTrailers, signal } = settingsObject(options)
+      if (options && 'weight' in options) warnPriority('Priority signaling has been deprecated as of RFC 9113.')
       if (endStream !== undefined && typeof endStream !== 'boolean') {
         invalidArgumentType('options.endStream', 'of type boolean', endStream)
       }
@@ -646,7 +686,17 @@ export function createHttp2Transport(net, tls, api) {
     }
   }
 
-  class ServerHttp2Session extends Http2Session {}
+  class ServerHttp2Session extends Http2Session {
+    altsvc(alt, originOrStream) {
+      if (this.destroyed) throw invalidSession()
+      const { id, payload } = altService(alt, originOrStream)
+      this._writeFrame(FRAME.ALTSVC, 0, id, payload)
+    }
+    origin(...origins) {
+      if (this.destroyed) throw invalidSession()
+      if (origins.length) this._writeFrame(FRAME.ORIGIN, 0, 0, originFields(origins))
+    }
+  }
 
   function performServerHandshake(socket, options = {}) {
     sessionOptions(options)
@@ -660,6 +710,13 @@ export function createHttp2Transport(net, tls, api) {
       options = undefined
     }
     options = { ...sessionOptions(options) }
+    const limit = options.maxOriginSetSize
+    if (limit != null) {
+      if (typeof limit !== 'number') invalidArgumentType('options.maxOriginSetSize', 'of type number', limit)
+      if (!(limit >= 0)) {
+        throw h2Error('ERR_OUT_OF_RANGE', 'The value of "options.maxOriginSetSize" is out of range. It must be >= 0. Received ' + limit, RangeError)
+      }
+    }
     const url = typeof authority === 'string' ? new URL(authority) : authority
     if (!url || typeof url !== 'object') invalidArgumentType('authority', 'of type string or an instance of URL or Object', authority)
     const protocol = url.protocol || options.protocol || 'https:'
@@ -696,11 +753,13 @@ export function createHttp2Transport(net, tls, api) {
 
   function serverType(Base, secure) {
     return class extends Base {
+      #options
       constructor(options, handler) {
         const settings = { ...sessionOptions(options) }
         api.getPackedSettings(settings.settings)
         if (secure && !settings.ALPNCallback) settings.ALPNProtocols = ['h2']
         super(settings)
+        this.#options = settings
         this.timeout = 0
         this.on(secure ? 'secureConnection' : 'connection', socket => {
           if (secure && socket.alpnProtocol !== 'h2') {
@@ -723,6 +782,11 @@ export function createHttp2Transport(net, tls, api) {
           this.emit('session', session)
         })
         if (handler) this.on('request', handler)
+      }
+      updateSettings(settings) {
+        validateSettings(settings)
+        // 只更新新会话的初始设置。已建立的会话单独通过 session.settings 协商。
+        this.#options.settings = { ...this.#options.settings, ...settings }
       }
       setTimeout(ms, handler) {
         integer('msecs', ms, 0, 0xffffffff)
