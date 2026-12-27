@@ -78,6 +78,8 @@ export function createHttp2Transport(net, tls, api, fs) {
     #pending = []
     #outgoing = new Map()
     #acks = []
+    #localSnapshot
+    #remoteSnapshot
     #pings = []
     #blocked = false
     #negotiated = false
@@ -191,8 +193,16 @@ export function createHttp2Transport(net, tls, api, fs) {
       }
       return this.#origins
     }
-    get localSettings() { return this.connecting || this.destroyed ? {} : { ...this._local } }
-    get remoteSettings() { return this.connecting || this.destroyed ? {} : { ...this._remote } }
+    // 公开快照在下一次对应设置生效前保持对象身份，与协议内部维护的窗口和设置分开。
+    get localSettings() {
+      if (this.#localSnapshot) return this.#localSnapshot
+      if (this.connecting || this.destroyed) return {}
+      return this.#localSnapshot = { ...this._local }
+    }
+    get remoteSettings() {
+      if (this.connecting || this.destroyed) return {}
+      return this.#remoteSnapshot ??= { ...this._remote }
+    }
     get state() {
       if (this.connecting || this.destroyed) return {}
       return {
@@ -290,6 +300,8 @@ export function createHttp2Transport(net, tls, api, fs) {
         }
       }
       Object.assign(destination, settings)
+      if (local) this.#localSnapshot = undefined
+      else this.#remoteSnapshot = undefined
     }
     settings(values, callback) {
       if (this.destroyed) throw invalidSession()
@@ -329,8 +341,9 @@ export function createHttp2Transport(net, tls, api, fs) {
         const ack = this.#acks.shift()
         if (!ack) throw protocolError('Unexpected SETTINGS acknowledgement')
         this.#apply(ack.fields, true)
-        ack.callback?.(null, this.localSettings, performance.now() - ack.start)
-        this.emit('localSettings', this.localSettings)
+        const settings = this.localSettings
+        ack.callback?.(null, settings, performance.now() - ack.start)
+        this.emit('localSettings', settings)
         return
       }
       if (payload.length % 6) throw protocolError('Invalid SETTINGS length', 6)
@@ -622,7 +635,7 @@ export function createHttp2Transport(net, tls, api, fs) {
       this.#sentGoaway = true
     }
     close(callback) {
-      if (callback) this.once('close', callback)
+      if (!this.closed && !this.destroyed && typeof callback === 'function') this.once('close', callback)
       if (this.destroyed || this.#ending) return
       this.#closed = true
       if (!this.connecting && !this.#sentGoaway) this.goaway()

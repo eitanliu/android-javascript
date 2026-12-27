@@ -122,6 +122,48 @@ try {
     if (type === 'test:pass') names.push(data.name)
   }
   assert.deepEqual(names, ['first', 'second', 'receiver'])
+
+  // 原生运行器归还事件流后还需一次事件循环清理上一批上下文。
+  await new Promise(resolve => setImmediate(resolve))
+  // 断言表在首次读取时决定是否计入计划。先注册的子测试不追溯计数，运行中跳过仍执行清理。
+  const plans = path.resolve(directory, 'plans.cjs')
+  fs.writeFileSync(plans, `
+    const test = require('node:test')
+    const assert = require('node:assert/strict')
+    const cleaned = []
+    test('cached', t => {
+      const checks = t.assert
+      t.plan(0)
+      checks.ok(true)
+    })
+    test('late', t => {
+      const checks = t.assert
+      t.plan(1)
+      checks.ok(true)
+    })
+    test('planned', t => {
+      t.plan(1)
+      t.assert.ok(true)
+    })
+    test('parent', async t => {
+      t.afterEach(child => { cleaned.push(child.name) })
+      await t.test('child', child => {
+        child.after(() => { cleaned.push('after') })
+        child.skip('later')
+      })
+      t.plan(0)
+      assert.deepEqual(cleaned, ['child', 'after'])
+    })
+  `)
+  const eventsByName = []
+  for await (const { type, data } of run({ files: [plans], isolation: 'none' })) {
+    if (type === 'test:fail') {
+      assert.equal(data.details.error.message, 'plan expected 1 assertions but received 0')
+      eventsByName.push('fail:' + data.name)
+    }
+    if (type === 'test:pass') eventsByName.push(data.name)
+  }
+  assert.deepEqual(eventsByName, ['cached', 'fail:late', 'planned', 'child', 'parent'])
 } finally {
   fs.rmSync(directory, { recursive: true, force: true })
 }

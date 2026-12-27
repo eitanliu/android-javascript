@@ -52,6 +52,31 @@ async function exchange(path, rename) {
 }
 
 try {
+  // 即时查询、重新监听和异步绑定失败都反映本次请求的管道名，关闭不会清空它。
+  const occupied = net.createServer()
+  const reused = net.createServer()
+  assert.equal(reused.address(), null)
+  try {
+    occupied.listen(file)
+    await once(occupied, 'listening')
+    reused.listen(moved)
+    assert.equal(reused.address(), moved)
+    await once(reused, 'listening')
+    await new Promise(resolve => reused.close(resolve))
+    assert.equal(reused.address(), moved)
+    reused.listen(file)
+    assert.equal((await once(reused, 'error'))[0].code, 'EADDRINUSE')
+    assert.equal(reused.listening, false)
+    assert.equal(reused.address(), file)
+    reused.listen({ path: moved })
+    await once(reused, 'listening')
+    assert.equal(reused.address(), moved)
+    await reused[Symbol.asyncDispose]()
+    assert.equal(reused.address(), moved)
+  } finally {
+    if (reused.listening) await new Promise(resolve => reused.close(resolve))
+    await new Promise(resolve => occupied.close(resolve))
+  }
   const [missing] = await once(net.connect(file), 'error')
   assert.equal(missing.code, 'ENOENT')
   await exchange(file, true)

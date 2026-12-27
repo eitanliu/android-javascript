@@ -99,6 +99,21 @@ const metafile = await buildScript({
           ['? err : ERR_MULTIPLE_CALLBACK()', '? err : new ERR_MULTIPLE_CALLBACK()'],
           ['onfinishCallbacks[i]();', 'onfinishCallbacks[i](null);'],
           ['let j = 1; j < streamKeys.length;', 'let j = 0; j < streamKeys.length;'],
+          // 订阅前就已关闭的流须立即判定错误。若等到下一轮再检查，迭代器可能已读空最后一块而掩盖提前关闭。
+          ['const onclosed = () => {', [
+            'if (closed) {',
+            '  let notify = callback;',
+            '  callback = (...args) => process$1.nextTick(() => notify.apply(stream, args));',
+            '  onclose();',
+            '  const listen = options.error !== false;',
+            '  if (listen) stream.on("error", nop);',
+            '  return () => {',
+            '    notify = nop;',
+            '    if (listen) stream.removeListener("error", nop);',
+            '  };',
+            '}',
+            'const onclosed = () => {',
+          ].join('\n')],
           // 同步 EOF 尚无人读取时暂存一次通知。非零 read 消费该通知，迟到的监听器则先于 end 收到 readable。
           ['state.ended = true;\n    if (state.sync) {', [
             'state.ended = true;',

@@ -356,15 +356,21 @@ class Histogram {
   get percentilesBigInt() {
     const state = states.get(this)
     const results = new Map()
-    if (this.count) {
-      const last = binAt(state, 100).low
-      for (let percent = 0; percent < 100; percent = (100 + percent) / 2) {
-        const value = binAt(state, percent).low
-        results.set(percent, value)
-        if (value === last) break
+    // 批量表使用累计占比首次达到目标的桶下界，不能套用单点查询的四舍五入秩及桶上界。
+    let total = 0n
+    let last = 0n
+    let percent = 0
+    for (const [index, count] of entries(state)) {
+      total += count
+      last = state.layout.range(index).low
+      const reached = Number(total) * 100 / Number(state.count)
+      while (percent < 100 && percent <= reached) {
+        results.set(percent, last)
+        if (total === state.count) break
+        percent = (100 + percent) / 2
       }
     }
-    results.set(100, binAt(state, 100).low)
+    results.set(100, last)
     return results
   }
   snapshot() {
@@ -500,7 +506,8 @@ class ELDHistogram extends Histogram {
 
 // 与记录器共享真实采样状态，调用方获得只允许查询、启停和释放的延迟直方图。
 export function delayHistogram(resolution, now, turns) {
-  const recorder = createHistogram()
+  // 延迟以纳秒记录。Node 的循环监视器以 1 微秒为最低可辨值，最高按有符号 64 位整数计。
+  const recorder = createHistogram({ lowest: 1000, highest: empty })
   const result = new ELDHistogram(permission, states.get(recorder))
   monitors.set(result, { recorder, resolution, now, turns })
   return result

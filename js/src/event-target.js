@@ -286,18 +286,23 @@ export class EventTarget extends Base {
       return
     }
     const raw = options === nodeListener || options === nodeOnceListener
+    // 只接管 Worker 父端口的消息监听异常，普通事件不读取回调返回值的 then。
+    const report = name === 'message' && workerMessageErrors.get(this)
     const deliver = event => {
       if (once) remove()
-      if (raw && typeof listener === 'function' && nodeEventValues.has(event)) listener.call(this, nodeEventValues.get(event))
-      else {
-        if (typeof listener === 'function') listener.call(this, event)
-        else listener.handleEvent?.(event)
+      let result
+      if (raw && typeof listener === 'function' && nodeEventValues.has(event)) {
+        result = listener.call(this, nodeEventValues.get(event))
+      } else {
+        result = typeof listener === 'function' ? listener.call(this, event) : listener.handleEvent?.(event)
         // Node 在第一个 Web 回调返回时结束当前事件阶段，后续回调仍共享同一事件。
         dispatched.add(event)
       }
+      if (report && result != null) {
+        const then = result.then
+        if (typeof then === 'function') Reflect.apply(then, result, [undefined, report])
+      }
     }
-    // 只接管 Worker 父端口的消息监听异常，普通事件仍交给原派发器处理。
-    const report = name === 'message' && workerMessageErrors.get(this)
     const invoke = report ? event => {
       try {
         deliver(event)

@@ -132,7 +132,7 @@ class TestContext {
   skip(reason) { this.#test.options.skip = reason || true }
   todo(reason) { this.#test.options.todo = reason || true }
   test(name, options, fn) {
-    this.#test.checks++
+    if (this.#test.plan !== undefined) this.#test.checks++
     return register(this.#test, false, undefined, name, options, fn)
   }
   before(fn, options) { registerHook(this.#test, 'before', fn, options) }
@@ -187,11 +187,13 @@ function createContext(group) {
 // 在上下文首次读取 assert 时绑定当前断言。后续重新注册只影响尚未取过断言表的上下文。
 function contextAssertions(group, context) {
   const methods = Object.create(null)
+  // 断言表只在首次访问时绑定当时的计划。t.test() 则按每次创建子测试时的计划计数。
+  const planned = group.plan !== undefined
   for (const name of [...assertions, ...Object.keys(snapshotAssertions), ...custom.keys(), 'ok']) {
     const registered = custom.get(name)
     const fn = registered ?? snapshotAssertions[name] ?? mockAssertions[name] ?? assert[name]
     methods[name] = (...args) => {
-      group.checks++
+      if (planned) group.checks++
       const result = Reflect.apply(fn, context, args)
       // 内存卷同步比对；授权目录的回包必须在测试结算前检查，即使调用者未显式等待。
       if (!registered && Object.hasOwn(snapshotAssertions, name) && result instanceof Promise) {
@@ -261,6 +263,8 @@ function executeBefore(group) {
 
 async function execute(group) {
   const { parent, options, depth } = group
+  // 进入测试后调用 t.skip() 只改变报告结果，不能跳过已经开始的测试所需的清理钩子。
+  const skippedAtStart = !!options.skip
   if (!group.report && !selectOnly(group)) return
   const previous = active
   active = group
@@ -276,7 +280,7 @@ async function execute(group) {
   }
   if (!group.report) write(depth, '# Subtest: ' + group.name)
   try {
-    if (!options.skip) {
+    if (!skippedAtStart) {
       await limited(async () => {
         await executeBefore(parent)
         if (group.suite) {
@@ -292,7 +296,7 @@ async function execute(group) {
         await group.tail
         if (group.failedChildren) throw failure('ERR_TEST_FAILURE', group.failedChildren + ' subtests failed')
         if (group.plan !== undefined && group.plan !== group.checks) {
-          throw failure('ERR_TEST_FAILURE', 'Expected ' + group.plan + ' assertions, got ' + group.checks)
+          throw failure('ERR_TEST_FAILURE', 'plan expected ' + group.plan + ' assertions but received ' + group.checks)
         }
       }, options, group.controller)
     }
@@ -300,7 +304,7 @@ async function execute(group) {
   } catch (error) {
     group.error = error ?? failure('ERR_TEST_FAILURE', 'Test failed')
   } finally {
-    if (!options.skip) {
+    if (!skippedAtStart) {
       try {
         if (!group.suite) for (const p of parents) await hooks(p.afterEach, group)
         await hooks(group.after, group)

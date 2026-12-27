@@ -161,6 +161,7 @@ export function createServerTypes(call, Socket, TLSSocket, attachSocket, reserva
   const net = serverApi(class Server extends EventEmitter {
     #binding
     #listener
+    #pipeName = null
     #closing = false
     #released = false
     #connections = new Set()
@@ -197,7 +198,8 @@ export function createServerTypes(call, Socket, TLSSocket, attachSocket, reserva
     }
 
     address() {
-      if (!this.#listener) return null
+      // Node 记录最近一次请求的管道名，绑定失败或关闭后仍可查询。活动 TCP 地址优先。
+      if (!this.#listener) return this.#pipeName
       if (this.#listener.path !== undefined) return this.#listener.path
       const { address, family, port } = this.#listener
       return { address, family, port }
@@ -210,7 +212,8 @@ export function createServerTypes(call, Socket, TLSSocket, attachSocket, reserva
 
     listen(...args) {
       if (this.#closing && !this.#nextListen) {
-        listenOptions(args.slice(), pipes && !this.secure)
+        const { path } = listenOptions(args.slice(), pipes && !this.secure)
+        if (path !== undefined) this.#pipeName = path
         this.#nextListen = args
         return this
       }
@@ -219,6 +222,7 @@ export function createServerTypes(call, Socket, TLSSocket, attachSocket, reserva
       }
       const { host, port, path, backlog, signal, callback, bound } = listenOptions(args, pipes && !this.secure)
       if (bound && this.secure) throw error('ENOTSUP', 'The reserved socket is not a TLS listener')
+      if (path !== undefined) this.#pipeName = path
       if (callback) this.once('listening', callback)
       const requiresRotation = !!tickets.get(this)?.explicit && !policies.get(this)?.identity
       const binding = path !== undefined ? call('pipeListen', path)
