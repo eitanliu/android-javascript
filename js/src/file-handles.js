@@ -2,6 +2,7 @@ import { EventEmitter } from '@jspm/core/nodelibs/events'
 import { creationMode, fileMode, fileStats, ownership, timestamp } from './file-metadata'
 import { hostSyncFiles } from './host-sync'
 import { attachFileStreams } from './file-streams'
+import { installHandleState } from './file-handle-state'
 import { missingPath } from './file-api'
 
 function byteView(value) {
@@ -59,29 +60,17 @@ export function fileHandles(fs, request, filename, ready) {
   }
 
   class FileHandle extends EventEmitter {
-    #id
-    #closing
     constructor(id) {
       super()
-      this.#id = id
-    }
-    get fd() {
-      return this.#id
-    }
-    close() {
-      this.#closing ??= call('close', this.#id).then(() => {
-        this.#id = -1
-        this.emit('close')
-      })
-      return this.#closing
+      initializeHandle(this, id)
     }
     async [Symbol.asyncDispose]() {
       await this.close()
     }
-    createReadStream(options) {
+    createReadStream(options = {}) {
       return fs.createReadStream(null, { ...options, fd: this })
     }
-    createWriteStream(options) {
+    createWriteStream(options = {}) {
       return fs.createWriteStream(null, { ...options, fd: this })
     }
     async read(buffer = Buffer.alloc(16384), offset, length, position) {
@@ -216,5 +205,6 @@ export function fileHandles(fs, request, filename, ready) {
     }
   }
   attachFileStreams(fs, FileHandle)
+  const initializeHandle = installHandleState(FileHandle, fd => call('close', fd))
   return hostSyncFiles(fs, fd => new FileHandle(fd))
 }

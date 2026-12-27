@@ -1,3 +1,6 @@
+// 多结果回调的字段名由运行库内部共享，不占用应用可覆盖的 util.promisify.custom。
+export const customPromisifyArgs = Symbol('customPromisifyArgs')
+
 // 打包可缩短局部变量名，跨模块公开的构造器仍使用标准名称。
 export function constructorNames(types, web = false) {
   for (const [name, type] of Object.entries(types)) {

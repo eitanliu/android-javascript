@@ -4,6 +4,7 @@ import EventEmitter from './events'
 import { addAbortListener } from './event-target'
 import { invalidArgumentType } from './platform-operations'
 import { stringDecoder } from './string-decoder'
+import { constructorNames } from './properties'
 
 const escape = '\x1b'
 const csi = escape + '['
@@ -657,6 +658,12 @@ class LineReader extends InterfaceConstructor {
 
 LineReader.prototype[Symbol.dispose] = function () {
   this.close()
+}
+
+// 文件按行读取使用公共 readline 接口的基类，不暴露提问用的回调或 Promise 接口。
+constructorNames({ Interface: LineReader, InterfaceConstructor })
+export function fileLineReader(input) {
+  return new LineReader({ input, crlfDelay: Infinity })
 }
 
 function Interface(input, output, completer, terminal) {

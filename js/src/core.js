@@ -34,6 +34,9 @@ export function coreModules(constants, Socket, request, terminal) {
     ...utilityMethods(constants),
   }
   Object.assign(helpers, util)
+  // 只给公开入口加弃用提示，避免内部依赖先用掉一次性警告。
+  util._extend = util.deprecate(helpers._extend,
+    'The `util._extend` API is deprecated. Please use Object.assign() instead.', 'DEP0060')
   accessors(util, ['aborted', 'debounce', 'throttle', 'transferableAbortController', 'transferableAbortSignal'])
   return {
     ...pathModules,

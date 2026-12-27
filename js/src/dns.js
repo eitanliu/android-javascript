@@ -3,7 +3,7 @@ import ipaddr from 'ipaddr.js'
 import { isIP } from './addresses'
 import { inspect } from 'node-inspect-extracted'
 import { invalidArgumentType } from './platform-operations'
-import { constructorNames } from './properties'
+import { constructorNames, customPromisifyArgs } from './properties'
 
 const records = {
   A: 1, NS: 2, CNAME: 5, SOA: 6, PTR: 12, MX: 15, TXT: 16, AAAA: 28, SRV: 33,
@@ -134,8 +134,10 @@ function normalizeServers(values) {
 export function dnsModules(request, servers) {
   let order = 'verbatim'
   const orders = ['verbatim', 'ipv4first', 'ipv6first']
+  // 两个入口接受相同的查询标志，常量只由回调模块导出。
+  const { ADDRCONFIG, ALL, V4MAPPED, ...codes } = NODE_DNS_CODES
   const routing = {
-    ...NODE_DNS_CODES,
+    ...codes,
     getDefaultResultOrder: () => order,
     setDefaultResultOrder(value) {
       oneOf('dnsOrder', value, orders)
@@ -151,7 +153,7 @@ export function dnsModules(request, servers) {
     const hints = options?.hints
     if (hints != null) {
       if (typeof hints !== 'number') invalidArgumentType('options.hints', 'of type number', hints)
-      if (hints & ~(routing.V4MAPPED | routing.ADDRCONFIG | routing.ALL)) invalidValue('hints', hints >>> 0)
+      if (hints & ~(V4MAPPED | ADDRCONFIG | ALL)) invalidValue('hints', hints >>> 0)
     }
     let family = numeric ? options : options?.family ?? 0
     if (callbackMode && (family === 'IPv4' || family === 'IPv6')) family = Number(family.at(-1))
@@ -379,7 +381,7 @@ export function dnsModules(request, servers) {
     return promises
   }
   const dns = {
-    ...routing, Resolver,
+    ...routing, Resolver, ADDRCONFIG, ALL, V4MAPPED,
     get promises() {
       linked = true
       return loadPromises()
@@ -389,14 +391,16 @@ export function dnsModules(request, servers) {
       bind(dns, selected)
       if (linked) bind(promises, selected)
     },
-    lookupService(ip, port, callback) {
+    lookupService: function lookupService(ip, port, callback) {
+      'use strict'
       if (arguments.length !== 3) fail('ERR_MISSING_ARGS', 'The "address", "port", and "callback" arguments must be specified')
       validateService(ip, port)
       validateCallback(callback)
       service(ip, +port).then(result => callback(null, result.hostname, result.service), callback)
       return {}
     },
-    lookup(host, options, callback) {
+    lookup: function lookup(host, options, callback) {
+      'use strict'
       if (host) validateName('hostname', host)
       if (typeof options === 'function') {
         callback = options
@@ -417,20 +421,9 @@ export function dnsModules(request, servers) {
   }
   constructorNames({ defaultResolverSetServers: dns.setServers })
   constructorNames({ defaultResolverSetServers: promises.setServers })
-  const custom = Symbol.for('nodejs.util.promisify.custom')
-  Object.defineProperty(dns.lookup, custom, {
-    configurable: true,
-    value: (host, options) => new Promise((resolve, reject) => {
-      dns.lookup(host, options, (error, address, family) => {
-        if (error) reject(error)
-        else resolve(Array.isArray(address) ? address : { address, family })
-      })
-    }),
-  })
-  Object.defineProperty(dns.lookupService, custom, {
-    configurable: true,
-    value: async (ip, port) => lookupService(ip, port),
-  })
+  constructorNames({ lookup: dns.lookup, lookupService: dns.lookupService })
+  Object.defineProperty(dns.lookup, customPromisifyArgs, { value: ['address', 'family'] })
+  Object.defineProperty(dns.lookupService, customPromisifyArgs, { value: ['hostname', 'service'] })
   // 两个入口首次加载时绑定当时的默认解析器，只有访问 dns.promises 才建立后续联动。
   return {
     callbacks() {

@@ -10,6 +10,7 @@ import { alternateCall, exposedOperation, hostOperation, isHostOperation, operat
 import { identityChanges, usageQueries } from './process-info'
 import { prepareContexts } from './context-calls'
 import { moduleAPI } from './module-api'
+import { constructorNames } from './properties'
 import { typeScriptFile } from './module-types'
 import { markNamespace } from './util-types'
 import { isContextFunction } from './vm'
@@ -838,6 +839,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   builtins.process.loadEnvFile = memory
     ? (name = '.env') => loadEnvironment(builtins.fs.readFileSync(name, 'utf8'))
     : hostOperation('loadEnvFile', async (name = '.env') => loadEnvironment(await builtins.fs.promises.readFile(name, 'utf8')))
+  constructorNames({ Module })
   Module.Module = Module
   const lookup = moduleAPI(Module, files, builtins.url, resolve, file => cache[file] || completed.has(file) || namespaces.has(file), file => {
     plans.delete(file)

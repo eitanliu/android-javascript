@@ -63,7 +63,7 @@ function registerHook(group, name, fn, options = {}) {
 }
 
 function createContext(group) {
-  const methods = Object.create(null)
+  let methods
   const context = {
     name: group.name,
     fullName: group.fullName,
@@ -92,7 +92,7 @@ function createContext(group) {
       if (group.plan !== undefined) throw failure('ERR_INVALID_STATE', 'Plan already set')
       group.plan = count
     },
-    assert: methods,
+    get assert() { return methods ??= contextAssertions(group, context) },
     test(name, options, fn) {
       group.checks++
       return register(group, false, undefined, name, options, fn)
@@ -113,20 +113,27 @@ function createContext(group) {
     },
   }
   for (const name of hookNames) context[name] = (fn, options) => registerHook(group, name, fn, options)
+  return context
+}
+
+// 在上下文首次读取 assert 时绑定当前断言。后续重新注册只影响尚未取过断言表的上下文。
+function contextAssertions(group, context) {
+  const methods = Object.create(null)
   for (const name of [...assertions, ...Object.keys(snapshotAssertions), ...custom.keys(), 'ok']) {
+    const registered = custom.get(name)
+    const fn = registered ?? snapshotAssertions[name] ?? mockAssertions[name] ?? assert[name]
     methods[name] = (...args) => {
       group.checks++
-      const fn = custom.get(name) ?? snapshotAssertions[name] ?? mockAssertions[name] ?? assert[name]
       const result = Reflect.apply(fn, context, args)
       // 内存卷同步比对；授权目录的回包必须在测试结算前检查，即使调用者未显式等待。
-      if (!custom.has(name) && Object.hasOwn(snapshotAssertions, name) && result instanceof Promise) {
+      if (!registered && Object.hasOwn(snapshotAssertions, name) && result instanceof Promise) {
         group.pendingSnapshots ??= []
         group.pendingSnapshots.push(result.catch(error => { group.snapshotError ??= error }))
       }
       return result
     }
   }
-  return context
+  return methods
 }
 
 function call(fn, context) {
@@ -410,6 +417,7 @@ Object.assign(nodeTest, {
 lazy(nodeTest, 'mock', () => new MockTracker())
 lazy(nodeTest, 'snapshot', () => snapshot)
 lazy(nodeTest, 'assert', () => ({
+  __proto__: null,
   register(name, fn) {
     if (typeof name !== 'string') invalidArgumentType('name', 'of type string', name)
     if (typeof fn !== 'function') invalidArgumentType('fn', 'of type function', fn)

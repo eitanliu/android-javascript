@@ -1,4 +1,5 @@
 import path from 'path-browserify'
+import { EventEmitter } from '@jspm/core/nodelibs/events'
 import { Node, Superblock } from '@jsonjoy.com/fs-core'
 import { utf8Stream } from './utf8-stream'
 import { splitSeconds, Stats, StatFs, umask, volumeStats } from './file-metadata'
@@ -7,9 +8,55 @@ import { chdirError, directoryListing } from './volumes'
 import { installGlob } from './glob'
 import { pathModules } from './paths'
 import { bindWasiVolume } from './wasi-volume'
+import { installHandleState } from './file-handle-state'
 
 const stores = new WeakMap()
 const volumes = new WeakMap()
+
+// 让卷内 open 使用自己的句柄适配器。卷的内部文件系统和 FileHandle 类型不属于 fs/promises 导出。
+function volumeHandles(fs, volume) {
+  const provider = fs.promises
+  const Backing = provider.FileHandle
+  const files = new WeakMap()
+  class FileHandle extends EventEmitter {
+    constructor(owner, fd) {
+      super()
+      files.set(this, new Backing(owner, fd))
+      initializeHandle(this, fd)
+    }
+    async [Symbol.asyncDispose]() {
+      await this.close()
+    }
+    truncate(length = 0) {
+      return files.get(this).truncate(length)
+    }
+    createReadStream(options = {}) {
+      return fs.createReadStream(null, { ...options, fd: this })
+    }
+    createWriteStream(options = {}) {
+      return fs.createWriteStream(null, { ...options, fd: this })
+    }
+  }
+  for (const name of ['read', 'readv', 'readFile', 'write', 'writev', 'stat', 'sync', 'datasync', 'chmod', 'chown', 'utimes']) {
+    Object.defineProperty(FileHandle.prototype, name, {
+      configurable: true, writable: true,
+      value(...args) {
+        return files.get(this)[name](...args)
+      },
+    })
+  }
+  provider.FileHandle = FileHandle
+  const api = { ...provider }
+  delete api.fs
+  delete api.FileHandle
+  Object.defineProperty(fs, 'promises', { get: () => api })
+  const readByPath = api.readFile
+  api.readFile = async (file, options) => readByPath(file, options)
+  attachFileStreams(fs, FileHandle, fd => new FileHandle(volume, fd))
+  const initializeHandle = installHandleState(FileHandle, fd => new Promise((resolve, reject) => {
+    volume.close(fd, error => error ? reject(error) : resolve())
+  }))
+}
 
 // 与卷同生命周期，模块加载器由底层事件获知文件、链接和目录的变化。
 export function onVolumeChange(fs, listener) {
@@ -155,10 +202,7 @@ export function memoryVolume(heapBytes = 0, owner, request) {
   const fs = createFsFromVolume(volume)
   stores.set(fs, store)
   volumes.set(fs, volume)
-  const { FileHandle } = fs.promises
-  const readByPath = fs.promises.readFile
-  fs.promises.readFile = async (file, options) => readByPath(file, options)
-  attachFileStreams(fs, FileHandle, fd => new FileHandle(volume, fd))
+  volumeHandles(fs, volume)
   for (const key of ['ReadStream', 'WriteStream']) {
     Object.defineProperty(volume, key, { configurable: true, get: () => fs[key] })
   }

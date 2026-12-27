@@ -1,5 +1,18 @@
 const assert = require('node:assert/strict')
 const { MessageChannel, BroadcastChannel } = require('node:worker_threads')
+const http = require('node:http')
+// 阶段值由 Event 构造器提供，子类继承常量，事件实例只通过 eventPhase 报告当前阶段。
+for (const [name, value] of Object.entries({ NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 })) {
+  assert.deepEqual(Object.getOwnPropertyDescriptor(Event, name), {
+    value, writable: false, configurable: false, enumerable: true,
+  })
+  for (const Type of [Event, CustomEvent, http.MessageEvent, http.CloseEvent]) {
+    assert.equal(Type[name], value)
+    assert.equal(Object.hasOwn(Type, name), Type === Event)
+    assert.equal(name in Type.prototype, false)
+    assert.equal(name in new Type('test'), false)
+  }
+}
 const hybrid = Symbol.for('nodejs.internal.kHybridDispatch')
 const descriptor = Object.getOwnPropertyDescriptor(EventTarget.prototype, hybrid)
 assert.ok(descriptor.configurable && descriptor.writable && !descriptor.enumerable)

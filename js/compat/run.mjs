@@ -28,6 +28,7 @@ import { selectionPlan, selectTests } from './selection.mjs'
 import { extractSources, syncSources } from './sources.mjs'
 import { differentialCases } from './differential.mjs'
 import { reviewCases } from './review-cases.mjs'
+import { sourceCallCases } from './review-source-calls.mjs'
 import { attachWorkerEvidence } from './review-workers.mjs'
 import { surfaceCases } from './surface.mjs'
 import { writeSurface } from './check-surface.mjs'
@@ -67,7 +68,7 @@ const selected = selectTests([
   ...official, ...ecosystem, ...attachWorkerEvidence(differential), ...fileEvidenceCases(), ...directoryCases(), ...isolatedTestCases(),
   ...linkCases(), ...watchCases(), ...processModeCases(),
   ...httpLifecycleCases(), ...httpUpgradeCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
-  ...reviewCases(sourceDir), ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
+  ...reviewCases(sourceDir), ...sourceCallCases(), ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
 ], filters)
 if (!selected.length) throw Error('No tests selected')
 const tests = selected.filter(test => test.category !== 'boundary')

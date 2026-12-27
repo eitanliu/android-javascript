@@ -9,7 +9,9 @@ import { transportEvidence } from './transport-evidence.mjs'
 import { utilEvidence } from './util-behavior-evidence.mjs'
 
 const terminalCases = new Set(['parity-tty-loopback', 'parity-tty-cancel'])
-const hostFiles = new Set(['parity-fs-overloads', 'parity-stream-write', 'parity-path-component', ...terminalCases])
+const hostFiles = new Set([
+  'parity-fs-overloads', 'parity-stream-write', 'parity-path-component', 'parity-returned-handles', ...terminalCases,
+])
 
 // 每份契约保留自己的断言。只登记直接使用的入口，不能把全局构造器的使用记到同名模块上。
 const contractBranches = {
@@ -27,6 +29,14 @@ const contractBranches = {
 }
 
 const checks = {
+  'parity-returned-handles': {
+    'node:fs.promises.open': 'call',
+    'node:fs/promises.open': 'call',
+    'node:fs/promises.opendir': 'call',
+    'node:fs.Dir.prototype.read': 'call',
+    'node:timers.setTimeout': 'call',
+    'node:timers.setImmediate': 'call',
+  },
   'parity-stream-web': {
     'node:stream/web.ReadableStreamTee': 'call',
     'node:stream.Readable.fromWeb': 'call',
@@ -203,6 +213,7 @@ const checks = {
 
 // 共享契约含断言。额外的差分样本直接传回实际值，避免只比较脚本有没有抛异常。
 const contracts = {
+  'parity-webcrypto-supports': ['global.SubtleCrypto', 'crypto.webcrypto'],
   'parity-buffer-official': ['buffer.Buffer.from', 'buffer.Buffer.prototype.indexOf', 'string_decoder.StringDecoder.prototype.write'],
   'parity-core-official': ['assert.deepStrictEqual', 'events.EventEmitter.prototype.on', 'util.isDeepStrictEqual'],
   'parity-path-official': ['path.join', 'querystring.escape', 'url.pathToFileURL', 'url.fileURLToPath'],
@@ -370,6 +381,9 @@ export async function differentialCases() {
       if (contractBranches[name]) test.verifiedBranches = contractBranches[name]
     }
     cases.push(test)
+    if (name === 'parity-returned-handles') {
+      cases.push({ ...test, id: 'behavior/parity-memory-returned-handles', mode: 'memory' })
+    }
   }
   cases.push(example('differential', 'events-order', ['events.EventEmitter.prototype.once', 'events.EventEmitter.prototype.emit'], `
     const { EventEmitter } = require('node:events')

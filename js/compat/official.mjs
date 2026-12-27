@@ -190,6 +190,9 @@ const invalidDataUrls = 'test/es-module/test-esm-invalid-data-urls.js'
 const localOnly = new Map([
   ...watchFiles,
   ...localReadFiles,
+  // 只查询公开支持范围和重载参数，不生成密钥或执行被查询的算法。
+  ['test/parallel/test-webcrypto-supports-receiver.js', 'fb381e7ed5d1108c3cdcbd2fa3700b3eddc330a204fa10b6c9ec834fe6e27328'],
+  ['test/parallel/test-webcrypto-supports-overloads.js', '5ed503553cb0d6eb3347fd65de35f03e77e9ccd068fb04ba06a34864aa81739a'],
   // 锁定原文的本地事件、计时、数据及流测试，不需要网络或宿主目录。
   ['test/parallel/test-async-hooks-run-in-async-scope-caught-exception.js', '0114998e30f930326b0c739def9e58dd32c843627e1113e898a268521e853f39'],
   ['test/parallel/test-async-local-storage-deep-stack.js', '2a078949e1058ed4c2cefb2c145825a2b322d701de6354b83249ebe9ebc84860'],

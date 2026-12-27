@@ -1,4 +1,5 @@
 import { MIMEType } from 'whatwg-mimetype'
+import { formatWithOptions } from 'node-inspect-extracted'
 
 // Content-Type 可由多个字段合并而来，引号内的逗号仍属于参数。相同类型连续出现时保留首项声明的字符集。
 export function bodyMimeType(value) {
@@ -106,8 +107,15 @@ export class FormData {
     for (const [key, value] of this) callback.call(arguments[1], value, key, this)
   }
 
-  get [Symbol.toStringTag]() {
-    return 'FormData'
+  [Symbol.for('nodejs.util.inspect.custom')](depth, options) {
+    const values = Object.create(null)
+    for (const [name, value] of this.#fields) {
+      const prior = values[name]
+      if (Array.isArray(prior)) prior.push(value)
+      else values[name] = prior ? [prior, value] : value
+    }
+    const text = formatWithOptions({ ...options, depth: options.depth ?? depth, colors: options.colors ?? true }, values)
+    return 'FormData ' + text.slice(text.indexOf(']') + 2)
   }
 }
 

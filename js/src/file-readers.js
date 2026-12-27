@@ -1,68 +1,7 @@
-import events from './events'
 import { nextResourceId } from './async-hooks'
-
-class FileLines extends events.EventEmitter {
-  #partial = ''
-  #carriageReturn = false
-
-  constructor(stream) {
-    super()
-    this.input = stream
-    this.terminal = false
-    this.closed = false
-    stream.on('data', chunk => this.#consume(chunk))
-    stream.once('end', () => {
-      if (!this.closed && this.#partial) this.emit('line', this.#partial)
-      this.close()
-    })
-    stream.once('error', error => {
-      this.emit('error', error)
-      this.close()
-    })
-    stream.once('close', () => this.close())
-  }
-
-  #consume(text) {
-    let start = 0
-    for (let index = 0; index < text.length && !this.closed; index++) {
-      const char = text[index]
-      const pair = this.#carriageReturn && char === '\n'
-      this.#carriageReturn = char === '\r'
-      if (!this.#carriageReturn && char !== '\n') continue
-      if (!pair) this.emit('line', this.#partial + text.slice(start, index))
-      this.#partial = ''
-      start = index + 1
-    }
-    if (!this.closed) this.#partial += text.slice(start)
-  }
-
-  pause() {
-    this.input.pause()
-    return this
-  }
-  resume() {
-    if (!this.closed) this.input.resume()
-    return this
-  }
-  close() {
-    if (this.closed) return
-    this.closed = true
-    this.#partial = ''
-    this.pause()
-    this.emit('close')
-  }
-  [Symbol.dispose]() {
-    this.close()
-  }
-  async *[Symbol.asyncIterator]() {
-    if (this.closed) return
-    try {
-      for await (const [line] of events.on(this, 'line', { close: ['close'] })) yield line
-    } finally {
-      this.close()
-    }
-  }
-}
+import { validateDescriptor } from './file-api'
+import { handleClosing } from './file-handle-state'
+import { fileLineReader } from './readline'
 
 function byteStream(handle, autoClose) {
   let ended = false
@@ -118,13 +57,13 @@ export function attachFileReaders(FileHandle) {
       return identifiers.get(this)
     },
     readLines(options = {}) {
-      if (this.fd === -1) throw Object.assign(new RangeError('File handle closed'), { code: 'ERR_OUT_OF_RANGE' })
-      const input = this.createReadStream({ ...options, encoding: options.encoding ?? 'utf8' })
-      return new FileLines(input)
+      validateDescriptor(this.fd)
+      return fileLineReader(this.createReadStream(options))
     },
     readableWebStream(options = {}) {
-      if (this.fd === -1 || streams.has(this)) {
-        throw Object.assign(new Error('File handle closed or already used for a Web stream'), { code: 'ERR_INVALID_STATE' })
+      if (this.fd === -1 || handleClosing(this) || streams.has(this)) {
+        const state = this.fd === -1 ? 'closed' : handleClosing(this) ? 'closing' : 'locked'
+        throw Object.assign(new Error('Invalid state: The FileHandle is ' + state), { code: 'ERR_INVALID_STATE' })
       }
       const stream = byteStream(this, options.autoClose ?? false)
       streams.add(this)

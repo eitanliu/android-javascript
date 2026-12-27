@@ -1,5 +1,6 @@
 import { constructorNames } from './properties'
 import { alternateCall } from './host-sync'
+import { supportsOperation } from './web-crypto-support'
 
 function invalidReceiver(type) {
   return Object.assign(new TypeError('Value of "this" must be of type ' + type), { code: 'ERR_INVALID_THIS' })
@@ -16,7 +17,11 @@ export function installWebCrypto({ CryptoKey, methods, randomUUID, fillWeb }) {
     constructor(token = undefined) {
       if (token !== permission) illegalConstructor()
     }
+    static supports(operation, algorithm, lengthOrAlgorithm = null) {
+      return supportsOperation(arguments, methods, CryptoKey)
+    }
   }
+  Object.defineProperty(SubtleCrypto, 'supports', { enumerable: true })
   const subtle = new SubtleCrypto(permission)
   for (const name of [
     'encrypt', 'decrypt', 'sign', 'verify', 'digest', 'generateKey', 'deriveKey', 'deriveBits',

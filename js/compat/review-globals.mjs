@@ -198,6 +198,118 @@ async function globalFetch(require) {
   return 'ok'
 }
 
+// 检查各自原型上的只读成员与品牌校验。地址只作标识，全程不建立连接。
+async function fetchPrototypes(require) {
+  const assert = require('node:assert/strict')
+  const { inspect } = require('node:util')
+  const methods = ['clone', 'blob', 'arrayBuffer', 'text', 'json', 'formData', 'bytes']
+  const all = [
+    [Request, new Request('data:,empty'), [
+      'method', 'url', 'headers', 'destination', 'referrer', 'referrerPolicy', 'mode', 'credentials', 'cache',
+      'redirect', 'integrity', 'keepalive', 'isReloadNavigation', 'isHistoryNavigation', 'signal', 'body', 'bodyUsed', 'duplex',
+    ]],
+    [Response, new Response(), ['type', 'url', 'redirected', 'status', 'ok', 'statusText', 'headers', 'body', 'bodyUsed']],
+  ]
+  const illegal = { name: 'TypeError', code: 'ERR_INVALID_THIS', message: 'Illegal invocation' }
+  const emptyRequest = all[0][1]
+  assert.deepEqual([
+    emptyRequest.method, emptyRequest.url, emptyRequest.destination, emptyRequest.referrer, emptyRequest.referrerPolicy,
+    emptyRequest.mode, emptyRequest.credentials, emptyRequest.cache, emptyRequest.redirect, emptyRequest.integrity,
+    emptyRequest.keepalive, emptyRequest.isReloadNavigation, emptyRequest.isHistoryNavigation, emptyRequest.duplex,
+  ], ['GET', 'data:,empty', '', 'about:client', '', 'cors', 'same-origin', 'default', 'follow', '', false, false, false, 'half'])
+  assert.equal(emptyRequest.signal.aborted, false)
+  const emptyResponse = all[1][1]
+  assert.deepEqual([
+    emptyResponse.type, emptyResponse.url, emptyResponse.redirected, emptyResponse.status, emptyResponse.ok, emptyResponse.statusText,
+  ], ['default', '', false, 200, true, ''])
+  for (const [Type, value, names] of all) {
+    const proto = Type.prototype
+    assert.equal(Object.getPrototypeOf(proto), Object.prototype)
+    assert.deepEqual(Object.keys(value), [])
+    const keys = [...names, ...methods]
+    if (Type === Request) keys.push('attribute')
+    assert.deepEqual(Object.keys(proto), keys)
+    const wrong = Type === Request ? all[1][1] : all[0][1]
+    for (const key of names) {
+      const field = Object.getOwnPropertyDescriptor(proto, key)
+      assert.ok(field.enumerable && field.configurable)
+      assert.equal(field.set, undefined)
+      assert.equal(field.get.call(value), value[key])
+      assert.equal(Reflect.set(value, key, 1), false)
+      assert.throws(() => field.get.call(wrong), illegal)
+    }
+    for (const name of methods) {
+      if (name === 'clone') assert.throws(() => proto.clone.call(wrong), illegal)
+      else await assert.rejects(proto[name].call(wrong), illegal)
+    }
+    assert.equal(value.body, null)
+    assert.equal(await value.text(), '')
+    assert.equal((await value.bytes()).length, 0)
+    assert.equal(value.bodyUsed, false)
+    assert.equal(value.clone().body, null)
+    assert.equal(typeof proto[inspect.custom], 'function')
+    const detail = inspect(value, { breakLength: Infinity })
+    assert.ok(detail.startsWith(Type.name + ' {'))
+    assert.ok(detail.includes('headers: Headers {}'))
+    assert.ok(detail.includes(Type === Request ? 'signal: AbortSignal { aborted: false }' : 'body: null, bodyUsed: false'))
+  }
+  assert.deepEqual(Object.getOwnPropertyDescriptor(Request.prototype, 'attribute'), {
+    value: undefined, configurable: false, writable: false, enumerable: true,
+  })
+  assert.throws(() => new Request(), { name: 'TypeError', message: 'Request constructor: 1 argument required, but 0 found.' })
+  assert.throws(() => new Request(''), TypeError)
+  assert.throws(() => new Request('data:,empty', { signal: {} }), TypeError)
+  const trace = []
+  function record(key, value) {
+    return {
+      toString() {
+        trace.push(key)
+        return value
+      },
+    }
+  }
+  const controller = new AbortController()
+  const input = new Request(record('url', 'data:,query'), {
+    method: record('method', 'post'), body: record('body', 'hello'), headers: { 'X-Data': 'value' },
+    signal: controller.signal, integrity: record('integrity', 'metadata'), credentials: 'omit',
+    referrer: 'data:,source', referrerPolicy: 'origin', redirect: 'manual',
+  })
+  assert.deepEqual(trace, ['url', 'body', 'integrity', 'method'])
+  assert.equal(input.method, 'POST')
+  const copy = input.clone()
+  assert.notEqual(copy.signal, input.signal)
+  assert.equal(copy.referrer, 'data:,source')
+  assert.equal(copy.referrerPolicy, 'origin')
+  assert.equal(copy.integrity, 'metadata')
+  copy.headers.set('X-Data', 'copy')
+  assert.equal(input.headers.get('X-Data'), 'value')
+  const moved = new Request(input)
+  assert.equal(input.bodyUsed, true)
+  assert.equal(moved.referrer, 'about:client')
+  assert.equal(moved.referrerPolicy, '')
+  assert.deepEqual(await Promise.all([copy.text(), moved.text()]), ['hello', 'hello'])
+  controller.abort('done')
+  assert.equal(copy.signal.reason, 'done')
+  assert.equal(moved.signal.reason, 'done')
+  assert.throws(() => input.clone(), TypeError)
+  await assert.rejects(copy.bytes(), TypeError)
+  const response = new Response('payload', { status: 201.5, statusText: record('status', 'Created') })
+  assert.equal(response.status, 201)
+  assert.equal(response.statusText, 'Created')
+  const clone = response.clone()
+  assert.equal(await response.text(), 'payload')
+  assert.equal(clone.bodyUsed, false)
+  assert.equal(await clone.text(), 'payload')
+  assert.throws(() => clone.clone(), { name: 'TypeError', message: 'Response.clone: Body has already been consumed.' })
+  const form = new FormData()
+  form.append('item', 'first')
+  form.append('item', 'second')
+  form.append('__proto__', 'literal')
+  assert.equal(inspect(form, { breakLength: Infinity }), "FormData { item: [ 'first', 'second' ], ['__proto__']: 'literal' }")
+  assert.equal(form.get('__proto__'), 'literal')
+  return 'ok'
+}
+
 function paths(type, names, prefix = 'global') {
   return Object.fromEntries(names.trim().split(/\s+/).map(key => [prefix + '.' + key, type]))
 }
@@ -242,6 +354,7 @@ export function globalReviewCases() {
       ...paths('constructor', 'URLSearchParams URL URLPattern Blob File FormData Headers Request Response'),
       ...paths('call', 'fetch'),
     }),
+    review('global-fetch-prototypes', fetchPrototypes, paths('constructor', 'Request Response FormData')),
     review('global-streams', globalStreams, {
       ...paths('constructor', `
         ByteLengthQueuingStrategy CountQueuingStrategy ReadableStream ReadableStreamDefaultReader

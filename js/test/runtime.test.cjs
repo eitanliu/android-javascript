@@ -119,8 +119,8 @@ test('requestAndResponseBodies', async () => {
     const req = new Request('https://example.org', { method: 'POST', body: 'hello' })
     await req.text()
     fetch(req)
-  `, true), /already used/)
-  await assert.rejects(run("new Request('https://example.org', {body: ''})"), /cannot include a body/)
+  `, true), /Cannot construct a Request with a Request object that has already been used\./)
+  await assert.rejects(run("new Request('https://example.org', {body: ''})"), /Request with GET\/HEAD method cannot have body\./)
   assert.equal(await run(`
     const response = new Response(null)
     await response.text()

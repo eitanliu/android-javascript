@@ -8,7 +8,7 @@ import { setTraceSigInt } from './signals'
 import { addAbortListener } from './event-target'
 import { failure, invalidArgumentType } from './platform-operations'
 import stripAnsi from 'strip-ansi'
-import { constructorNames } from './properties'
+import { constructorNames, customPromisifyArgs } from './properties'
 import { callSiteLocation } from './source-maps'
 import { debounce, throttle } from './util-schedule'
 
@@ -94,11 +94,33 @@ function stripVTControlCharacters(str) {
   return stripAnsi(str).replace(/[\x1b\x9b]\][#;?()\[\]]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g, '')
 }
 
+// 多值回调按字段名组装结果，只有一个值时保留原值，例如 lookup({ all: true }) 的地址数组。
+function namedResult(fn, names) {
+  'use strict'
+  function wrapped(...args) {
+    return new Promise((resolve, reject) => {
+      args.push((error, ...values) => {
+        if (error) reject(error)
+        else if (values.length < 2) resolve(values[0])
+        else resolve(Object.fromEntries(names.map((name, index) => [name, values[index]])))
+      })
+      Reflect.apply(fn, this, args)
+    })
+  }
+  Object.setPrototypeOf(wrapped, Object.getPrototypeOf(fn))
+  Object.defineProperty(wrapped, customPromise, { configurable: true, value: wrapped })
+  return Object.defineProperties(wrapped, Object.getOwnPropertyDescriptors(fn))
+}
+
 function promisify(fn) {
   if (typeof fn !== 'function') invalidArgumentType('original', 'of type function', fn)
   const custom = fn[customPromise]
   if (custom && typeof custom !== 'function') {
     throw Object.assign(new TypeError('Expected a custom promise function'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  if (!custom) {
+    const names = fn[customPromisifyArgs]
+    if (names) return namedResult(fn, names)
   }
   const result = custom || wrapCallback(fn)
   if (custom || !Object.hasOwn(fn, customPromise)) {

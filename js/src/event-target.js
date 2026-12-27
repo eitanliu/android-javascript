@@ -364,6 +364,12 @@ export class EventTarget extends Base {
   }
 }
 
+// Node 的阶段常量只在构造器上继承。仅调整独立沙箱中的 shim，不修改页面自带的 Event。
+for (const name of ['NONE', 'CAPTURING_PHASE', 'AT_TARGET', 'BUBBLING_PHASE']) {
+  Object.defineProperty(Event, name, { enumerable: true, value: BaseEvent[name] })
+  if (globalThis.Event === undefined) delete BaseEvent.prototype[name]
+}
+
 // 暴露事件自身的标准成员，同时复用底层派发器对被动监听器和可取消状态的处理。
 for (const key of ['preventDefault', 'cancelable', 'defaultPrevented', 'bubbles', 'composed', 'isTrusted']) {
   const descriptor = Object.getOwnPropertyDescriptor(BaseEvent.prototype, key)

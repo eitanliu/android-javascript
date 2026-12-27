@@ -196,6 +196,33 @@ const consume = Symbol('consume')
 const streaming = Symbol('streaming')
 const uploadReader = Symbol('uploadReader')
 const bodyLengths = new WeakMap()
+const requests = new WeakMap()
+const responses = new WeakMap()
+const customInspect = Symbol.for('nodejs.util.inspect.custom')
+
+function illegalInvocation() {
+  return Object.assign(new TypeError('Illegal invocation'), { code: 'ERR_INVALID_THIS' })
+}
+
+function usv(value) {
+  const text = ''.concat(value)
+  return text.toWellFormed?.() ?? new TextDecoder('utf8', { ignoreBOM: true }).decode(new TextEncoder().encode(text))
+}
+
+function bodyInput(value) {
+  if (value == null || value instanceof ReadableStream || value instanceof Blob ||
+      value instanceof FormData || value instanceof URLSearchParams || value instanceof ArrayBuffer ||
+      ArrayBuffer.isView(value) || typeof value[Symbol.asyncIterator] === 'function') return value
+  return usv(value)
+}
+
+function dictionary(value) {
+  if (value == null) return {}
+  if (typeof value !== 'object' && typeof value !== 'function') {
+    throw new TypeError('undefined: Expected ' + value + ' to be one of: Null, Undefined, Object.')
+  }
+  return value
+}
 
 function iterableBody(source) {
   const iterator = source[Symbol.asyncIterator]()
@@ -251,7 +278,7 @@ class Body {
   #body
   #headers
   constructor(body, headers) {
-    this.#headers = new Headers(headers)
+    this.#headers = headers
     this.#body = bodyStream(body, this.headers)
   }
 
@@ -267,12 +294,12 @@ class Body {
     return Stream.Readable.isDisturbed(this.#body)
   }
 
-  #available() {
-    if (this.bodyUsed || this.body?.locked) throw new TypeError('Body already used or locked')
+  #available(message = 'Body is unusable: Body has already been read') {
+    if (this.bodyUsed || this.body?.locked) throw new TypeError(message)
   }
 
-  [copyBody]() {
-    this.#available()
+  [copyBody](message) {
+    this.#available(message)
     if (!this.body) return null
     const [original, copy] = this.body.tee()
     if (bodyLengths.has(this.body)) {
@@ -284,7 +311,7 @@ class Body {
   }
 
   [moveBody]() {
-    this.#available()
+    this.#available('Cannot construct a Request with a Request object that has already been used.')
     if (!this.body) return null
     const moved = this.body.pipeThrough(new TransformStream())
     if (bodyLengths.has(this.body)) bodyLengths.set(moved, bodyLengths.get(this.body))
@@ -343,10 +370,52 @@ class Body {
   }
 }
 
-export class Request extends Body {
+// 构造器按 Web IDL 字典顺序只读取一次可选字段，避免 clone 或请求消费再次执行用户的 getter。
+const choices = {
+  cache: ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'],
+  credentials: ['omit', 'same-origin', 'include'],
+  duplex: ['half'],
+  mode: ['navigate', 'same-origin', 'no-cors', 'cors'],
+  priority: ['high', 'low', 'auto'],
+  redirect: ['follow', 'manual', 'error'],
+  referrerPolicy: ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin',
+    'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'],
+}
+
+function requestInit(input) {
+  const result = { __proto__: null }
+  for (const name of [
+    'body', 'cache', 'credentials', 'dispatcher', 'duplex', 'headers', 'integrity', 'keepalive',
+    'method', 'mode', 'priority', 'redirect', 'referrer', 'referrerPolicy', 'signal', 'window',
+  ]) {
+    let value = input[name]
+    if (value === undefined) continue
+    if (name === 'body') value = bodyInput(value)
+    else if (name === 'headers') value = new Headers(value)
+    else if (name === 'method') value = byteString(value, 'undefined: undefined.method')
+    else if (name === 'keepalive') value = !!value
+    else if (name === 'integrity' || name === 'referrer') value = usv(value)
+    else if (name === 'signal' && value !== null && !(value instanceof AbortSignal)) {
+      const label = typeof value === 'string' ? JSON.stringify(value) : formatWithOptions({}, value)
+      throw new TypeError('RequestInit: Expected signal ("' + label + '") to be an instance of AbortSignal.')
+    } else if (Object.hasOwn(choices, name)) {
+      value = ''.concat(value)
+      if (!choices[name].includes(value)) {
+        throw new TypeError('undefined: ' + value + ' is not an accepted type. Expected one of ' + choices[name].join(', ') + '.')
+      }
+    }
+    result[name] = value
+  }
+  return result
+}
+
+export class Request {
   constructor(input, init = {}) {
-    const source = input instanceof Request ? input : {}
-    const address = source.url ?? String(input)
+    if (!arguments.length) throw new TypeError('Request constructor: 1 argument required, but 0 found.')
+    const source = requests.get(input)
+    const address = source?.url ?? usv(input)
+    const raw = dictionary(init)
+    init = requestInit(raw)
     let url
     try {
       url = new URL(address)
@@ -355,67 +424,83 @@ export class Request extends Body {
       throw new TypeError('Failed to parse URL from ' + address, { cause })
     }
     if (url.username || url.password) throw new TypeError('Request URL must not contain credentials')
-    const method = String(init.method ?? source.method ?? 'GET')
-    if (!isValidHeaderName(method)) throw new TypeError('Invalid HTTP method')
+    if (init.window != null) throw new TypeError("'window' option 'client' must be null")
+    const method = init.method ?? source?.method ?? 'GET'
+    if (!isValidHeaderName(method)) throw new TypeError("'" + method + "' is not a valid HTTP method.")
     const upper = method.toUpperCase()
-    if (!init[socketOptions] && ['CONNECT', 'TRACE', 'TRACK'].includes(upper)) {
-      throw new TypeError('Unsupported HTTP method')
+    if (['CONNECT', 'TRACE', 'TRACK'].includes(upper) && !raw[socketOptions]) {
+      throw new TypeError("'" + method + "' HTTP method is unsupported.")
     }
-    if (['GET', 'HEAD'].includes(upper) && (init.body ?? source.body) != null) {
-      throw new TypeError('GET and HEAD cannot include a body')
+    if (['GET', 'HEAD'].includes(upper) && (init.body ?? source?.body) != null) {
+      throw new TypeError('Request with GET/HEAD method cannot have body.')
     }
-    if (init.duplex !== undefined && init.duplex !== 'half') throw new TypeError('Expected duplex to be half')
+    const mode = init.mode ?? source?.mode ?? 'cors'
+    const cache = init.cache ?? source?.cache ?? 'default'
+    if (mode === 'navigate') throw new TypeError('Request constructor: invalid request mode navigate.')
+    if (cache === 'only-if-cached' && mode !== 'same-origin') {
+      throw new TypeError("'only-if-cached' can be set only with 'same-origin' mode")
+    }
+    if (mode === 'no-cors' && !['GET', 'HEAD', 'POST'].includes(upper)) {
+      throw new TypeError("'" + method + " is unsupported in no-cors mode.")
+    }
+    let referrer = 'about:client'
+    if (init.referrer === '') referrer = ''
+    else if (init.referrer !== undefined) {
+      try {
+        referrer = new URL(init.referrer).href
+      } catch {
+        throw new TypeError('Referrer "' + init.referrer + '" is not a valid URL.')
+      }
+    }
     const isStream = init.body instanceof ReadableStream || typeof init.body?.[Symbol.asyncIterator] === 'function'
     if (isStream && !init.duplex) {
       throw new TypeError('RequestInit: duplex option is required when sending a body.')
     }
     if (isStream && init.keepalive) throw new TypeError('keepalive')
-    super(init.body ?? source[moveBody]?.(), init.headers ?? source.headers)
-    this[streaming] = init[streaming] ?? (init.body == null ? source[streaming] : isStream)
-    this.url = url.href
-    this.method = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'].includes(upper) ? upper : method
-    const signal = init.signal === undefined ? source.signal : init.signal
-    this.signal = signal == null ? new AbortController().signal : AbortSignal.any([signal])
-    this.destination = ''
-    this.referrer = init.referrer ?? source.referrer ?? 'about:client'
-    this.referrerPolicy = init.referrerPolicy ?? source.referrerPolicy ?? ''
-    this.mode = init.mode ?? source.mode ?? 'cors'
-    this.credentials = init.credentials ?? source.credentials ?? 'same-origin'
-    this.cache = init.cache ?? source.cache ?? 'default'
-    this.redirect = init.redirect ?? source.redirect ?? 'follow'
-    this.integrity = init.integrity ?? source.integrity ?? ''
-    this.keepalive = !!(init.keepalive ?? source.keepalive)
-    this.isReloadNavigation = false
-    this.isHistoryNavigation = false
+    if (isStream && mode === 'no-cors') throw new TypeError('If request is made from ReadableStream, mode should be "same-origin" or "cors"')
+    const signal = init.signal === undefined ? source?.signal : init.signal
+    const state = new Body(init.body ?? source?.[moveBody](), init.headers ?? new Headers(source?.headers))
+    requests.set(this, Object.assign(state, {
+      [streaming]: init.body == null ? source?.[streaming] : isStream,
+      url: url.href, method: ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'].includes(upper) ? upper : method,
+      signal: signal == null ? new AbortController().signal : AbortSignal.any([signal]),
+      destination: '', referrer, referrerPolicy: init.referrerPolicy ?? '', mode, cache,
+      credentials: init.credentials ?? source?.credentials ?? 'same-origin',
+      redirect: init.redirect ?? source?.redirect ?? 'follow',
+      integrity: init.integrity ?? source?.integrity ?? '',
+      keepalive: init.keepalive ?? source?.keepalive ?? false,
+      isReloadNavigation: false, isHistoryNavigation: false, duplex: 'half',
+    }))
   }
 
-  get duplex() {
-    return 'half'
-  }
-
-  clone() {
-    return new Request(this, { body: this[copyBody](), duplex: 'half', [streaming]: this[streaming] })
+  [customInspect](depth, options) {
+    const fields = Object.fromEntries(requestFields.map(key => [key, this[key]]))
+    return 'Request ' + formatWithOptions({ ...options, depth: options.depth ?? 2, colors: options.colors ?? true }, fields)
   }
 }
 
-export class Response extends Body {
+export class Response {
   constructor(body = null, init = {}) {
-    const meta = init[networkResponse]
-    const status = meta?.type === 'error' ? 0 : Number(init.status ?? 200)
+    body = bodyInput(body)
+    init = dictionary(init)
+    const headers = new Headers(init.headers)
+    const raw = init.status
+    const code = raw === undefined ? 200 : Number(raw) & 0xffff
+    const title = init.statusText
+    const statusText = title === undefined ? '' : byteString(title, 'ResponseInit: statusText')
+    const meta = Object.hasOwn(init, networkResponse) ? init[networkResponse] : undefined
+    const status = meta?.type === 'error' ? 0 : code
     if (meta?.type !== 'error' && (!Number.isInteger(status) || status < 200 || status > 599)) {
-      throw new RangeError('Invalid response status code ' + status)
+      throw new RangeError('init["status"] must be in the range of 200 to 599, inclusive.')
     }
-    const statusText = String(init.statusText ?? '')
     if (/[^\t\x20-\x7e\x80-\xff]/.test(statusText)) throw new TypeError('Invalid statusText')
-    if (body != null && [204, 205, 304].includes(status)) throw new TypeError('Invalid response status code ' + status)
-    super(body, init.headers)
-    this.url = meta?.url ?? ''
-    this.type = meta?.type ?? 'default'
-    this.redirected = false
-    this.status = status
-    this.statusText = statusText
-    this.ok = status >= 200 && status < 300
-    if (meta) immutable.add(this.headers)
+    if (body != null && [204, 205, 304].includes(status)) throw new TypeError('Response constructor: Invalid response status code ' + status)
+    const state = new Body(body, headers)
+    responses.set(this, Object.assign(state, {
+      url: meta?.url ?? '', type: meta?.type ?? 'default', redirected: false,
+      status, statusText, ok: status >= 200 && status < 300,
+    }))
+    if (meta) immutable.add(state.headers)
   }
 
   static error() {
@@ -425,9 +510,10 @@ export class Response extends Body {
   static json(value, init = {}) {
     const text = JSON.stringify(value)
     if (text === undefined) throw new TypeError('Value is not JSON serializable')
+    init = dictionary(init)
     const headers = new Headers(init.headers)
     if (!headers.has('content-type')) headers.set('content-type', 'application/json')
-    return new Response(text, { ...init, headers })
+    return new Response(text, { headers, status: init.status, statusText: init.statusText })
   }
 
   static redirect(location, status = 302) {
@@ -436,13 +522,59 @@ export class Response extends Body {
     return new Response(null, { status, headers: { location: url.href }, [networkResponse]: {} })
   }
 
-  clone() {
-    return new Response(this[copyBody](), {
-      status: this.status, statusText: this.statusText, headers: this.headers,
-      [networkResponse]: immutable.has(this.headers) ? this : undefined,
+  [customInspect](depth, options) {
+    const fields = {
+      status: this.status, statusText: this.statusText, headers: this.headers, body: this.body,
+      bodyUsed: this.bodyUsed, ok: this.ok, redirected: this.redirected, type: this.type, url: this.url,
+    }
+    return 'Response ' + formatWithOptions({ ...options, depth: options.depth ?? 2, colors: options.colors ?? true }, fields)
+  }
+}
+
+// Web IDL 的 Body 是混入接口。两种原型各自持有可枚举的接口，并按真实接收者分别校验。
+function installBody(Type, records, fields) {
+  const prototype = Type.prototype
+  for (const key of fields) {
+    const property = {
+      get [key]() {
+        const state = records.get(this)
+        if (!state) throw illegalInvocation()
+        return state[key]
+      },
+    }
+    Object.defineProperty(prototype, key, Object.getOwnPropertyDescriptor(property, key))
+  }
+  Object.assign(prototype, {
+    clone() {
+      const state = records.get(this)
+      if (!state) throw illegalInvocation()
+      const message = Type === Request ? 'unusable' : 'Response.clone: Body has already been consumed.'
+      const clone = Object.create(prototype)
+      const copy = Object.assign(new Body(state[copyBody](message), new Headers(state.headers)), state)
+      if (Type === Request) copy.signal = AbortSignal.any([state.signal])
+      if (immutable.has(state.headers)) immutable.add(copy.headers)
+      records.set(clone, copy)
+      return clone
+    },
+  })
+  for (const key of ['blob', 'arrayBuffer', 'text', 'json', 'formData', 'bytes']) {
+    Object.assign(prototype, {
+      [key]() {
+        const state = records.get(this)
+        return state ? state[key]() : Promise.reject(illegalInvocation())
+      },
     })
   }
 }
+
+const requestFields = [
+  'method', 'url', 'headers', 'destination', 'referrer', 'referrerPolicy', 'mode', 'credentials', 'cache',
+  'redirect', 'integrity', 'keepalive', 'isReloadNavigation', 'isHistoryNavigation', 'signal',
+]
+installBody(Request, requests, [...requestFields, 'body', 'bodyUsed', 'duplex'])
+// 锁定版本公开的 attribute 是不可改写的 undefined 数据属性。
+Object.defineProperty(Request.prototype, 'attribute', { value: undefined, enumerable: true })
+installBody(Response, responses, ['type', 'url', 'redirected', 'status', 'ok', 'statusText', 'headers', 'body', 'bodyUsed'])
 
 for (const key of ['error', 'json', 'redirect']) Object.defineProperty(Response, key, { enumerable: true })
 
@@ -642,10 +774,11 @@ export function createFetch(request, zlib) {
     const trace = init?.[socketOptions] ? undefined : fetchDiagnostics(
       req, headers, bodyLengths.get(req.body), headerLists.get(req.headers).fields,
     )
-    const reader = req[streaming] ? req[uploadReader]() : null
+    const state = requests.get(req)
+    const reader = state[streaming] ? state[uploadReader]() : null
     let payload
     try {
-      payload = reader ? null : await req[consume](signal)
+      payload = reader ? null : await state[consume](signal)
       signal.throwIfAborted()
     } catch (error) {
       trace?.fail(error)
