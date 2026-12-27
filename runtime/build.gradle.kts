@@ -40,11 +40,16 @@ dependencies {
 }
 
 abstract class NpmTestAssets : Exec() {
+    @get:Inject
+    abstract val fileSystem: FileSystemOperations
+
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
 
     @TaskAction
     override fun exec() {
+        // 仪器测试按目录枚举脚本，重建前先移除本任务生成的旧文件，避免已迁移的契约重复执行。
+        fileSystem.delete { delete(outputDirectory) }
         args("test/android-assets.mjs", outputDirectory.get().asFile)
         super.exec()
     }
