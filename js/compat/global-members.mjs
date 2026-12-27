@@ -90,11 +90,83 @@ function totals(rows) {
   }
 }
 
+const operations = new Set(['call', 'getter', 'setter', 'event', 'constructor', 'value', 'error'])
+const member = /^global\.[^.\[\]]+(?:\.|\[).+/
+
+// 全局入口仍属主清单。成员证据单列，避免把命名模块、同名原型或条件入口的调用计入全局。
+export function validateGlobalVerification(test, records) {
+  if (test.verifiedApis?.some(id => member.test(id))) {
+    throw Error('全局成员证据应单独登记到 globalVerificationTypes ' + test.id)
+  }
+  const types = test.globalVerificationTypes
+  if (types === undefined) return
+  if (!types || typeof types !== 'object' || Array.isArray(types) || !Object.keys(types).length ||
+      !Array.isArray(test.apis) || Object.entries(types).some(([id, operation]) =>
+        !member.test(id) || !test.apis.includes(id) || !operations.has(operation) ||
+        (records && !Object.hasOwn(records, id.slice('global.'.length))))) {
+    throw Error('用例的 globalVerificationTypes 须按参考端全局成员完整路径和实际操作登记 ' + test.id)
+  }
+}
+
+export function globalOperation(test, id) {
+  if (!member.test(id) || !Array.isArray(test.apis) || !test.apis.includes(id) ||
+      !Object.hasOwn(test.globalVerificationTypes ?? {}, id) ||
+      test.category === 'structure' || test.category === 'boundary') return null
+  const type = test.globalVerificationTypes[id]
+  return operations.has(type) ? type : null
+}
+
+function evidenceIndex(tests) {
+  const index = new Map()
+  for (const test of tests) {
+    for (const id of Object.keys(test.globalVerificationTypes ?? {})) {
+      const operation = globalOperation(test, id)
+      if (!operation) continue
+      const reference = test.reference?.status ?? null
+      const target = test.target?.status ?? null
+      const verified = [test.status, reference, target].every(status => status?.toUpperCase() === 'PASS')
+      if (!index.has(id)) index.set(id, [])
+      index.get(id).push({
+        id: test.id, mode: test.mode ?? 'default', flags: test.flags ?? [],
+        status: test.status, reference, target, operation, verified,
+      })
+    }
+  }
+  return index
+}
+
+function outcome(evidence) {
+  const passed = evidence.filter(item => item.verified).map(item => item.operation)
+  if (passed.some(type => type !== 'error' && type !== 'value')) return 'operation'
+  if (passed.includes('value')) return 'value'
+  if (passed.includes('error')) return 'restricted'
+  return evidence.length ? 'unverified' : 'untested'
+}
+
+const outcomes = {
+  operation: '有操作断言', value: '仅取值', restricted: '仅拒绝', unverified: '未通过核验', untested: '无本次证据',
+}
+
+function operationSummary(rows) {
+  const count = items => ({
+    total: items.length,
+    ...Object.fromEntries(Object.keys(outcomes).map(name => [
+      name, items.filter(row => (row.outcome ?? 'untested') === name).length,
+    ])),
+  })
+  return {
+    globalOnly: count(rows.filter(row => !row.modulePaths.length)),
+    linked: count(rows.filter(row => row.modulePaths.length)),
+    all: count(rows),
+  }
+}
+
 // 旧快照没有成员数据时保留未探测状态，不从命名模块、历史基线或另一端补写全局描述符。
-export function compareGlobalMembers(reference, target, metadata = {}) {
+export function compareGlobalMembers(reference, target, metadata = {}, tests = []) {
   const before = reference.globalMembers
   const after = target?.globalMembers
   const aliases = moduleIndex(reference.apis)
+  const index = evidenceIndex(tests)
   const observed = !!before?.records && !!after?.records
   const groups = new Map(Object.keys(before?.roots ?? {}).sort().map(name => [name, []]))
   const rows = []
@@ -106,9 +178,12 @@ export function compareGlobalMembers(reference, target, metadata = {}) {
       !Object.hasOwn(after.roots ?? {}, owner) && target.apis?.['global.' + owner]?.kind === 'accessor'
     const differences = !unknown && actual ? fields.filter(name => expected[name] !== actual[name]) : []
     const status = unknown ? 'UNTESTED' : !actual ? 'MISSING' : differences.length ? 'PARTIAL' : 'PASS'
+    const id = 'global.' + key
+    const evidence = index.get(id) ?? []
     const row = {
-      id: 'global.' + key, root: owner, scope: /^\.prototype[.\[]/.test(key.slice(owner.length)) ? 'prototype' : 'static',
+      id, root: owner, scope: /^\.prototype[.\[]/.test(key.slice(owner.length)) ? 'prototype' : 'static',
       status, differences, reference: expected, target: actual, modulePaths: aliases.get(key) ?? [],
+      outcome: outcome(evidence), evidence,
     }
     rows.push(row)
     groups.get(owner)?.push(row)
@@ -125,6 +200,7 @@ export function compareGlobalMembers(reference, target, metadata = {}) {
       unavailable: { reference: before?.unavailable ?? [], target: after?.unavailable ?? [] },
     },
     summary: { roots: groups.size, ...totals(rows), extra: extra.length },
+    filtered: !!metadata.selection?.length, operations: operationSummary(rows),
     roots: Object.fromEntries([...groups].map(([name, items]) => [name, totals(items)])),
     rows, extra,
   }
@@ -151,22 +227,36 @@ export function globalMembersMarkdown(report) {
   for (const [side, names] of Object.entries(probes.unavailable)) {
     if (names.length) lines.push((side === 'reference' ? '参考端' : '目标端') + '无法读取 ' + names.map(cell).join('、'), '')
   }
-  lines.push('## 入口汇总', '',
+  if (report.filtered ?? report.metadata?.selection?.length) {
+    lines.push('本次只运行筛选后的用例，未选路径仍列在结构表中，不推定其行为。', '')
+  }
+  const counts = report.operations ?? operationSummary(rows)
+  lines.push('## 操作证据', '',
+    '仅统计用例明确登记的完整路径，且参考端、目标端和对照结果均通过。每条路径按操作、取值、拒绝的优先顺序归入一项。各操作和未通过的用例单独列在明细中。', '',
+    '| 范围 | 成员 | ' + Object.values(outcomes).join(' | ') + ' |',
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: |')
+  for (const [name, label] of [['globalOnly', '仅全局'], ['linked', '有模块对应路径'], ['all', '全部']]) {
+    lines.push('| ' + [label, counts[name].total, ...Object.keys(outcomes).map(key => counts[name][key])].join(' | ') + ' |')
+  }
+  lines.push('', '## 入口汇总', '',
     '| 入口 | 自有 | 继承 | 对应模块 | 仅全局 | 一致 | 有差异 | 缺失 | 未探测 |',
     '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
   for (const [name, counts] of Object.entries(roots)) {
     lines.push('| ' + [cell(name), counts.own, counts.inherited, counts.linked, counts.globalOnly,
       counts.matched, counts.partial, counts.missing, counts.untested].join(' | ') + ' |')
   }
-  lines.push('', '## 逐项结构', '',
-    '| 完整路径 | 类别 | 参考类型与来源 | 结构 | 字段差异（参考 → 目标） | 现有模块路径 |',
-    '| --- | --- | --- | --- | --- | --- |')
+  lines.push('', '## 逐项结构与证据', '',
+    '| 完整路径 | 类别 | 参考类型与来源 | 结构 | 字段差异（参考 → 目标） | 现有模块路径 | 行为 | 操作、用例与结果 |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- |')
   const show = value => value === undefined ? '—' : JSON.stringify(value)
   for (const row of rows) {
     const changes = row.differences.map(field => field + ' ' + show(row.reference[field]) + ' → ' + show(row.target[field]))
     const origin = row.reference.depth ? '继承 ' + row.reference.depth + ' 层' : '自有'
+    const samples = (row.evidence ?? []).map(item =>
+      [item.operation, item.id, item.mode, ...item.flags, item.status, item.verified ? '已核验' : '未核验'].join(' '))
     lines.push('| ' + [row.id, row.scope === 'static' ? '静态' : '原型', row.reference.kind + ' · ' + origin,
-      labels[row.status], changes.join('、') || '—', row.modulePaths.join('、') || '—'].map(cell).join(' | ') + ' |')
+      labels[row.status], changes.join('、') || '—', row.modulePaths.join('、') || '—',
+      outcomes[row.outcome ?? 'untested'], samples.join('、') || '—'].map(cell).join(' | ') + ' |')
   }
   if (extra.length) {
     lines.push('', '## 目标端额外成员', '')
@@ -175,10 +265,11 @@ export function globalMembersMarkdown(report) {
   return lines.join('\n') + '\n'
 }
 
-export async function writeGlobalMembers(directory, reference, target, metadata) {
-  const report = compareGlobalMembers(reference, target, metadata)
+export async function writeGlobalMembers(directory, reference, target, metadata, tests = []) {
+  const report = compareGlobalMembers(reference, target, metadata, tests)
   await Promise.all([
     writeFile(join(directory, 'global-members.json'), JSON.stringify(report, null, 2) + '\n'),
     writeFile(join(directory, 'global-members.md'), globalMembersMarkdown(report)),
   ])
+  return report
 }

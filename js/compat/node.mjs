@@ -5,7 +5,7 @@ import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fixedPriorityCase } from './process-modes.mjs'
 import {
-  eventFlags, runtimeVersion, streamIteratorEnabled, streamIteratorFlag, unavailable, validateCases, vmModulesFlag,
+  eventFlags, runtimeVersion, streamIteratorEnabled, streamIteratorFlag, testModuleMocksFlag, unavailable, validateCases, vmModulesFlag,
 } from './protocol.mjs'
 
 const entry = fileURLToPath(new URL('./node-entry.cjs', import.meta.url))
@@ -46,6 +46,7 @@ export class NodeReferenceAdapter {
       flags.push(...eventFlags(test))
       if (streamIteratorEnabled(test)) flags.push(streamIteratorFlag)
       if (test.flags?.includes(vmModulesFlag)) flags.push(vmModulesFlag)
+      if (test.flags?.includes(testModuleMocksFlag)) flags.push(testModuleMocksFlag)
       const start = performance.now()
       const pty = test.mode === 'pty' && [
         'behavior/parity-tty-loopback', 'behavior/parity-tty-cancel',

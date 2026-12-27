@@ -12,7 +12,7 @@ import { ecosystemCases } from './ecosystem.mjs'
 import { engineBoundaryCases } from './engine-boundaries.mjs'
 import { fileEvidenceCases } from './file-evidence.mjs'
 import { writeGlobalMembers } from './global-members.mjs'
-import { globalEnvironmentCases } from './global-environment-cases.mjs'
+import { globalMemberCases } from './global-cases.mjs'
 import { httpLifecycleCases } from './http-lifecycle.mjs'
 import { httpUpgradeCases } from './http-upgrade-modes.mjs'
 import { http2FileCases } from './http2-files.mjs'
@@ -27,6 +27,7 @@ import { tlsModeCases } from './tls-modes.mjs'
 import { webSocketModeCases } from './websocket-modes.mjs'
 import { vmModuleCases } from './vm-module-modes.mjs'
 import { NodeReferenceAdapter } from './node.mjs'
+import { mockModuleCases } from './mock-module-modes.mjs'
 import { discoverOfficial, officialCases } from './official.mjs'
 import { executeSuite, runtimeVersion } from './protocol.mjs'
 import { compareReflection, mergeReflection, reflectionCases } from './reflect.mjs'
@@ -77,8 +78,9 @@ const selected = selectTests([
   ...official, ...ecosystem, ...attachWorkerEvidence(differential), ...fileEvidenceCases(), ...directoryCases(), ...isolatedTestCases(),
   ...linkCases(), ...watchCases(), ...processModeCases(), ...processOptionCases(),
   ...httpLifecycleCases(), ...httpUpgradeCases(), ...http2FileCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
-  ...reviewCases(sourceDir), ...sourceCallCases(), ...secondaryMemberCases(), ...globalEnvironmentCases(),
-  ...iterCases(), ...vmModuleCases(),
+  ...reviewCases(sourceDir), ...sourceCallCases(), ...secondaryMemberCases(),
+  ...globalMemberCases(),
+  ...iterCases(), ...vmModuleCases(), ...mockModuleCases(),
   ...returnedObjectCases(),
   ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
 ], filters)
@@ -167,8 +169,8 @@ const apis = Object.fromEntries(Object.entries(reference.snapshot.apis).map(([id
   id, { ...sources.apis[id], shape, tests: links.get(id) ?? [] },
 ]))
 await save('manifest/api.json', { referenceVersion: runtimeVersion, modules: reference.snapshot.modules, apis })
-async function writeSupplements(metadata) {
-  await writeGlobalMembers(directory, reference.snapshot, target?.snapshot, metadata)
+async function writeSupplements(metadata, results = []) {
+  await writeGlobalMembers(directory, reference.snapshot, target?.snapshot, metadata, results)
   const objects = await writeReturnedObjects(directory, {
     tests: returned, referenceResults: reference.objects, targetResults: target?.objects, metadata,
   })
@@ -190,7 +192,7 @@ if (target) {
     boundaries, referenceBoundaries: reference.boundaryResults, targetBoundaries: target.boundaryResults,
     structureSummary: surface.summary, structureEvidence: surface.evidence, metadata: details,
   })
-  await writeSupplements(report.metadata)
+  await writeSupplements(report.metadata, report.tests)
   await writeIterReport(directory, report)
   await writeDeclarations(directory, report, sources)
   await writeAudit(directory, {

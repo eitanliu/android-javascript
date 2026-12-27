@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { posix } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { fixedPriorityCase } from './process-modes.mjs'
-import { eventFlags, statuses, streamIteratorEnabled, unavailable, validateCases, vmModulesFlag } from './protocol.mjs'
+import {
+  eventFlags, statuses, streamIteratorEnabled, testModuleMocksFlag, unavailable, validateCases, vmModulesFlag,
+} from './protocol.mjs'
 
 const application = 'com.eitanliu.javascript.test'
 const component = application + '/androidx.test.runner.AndroidJUnitRunner'
@@ -188,6 +190,7 @@ export class AndroidAdapter {
           mode: test.mode ?? 'default', npm: !!test.npm, expectedExit: test.expectedExit,
           experimentalStreamIter: streamIteratorEnabled(test) || undefined,
           experimentalVmModules: test.flags?.includes(vmModulesFlag) || undefined,
+          experimentalTestModuleMocks: test.flags?.includes(testModuleMocksFlag) || undefined,
           fixtures: test.mode === 'memory' ? undefined : test.fixtures,
         })
       }).join('\n') + '\n'

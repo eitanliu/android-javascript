@@ -78,6 +78,13 @@ async function exchange(require, origin, startPeer, globalEntry) {
     const completed = new Promise((resolve, reject) => {
       const socket = globalEntry ? new globalThis.WebSocket(url, 'echo') : new (require('node:http').WebSocket)(url, 'echo')
       if (!globalEntry) verifyHybridDispatch(assert, socket, require('node:http').WebSocket)
+      if (globalEntry) {
+        assert.equal(socket[Symbol.toStringTag], 'WebSocket')
+        for (const [index, key] of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].entries()) {
+          assert.equal(globalThis.WebSocket[key], index)
+          assert.equal(socket[key], index)
+        }
+      }
       assert.equal(socket.url, url)
       const { inspect } = require('node:util')
       assert.equal(socket[inspect.custom](-1, {}, inspect), 'WebSocket')
@@ -158,14 +165,33 @@ export function webSocketModeCases() {
   for (const name of ['onopen', 'onmessage', 'onclose', 'onerror', 'addEventListener', 'dispatchEvent', 'removeEventListener']) {
     verificationTypes['node:http.WebSocket.prototype.' + name] = 'event'
   }
-  // 每个入口独立建连和关闭。全局只登记实际使用的构造器，原型成员仍归属 HTTP 模块。
+  // 全局入口独立建连并检查常量。onerror 只验证属性读写和本地派发，不声称回环出现了网络故障。
+  const globalVerificationTypes = {
+    'global.WebSocket.prototype[Symbol.for("nodejs.util.inspect.custom")]': 'call',
+    'global.WebSocket.prototype[Symbol.toStringTag]': 'value',
+    'global.WebSocket.prototype.binaryType': 'setter',
+    'global.WebSocket.prototype.onerror': 'setter',
+  }
+  for (const key of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) {
+    globalVerificationTypes['global.WebSocket.' + key] = 'value'
+    globalVerificationTypes['global.WebSocket.prototype.' + key] = 'value'
+  }
+  for (const key of ['readyState', 'bufferedAmount', 'url', 'extensions', 'protocol']) {
+    globalVerificationTypes['global.WebSocket.prototype.' + key] = 'getter'
+  }
+  for (const key of ['send', 'close']) globalVerificationTypes['global.WebSocket.prototype.' + key] = 'call'
+  for (const key of ['onopen', 'onmessage', 'onclose', 'addEventListener', 'dispatchEvent', 'removeEventListener']) {
+    globalVerificationTypes['global.WebSocket.prototype.' + key] = 'event'
+  }
   return [false, true].map(globalEntry => {
     const id = globalEntry ? 'behavior/global-websocket-loopback' : 'behavior/websocket-loopback'
     const types = globalEntry ? { 'global.WebSocket': 'constructor' } : verificationTypes
-    const apis = Object.keys(types)
+    const verifiedApis = Object.keys(types)
+    const apis = globalEntry ? [...verifiedApis, ...Object.keys(globalVerificationTypes)] : verifiedApis
     return {
       id, filename: id + '.cjs', category: 'behavior', mode: 'websocket-loopback',
-      modules: [globalEntry ? 'global' : 'node:http'], apis, verifiedApis: apis, verificationTypes: types,
+      modules: [globalEntry ? 'global' : 'node:http'], apis, verifiedApis, verificationTypes: types,
+      ...(globalEntry ? { globalVerificationTypes } : {}),
       source: verifyHybridDispatch.toString() + '\nreturn await (' + exchange.toString() + ')(require, ' +
         'typeof webSocketFixtureOrigin === "string" ? webSocketFixtureOrigin : undefined, ' +
         serve.toString() + ', ' + globalEntry + ')',

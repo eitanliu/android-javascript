@@ -189,6 +189,61 @@ async function metadata(require) {
   return 'ok'
 }
 
+// 动态导入可显式返回真实命名空间，静态链接仍只收模块对象。入参转换必须在回调之前完成。
+async function dynamic(require) {
+  const assert = require('node:assert/strict')
+  const { SourceTextModule } = require('node:vm')
+  const target = new SourceTextModule('export const value = 42')
+  await target.link(() => assert.fail('unexpected dependency'))
+  await target.evaluate()
+  const calls = []
+  const owner = new SourceTextModule('export const read = (name, options) => import(name, options)', {
+    importModuleDynamically(name, parent, attributes, phase) {
+      calls.push(name)
+      assert.equal(parent, owner)
+      assert.equal(phase, 'evaluation')
+      assert.equal(Object.getPrototypeOf(attributes), null)
+      assert.ok(Object.isFrozen(attributes))
+      if (name === 'invalid') return { [Symbol.toStringTag]: 'Module' }
+      assert.deepEqual(Object.entries(attributes), [['type', 'json']])
+      return target.namespace
+    },
+  })
+  await owner.link(() => assert.fail('unexpected dependency'))
+  await owner.evaluate()
+  const { read } = owner.namespace
+  const attributes = Object.create({ inherited: 1 })
+  attributes.type = 'json'
+  attributes[Symbol()] = 2
+  Object.defineProperty(attributes, 'hidden', { value: 3 })
+  const result = await read({ toString: () => 'memory:part' }, { with: attributes })
+  assert.equal(result, target.namespace)
+  assert.equal(result.value, 42)
+  await assert.rejects(read('invalid'), { code: 'ERR_VM_MODULE_NOT_MODULE' })
+  const seen = []
+  const invalid = {
+    get first() {
+      seen.push('first')
+      return 1
+    },
+    get second() {
+      seen.push('second')
+      return 'value'
+    },
+  }
+  for (const [name, options, message] of [
+    [Symbol(), null, 'Cannot convert a Symbol value to a string'],
+    ['bad', 1, 'The second argument to import() must be an object'],
+    ['bad', { with: 'bad' }, "The 'with' option must be an object"],
+    ['bad', { with: invalid }, 'Import attribute value must be a string'],
+  ]) await assert.rejects(read(name, options), { name: 'TypeError', message })
+  assert.deepEqual(seen, ['first', 'second'])
+  assert.deepEqual(calls, ['memory:part', 'invalid'])
+  const root = new SourceTextModule('import "manual"')
+  await assert.rejects(root.link(() => target.namespace), { code: 'ERR_VM_MODULE_NOT_MODULE' })
+  return 'ok'
+}
+
 async function failures(require) {
   const assert = require('node:assert/strict')
   const { Module, SourceTextModule, SyntheticModule } = require('node:vm')
@@ -277,6 +332,7 @@ export function vmModuleCases() {
       ...methods('SourceTextModule', 'dependencySpecifiers moduleRequests namespace status', 'getter'),
     }],
     [cycle, linked],
+    [dynamic, linked],
     [metadata, {
       ...linked, 'node:vm.SyntheticModule': 'constructor',
       ...methods('SourceTextModule', 'identifier moduleRequests', 'getter'),

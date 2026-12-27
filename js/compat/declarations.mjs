@@ -1,8 +1,9 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { globalOperation } from './global-members.mjs'
 import { secondaryDeclarations } from './secondary-members.mjs'
 import { processOptionDeclarations } from './process-option-cases.mjs'
-import { vmModulesFlag } from './protocol.mjs'
+import { testModuleMocksFlag, vmModulesFlag } from './protocol.mjs'
 
 // 资料清单、运行时反射、单独的全局成员和条件入口分别计数。此模块不加载被测模块，也不执行用例。
 const inputs = { globals: 'global-members.json', returned: 'returned-objects.json', iterators: 'iter-report.json' }
@@ -17,7 +18,7 @@ const outcomes = {
   factory: '取得实例', structure: '仅结构观察', linked: '仅关联用例', pending: '待验证',
 }
 const actions = new Set(['call', 'getter', 'setter', 'event', 'constructor'])
-const checks = new Set([...actions, 'value', 'error', 'warning'])
+const checks = new Set([...actions, 'value', 'error', 'warning', 'factory'])
 const moduleOf = id => id.split(/\.|\[/, 1)[0]
 const alphabetical = object => Object.keys(object).sort()
 const group = (values, key) => Object.fromEntries(Object.entries(Object.groupBy(values, key))
@@ -67,8 +68,9 @@ function testIndex(tests) {
       const source = reviewed.get(test.id)
       const vmOperation = test.flags?.includes(vmModulesFlag) && condition(path) === vmModulesFlag ?
         test.vmVerificationTypes?.[path] : undefined
+      const declared = !condition(path) || test.flags?.includes(condition(path)) ? test.sourceVerificationTypes?.[path] : undefined
       const operation = explicit.has(path) ? test.verificationTypes?.[path] :
-        source && Object.hasOwn(source, path) ? source[path] : vmOperation ?? null
+        source && Object.hasOwn(source, path) ? source[path] : vmOperation ?? declared ?? null
       const item = {
         id: test.id, mode: test.mode ?? 'default', flags: test.flags ?? [],
         status: test.status, reference: test.reference?.status ?? null, target: test.target?.status ?? null,
@@ -174,7 +176,7 @@ function condition(id) {
       destinations.get(id)?.startsWith('node:zlib/iter.')) return '--experimental-stream-iter'
   if (/^node:vm\.(?:SourceTextModule|SyntheticModule|Module)(?:\.|$)/.test(id)) return vmModulesFlag
   if (/^node:test\.(?:MockModuleContext|MockTracker\.prototype\.module)(?:\.|$)/.test(id)) {
-    return '--experimental-test-module-mocks'
+    return testModuleMocksFlag
   }
 }
 
@@ -250,7 +252,14 @@ export function declarationReport(report, sources, supplements = {}) {
     const reflection = Object.hasOwn(api, id) ? describeShape(api[id]) : null
     const global = globals.get(id)
     const alternate = destination(id)
-    const tests = index.get(id) ?? []
+    const associated = index.get(id) ?? []
+    // 按本批用例重新核对全局附表，排除旧档案、模块同名路径和未通过的操作。
+    const tests = !global ? associated : associated.map(item => {
+      const operation = globalOperation(byId.get(item.id), id)
+      const verified = !!operation && passed(byId.get(item.id)) && !!global.evidence?.some(sample =>
+        sample.id === item.id && sample.operation === operation && sample.verified === true)
+      return { ...item, operation, verified }
+    })
     const facts = {
       reflection, global: describeShape(global), modulePaths: global?.modulePaths ?? [],
       sourceRecord: report.sources?.[id] ?? null,

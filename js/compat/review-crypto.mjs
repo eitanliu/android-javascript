@@ -484,9 +484,10 @@ async function randomSources(require) {
   return 'ok'
 }
 
-async function keyInterop(require) {
+export async function keyInterop(require, { globalEntry = false } = {}) {
   const api = require('node:crypto')
-  const { KeyObject, subtle } = api
+  const { KeyObject } = api
+  const subtle = globalEntry ? globalThis.crypto.subtle : api.subtle
   const assert = require('node:assert/strict')
   const bytes = Buffer.from('interoperability')
   const digest = await subtle.digest('SHA-256', bytes)

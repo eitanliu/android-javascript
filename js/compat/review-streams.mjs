@@ -538,7 +538,7 @@ function instance(names, calls, getters, symbols = []) {
   ]
 }
 
-async function webReaders(require, web, check) {
+async function webReaders(require, web, check, moduleEntry) {
   const assert = require('node:assert/strict')
   let controller
   const source = new web.ReadableStream({ start(c) { controller = c } })
@@ -569,8 +569,10 @@ async function webReaders(require, web, check) {
   const [a, b] = input().tee()
   assert.deepEqual(await Array.fromAsync(a.values()), ['a', 'b'])
   assert.deepEqual(await Array.fromAsync(b[Symbol.asyncIterator]()), ['a', 'b'])
-  const branches = web.ReadableStreamTee(input(), true)
-  for (const branch of branches) assert.deepEqual(await Array.fromAsync(branch), ['a', 'b'])
+  if (moduleEntry) {
+    const branches = web.ReadableStreamTee(input(), true)
+    for (const branch of branches) assert.deepEqual(await Array.fromAsync(branch), ['a', 'b'])
+  }
   const output = []
   const upper = input().pipeThrough(new web.TransformStream({ transform(v, c) { c.enqueue(v.toUpperCase()) } }))
   assert.equal(await upper.pipeTo(new web.WritableStream({ write(value) { output.push(value) } })), undefined)
@@ -736,7 +738,7 @@ function webCase(name, run, descriptions) {
       const text = instance[Symbol.for('nodejs.util.inspect.custom')](2, {})
       assert.ok(text.startsWith(name + ' '), text)
     }
-    await (${run.toString()})(require, web, check)
+    await (${run.toString()})(require, web, check, true)
     return 'ok'
   `
   return test
@@ -750,39 +752,46 @@ export function streamStaticCase(moduleId, names) {
   ], [moduleId])
 }
 
+// 两个入口各自创建流并执行断言。全局入口没有模块专属的 ReadableStreamTee。
+export function webStreamCases(build) {
+  return [
+    build('readers', webReaders, [
+      ['ReadableStream', 'cancel getReader pipeThrough pipeTo tee values', 'locked'],
+      ['ReadableStreamDefaultReader', 'read releaseLock cancel', 'closed'],
+      ['ReadableStreamDefaultController', 'enqueue close error', 'desiredSize'],
+    ]),
+    build('bytes', webBytes, [
+      ['ReadableStreamBYOBReader', 'read releaseLock cancel', 'closed'],
+      ['ReadableStreamBYOBRequest', 'respond respondWithNewView', 'view'],
+      ['ReadableByteStreamController', 'enqueue close error', 'byobRequest desiredSize'],
+    ]),
+    build('writers', webWriters, [
+      ['WritableStream', 'abort close getWriter', 'locked'],
+      ['WritableStreamDefaultWriter', 'abort close releaseLock write', 'closed desiredSize ready'],
+      ['WritableStreamDefaultController', 'error', 'signal'],
+    ]),
+    build('transforms', webTransforms, [
+      ['TransformStream', '', 'readable writable'],
+      ['TransformStreamDefaultController', 'enqueue error terminate', 'desiredSize'],
+      ['ByteLengthQueuingStrategy', '', 'highWaterMark size'],
+      ['CountQueuingStrategy', '', 'highWaterMark size'],
+    ]),
+    build('codecs', webCodecs, [
+      ['TextEncoderStream', '', 'encoding readable writable'],
+      ['TextDecoderStream', '', 'encoding fatal ignoreBOM readable writable'],
+      ['CompressionStream', '', 'readable writable'],
+      ['DecompressionStream', '', 'readable writable'],
+    ]),
+  ]
+}
+
 export function streamReviewCases() {
   const consumers = ['arrayBuffer', 'buffer', 'blob', 'bytes', 'text', 'json']
   const readers = types.filter(name => name !== 'Writable')
   const writers = types.filter(name => name !== 'Readable')
   return [
     ...streamAliasCases('node:stream', owners),
-    webCase('readers', webReaders, [
-      ['ReadableStream', 'cancel getReader pipeThrough pipeTo tee values', 'locked'],
-      ['ReadableStreamDefaultReader', 'read releaseLock cancel', 'closed'],
-      ['ReadableStreamDefaultController', 'enqueue close error', 'desiredSize'],
-    ]),
-    webCase('bytes', webBytes, [
-      ['ReadableStreamBYOBReader', 'read releaseLock cancel', 'closed'],
-      ['ReadableStreamBYOBRequest', 'respond respondWithNewView', 'view'],
-      ['ReadableByteStreamController', 'enqueue close error', 'byobRequest desiredSize'],
-    ]),
-    webCase('writers', webWriters, [
-      ['WritableStream', 'abort close getWriter', 'locked'],
-      ['WritableStreamDefaultWriter', 'abort close releaseLock write', 'closed desiredSize ready'],
-      ['WritableStreamDefaultController', 'error', 'signal'],
-    ]),
-    webCase('transforms', webTransforms, [
-      ['TransformStream', '', 'readable writable'],
-      ['TransformStreamDefaultController', 'enqueue error terminate', 'desiredSize'],
-      ['ByteLengthQueuingStrategy', '', 'highWaterMark size'],
-      ['CountQueuingStrategy', '', 'highWaterMark size'],
-    ]),
-    webCase('codecs', webCodecs, [
-      ['TextEncoderStream', '', 'encoding readable writable'],
-      ['TextDecoderStream', '', 'encoding fatal ignoreBOM readable writable'],
-      ['CompressionStream', '', 'readable writable'],
-      ['DecompressionStream', '', 'readable writable'],
-    ]),
+    ...webStreamCases(webCase),
     sample('unsupported-reads', unsupportedReads, readers, [
       ...readers.map(name => [nameOf(name) + '.prototype[Symbol.for("Stream.toAsyncStreamable")]', 'error']),
       ['node:stream.Writable.prototype.pipe', 'error'],

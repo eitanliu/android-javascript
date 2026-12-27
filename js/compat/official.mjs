@@ -245,6 +245,7 @@ const iterImport = name => /^(?:node:)?(?:stream|zlib)\/iter$/.test(name)
 // 这些模块图由脚本内存中的源码和显式链接器构建。锁版默认支持导入属性及静态源阶段语法。
 const vmModuleFiles = new Map([
   ['test/parallel/test-vm-module-cached-data.js', 'abdeb7e3cbefdb9d84ea2f3d30b6f1db37d7f384543b84cf63072b46f87c5ceb'],
+  ['test/parallel/test-vm-module-dynamic-namespace.js', 'a52aa1b1732ff21f4763119fe489798d2b6197e71a7a002a6c501106a0369266'],
   ['test/parallel/test-vm-module-evaluate-while-evaluating.js', 'f3ea064ed6c98582fb74ec427b6970b622da57c0a1b5b5b311c7e3b9074f1c02'],
   ['test/parallel/test-vm-module-hasasyncgraph.js', 'd3321612e39bca10d0069715c795b5efd2eb723765646ac74c3ce451a999e926'],
   ['test/parallel/test-vm-module-hastoplevelawait.js', '3a8e500f97b45b46b503731be26062c5fa0572c6250645b36f721068ca7b6259'],

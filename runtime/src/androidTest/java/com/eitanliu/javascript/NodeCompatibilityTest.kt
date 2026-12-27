@@ -332,6 +332,7 @@ class NodeCompatibilityTest {
                 noProcessWarnings = mode == "no-warnings",
                 experimentalStreamIter = test["experimentalStreamIter"]?.jsonPrimitive?.boolean == true,
                 experimentalVmModules = test["experimentalVmModules"]?.jsonPrimitive?.boolean == true,
+                experimentalTestModuleMocks = test["experimentalTestModuleMocks"]?.jsonPrimitive?.boolean == true,
                 coverageDirectory = if (mode == "memory" &&
                     test.getValue("id").jsonPrimitive.content == "integration/parity-memory-v8-coverage"
                 ) "coverage" else null,

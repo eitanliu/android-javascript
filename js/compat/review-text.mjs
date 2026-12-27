@@ -318,9 +318,8 @@ function urlCases() {
 }
 
 // 每个拼写都独立读写。用 DataView 和明确的字节序列复核底层数据，避免读写错误相互抵消。
-function checkNumbers(require, suffixes) {
+export function checkNumbers(require, suffixes, { Buffer } = require('node:buffer')) {
   const assert = require('node:assert/strict')
-  const { Buffer } = require('node:buffer')
   for (const suffix of suffixes) {
     const data = Buffer.alloc(10, 0x55)
     const expected = new Uint8Array(10).fill(0x55)
@@ -376,9 +375,8 @@ function checkNumbers(require, suffixes) {
   return 'ok'
 }
 
-function checkEncodings(require, samples) {
+export function checkEncodings(require, samples, { Buffer } = require('node:buffer')) {
   const assert = require('node:assert/strict')
-  const { Buffer } = require('node:buffer')
   const invalid = { code: 'ERR_OUT_OF_RANGE', message: 'Index out of range' }
   for (const [name, text, bytes] of samples) {
     const data = Buffer.alloc(8)
@@ -402,7 +400,7 @@ function checkEncodings(require, samples) {
   return 'ok'
 }
 
-function numberCases() {
+export function bufferSamples() {
   const orders = ['LE', 'BE']
   const integers = ['UInt', 'Uint', 'Int'].flatMap(type => [
     type + '8', ...orders.flatMap(order => [type + order, type + '16' + order, type + '32' + order]),
@@ -412,6 +410,11 @@ function numberCases() {
     ['ascii', 'Az', [65, 122]], ['latin1', 'éA', [233, 65]], ['utf8', '雪', [233, 155, 170]],
     ['hex', 'a0b1', [160, 177]], ['ucs2', '雪A', [234, 150, 65, 0]], ['base64', '/w==', [255]], ['base64url', '_w', [255]],
   ]
+  return { integers, wide, encodings }
+}
+
+function numberCases() {
+  const { integers, wide, encodings } = bufferSamples()
   return [
     ...[integers, wide].map((suffixes, i) => review(i ? 'buffer-bigint-float' : 'buffer-integers', 'node:buffer', checkNumbers, {
       call: members('Buffer', suffixes.flatMap(name => ['read' + name, 'write' + name])),
@@ -536,9 +539,8 @@ function checkTypedArrays(require, name) {
   return 'ok'
 }
 
-function checkBufferOperations(require) {
+export function checkBufferOperations(require, { Buffer } = require('node:buffer')) {
   const assert = require('node:assert/strict')
-  const { Buffer } = require('node:buffer')
   const data = Buffer.alloc(4)
   assert.equal(data.write('A雪', 0, 4, 'utf8'), 4)
   assert.deepEqual(data.toJSON(), { type: 'Buffer', data: [65, 233, 155, 170] })
@@ -583,9 +585,8 @@ function checkCodecs(require) {
   return 'ok'
 }
 
-async function checkBytes(require, name) {
+export async function checkBytes(require, name, { File, Blob } = require('node:buffer')) {
   const assert = require('node:assert/strict')
-  const { File, Blob } = require('node:buffer')
   const file = name === 'File'
   const order = []
   const parts = {

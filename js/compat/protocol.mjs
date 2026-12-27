@@ -8,6 +8,7 @@ export const inspectorEventFlags = Object.freeze(['--experimental-network-inspec
 export const inspectorResourceFlag = '--experimental-inspector-network-resource'
 export const streamIteratorFlag = '--experimental-stream-iter'
 export const vmModulesFlag = '--experimental-vm-modules'
+export const testModuleMocksFlag = '--experimental-test-module-mocks'
 const inspectorFlags = [...inspectorEventFlags, inspectorResourceFlag]
 
 export function eventFlags(test) {

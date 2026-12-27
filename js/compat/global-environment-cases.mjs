@@ -1,3 +1,5 @@
+import { keyInterop } from './review-crypto.mjs'
+
 // 宿主平台与并行度只在各自环境中核对归属，不把平台值跨端判为相同。
 function identity(require) {
   const assert = require('node:assert/strict')
@@ -53,12 +55,39 @@ async function metadata(require) {
   return 'ok'
 }
 
+// 只通过全局对象调用 Web Crypto，复用公开的往返检查。两端均不回传随机值、密钥或密文。
+async function webOperations(require, interop) {
+  const assert = require('node:assert/strict')
+  const subtle = globalThis.crypto.subtle
+  assert.equal(Object.getOwnPropertyDescriptor(Crypto.prototype, 'subtle').get.call(globalThis.crypto), subtle)
+  const sample = new Uint8Array(8)
+  assert.equal(globalThis.crypto.getRandomValues(sample), sample)
+  assert.match(globalThis.crypto.randomUUID(), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  await interop(require, { globalEntry: true })
+  const input = await subtle.importKey('raw', Uint8Array.of(1, 2, 3), 'HKDF', false, ['deriveBits', 'deriveKey'])
+  const algorithm = { name: 'HKDF', hash: 'SHA-256', salt: sample, info: Uint8Array.of(4) }
+  const aes = { name: 'AES-GCM', length: 128 }
+  const key = await subtle.deriveKey(algorithm, input, aes, true, ['encrypt'])
+  const expected = await subtle.deriveBits(algorithm, input, aes.length)
+  assert.deepEqual(new Uint8Array(await subtle.exportKey('raw', key)), new Uint8Array(expected))
+  const name = 'ML-KEM-512'
+  const pair = await subtle.generateKey(name, false, ['encapsulateBits', 'decapsulateBits', 'encapsulateKey', 'decapsulateKey'])
+  const bits = await subtle.encapsulateBits(name, pair.publicKey)
+  const opened = await subtle.decapsulateBits(name, pair.privateKey, bits.ciphertext)
+  assert.deepEqual(new Uint8Array(opened), new Uint8Array(bits.sharedKey))
+  const sealed = await subtle.encapsulateKey(name, pair.publicKey, aes, true, ['encrypt'])
+  const restored = await subtle.decapsulateKey(name, pair.privateKey, sealed.ciphertext, aes, true, ['encrypt'])
+  assert.deepEqual(Buffer.from(await subtle.exportKey('raw', restored)), Buffer.from(await subtle.exportKey('raw', sealed.sharedKey)))
+  return 'ok'
+}
+
 export function globalEnvironmentCases() {
   function sample(name, run, types) {
     const id = 'behavior/global-environment-' + name
     return {
       id, filename: id + '.cjs', category: 'behavior', modules: ['global'], apis: Object.keys(types),
-      globalVerificationTypes: types, source: 'return await (' + run + ')(require)',
+      globalVerificationTypes: types,
+      source: 'return await (' + run + ')(require' + (run === webOperations ? ', ' + keyInterop : '') + ')',
     }
   }
   const getters = (type, names) =>
@@ -74,6 +103,15 @@ export function globalEnvironmentCases() {
       'global.Crypto.prototype[Symbol.toStringTag]': 'value',
       'global.SubtleCrypto.prototype[Symbol.toStringTag]': 'value',
       'global.SubtleCrypto.supports': 'call',
+    }),
+    sample('web-operations', webOperations, {
+      'global.Crypto.prototype.subtle': 'getter',
+      'global.Crypto.prototype.getRandomValues': 'call',
+      'global.Crypto.prototype.randomUUID': 'call',
+      ...Object.fromEntries([
+        'digest', 'generateKey', 'importKey', 'exportKey', 'getPublicKey', 'sign', 'verify', 'encrypt', 'decrypt',
+        'wrapKey', 'unwrapKey', 'deriveKey', 'deriveBits', 'encapsulateBits', 'decapsulateBits', 'encapsulateKey', 'decapsulateKey',
+      ].map(key => ['global.SubtleCrypto.prototype.' + key, 'call'])),
     }),
   ]
 }

@@ -3,7 +3,8 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { compareGaps, evidenceText, gapsMarkdown } from './gaps.mjs'
-import { vmModulesFlag } from './protocol.mjs'
+import { validateGlobalVerification } from './global-members.mjs'
+import { testModuleMocksFlag, vmModulesFlag } from './protocol.mjs'
 
 const fields = {
   PASS: 'passed', FAIL: 'failed', ERROR: 'errors', PARTIAL: 'partial', SKIP: 'skipped',
@@ -59,7 +60,7 @@ function normalize(text, rules, cwd) {
   return text
 }
 
-function compareTest(test, reference, target, metadata) {
+function compareTest(test, reference, target, metadata, globalRecords) {
   const { id, category = 'behavior', filename, normalize: rules = [], platformReason } = test
   if (!Array.isArray(rules) || rules.some(rule => !['cwd', 'eol'].includes(rule))) {
     throw Error('用例包含未知的规范化规则 ' + id)
@@ -84,6 +85,14 @@ function compareTest(test, reference, target, metadata) {
   const experimental = /^node:(?:stream|zlib)\/iter\./
   if (test.verifiedApis?.some(path => experimental.test(path))) {
     throw Error('实验流证据应单独登记到 iterVerificationTypes ' + id)
+  }
+  validateGlobalVerification(test, globalRecords)
+  const declared = test.sourceVerificationTypes
+  if (declared !== undefined && (!declared || typeof declared !== 'object' || Array.isArray(declared) ||
+      !Object.keys(declared).length || Object.entries(declared).some(([path, type]) =>
+        !test.apis?.includes(path) || !['call', 'getter', 'setter', 'factory', 'value', 'error'].includes(type) ||
+        path.startsWith('node:test.Mock') && !test.flags?.includes(testModuleMocksFlag)))) {
+    throw Error('声明样本须附完整路径、核验类型和对应启动选项 ' + id)
   }
   const iter = test.iterVerificationTypes
   const vm = test.vmVerificationTypes
@@ -114,6 +123,8 @@ function compareTest(test, reference, target, metadata) {
     ...(test.verificationTypes ? { verificationTypes: test.verificationTypes } : {}),
     ...(iter ? { iterVerificationTypes: { ...iter } } : {}),
     ...(vm ? { vmVerificationTypes: { ...vm } } : {}),
+    ...(declared ? { sourceVerificationTypes: { ...declared } } : {}),
+    ...(test.globalVerificationTypes ? { globalVerificationTypes: { ...test.globalVerificationTypes } } : {}),
     ...(test.verifiedBranches ? { verifiedBranches: test.verifiedBranches } : {}),
     modules: [...new Set(test.modules)], apis: [...new Set(test.apis)],
     reference: reference ?? null, target: target ?? null,
@@ -640,11 +651,13 @@ export async function writeReport(directory, {
 }) {
   const refs = byId(referenceResults)
   const targets = byId(targetResults)
-  const rows = [...byId(tests).values()].map(test => compareTest(test, refs.get(test.id), targets.get(test.id), metadata))
+  const records = reference.globalMembers?.records
+  const rows = [...byId(tests).values()].map(test =>
+    compareTest(test, refs.get(test.id), targets.get(test.id), metadata, records))
   const referenceChecks = byId(referenceBoundaries)
   const targetChecks = byId(targetBoundaries)
   const checks = [...byId(boundaries).values()].map(test =>
-    compareTest(test, referenceChecks.get(test.id), targetChecks.get(test.id), metadata))
+    compareTest(test, referenceChecks.get(test.id), targetChecks.get(test.id), metadata, records))
   const modules = annotate(comparison.modules, evidence(rows, 'modules'), true)
   const apis = annotate(comparison.apis, evidence(rows, 'apis'), false)
   const version = {
