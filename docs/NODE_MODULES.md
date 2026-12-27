@@ -143,6 +143,7 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 - `SocketAccess.multicastGroups` 接收 IPv4 或 IPv6 组地址。按 [IP 组播接口](https://www.rfc-editor.org/rfc/rfc3678.html)选择网卡和可选来源，非通配绑定使用已授权地址对应的网卡。回环验证了加入、退出和按源过滤的系统调用，未测试外部网络数据交付。
 - `SessionOptions(webSocketAccess = WebSocketAccess(setOf("wss://api.example.org")))` 只开放指定 WebSocket 来源。连接和消息队列归当前会话，关闭时回收，不共享 WebView 的 Cookie。
 - `NetworkAccess(origins, proxies)` 分别限定目标和 HTTP(S) 代理，授权列表只填来源。脚本可在代理 URL 中提供用户名和密码，在当前会话调用 `http.setGlobalProxyFromEnv(env)` 后用返回的函数恢复原配置。按 [Node.js 代理排除规则](https://nodejs.org/docs/latest-v24.x/api/http.html#no_proxy-format)处理主机、端口、域名后缀、通配符和 IPv4 范围。代理为 HTTP 时，代理收到的 Basic 凭据没有传输加密。
+- 宿主用 `NetworkAccess.updateOrigins()` 整组替换额外的 HTTP(S) 来源。共用该对象的会话从下一次请求起应用新授权，已发出的请求不受影响。传入空集撤销额外来源，任一来源无效时保留此前的授权。初始目标和代理始终独立保留，见[设备测试](../runtime/src/androidTest/java/com/eitanliu/javascript/NetworkOriginsTest.kt)。
 - HTTPS 代理与 HTTPS 目标分别通过系统 TLS 握手和主机名检查。宿主可用 `proxyTlsContext` 和 `tlsTrustManager` 分别指定代理和目标的信任链。代理认证在建立 HTTPS 隧道时交付，直连和隧道内请求不会自动携带代理凭据。显式套接字不代替代理连接。
 - HTTP(S) 客户端接受有效方法名和与目标匹配的 Host，HTTP/1.1 保留原始响应头、重复字段及响应尾部。重复的 Set-Cookie 通过数组或 `Headers.getSetCookie()` 读取，不自动保存到下次请求。默认客户端与显式套接字均可在结束之前读写正文。默认客户端的连接仍由宿主管理，不向脚本暴露原始套接字。
 - [`fs.openAsBlob()`](https://nodejs.org/download/release/v24.20.0/docs/api/fs.html#fsopenasblobpath-options) 在创建时记录文件属性，读取时按需打开对应会话内的文件。支持组合、切片和分块读取，读完、报错或取消时关闭句柄。检测到文件变化后读取会报告 `NotReadableError`，用 `structuredClone()` 直接复制该方法返回的对象会报告 `ERR_INVALID_STATE`。宿主目录的初始 stat 经过异步端口，文件不存在时通过 Promise 拒绝，内存卷可与原生端一样同步抛错。变更识别受文件系统的时间精度影响。

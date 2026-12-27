@@ -80,12 +80,21 @@ class NetworkAccess(
     private val retryDefaultTlsSite: Boolean = false,
 ) {
     private val token = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
-    private val allowed = origins.map { value ->
-        val url = value.toHttpUrl()
-        require(url.encodedPath == "/" && url.query == null && url.fragment == null)
-        origin(url)
-    }.toSet()
-    private val allowedProxies = proxies.map { value ->
+    private val allowed = normalized(origins)
+    private val allowedProxies = normalized(proxies)
+
+    @Volatile
+    private var additional = emptySet<Triple<String, String, Int>>()
+
+    /**
+     * 由宿主整体替换一组额外 HTTP 来源，共用本对象的会话从下一次请求起生效。
+     * 不修改初始授权或代理，不中断在途请求。任一来源无效时保留上一次完整授权。
+     */
+    fun updateOrigins(origins: Set<String>) {
+        additional = normalized(origins)
+    }
+
+    private fun normalized(origins: Set<String>) = origins.map { value ->
         val url = value.toHttpUrl()
         require(url.encodedPath == "/" && url.query == null && url.fragment == null)
         origin(url)
@@ -115,7 +124,8 @@ class NetworkAccess(
 
     fun authorize(args: JsonArray): HttpUrl {
         val url = args[0].jsonPrimitive.content.toHttpUrl()
-        if (origin(url) !in allowed) throw SecurityException("Network origin denied")
+        val destination = origin(url)
+        if (destination !in allowed && destination !in additional) throw SecurityException("Network origin denied")
         val method = args[1].jsonPrimitive.content
         require(token.matches(method)) { "Invalid HTTP method" }
         for ((name, value) in args[2].jsonObject) {
