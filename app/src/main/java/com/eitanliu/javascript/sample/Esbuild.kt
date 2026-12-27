@@ -1,6 +1,7 @@
 package com.eitanliu.javascript.sample
 
 import android.content.Context
+import com.eitanliu.javascript.ChildProcessAccess
 import com.eitanliu.javascript.FileAccess
 import com.eitanliu.javascript.HostFunction
 import com.eitanliu.javascript.JavaScriptRuntime
@@ -12,18 +13,33 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.io.File
 import java.nio.file.Files
 
-/** 应用内项目编译器。每次使用创建独立系统会话，编译结束、失败或取消后释放引擎和 WASM 内存。 */
-class Esbuild private constructor(private val app: Context, private val tool: File, val version: String) {
+/** 应用内项目编译器。每次使用创建独立系统会话，编译结束、失败或取消后释放工具进程或 WASM 实例。 */
+class Esbuild private constructor(
+    private val app: Context,
+    private val tool: File,
+    val version: String,
+    val native: Boolean,
+) {
     companion object {
-        /** 首次使用时从 npm 安装官方 WASM 版，后续可离线使用同一版本。 */
+        /** 首选 APK 随附的同版 ARM64 程序。其他架构或不同版本首次使用时下载对应的官方 WASM 版。 */
         suspend fun prepare(context: Context, version: String): Esbuild = withContext(Dispatchers.IO) {
             require(version.matches(Regex("""\d+\.\d+\.\d+""")))
             val app = context.applicationContext
+            val binary = File(app.applicationInfo.nativeLibraryDir, "libandroid_esbuild.so")
+            if (binary.isFile && binary.canExecute()) {
+                val bundled = app.assets.open("esbuild-service/package.json").bufferedReader().use {
+                    Json.parseToJsonElement(it.readText()).jsonObject.getValue("version").jsonPrimitive.content
+                }
+                if (bundled == version) return@withContext Esbuild(app, binary, version, native = true)
+            }
             val tools = app.noBackupFilesDir.resolve("node-tools/esbuild-wasm")
             check(tools.isDirectory || tools.mkdirs() || tools.isDirectory)
             val home = tools.resolve(version)
@@ -40,7 +56,7 @@ class Esbuild private constructor(private val app: Context, private val tool: Fi
             }
             val tool = home.resolve("node_modules/esbuild-wasm")
             check(tool.resolve("lib/browser.js").isFile && tool.resolve("esbuild.wasm").isFile)
-            Esbuild(app, tool, version)
+            Esbuild(app, tool, version, native = false)
         }
     }
 
@@ -52,17 +68,38 @@ class Esbuild private constructor(private val app: Context, private val tool: Fi
         onConsole: (String) -> Unit = {},
         block: suspend (JavaScriptSession) -> T,
     ): T = withContext(Dispatchers.IO) {
+        val root = project.canonicalFile
+        val mount = if (native) root.path else "/project"
+        fun asset(path: String) = app.assets.open(path).bufferedReader().use { it.readText() }
         val sources = NodeProject.Sources(emptyMap()).apply {
             putAll(modules)
-            this["node_modules/esbuild/index.js"] = app.assets.open("node-tools/compiler.cjs").bufferedReader().use { it.readText() }
-            this["node_modules/esbuild/driver.cjs"] = tool.resolve("lib/browser.js").readText()
-            wasmFiles["compiler.wasm"] = { tool.resolve("esbuild.wasm").readBytes() }
+            if (native) {
+                this["node_modules/esbuild/index.js"] = asset("node-tools/native.cjs")
+                this["node_modules/esbuild/stdio.cjs"] = asset("node-tools/stdio.cjs")
+                this["node_modules/esbuild/bin/esbuild"] = asset("esbuild-service/bin/esbuild")
+                this["node_modules/esbuild/lib/main.js"] = asset("esbuild-service/lib/main.js")
+                this["node_modules/esbuild/project.json"] = buildJsonObject { put("root", mount) }.toString()
+            } else {
+                this["node_modules/esbuild/index.js"] = asset("node-tools/compiler.cjs")
+                this["node_modules/esbuild/driver.cjs"] = tool.resolve("lib/browser.js").readText()
+                wasmFiles["compiler.wasm"] = { tool.resolve("esbuild.wasm").readBytes() }
+            }
+        }
+        val command = if (!native) null else ChildProcessAccess { request ->
+            if (request.file != "/node_modules/esbuild/bin/esbuild" ||
+                request.arguments != listOf("--service=$version", "--ping") ||
+                request.stdio != listOf("pipe", "pipe", "pipe") || request.detached || request.cwd != "/"
+            ) return@ChildProcessAccess null
+            ProcessBuilder(listOf(tool.path) + request.arguments).directory(root).apply {
+                environment().clear()
+            }
         }
         val options = SessionOptions(
             modules = sources,
             functions = functions,
-            fileAccess = FileAccess(project, writable = true),
-            fileMount = "/project",
+            fileAccess = FileAccess(root, writable = true),
+            fileMount = mount,
+            childProcessAccess = command,
             processAccess = ProcessAccess(identity = true),
             useProcessFileOwner = true,
             onConsole = onConsole,

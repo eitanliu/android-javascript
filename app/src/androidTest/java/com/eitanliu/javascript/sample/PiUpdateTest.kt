@@ -75,6 +75,7 @@ class PiUpdateTest {
             val directory = checkNotNull(release.directory)
             val manifest = directory.resolve("pi-roam/resources/cache/manifest.json")
             val data = Json.parseToJsonElement(manifest.readText()).jsonObject
+            Log.i("PiUpdateTest", "Native esbuild: " + data.getValue("native"))
             val pages = data.getValue("base").jsonObject.getValue("files").jsonArray
             val scripts = directory.resolve("pi-roam/resources/cache/facets").listFiles().orEmpty()
             Log.i("PiUpdateTest", "Artifacts ${scripts.size} ${pages.size} " + data.getValue("base").jsonObject["hash"])

@@ -26,6 +26,10 @@ android {
         buildConfig = true
         compose = true
     }
+    packaging.jniLibs {
+        useLegacyPackaging = true
+        keepDebugSymbols.add("**/libandroid_esbuild.so")
+    }
     sourceSets.getByName("androidTest").assets.directories.add("../js/examples/pi-roam/test/assets")
 }
 
@@ -36,6 +40,9 @@ val piRoam = rootProject.layout.projectDirectory.dir("js/examples/pi-roam")
 abstract class NodeToolsAssets : DefaultTask() {
     @get:InputDirectory
     abstract val semver: DirectoryProperty
+
+    @get:InputDirectory
+    abstract val esbuild: DirectoryProperty
 
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
@@ -50,8 +57,23 @@ abstract class NodeToolsAssets : DefaultTask() {
                 include("**/*.js", "package.json", "LICENSE")
                 into("node-tools/node_modules/semver")
             }
+            from(esbuild) {
+                include("lib/main.js", "bin/esbuild", "package.json", "LICENSE.md")
+                into("esbuild-service")
+            }
             into(outputDirectory)
         }
+    }
+}
+
+abstract class EsbuildNative : Exec() {
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    override fun exec() {
+        args("examples/esbuild/prepare.mjs", outputDirectory.get().asFile)
+        super.exec()
     }
 }
 
@@ -72,8 +94,17 @@ androidComponents.onVariants { variant ->
     val tools = tasks.register<NodeToolsAssets>("prepare${variantName}NodeTools") {
         dependsOn(":installJavaScript")
         semver.set(rootProject.layout.projectDirectory.dir("js/node_modules/semver"))
+        esbuild.set(rootProject.layout.projectDirectory.dir("js/node_modules/esbuild"))
     }
     variant.sources.assets?.addGeneratedSourceDirectory(tools, NodeToolsAssets::outputDirectory)
+    val nativeTool = tasks.register<EsbuildNative>("prepare${variantName}EsbuildNative") {
+        dependsOn(":installJavaScript")
+        val js = rootProject.layout.projectDirectory.dir("js")
+        executable(nodeExecutable)
+        workingDir(js)
+        inputs.files(js.file("examples/esbuild/prepare.mjs"), js.file("package-lock.json"), js.file("node_modules/esbuild/package.json"))
+    }
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(nativeTool, EsbuildNative::outputDirectory)
     val bundle = piAiAssets(variantName, "sample", nodeExecutable, installPiAi)
     variant.sources.assets?.addGeneratedSourceDirectory(bundle, PiAiAssets::outputDirectory)
     val roam = tasks.register<RoamAssets>("prepare${variantName}PiRoamAssets") {

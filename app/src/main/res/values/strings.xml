@@ -48,7 +48,7 @@
     <string name="pi_version_web">编译网页</string>
     <string name="pi_version_verify">验证启动</string>
     <string name="pi_version_progress">%1$s · %2$d/%3$d</string>
-    <string name="pi_version_install_note">首次更新会下载依赖和 WASM 编译器。验证通过后自动切换。</string>
+    <string name="pi_version_install_note">下载依赖并在本机编译，验证通过后自动切换。没有匹配的内置编译器时会下载 WASM。</string>
     <string name="pi_storage">会话存储</string>
     <string name="pi_disk">磁盘</string>
     <string name="pi_memory">内存</string>

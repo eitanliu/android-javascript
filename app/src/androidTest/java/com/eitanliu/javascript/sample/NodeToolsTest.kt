@@ -1,5 +1,8 @@
 package com.eitanliu.javascript.sample
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import com.eitanliu.javascript.JavaScriptRuntime
@@ -15,6 +18,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -44,10 +48,29 @@ class NodeToolsTest {
     @Test
     fun buildTypeScriptProject() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("npmLive") == "true")
+        compileProject(context)
+    }
+
+    // 只替换安装目录来模拟不含 ARM64 组件的 APK，其余步骤使用真实的 WASM、文件和系统会话。
+    @Test
+    fun useWasmWithoutNativeBinary() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("npmLive") == "true")
+        val installed = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getApplicationInfo() = ApplicationInfo(super.getApplicationInfo()).apply {
+                nativeLibraryDir = context.cacheDir.resolve("absent-abi").path
+            }
+        }
+        compileProject(installed, expectFallback = true)
+    }
+
+    private suspend fun compileProject(context: Context, expectFallback: Boolean = false) {
         val root = Files.createTempDirectory(context.cacheDir.toPath(), "esbuild-").toFile()
         try {
             val npm = NpmRegistry(context)
             val compiler = Esbuild.prepare(context, "0.28.2")
+            if (expectFallback) assertFalse(compiler.native)
+            Log.i("NodeTools", "Native esbuild: " + compiler.native)
             npm.install(root, npm.resolve(mapOf("ms" to "2.1.3")))
             root.resolve("app.ts").writeText(
                 """
@@ -75,6 +98,5 @@ class NodeToolsTest {
         } finally {
             root.deleteRecursively()
         }
-        Unit
     }
 }
