@@ -6,10 +6,16 @@ export const statuses = new Set(['pass', 'fail', 'skip', 'timeout', 'crash', 'er
 // 两端只接受已核验的 Inspector 开关。资源注册不随协议事件自动开启。
 export const inspectorEventFlags = Object.freeze(['--experimental-network-inspection', '--experimental-storage-inspection'])
 export const inspectorResourceFlag = '--experimental-inspector-network-resource'
+export const streamIteratorFlag = '--experimental-stream-iter'
 const inspectorFlags = [...inspectorEventFlags, inspectorResourceFlag]
 
 export function eventFlags(test) {
   return Array.isArray(test.flags) ? inspectorFlags.filter(flag => test.flags.includes(flag)) : []
+}
+
+// 与通过脚本登记的检查器事件区分。流迭代行为在会话创建时确定。
+export function streamIteratorEnabled(test) {
+  return Array.isArray(test.flags) && test.flags.includes(streamIteratorFlag)
 }
 
 // 同一条用例在各端使用相同 ID 和源码。测试文件及附件只写入该用例的临时目录。

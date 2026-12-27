@@ -77,6 +77,9 @@ async function exchange(require, origin, startPeer) {
     const completed = new Promise((resolve, reject) => {
       const socket = new WebSocket(url, 'echo')
       assert.equal(socket.url, url)
+      const { inspect } = require('node:util')
+      assert.equal(socket[inspect.custom](-1, {}, inspect), 'WebSocket')
+      assert.equal(socket[inspect.custom](2, {}, inspect), 'WebSocket {}')
       assert.equal(socket.readyState, socket.CONNECTING)
       assert.throws(() => socket.send('early'), { name: 'InvalidStateError', code: 11 })
       assert.throws(() => socket.close(1001), { name: 'InvalidAccessError', code: 15 })
@@ -141,7 +144,10 @@ async function exchange(require, origin, startPeer) {
 }
 
 export function webSocketModeCases() {
-  const verificationTypes = { 'node:http.WebSocket': 'constructor' }
+  const verificationTypes = {
+    'node:http.WebSocket': 'constructor',
+    'node:http.WebSocket.prototype[Symbol.for("nodejs.util.inspect.custom")]': 'call',
+  }
   for (const name of ['readyState', 'bufferedAmount', 'url', 'extensions', 'protocol', 'binaryType']) {
     verificationTypes['node:http.WebSocket.prototype.' + name] = 'getter'
   }

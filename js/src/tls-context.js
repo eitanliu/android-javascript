@@ -214,7 +214,8 @@ export function tlsPolicy(options = {}) {
 
 export function setIdentity(socket, context) {
   const identity = context == null ? undefined : (contexts.get(context) ?? select(context)).identity
-  if (socket.connecting || socket.peer?.tls) return
+  // 尚未调用 connect 的 TLSSocket 已处于 opening，仍能为首次连接选择客户端身份。
+  if ((socket.connecting && socket.pendingConnection) || socket.peer?.tls) return
   if (identity) identities.set(socket, identity)
   else identities.delete(socket)
 }

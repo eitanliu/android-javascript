@@ -2,12 +2,13 @@ import EventEmitter from '@jspm/core/nodelibs/events'
 import { Stream } from '@jspm/core/nodelibs/stream'
 import { inspect } from 'node-inspect-extracted'
 import { consumeSocket, createServerTypes, disposeListener, enumerableMethods, isPipeAddress } from './server'
-import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
+import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, checkSocketInteger, familyOptions } from './addresses'
 import { checkServerIdentity, X509Certificate } from './certificates'
 import { applyIdentity, convertALPNProtocols, setIdentity, tlsContext, tlsPolicy } from './tls-context'
 import { ResourceReference } from './resources'
 import { hostMethod } from './host-sync'
 import { invalidArgumentType } from './platform-operations'
+import { terminalStats } from './non-terminal'
 
 const destinations = new WeakMap()
 // TLS 注册组编号来自公开的 ServerHello 或 ServerKeyExchange。位数按 Node 的接口取值。
@@ -32,11 +33,32 @@ export function matchesDestination(socket, url, policy) {
 
 function optionsFor(args) {
   const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined
-  if (typeof args[0] === 'object') return [args[0], callback]
+  if (args[0] !== null && typeof args[0] === 'object') return [args[0], callback]
   const [port, host, options] = args
   if (isPipeAddress(port)) return [{ path: port }, callback]
   if (typeof host === 'object') return [{ ...host, port }, callback]
   return [{ ...options, port, host }, callback]
+}
+
+// 在提交宿主连接请求前同步拒绝错误参数。成功校验后仍须通过宿主的目标地址授权。
+function validateConnection(options, host, port) {
+  if (port === undefined) {
+    throw Object.assign(new TypeError('The "options" or "port" or "path" argument must be specified'), { code: 'ERR_MISSING_ARGS' })
+  }
+  if (typeof host !== 'string') invalidArgumentType('options.host', 'of type string', host)
+  if (typeof port !== 'number' && typeof port !== 'string') {
+    invalidArgumentType('options.port', 'one of type number or string', port)
+  }
+  if (!String(port).trim() || !Number.isInteger(+port) || +port < 0 || +port > 65535) {
+    const received = 'type ' + typeof port + ' (' + inspect(port) + ').'
+    throw Object.assign(new RangeError('Port should be >= 0 and < 65536. Received ' + received), { code: 'ERR_SOCKET_BAD_PORT' })
+  }
+  if (options.autoSelectFamily != null && typeof options.autoSelectFamily !== 'boolean') {
+    invalidArgumentType('options.autoSelectFamily', 'of type boolean', options.autoSelectFamily)
+  }
+  if (options.autoSelectFamilyAttemptTimeout != null) {
+    checkSocketInteger('options.autoSelectFamilyAttemptTimeout', options.autoSelectFamilyAttemptTimeout, 0x7fffffff, 1)
+  }
 }
 
 export function socketModules(request, system, channel = 'socket', pipes) {
@@ -121,6 +143,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     #resource = new ResourceReference('TCPSocketWrap')
     #read = 0
     #written = 0
+    #writing = 0
     #reset = false
     constructor(options) {
       options ??= {}
@@ -133,7 +156,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       const { highWaterMark, readableHighWaterMark, writableHighWaterMark, readable, writable, onread } = options
       super({
         allowHalfOpen: !!options.allowHalfOpen, autoDestroy: true, readable, writable,
-        highWaterMark, readableHighWaterMark, writableHighWaterMark,
+        highWaterMark, readableHighWaterMark, writableHighWaterMark, decodeStrings: false,
       })
       if (!options.encrypted && typeof onread?.callback === 'function' &&
           (onread.buffer instanceof Uint8Array || typeof onread.buffer === 'function')) {
@@ -161,6 +184,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
         throw new Error('TLS requires the authorized hostname and certificate verification')
       }
       const policy = this.encrypted ? tlsPolicy(options) : undefined
+      if (options.path == null) validateConnection(options, host, port)
       if (policy) {
         const session = options.session
         if (session) this.setSession(session)
@@ -175,7 +199,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       if (options.noDelay !== undefined) this.setNoDelay(options.noDelay)
       if (options.keepAlive !== undefined) this.setKeepAlive(options.keepAlive)
       const automatic = options.autoSelectFamily ?? familyDefaults.getDefaultAutoSelectFamily()
-      const timeout = options.autoSelectFamilyAttemptTimeout ?? familyDefaults.getDefaultAutoSelectFamilyAttemptTimeout()
+      const timeout = Math.max(10, options.autoSelectFamilyAttemptTimeout ?? familyDefaults.getDefaultAutoSelectFamilyAttemptTimeout())
       const connect = () => {
         if (this.destroyed) throw Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_CLOSED' })
         if (options.path != null) return call('pipeConnect', options.path)
@@ -218,6 +242,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     }
 
     attach(peer) {
+      this.connecting = false
       this.pendingConnection = Promise.resolve(peer)
       this.peer = peer
       this.#resource.start()
@@ -226,10 +251,16 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     }
 
     get bytesRead() {
-      return readers.get(this)?.consumed ?? this.#read
+      return terminalStats.get(this)?.read ?? readers.get(this)?.consumed ?? this.#read
     }
     get bytesWritten() {
-      return this.#written + (this.destroyed ? 0 : this.writableLength)
+      // writableLength 以字符串码元计数，bytesWritten 还需按每个待写片段的编码计算字节。
+      const terminal = terminalStats.get(this)
+      let size = terminal ? terminal.written + terminal.writing : this.#written + this.#writing
+      for (const { chunk, encoding } of this.writableBuffer) {
+        size += typeof chunk === 'string' ? Buffer.byteLength(chunk, encoding) : chunk.length
+      }
+      return size
     }
     get remoteAddress() {
       return this.peer?.address
@@ -258,18 +289,24 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       return this
     }
     resetAndDestroy() {
+      if (!this.destroyed && (this.encrypted || this.peer?.path !== undefined || terminalStats.has(this))) {
+        throw Object.assign(new TypeError('This handle type cannot be sent'), { code: 'ERR_INVALID_HANDLE_TYPE' })
+      }
       if (this.connecting) this.once('connect', () => this.resetAndDestroy())
       else if (this.peer) {
         this.#reset = true
+        this.destroy()
+      } else if (this.#bound) {
+        // 已预留但尚未建立连接，只需关闭本地句柄，没有可发送 TCP 重置的对端。
         this.destroy()
       } else this.destroy(Object.assign(new Error('Socket is closed'), { code: 'ERR_SOCKET_CLOSED' }))
       return this
     }
     get bufferSize() {
-      return this.peer && !this.destroyed ? this.writableLength : undefined
+      return (this.peer || this.encrypted || terminalStats.has(this)) && !this.destroyed ? this.writableLength : undefined
     }
     get pending() {
-      return this.connecting || (!this.peer && !this.#bound)
+      return this.connecting || (!this.peer && !this.#bound && (this.destroyed || !terminalStats.has(this)))
     }
     get readyState() {
       if (this.connecting) return 'opening'
@@ -299,7 +336,8 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       return this.option('keepAlive', !!value)
     }
     setTypeOfService(value) {
-      if (!Number.isInteger(value) || value < 0 || value > 255) throw new RangeError('Invalid traffic class')
+      if (Number.isNaN(value)) invalidArgumentType('tos', 'of type number', value)
+      checkSocketInteger('tos', value, 255)
       return this.option('trafficClass', value)
     }
     getTypeOfService() {
@@ -310,13 +348,20 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       if (this.timeout) this.idleTimer = setTimeout(() => this.emit('timeout'), this.timeout)
     }
     setTimeout(delay, listener) {
-      if (!Number.isFinite(delay) || delay < 0) throw new RangeError('Invalid timeout')
+      if (this.destroyed) return this
+      if (typeof delay !== 'number') invalidArgumentType('msecs', 'of type number', delay)
+      if (!Number.isFinite(delay) || delay < 0) {
+        throw Object.assign(new RangeError('The value of "msecs" is out of range. It must be a non-negative finite number. Received ' + delay), {
+          code: 'ERR_OUT_OF_RANGE',
+        })
+      }
       this.timeout = delay
-      if (listener) {
+      this.touch()
+      if (listener !== undefined) {
+        if (typeof listener !== 'function') invalidArgumentType('callback', 'of type function', listener)
         if (delay) this.once('timeout', listener)
         else this.off('timeout', listener)
       }
-      this.touch()
       return this
     }
     destroySoon() {
@@ -398,14 +443,24 @@ export function socketModules(request, system, channel = 'socket', pipes) {
         done(Object.assign(new Error('Socket is closed'), { code: 'ERR_SOCKET_CLOSED' }))
         return
       }
-      this.operation('write', Buffer.from(chunk).toString('base64')).then(size => {
+      const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding)
+      this.#writing = data.length
+      this.operation('write', data.toString('base64')).then(size => {
+        this.#writing = 0
         this.#written += size
         this.touch()
         done()
-      }, done)
+      }, error => {
+        this.#writing = 0
+        done(error)
+      })
     }
 
     _final(done) {
+      if (this.connecting) {
+        this.once('connect', () => this._final(done))
+        return
+      }
       if (!this.pendingConnection) {
         done()
         return
@@ -414,6 +469,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     }
 
     _destroy(error, done) {
+      this.connecting = false
       this.#read = readers.get(this)?.consumed ?? this.#read
       readers.delete(this)
       clearTimeout(this.idleTimer)
@@ -434,6 +490,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       super(options)
       readers.delete(this)
       this.encrypted = true
+      this.connecting = true
       this.authorized = false
       this.servername = null
       this.alpnProtocol = null
@@ -446,8 +503,8 @@ export function socketModules(request, system, channel = 'socket', pipes) {
 
     setServername(value) {
       if (this.server) throw Object.assign(new Error('Expected a TLS client'), { code: 'ERR_TLS_SNI_FROM_SERVER' })
-      if (typeof value !== 'string') throw Object.assign(new TypeError('Expected a server name'), { code: 'ERR_INVALID_ARG_TYPE' })
-      if (this.connecting || this.peer) throw Object.assign(new Error('TLS connection already started'), { code: 'ERR_TLS_INVALID_STATE' })
+      if (typeof value !== 'string') invalidArgumentType('name', 'of type string', value)
+      if (this.pendingConnection || this.peer) throw Object.assign(new Error('TLS connection already started'), { code: 'ERR_TLS_INVALID_STATE' })
       this.servername = value
     }
     setMaxSendFragment(value) {
@@ -456,6 +513,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       return true
     }
     _write(chunk, encoding, done) {
+      if (typeof chunk === 'string') chunk = Buffer.from(chunk, encoding)
       let offset = 0
       const write = error => {
         if (error || offset === chunk.length) return done(error)

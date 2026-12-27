@@ -120,8 +120,8 @@ class Agent extends EventEmitter {
 
   addRequest(request, options, port, localAddress) {
     if (typeof options === 'string') options = { host: options, port, localAddress }
-    // 外部请求通过 onSocket 接收套接字，内置请求继续沿用当前的宿主 HTTP 传输。
-    const external = typeof request._dispatch !== 'function'
+    // 只有本代理自己的请求才走宿主传输。其它代理交来的 ClientRequest 也通过 onSocket 接收套接字。
+    const external = typeof request._dispatch !== 'function' || request.agent !== this
     if (external) {
       options = { ...options, ...this.options }
       options.path = options.socketPath || null

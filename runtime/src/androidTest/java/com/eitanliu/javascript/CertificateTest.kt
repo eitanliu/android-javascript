@@ -1,5 +1,6 @@
 package com.eitanliu.javascript
 
+import android.content.Context
 import android.util.Base64
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -18,16 +19,9 @@ import javax.crypto.Cipher
 import javax.crypto.spec.OAEPParameterSpec
 import javax.crypto.spec.PSource
 
+private fun encode(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
+
 class CertificateTest {
-    private fun encode(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
-
-    private fun parameters(label: String) = OAEPParameterSpec(
-        "SHA-256",
-        "MGF1",
-        MGF1ParameterSpec.SHA256,
-        PSource.PSpecified(label.toByteArray()),
-    )
-
     // 椭圆曲线证书包按公钥匹配实际身份，额外颁发者应单独保留。
     @Test
     fun ecCertificateChainAndKey() = runBlocking {
@@ -67,11 +61,35 @@ class CertificateTest {
     @Test
     fun rsaAndCertificateExchange() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val exchange = CertificateExchange(context)
+        val response = JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(exchange.options).use { session ->
+                session.evaluate("require('./exchange.cjs')(require, require('./input.json'))")
+            }
+        }
+        val result = Json.parseToJsonElement(response).jsonObject
+        exchange.verify(result.getValue("output").jsonPrimitive.content)
+    }
+}
+
+// 每个用例独立生成身份。证书包只作为会话内模块使用，不写入资产或测试目录。
+class CertificateExchange(context: Context) {
+    private val identity = HeldCertificate.Builder().rsa2048().commonName("fixture.test").build()
+    private val cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+    val options: SessionOptions
+
+    private fun parameters(label: String) = OAEPParameterSpec(
+        "SHA-256",
+        "MGF1",
+        MGF1ParameterSpec.SHA256,
+        PSource.PSpecified(label.toByteArray()),
+    )
+
+    init {
         val source = context.assets.open("audit/rsa.cjs").bufferedReader().use { it.readText() }
         val request = context.assets.open("audit/request.json").bufferedReader().use {
             Json.parseToJsonElement(it.readText()).jsonObject
         }
-        val identity = HeldCertificate.Builder().rsa2048().commonName("fixture.test").build()
         val keys = identity.keyPair
         val passphrase = "fixture".toCharArray()
         val store = KeyStore.getInstance("PKCS12").apply {
@@ -82,7 +100,6 @@ class CertificateTest {
             store.store(it, passphrase)
             it.toByteArray()
         }
-        val cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
         cipher.init(Cipher.ENCRYPT_MODE, keys.public, parameters(""))
         val fixture = buildJsonObject {
             put("spkac", request.getValue("spkac"))
@@ -92,15 +109,12 @@ class CertificateTest {
             put("spki", encode(keys.public.encoded))
             put("encrypted", encode(cipher.doFinal("sample".toByteArray())))
         }
-        val options = SessionOptions(modules = mapOf("exchange.cjs" to source, "input.json" to fixture.toString()))
-        val response = JavaScriptRuntime.connect(context).use { runtime ->
-            runtime.openSession(options).use { session ->
-                session.evaluate("require('./exchange.cjs')(require, require('./input.json'))")
-            }
-        }
-        val result = Json.parseToJsonElement(response).jsonObject
-        val encrypted = Base64.decode(result.getValue("output").jsonPrimitive.content, Base64.NO_WRAP)
-        cipher.init(Cipher.DECRYPT_MODE, keys.private, parameters("checked"))
-        assertEquals("sample", cipher.doFinal(encrypted).decodeToString())
+        options = SessionOptions(modules = mapOf("exchange.cjs" to source, "input.json" to fixture.toString()))
+    }
+
+    fun verify(output: String) {
+        val encrypted = Base64.decode(output, Base64.NO_WRAP)
+        cipher.init(Cipher.DECRYPT_MODE, identity.keyPair.private, parameters("checked"))
+        check(cipher.doFinal(encrypted).decodeToString() == "sample") { "Certificate exchange mismatch" }
     }
 }

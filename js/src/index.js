@@ -141,7 +141,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     host: Object.freeze(host),
   })
   // 全局对象就绪后安装公开的流构造器，签名流和套接字继承相同的 Writable 与 Duplex。
-  const streams = streamModules(buffer, zlib)
+  const streams = streamModules(buffer, zlib, system.experimentalStreamIter === true &&
+    process.execArgv.includes('--experimental-stream-iter'))
   const crypto = await cryptoModule(request)
   accessors(crypto.webcrypto, ['subtle'])
   accessors(crypto, ['webcrypto', 'subtle', 'getRandomValues'], { configurable: false })

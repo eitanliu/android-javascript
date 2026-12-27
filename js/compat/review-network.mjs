@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 function review(name, module, check, types, ...args) {
   const id = 'behavior/review-' + name
   const verificationTypes = {}
@@ -8,7 +10,7 @@ function review(name, module, check, types, ...args) {
   return {
     id, filename: id + '.cjs', category: 'behavior', modules: [module],
     apis, verifiedApis: apis, verificationTypes,
-    source: 'return await (' + check.toString() + ')(require, ...' + JSON.stringify(args) + ')',
+    source: typeof check === 'string' ? check : 'return await (' + check.toString() + ')(require, ...' + JSON.stringify(args) + ')',
   }
 }
 
@@ -202,9 +204,544 @@ function eventCases() {
   })
 }
 
+// 只检查本地队列与尚未连接的状态。写入停留在 cork 缓冲区，销毁时直接丢弃，不依赖对端。
+async function socketState(require, module, name) {
+  const assert = require('node:assert/strict')
+  const Type = require(module)[name]
+  const socket = new Type()
+  const encrypted = name === 'TLSSocket'
+  try {
+    assert.equal(socket.pending, true)
+    assert.equal(socket.readyState, encrypted ? 'opening' : 'open')
+    assert.equal(socket.bufferSize, encrypted ? 0 : undefined)
+    assert.deepEqual(socket.address(), {})
+    assert.equal(socket.bytesRead, 0)
+    assert.equal(socket.bytesWritten, 0)
+    for (const key of ['remoteAddress', 'remoteFamily', 'remotePort', 'localAddress', 'localFamily', 'localPort']) {
+      assert.equal(socket[key], undefined)
+    }
+    assert.equal(socket.ref().unref(), socket)
+    assert.equal(socket.setNoDelay(true), socket)
+    assert.equal(socket.setKeepAlive(true, 1000), socket)
+    assert.equal(socket.setTypeOfService(42), socket)
+    assert.equal(socket.getTypeOfService(), 42)
+    assert.throws(() => socket.setTypeOfService(256), { code: 'ERR_OUT_OF_RANGE' })
+    assert.throws(() => socket.setTypeOfService(NaN), { code: 'ERR_INVALID_ARG_TYPE' })
+    assert.throws(() => socket.setTimeout('5'), { code: 'ERR_INVALID_ARG_TYPE' })
+    assert.throws(() => socket.setTimeout(-1), { code: 'ERR_OUT_OF_RANGE' })
+    assert.throws(() => socket.setTimeout(0, null), { code: 'ERR_INVALID_ARG_TYPE' })
+    assert.equal(socket.setTimeout(0), socket)
+    for (const key of ['readable', 'writable']) assert.equal(socket[key], true)
+    for (const key of ['readableDidRead', 'readableAborted', 'readableObjectMode', 'readableEnded', 'writableObjectMode',
+      'writableFinished', 'writableEnded', 'writableNeedDrain', 'destroyed', 'closed']) assert.equal(socket[key], false)
+    for (const key of ['readableHighWaterMark', 'writableHighWaterMark']) assert.equal(socket[key], 65536)
+    assert.equal(socket.errored, null)
+    assert.equal(socket.readableFlowing, null)
+    assert.equal(socket.readableEncoding, null)
+    assert.equal(socket.readableLength, 0)
+    assert.equal(socket.readableBuffer.length, 0)
+    assert.equal(socket.writableLength, 0)
+    assert.equal(socket.writableBuffer.length, 0)
+    assert.equal(socket.setDefaultEncoding('utf8'), socket)
+    assert.equal(socket.cork(), undefined)
+    assert.equal(socket.writableCorked, 1)
+    assert.equal(socket.uncork(), undefined)
+    assert.equal(socket.writableCorked, 0)
+    socket.cork()
+    assert.equal(socket.write('雪'), true)
+    assert.equal(socket.writableLength, 1)
+    assert.equal(socket.writableBuffer.length, 1)
+    assert.equal(socket.writableBuffer[0].chunk, '雪')
+    assert.equal(socket.bytesWritten, 3)
+    assert.equal(socket.setEncoding('utf8'), socket)
+    assert.equal(socket.readableEncoding, 'utf8')
+    assert.equal(socket.pause(), socket)
+    assert.equal(socket.isPaused(), true)
+    assert.equal(socket.push(Buffer.from('b')), true)
+    assert.equal(socket.unshift('a'), true)
+    assert.equal(socket.read(2), 'ab')
+    assert.equal(socket.readableDidRead, true)
+    assert.equal(socket.resume(), socket)
+    assert.equal(socket.isPaused(), false)
+    assert.throws(() => socket[Symbol.for('Stream.toAsyncStreamable')](), { code: 'ERR_STREAM_ITER_MISSING_FLAG' })
+  } finally {
+    socket.destroy()
+  }
+  assert.equal(socket.destroyed, true)
+  assert.equal(socket.readyState, 'closed')
+  assert.equal(socket.setTimeout(-1), socket)
+  return 'ok'
+}
+
+// 所有参数都在建立连接前由公开接口拒绝。无连接成功的证据。
+function invalidConnection(require, module, name) {
+  const assert = require('node:assert/strict')
+  const api = require(module)
+  const Type = api[name]
+  const opens = [options => {
+    const socket = new Type()
+    try {
+      socket.connect(options)
+    } finally {
+      socket.destroy()
+    }
+  }]
+  if (name !== 'Stream') opens.push(options => api.connect(options))
+  if (name === 'Socket') opens.push(options => api.createConnection(options))
+  for (const open of opens) {
+    assert.throws(() => open({}), { code: 'ERR_MISSING_ARGS' })
+    assert.throws(() => open({ host: '127.0.0.1', port: 65536 }), {
+      code: 'ERR_SOCKET_BAD_PORT', message: 'Port should be >= 0 and < 65536. Received type number (65536).',
+    })
+    assert.throws(() => open({ host: '127.0.0.1', port: null }), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  return 'ok'
+}
+
+function stateCases() {
+  return sockets.flatMap(([module, name]) => {
+    const prototype = name + '.prototype'
+    return [
+      review(label(module, name) + '-state', module, socketState, {
+        getter: members(prototype, [
+          'pending', 'readyState', 'bufferSize', 'bytesRead', 'bytesWritten', 'remoteAddress', 'remoteFamily', 'remotePort',
+          'localAddress', 'localFamily', 'localPort', 'readable', 'writable', 'readableDidRead', 'readableAborted',
+          'readableObjectMode', 'readableEnded', 'writableObjectMode', 'writableFinished', 'writableEnded',
+          'writableNeedDrain', 'destroyed', 'closed', 'readableHighWaterMark', 'writableHighWaterMark', 'errored',
+          'readableFlowing', 'readableEncoding', 'readableLength', 'readableBuffer', 'writableLength', 'writableBuffer', 'writableCorked',
+        ]),
+        call: members(prototype, ['address', 'ref', 'unref', 'setNoDelay', 'setKeepAlive', 'setTypeOfService', 'getTypeOfService',
+          'setTimeout', 'setDefaultEncoding', 'cork', 'uncork', 'write', 'setEncoding', 'pause', 'isPaused', 'push', 'unshift',
+          'read', 'resume', 'destroy']),
+        error: [prototype + '[Symbol.for("Stream.toAsyncStreamable")]'],
+      }, module, name),
+      review(label(module, name) + '-invalid-connection', module, invalidConnection, {
+        error: [prototype + '.connect', ...(name === 'Stream' ? [] : ['connect']), ...(name === 'Socket' ? ['createConnection'] : [])],
+      }, module, name),
+    ]
+  })
+}
+
+// 只使用四个新预留的 IPv4 回环端口。fd() 在目标端是会话内编号，只检查可用期，不作系统描述符使用。
+async function boundSocket(require) {
+  const assert = require('node:assert/strict')
+  const { once } = require('node:events')
+  const net = require('node:net')
+  const reserve = () => new net.BoundSocket({ host: '127.0.0.1', port: 0 })
+  const consumed = { code: 'ERR_SOCKET_HANDLE_ADOPTED' }
+  for (const close of ['close', Symbol.dispose]) {
+    const item = reserve()
+    try {
+      assert.equal(item.isPipe, false)
+      assert.ok(Number.isInteger(item.fd()) && item.fd() >= 0)
+      assert.equal(item.address().address, '127.0.0.1')
+    } finally {
+      item[close]()
+    }
+    assert.throws(() => item.address(), consumed)
+    assert.throws(() => item.fd(), consumed)
+    assert.equal(item[Symbol.dispose](), undefined)
+    assert.throws(() => item.close(), consumed)
+  }
+  // 预留句柄已经生效，但未发起连接。这里验证释放行为，不推断对端收到 TCP 重置。
+  for (const Type of [net.Socket, net.Stream]) {
+    const local = reserve()
+    const expected = local.address()
+    const client = new Type({ handle: local })
+    try {
+      assert.deepEqual(client.address(), expected)
+      assert.equal(client.pending, false)
+      assert.throws(() => local.close(), consumed)
+      assert.equal(local[Symbol.dispose](), undefined)
+      const closed = once(client, 'close')
+      assert.equal(client.resetAndDestroy(), client)
+      await closed
+      assert.equal(client.destroyed, true)
+    } finally {
+      client.destroy()
+    }
+  }
+  return 'ok'
+}
+
+async function loopbackListener(require) {
+  const assert = require('node:assert/strict')
+  const { once } = require('node:events')
+  const server = require('node:net').createServer()
+  const listening = once(server, 'listening')
+  assert.equal(server.listen(0, '127.0.0.1'), server)
+  try {
+    await listening
+    assert.equal(server.listening, true)
+    const address = server.address()
+    assert.equal(address.address, '127.0.0.1')
+    assert.equal(address.family, 'IPv4')
+    assert.ok(address.port > 0)
+    assert.throws(() => server.listen(0, '127.0.0.1'), { code: 'ERR_SERVER_ALREADY_LISTEN' })
+  } finally {
+    await server[Symbol.asyncDispose]()
+  }
+  assert.equal(server.listening, false)
+  return 'ok'
+}
+
+// 未监听的服务器可查询连接数，close 通过回调说明状态，异步释放保持幂等。
+async function serverState(require, module) {
+  const assert = require('node:assert/strict')
+  const server = require(module).createServer()
+  assert.equal(server.listening, false)
+  assert.equal(server.address(), null)
+  assert.equal(server.unref().ref(), server)
+  let returned = false
+  const count = new Promise((resolve, reject) => {
+    const result = server.getConnections((error, n) => {
+      if (!returned) reject(Error('Synchronous getConnections callback'))
+      else if (error) reject(error)
+      else resolve(n)
+    })
+    assert.equal(result, server)
+    returned = true
+  })
+  assert.equal(await count, 0)
+  assert.throws(() => server.listen(-1, '127.0.0.1'), { code: 'ERR_SOCKET_BAD_PORT' })
+  const reason = Error('unhandled')
+  let observed
+  server.once('error', error => { observed = error })
+  server[Symbol.for('nodejs.rejection')](reason, 'custom')
+  assert.equal(observed, reason)
+  const result = await new Promise(resolve => assert.equal(server.close(resolve), server))
+  assert.equal(result.code, 'ERR_SERVER_NOT_RUNNING')
+  assert.equal(await server[Symbol.asyncDispose](), undefined)
+  return 'ok'
+}
+
+function serverCases() {
+  const reservation = review('bound-socket', 'node:net', boundSocket, {
+    constructor: ['BoundSocket'], getter: ['BoundSocket.prototype.isPipe'],
+    call: [...members('BoundSocket.prototype', ['fd', 'address', 'close', '[Symbol.dispose]']),
+      'Socket.prototype.resetAndDestroy', 'Stream.prototype.resetAndDestroy'],
+  })
+  const id = 'integration/review-bound-socket'
+  const listener = review('net-listener', 'node:net', loopbackListener, { call: ['Server.prototype.listen'] })
+  return [
+    { ...reservation, id, filename: id + '.cjs', category: 'integration', mode: 'bound-socket' },
+    { ...listener, mode: 'loopback' },
+    ...servers.map(([module]) => review(module.slice(5) + '-server-state', module, serverState, {
+      call: ['createServer', ...members('Server.prototype', ['address', 'getConnections', 'close', 'unref', 'ref',
+        '[Symbol.asyncDispose]', '[Symbol.for("nodejs.rejection")]'])],
+      getter: ['Server.prototype.listening'],
+      error: ['Server.prototype.listen'],
+    }, module)),
+  ]
+}
+
+// 只观察本地配置及握手前的公开返回值。48 字节值留在会话中，不输出内容或假定可跨进程复用。
+function secureState(require) {
+  const assert = require('node:assert/strict')
+  const tls = require('node:tls')
+  assert.equal(tls.DEFAULT_MIN_VERSION, 'TLSv1.2')
+  assert.ok(['TLSv1.2', 'TLSv1.3'].includes(tls.DEFAULT_MAX_VERSION))
+  assert.ok(Array.isArray(tls.getCiphers()))
+  assert.ok(tls.getCiphers().every(name => typeof name === 'string' && name.length > 0))
+  const context = new tls.SecureContext()
+  assert.ok(context instanceof tls.SecureContext)
+  const server = tls.createServer()
+  const keys = server.getTicketKeys()
+  assert.ok(Buffer.isBuffer(keys) && keys.length === 48)
+  assert.equal(server.setTicketKeys(keys), undefined)
+  assert.ok(server.getTicketKeys().equals(keys))
+  const socket = new tls.TLSSocket()
+  try {
+    assert.equal(socket.getProtocol(), tls.DEFAULT_MAX_VERSION)
+    assert.deepEqual(socket.getPeerCertificate(), {})
+    assert.deepEqual(socket.getCertificate(), {})
+    assert.equal(socket.getX509Certificate(), undefined)
+    assert.equal(socket.getPeerX509Certificate(), undefined)
+    assert.equal(socket.getFinished(), undefined)
+    assert.equal(socket.getPeerFinished(), undefined)
+  } finally {
+    socket.destroy()
+  }
+  assert.equal(socket.getFinished(), null)
+  assert.equal(socket.getPeerFinished(), null)
+  return 'ok'
+}
+
+// 两端复用已授权的本机 TLS 监听器与一次性信任配置，仅观察公共连接入口和握手状态。
+async function secureConnection(require) {
+  const assert = require('node:assert/strict')
+  const tls = require('node:tls')
+  const { once } = require('node:events')
+  const version = 'TLSv1.2'
+  const server = typeof globalThis.host?.tlsFinishedPort === 'function'
+    ? { port: await host.tlsFinishedPort(), peerState: host.tlsFinishedState }
+    : await (await import('./tls-finished.mjs')).localServer(version)
+  const prototype = tls.TLSSocket.prototype
+  const descriptor = Object.getOwnPropertyDescriptor(prototype, 'connect')
+  const connect = prototype.connect
+  let client
+  let receiver
+  try {
+    // 真实调用并立即恢复原方法。仅在确认公开工厂调用了同一连接实例的原型方法后才计入证据。
+    prototype.connect = function (...args) {
+      receiver = this
+      return Reflect.apply(connect, this, args)
+    }
+    try {
+      client = tls.connect({
+        host: '127.0.0.1', port: server.port, ...server.options, minVersion: version, maxVersion: version,
+      })
+    } finally {
+      if (descriptor) Object.defineProperty(prototype, 'connect', descriptor)
+      else delete prototype.connect
+    }
+    assert.equal(receiver, client)
+    await once(client, 'secureConnect')
+    assert.equal(client.authorized, true)
+    assert.equal(client.getProtocol(), version)
+    assert.equal(client.remotePort, server.port)
+    await server.peerState()
+    return 'ok'
+  } finally {
+    client?.destroy()
+    server.close?.()
+  }
+}
+
+function secureCases() {
+  const contract = readFileSync(new URL('../test/contracts/parity-tls.js', import.meta.url), 'utf8')
+  const id = 'integration/review-tls-connect'
+  const dial = review('tls-connect', 'node:tls', secureConnection, {
+    call: ['connect', 'TLSSocket.prototype.connect', 'Server.prototype.listen'],
+  })
+  return [
+    { ...dial, id, filename: id + '.cjs', category: 'integration', mode: 'tls-loopback' },
+    review('tls-settings', 'node:tls', contract + "\nreturn 'ok'", {
+      value: ['CLIENT_RENEG_LIMIT', 'CLIENT_RENEG_WINDOW', 'DEFAULT_ECDH_CURVE', 'DEFAULT_CIPHERS'],
+      getter: ['rootCertificates'],
+      call: ['createSecureContext', 'getCertificateCompressionAlgorithms', 'getCACertificates', 'setDefaultCACertificates',
+        'checkServerIdentity', 'convertALPNProtocols', 'Server.prototype.addContext', 'Server.prototype.setSecureContext',
+        ...members('TLSSocket.prototype', ['setSession', 'getSession', 'getEphemeralKeyInfo', 'getTLSTicket', 'getCipher',
+          'enableTrace', 'setKeyCert', 'isSessionReused', 'getSharedSigalgs', 'setServername', 'setMaxSendFragment', 'disableRenegotiation'])],
+      error: members('TLSSocket.prototype', ['renegotiate', 'exportKeyingMaterial']),
+    }),
+    review('tls-before-handshake', 'node:tls', secureState, {
+      constructor: ['SecureContext'], value: ['DEFAULT_MIN_VERSION', 'DEFAULT_MAX_VERSION'],
+      call: ['getCiphers', 'Server.prototype.getTicketKeys', 'Server.prototype.setTicketKeys',
+        ...members('TLSSocket.prototype', ['getProtocol', 'getPeerCertificate', 'getCertificate', 'getX509Certificate',
+          'getPeerX509Certificate', 'getFinished', 'getPeerFinished'])],
+    }),
+  ]
+}
+
+// 针对各构造器继承的静态工具，使用真实双工流、Web 流和内存管道逐一核对。
+async function streamFactories(require, module, name) {
+  const assert = require('node:assert/strict')
+  const Type = require(module)[name]
+  const { once } = require('node:events')
+  const original = Type.getDefaultHighWaterMark(true)
+  try {
+    Type.setDefaultHighWaterMark(true, 7)
+    assert.equal(Type.getDefaultHighWaterMark(true), 7)
+  } finally {
+    Type.setDefaultHighWaterMark(true, original)
+  }
+  assert.equal(Type.promises, require('node:stream/promises'))
+  const base = new Type.Stream()
+  const ready = once(base, 'ready')
+  base.emit('ready', 'ok')
+  assert.deepEqual(await ready, ['ok'])
+  const legacy = new Type.PassThrough({ objectMode: true })
+  const wrapped = Type.wrap(legacy)
+  legacy.end('wrapped')
+  assert.deepEqual(await wrapped.toArray(), ['wrapped'])
+  const input = new Type.Readable({ read() { this.push('x'); this.push(null) } })
+  const state = new Type.ReadableState({ objectMode: true, highWaterMark: 5 }, input)
+  assert.equal(state.highWaterMark, 5)
+  assert.equal(state.objectMode, true)
+  assert.equal(Type.isReadable(input), true)
+  assert.equal(Type.isDisturbed(input), false)
+  const upper = new Type.Transform({
+    transform(chunk, encoding, done) { done(null, String(chunk).toUpperCase()) },
+  })
+  const parts = []
+  const output = new Type.Writable({
+    write(chunk, encoding, done) {
+      parts.push(chunk)
+      done()
+    },
+  })
+  assert.equal(Type.isWritable(output), true)
+  const complete = new Promise((resolve, reject) => Type.finished(output, error => error ? reject(error) : resolve()))
+  await new Promise((resolve, reject) => Type.pipeline(input, upper, output, error => error ? reject(error) : resolve()))
+  await complete
+  assert.equal(Buffer.concat(parts).toString(), 'X')
+  assert.equal(Type.isDisturbed(input), true)
+  const duplex = new Type.Duplex({ read() {}, write(chunk, encoding, done) { done() } })
+  const controller = new AbortController()
+  assert.equal(Type.addAbortSignal(controller.signal, duplex), duplex)
+  const abort = once(duplex, 'error')
+  controller.abort()
+  assert.equal((await abort)[0].code, 'ABORT_ERR')
+  assert.equal(Type.isErrored(duplex), true)
+  assert.equal(Type.isDestroyed(duplex), true)
+  const ended = new Type.PassThrough()
+  const failure = once(ended, 'error')
+  const reason = Error('closed')
+  Type.destroy(ended, reason)
+  assert.equal((await failure)[0], reason)
+  assert.equal(ended.destroyed, true)
+  assert.deepEqual(await Type.from(['first', 'second']).toArray(), ['first', 'second'])
+  const [a, b] = Type.duplexPair()
+  try {
+    const received = once(b, 'data')
+    a.write('pair')
+    assert.equal(String((await received)[0]), 'pair')
+  } finally {
+    a.destroy()
+    b.destroy()
+  }
+  const chain = Type.compose(new Type.PassThrough(), new Type.PassThrough())
+  const result = once(chain, 'data')
+  chain.end('flow')
+  assert.equal(String((await result)[0]), 'flow')
+  const roundTrip = Type.fromWeb(Type.toWeb(new Type.PassThrough()))
+  const response = once(roundTrip, 'data')
+  const closed = once(roundTrip, 'end')
+  roundTrip.end('web')
+  assert.equal(String((await response)[0]), 'web')
+  await closed
+  return 'ok'
+}
+
+// 使用外部 push 的本地字节片段测试各个 Socket 的真实读端，禁用任何出站连接。
+async function socketReaders(require, module, name) {
+  const assert = require('node:assert/strict')
+  const Type = require(module)[name]
+  const active = []
+  function source() {
+    const socket = new Type()
+    active.push(socket)
+    socket.push(Buffer.from('a'))
+    socket.push(null)
+    return socket
+  }
+  try {
+    assert.deepEqual(await source().map(String).toArray(), ['a'])
+    assert.deepEqual(await source().filter(() => false).toArray(), [])
+    assert.deepEqual(await source().flatMap(x => [String(x), 'b']).toArray(), ['a', 'b'])
+    assert.deepEqual(await source().take(1).toArray(), [Buffer.from('a')])
+    assert.deepEqual(await source().drop(1).toArray(), [])
+    assert.deepEqual(await source().toArray(), [Buffer.from('a')])
+    assert.equal(await source().every(chunk => chunk.length === 1), true)
+    assert.equal(await source().some(chunk => chunk.length === 2), false)
+    assert.equal(String(await source().find(chunk => chunk.length)), 'a')
+    assert.equal(await source().reduce((text, chunk) => text + chunk, 'prefix'), 'prefixa')
+    const visit = []
+    await source().forEach(x => visit.push(String(x)))
+    assert.deepEqual(visit, ['a'])
+    for (const key of ['iterator', Symbol.asyncIterator]) {
+      const iterator = source()[key]()
+      assert.equal(String((await iterator.next()).value), 'a')
+      assert.equal((await iterator.next()).done, true)
+    }
+    const joined = source().compose(async function* (chunks) {
+      for await (const chunk of chunks) yield String(chunk).toUpperCase()
+    })
+    assert.deepEqual(await joined.toArray(), ['A'])
+    const socket = new Type()
+    active.push(socket)
+    const destination = new Type.PassThrough()
+    const received = Type.once(destination, 'data')
+    assert.equal(socket.pipe(destination), destination)
+    socket.push(Buffer.from('piped'))
+    assert.equal(String((await received)[0]), 'piped')
+    assert.equal(socket.unpipe(destination), socket)
+    destination.destroy()
+    const original = new Type.PassThrough()
+    const receiver = new Type()
+    active.push(receiver)
+    assert.equal(receiver.wrap(original), receiver)
+    const forwarded = Type.once(receiver, 'data')
+    original.end('wrapped')
+    assert.equal(String((await forwarded)[0]), 'wrapped')
+    return 'ok'
+  } finally {
+    for (const socket of active) socket.destroy()
+  }
+}
+
+async function socketClosure(require, module, name) {
+  const assert = require('node:assert/strict')
+  const Type = require(module)[name]
+  const { once } = require('node:events')
+  const encrypted = name === 'TLSSocket'
+  for (const action of ['end', 'destroySoon']) {
+    const socket = new Type()
+    try {
+      assert.equal(socket[action](), action === 'end' ? socket : undefined)
+      assert.equal(socket.writableEnded, true)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(socket.writableFinished, !encrypted)
+      assert.equal(socket.destroyed, !encrypted && action === 'destroySoon')
+    } finally {
+      socket.destroy()
+    }
+  }
+  const reset = new Type()
+  try {
+    if (encrypted) assert.throws(() => reset.resetAndDestroy(), { code: 'ERR_INVALID_HANDLE_TYPE' })
+    else {
+      const error = once(reset, 'error')
+      assert.equal(reset.resetAndDestroy(), reset)
+      assert.equal((await error)[0].code, 'ERR_SOCKET_CLOSED')
+    }
+  } finally {
+    reset.destroy()
+  }
+  const rejection = new Type()
+  const caught = once(rejection, 'error')
+  const reason = Error('rejected')
+  rejection[Symbol.for('nodejs.rejection')](reason, 'custom')
+  assert.equal((await caught)[0], reason)
+  assert.equal(rejection.destroyed, true)
+  const released = new Type()
+  await released[Symbol.asyncDispose]()
+  assert.equal(released.destroyed, true)
+  return 'ok'
+}
+
+function streamCases() {
+  return sockets.flatMap(([module, name]) => {
+    const prefix = label(module, name)
+    const prototype = name + '.prototype'
+    return [
+      review(prefix + '-streams', module, streamFactories, {
+        constructor: members(name, ['Readable', 'Writable', 'Transform', 'Duplex', 'PassThrough', 'Stream', 'ReadableState']),
+        call: members(name, ['fromWeb', 'toWeb', 'from', 'wrap', 'isDestroyed', 'isDisturbed', 'isErrored',
+          'isReadable', 'isWritable', 'duplexPair', 'pipeline', 'addAbortSignal', 'finished', 'destroy', 'compose',
+          'getDefaultHighWaterMark', 'setDefaultHighWaterMark']),
+        value: [name + '.promises'],
+      }, module, name),
+      review(prefix + '-readers', module, socketReaders, {
+        call: members(prototype, ['compose', 'drop', 'filter', 'flatMap', 'map', 'take', 'every', 'forEach', 'reduce',
+          'toArray', 'some', 'find', 'iterator', '[Symbol.asyncIterator]', 'pipe', 'unpipe', 'wrap']),
+      }, module, name),
+      review(prefix + '-close', module, socketClosure, {
+        call: members(prototype, ['end', 'destroySoon', '[Symbol.for("nodejs.rejection")]', '[Symbol.asyncDispose]']),
+        error: [prototype + '.resetAndDestroy'],
+      }, module, name),
+    ]
+  })
+}
+
 export function networkReviewCases() {
   return [
     ...eventCases(),
+    ...stateCases(),
+    ...serverCases(),
+    ...secureCases(),
+    ...streamCases(),
     review('net-addresses', 'node:net', addresses, {
       constructor: ['SocketAddress'],
       getter: members('SocketAddress.prototype', ['address', 'port', 'family', 'flowlabel']),

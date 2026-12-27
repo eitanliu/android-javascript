@@ -146,7 +146,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = [], pi
       call('close', id).catch(() => {})
     }
     [Symbol.dispose]() {
-      this.close()
+      if (reserved.get(this) !== null) this.close()
     }
   }
   function adopt(socket, backlog) {
@@ -198,6 +198,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = [], pi
 
     getConnections(callback) {
       queueMicrotask(() => callback(null, this.#connections.size))
+      return this
     }
 
     listen(...args) {

@@ -1,7 +1,7 @@
 import { build } from 'esbuild'
 import { asyncWrapProviders } from 'node:async_hooks'
 import { copyFile, readFile, readdir, writeFile } from 'node:fs/promises'
-import { STATUS_CODES } from 'node:http'
+import { METHODS, STATUS_CODES } from 'node:http'
 import { constants as http2Constants, getDefaultSettings } from 'node:http2'
 import { join } from 'node:path'
 import { kStringMaxLength } from 'node:buffer'
@@ -12,6 +12,7 @@ import { constants as sqliteConstants } from 'node:sqlite'
 import constants from 'node:constants'
 import dns from 'node:dns'
 import { rootCertificates } from 'node:tls'
+import punycode from 'node:punycode'
 
 const page = process.argv[3] === 'webview'
 // 使用构建机 Node 的协议和兼容标志，平台相关的 errno、文件标志以 Android 为准。
@@ -85,12 +86,14 @@ const result = await build({
     global: 'globalThis',
     'import.meta.url': '""',
     NODE_HTTP_STATUS_CODES: JSON.stringify(STATUS_CODES),
+    NODE_HTTP_METHODS: JSON.stringify(METHODS),
     NODE_HTTP2_CONSTANTS: JSON.stringify(Object.entries(Object.getOwnPropertyDescriptors(http2Constants))
       .map(([key, descriptor]) => [key, descriptor.value, descriptor.enumerable])),
     NODE_HTTP2_DEFAULTS: JSON.stringify(getDefaultSettings()),
     NODE_ASYNC_PROVIDERS: JSON.stringify(asyncWrapProviders),
     NODE_DOM_EXCEPTION_CODES: JSON.stringify({ ...DOMException }),
     NODE_TARGET_RELEASE: JSON.stringify(target),
+    NODE_PUNYCODE_VERSION: JSON.stringify(punycode.version),
     NODE_MAX_STRING_LENGTH: String(kStringMaxLength),
     NODE_BUFFER_POOL_SIZE: String(Buffer.poolSize),
     NODE_STYLES: JSON.stringify(inspect.colors),

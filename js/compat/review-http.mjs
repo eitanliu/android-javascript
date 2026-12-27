@@ -1,3 +1,6 @@
+import { METHODS, STATUS_CODES } from 'node:http'
+import { constants as http2Constants } from 'node:http2'
+
 // 监听器在真正的消息、连接池或服务实例上注册。使用独立 Symbol，避免覆盖协议事件。
 async function listeners(require, Type, target) {
   const assert = require('node:assert/strict')
@@ -229,7 +232,10 @@ async function framedMessages(require, check, headers) {
   const client = h2.connect('http://local.test', { createConnection: () => left })
   try {
     const arrived = once(server, 'stream')
-    const outbound = client.request({ ':method': 'POST', ':path': '/submit', ':authority': 'local.test' })
+    const outbound = client.request({
+      ':method': 'POST', ':path': '/submit', ':authority': 'local.test',
+      'x-private': 'private', [h2.sensitiveHeaders]: ['x-private'],
+    })
     const [stream, fields, , raw] = await arrived
     const req = new h2.Http2ServerRequest(stream, fields, {}, raw)
     const res = new h2.Http2ServerResponse(stream)
@@ -237,6 +243,8 @@ async function framedMessages(require, check, headers) {
     await check(require, h2.Http2ServerResponse, res)
     assert.equal(req.stream, stream)
     assert.equal(req.headers[':path'], '/submit')
+    assert.equal(req.headers['x-private'], 'private')
+    assert.ok(req.headers[h2.sensitiveHeaders].includes('x-private'))
     assert.equal(req.rawHeaders, raw)
     assert.equal(req.method, 'POST')
     assert.equal(req.url, '/submit')
@@ -527,9 +535,16 @@ async function reads(require, framed) {
     assert.equal((await data)[0], 'direct')
     wrapped.destroy()
     const disposable = await source(false)
+    assert.throws(() => disposable[Symbol.for('Stream.toAsyncStreamable')](), { code: 'ERR_STREAM_ITER_MISSING_FLAG' })
     await disposable[Symbol.asyncDispose]()
     assert.equal(disposable.destroyed, true)
     assert.equal(disposable.readableAborted, true)
+    const rejected = await source(false)
+    const failed = once(rejected, 'error')
+    const reason = new Error('read failure')
+    rejected[require('node:events').captureRejectionSymbol](reason, 'readable')
+    assert.equal((await failed)[0], reason)
+    assert.equal(rejected.destroyed, true)
   } finally {
     client?.destroy()
     server?.destroy()
@@ -689,6 +704,10 @@ function webEvents(require) {
     assert.equal(event.currentTarget, null)
     assert.equal(event.eventPhase, 0)
     assert.deepEqual(event.composedPath(), [])
+    const { inspect } = require('node:util')
+    const summary = event[inspect.custom](2, {}, inspect)
+    assert.ok(summary.includes(Type.name + ' {'))
+    assert.ok(summary.includes("type: 'second'"))
   }
   return 'ok'
 }
@@ -699,6 +718,7 @@ function configuration(require) {
   const http = require('node:http')
   const https = require('node:https')
   const plain = http.globalAgent
+  assert.equal(http.maxHeaderSize, 16384)
   const secure = https.globalAgent
   const proxy = 'http://127.0.0.1:8080'
   const restore = http.setGlobalProxyFromEnv({ HTTP_PROXY: proxy, HTTPS_PROXY: proxy })
@@ -785,6 +805,274 @@ async function cancellation(require) {
   return 'ok'
 }
 
+// 通过自定义连接提供者交付本次创建的套接字。验证代理的登记、借用和移除，不连接网络。
+async function agentSockets(require) {
+  const assert = require('node:assert/strict')
+  const http = require('node:http')
+  const https = require('node:https')
+  const { once } = require('node:events')
+  const { Socket } = require('node:net')
+  const { TLSSocket } = require('node:tls')
+  for (const api of [http, https]) {
+    const agent = new api.Agent({ keepAlive: true, timeout: 2500 })
+    const options = { host: 'local.test', port: agent.defaultPort, servername: 'local.test' }
+    const socket = api === http ? new Socket() : new TLSSocket()
+    let pending = false
+    const req = api.request({ ...options, createConnection() { pending = true } })
+    assert.equal(pending, true)
+    agent.createConnection = () => socket
+    try {
+      const supplied = await new Promise((resolve, reject) => {
+        agent.createSocket(req, options, (error, entry) => error ? reject(error) : resolve(entry))
+      })
+      assert.equal(supplied, socket)
+      const pool = agent.getName(options)
+      assert.deepEqual(agent.sockets[pool], [socket])
+      assert.equal(agent.keepSocketAlive(socket), true)
+      assert.equal(socket.timeout, 2500)
+      assert.equal(req.reusedSocket, false)
+      agent.reuseSocket(socket, req)
+      assert.equal(req.reusedSocket, true)
+      const acquired = once(req, 'socket')
+      req.onSocket(socket)
+      assert.equal((await acquired)[0], socket)
+      assert.equal(req.socket, socket)
+      agent.removeSocket(socket, options)
+      assert.equal(agent.sockets[pool], undefined)
+      const marker = new Error('release')
+      const failed = once(req, 'error')
+      req.destroy(marker)
+      assert.equal((await failed)[0], marker)
+    } finally {
+      req.destroy()
+      socket.destroy()
+      agent.destroy()
+    }
+    // 另一个 Agent 接入尚未取得连接的真实 ClientRequest 时，应交付该 Agent 创建的套接字。
+    const other = new api.Agent()
+    const replacement = api === http ? new Socket() : new TLSSocket()
+    pending = false
+    const request = api.request({ ...options, createConnection() { pending = true } })
+    assert.equal(pending, true)
+    let assigned = 0
+    other.createConnection = () => {
+      assigned++
+      return replacement
+    }
+    try {
+      const connected = once(request, 'socket')
+      assert.equal(other.addRequest(request, options), undefined)
+      assert.equal(assigned, 1)
+      assert.equal((await connected)[0], replacement)
+      assert.equal(request.socket, replacement)
+      const error = new Error('cancel assignment')
+      const failed = once(request, 'error')
+      request.destroy(error)
+      assert.equal((await failed)[0], error)
+    } finally {
+      other.destroy()
+      request.destroy()
+      replacement.destroy()
+    }
+  }
+  return 'ok'
+}
+
+// 各模式只在单独授权的回环临时端口上启动和停止监听器，不建立客户连接。
+async function listen(require, secure) {
+  const assert = require('node:assert/strict')
+  const api = secure ? require('node:https') : require('node:http')
+  const { once, captureRejectionSymbol } = require('node:events')
+  const active = () => process.getActiveResourcesInfo().filter(name => name === 'TCPServerWrap').length
+  for (const dispose of [false, true]) {
+    const count = active()
+    const server = api.createServer()
+    try {
+      const ready = once(server, 'listening')
+      assert.equal(server.listen(0, '127.0.0.1'), server)
+      await ready
+      assert.equal(server.listening, true)
+      const address = server.address()
+      assert.equal(address.address, '127.0.0.1')
+      assert.equal(address.family, 'IPv4')
+      assert.ok(address.port > 0)
+      assert.equal(active(), count + 1)
+      assert.equal(server.unref(), server)
+      assert.equal(active(), count)
+      assert.equal(server.ref(), server)
+      assert.equal(active(), count + 1)
+      const error = new Error('listener')
+      const reported = once(server, 'error')
+      server[captureRejectionSymbol](error, 'local')
+      assert.equal((await reported)[0], error)
+      const closed = once(server, 'close')
+      if (dispose) await server[Symbol.asyncDispose]()
+      else assert.equal(server.close(), server)
+      await closed
+      assert.equal(server.listening, false)
+      assert.equal(server.address(), null)
+      await new Promise(resolve => setImmediate(resolve))
+    } finally {
+      if (server.listening) server.close()
+    }
+  }
+  return 'ok'
+}
+
+// 已绑定套接字的响应只把错误交给套接字。直接销毁与拒绝处理均不能丢失关闭事件。
+async function releaseMessages(require) {
+  const assert = require('node:assert/strict')
+  const { Socket } = require('node:net')
+  const { once, captureRejectionSymbol } = require('node:events')
+  const { ClientRequest, OutgoingMessage, ServerResponse, IncomingMessage } = require('node:http')
+  const reason = new Error('write failed')
+  for (const Type of [OutgoingMessage, ServerResponse, IncomingMessage]) {
+    const socket = new Socket()
+    const msg = Type === ServerResponse ? new Type(new IncomingMessage(socket)) :
+      Type === IncomingMessage ? new Type(socket) : new Type()
+    if (Type === ServerResponse) msg.assignSocket(socket)
+    if (Type === OutgoingMessage) msg.socket = socket
+    const observed = []
+    socket.on('error', error => observed.push(['socket', error]))
+    msg.on('error', error => observed.push(['message', error]))
+    msg.on('close', () => observed.push(['closed']))
+    try {
+      msg[captureRejectionSymbol](reason, 'request')
+      assert.equal(socket.destroyed, true)
+      assert.equal(msg.destroyed, true)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(msg.errored, reason)
+      const expected = [['socket', reason]]
+      if (Type === IncomingMessage) expected.push(['message', reason])
+      if (Type !== OutgoingMessage) expected.push(['closed'])
+      assert.deepEqual(observed, expected)
+      assert.equal(msg.closed, Type !== OutgoingMessage)
+    } finally {
+      socket.destroy()
+    }
+  }
+  const response = new ServerResponse(new IncomingMessage(null))
+  const closed = once(response, 'close')
+  assert.equal(response.destroy(reason), response)
+  await closed
+  assert.equal(response.closed, true)
+  assert.equal(response.errored, reason)
+  const req = new ClientRequest({ createConnection: () => new Socket() })
+  await once(req, 'socket')
+  const error = once(req, 'error')
+  req[captureRejectionSymbol](reason, 'response')
+  assert.equal((await error)[0], reason)
+  assert.equal(req.destroyed, true)
+  return 'ok'
+}
+
+async function releaseFrames(require) {
+  const assert = require('node:assert/strict')
+  const h2 = require('node:http2')
+  const { once } = require('node:events')
+  const { PassThrough, duplexPair } = require('node:stream')
+  const [left, right] = duplexPair()
+  const server = h2.performServerHandshake(right)
+  const client = h2.connect('http://local.test', { createConnection: () => left })
+  try {
+    const arrived = once(server, 'stream')
+    const outbound = client.request({ ':path': '/' })
+    const [stream] = await arrived
+    const response = new h2.Http2ServerResponse(stream)
+    const sink = new PassThrough()
+    const attached = once(sink, 'pipe')
+    const closed = once(sink, 'close')
+    assert.equal(response.pipe(sink), sink)
+    assert.equal((await attached)[0], response)
+    response.destroy()
+    await closed
+    assert.equal(sink.destroyed, true)
+    assert.equal(stream.destroyed, true)
+    outbound.destroy()
+  } finally {
+    client.destroy()
+    server.destroy()
+  }
+  return 'ok'
+}
+
+// 值、构造器继承链和命名空间单独验证，不把对象身份算成调用。
+async function publicData(require, expected) {
+  const assert = require('node:assert/strict')
+  const events = require('node:events')
+  const streams = require('node:stream')
+  const http = require('node:http')
+  const https = require('node:https')
+  const h2 = require('node:http2')
+  const namespaces = [await import('node:http'), await import('node:https'), await import('node:http2')]
+  for (const [index, api] of [http, https, h2].entries()) {
+    const namespace = namespaces[index]
+    assert.equal(namespace.default, api)
+    for (const name of Object.keys(api)) assert.equal(namespace[name], api[name])
+  }
+  assert.deepEqual(http.METHODS, expected.methods)
+  assert.deepEqual(http.STATUS_CODES, expected.status)
+  assert.equal(Object.getPrototypeOf(h2.constants), Object.prototype)
+  assert.equal(Object.keys(h2.constants).length, expected.enumerable)
+  assert.equal(Object.getOwnPropertyNames(h2.constants).length, expected.all)
+  assert.equal(Object.getOwnPropertyDescriptor(h2.constants, 'NGHTTP2_HCAT_REQUEST').enumerable, false)
+  assert.equal(h2.sensitiveHeaders.description, 'sensitiveHeaders')
+  for (const api of [http, https]) {
+    assert.ok(api.globalAgent instanceof api.Agent)
+    assert.equal(api.globalAgent.defaultPort, api === http ? 80 : 443)
+    assert.equal(api.globalAgent.protocol, api === http ? 'http:' : 'https:')
+    assert.equal(api.Agent.defaultMaxSockets, Infinity)
+  }
+  for (const [Type, Parent] of [
+    [http.Agent, events.EventEmitter], [https.Agent, http.Agent],
+    [http.Server, require('node:net').Server], [https.Server, require('node:tls').Server],
+    [http.IncomingMessage, streams.Readable], [http.OutgoingMessage, streams.Stream],
+    [http.ClientRequest, http.OutgoingMessage], [http.ServerResponse, http.OutgoingMessage],
+    [h2.Http2ServerRequest, streams.Readable], [h2.Http2ServerResponse, streams.Stream],
+  ]) {
+    assert.equal(Object.getPrototypeOf(Type), Parent)
+    assert.equal(Object.getPrototypeOf(Type.prototype), Parent.prototype)
+    assert.equal(Type.usingDomains, events.usingDomains)
+    for (const key of ['kMaxEventTargetListeners', 'kMaxEventTargetListenersWarned']) {
+      assert.equal(typeof Type[key], 'symbol')
+      assert.equal(Type[key], events[key])
+    }
+  }
+  for (const Type of [http.CloseEvent, http.MessageEvent]) {
+    assert.equal(Object.getPrototypeOf(Type), Event)
+    assert.equal(Type.prototype[Symbol.toStringTag], Type.name)
+    assert.deepEqual([Type.NONE, Type.CAPTURING_PHASE, Type.AT_TARGET, Type.BUBBLING_PHASE], [0, 1, 2, 3])
+  }
+  const Socket = http.WebSocket
+  assert.equal(Object.getPrototypeOf(Socket), EventTarget)
+  assert.equal(Socket.prototype[Symbol.toStringTag], 'WebSocket')
+  assert.equal(Socket[Symbol.for('nodejs.event_target')], true)
+  const hybrid = Symbol.for('nodejs.internal.kHybridDispatch')
+  assert.equal(typeof Socket.prototype[hybrid], 'function')
+  assert.equal(Socket.prototype[hybrid], EventTarget.prototype[hybrid])
+  for (const receiver of [Socket, Socket.prototype]) {
+    assert.deepEqual([receiver.CONNECTING, receiver.OPEN, receiver.CLOSING, receiver.CLOSED], [0, 1, 2, 3])
+  }
+  // 公开列表的顺序与报文解析器内部的方法编号不同，QUERY 必须能实际解析和响应。
+  const server = http.createServer()
+  const [peer, input] = streams.duplexPair()
+  try {
+    const request = events.once(server, 'request')
+    const result = events.once(peer, 'data')
+    server.emit('connection', input)
+    peer.write('QUERY /query HTTP/1.1\r\nHost: local.test\r\nConnection: close\r\n\r\n')
+    const [message, response] = await request
+    assert.equal(message.method, 'QUERY')
+    response.writeHead(204)
+    response.end()
+    assert.ok((await result)[0].toString().startsWith('HTTP/1.1 204 ' + http.STATUS_CODES[204]))
+  } finally {
+    peer.destroy()
+    input.destroy()
+  }
+  return 'ok'
+}
+
 function evidence(target, name, type, keys) {
   for (const key of keys.split(' ')) target[name + '.' + key] = type
 }
@@ -851,10 +1139,31 @@ export function httpReviewCases() {
   const readers = {}
   const roots = ['node:http.IncomingMessage', 'node:http2.Http2ServerRequest']
   const streamClasses = [...roots, 'node:http.OutgoingMessage', 'node:http.ClientRequest', 'node:http.ServerResponse', 'node:http2.Http2ServerResponse']
+  const values = {
+    'node:http.METHODS': 'value',
+    'node:http.STATUS_CODES': 'value',
+    'node:https.globalAgent': 'value',
+    'node:http2.constants': 'value',
+    'node:http2.sensitiveHeaders': 'value',
+    'node:http.WebSocket[Symbol.for("nodejs.event_target")]': 'value',
+    'node:http.WebSocket.prototype[Symbol.for("nodejs.internal.kHybridDispatch")]': 'value',
+  }
+  for (const type of ['node:http.CloseEvent', 'node:http.MessageEvent']) {
+    evidence(values, type, 'value', 'NONE CAPTURING_PHASE AT_TARGET BUBBLING_PHASE')
+  }
+  for (const type of ['node:http.CloseEvent', 'node:http.MessageEvent', 'node:http.WebSocket']) {
+    values[type + '.prototype[Symbol.toStringTag]'] = 'value'
+  }
+  for (const type of ['node:http.WebSocket', 'node:http.WebSocket.prototype']) {
+    evidence(values, type, 'value', 'CONNECTING OPEN CLOSING CLOSED')
+  }
+  values['node:http.Agent.defaultMaxSockets'] = 'value'
+  values['node:https.Agent.defaultMaxSockets'] = 'value'
   for (const type of [...streamClasses, 'node:http.Agent', 'node:https.Agent', 'node:http.Server', 'node:https.Server']) {
     evidence(inherited, type, 'constructor', 'EventEmitter')
     evidence(inherited, type, 'event', 'captureRejectionSymbol')
     evidence(inherited, type, 'setter', 'defaultMaxListeners captureRejections')
+    evidence(values, type, 'value', 'usingDomains kMaxEventTargetListeners kMaxEventTargetListenersWarned')
   }
   for (const type of streamClasses) {
     evidence(streams, type, 'constructor', 'Stream Readable Writable Duplex Transform PassThrough')
@@ -874,6 +1183,8 @@ export function httpReviewCases() {
     evidence(target, name, 'getter', 'readable readableDidRead readableAborted readableObjectMode readableBuffer readableLength readableEncoding readableEnded readableHighWaterMark readableFlowing closed errored destroyed')
     target[name + '[Symbol.asyncIterator]'] = 'call'
     target[name + '[Symbol.asyncDispose]'] = 'call'
+    target[name + '[Symbol.for("nodejs.rejection")]'] = 'call'
+    target[name + '[Symbol.for("Stream.toAsyncStreamable")]'] = 'error'
     return review(index ? 'read-frames' : 'read-messages', target, reads, index === 1)
   })
   const interim = {}
@@ -886,12 +1197,38 @@ export function httpReviewCases() {
   for (const type of ['node:http.MessageEvent.prototype', 'node:http.CloseEvent.prototype']) {
     evidence(web, type, 'getter', 'type timeStamp target currentTarget srcElement eventPhase cancelBubble')
     evidence(web, type, 'call', 'initEvent composedPath stopPropagation stopImmediatePropagation')
+    web[type + '[Symbol.for("nodejs.util.inspect.custom")]'] = 'call'
   }
   const config = {}
+  evidence(config, 'node:http', 'getter', 'globalAgent maxHeaderSize')
   evidence(config, 'node:http', 'call', 'setMaxIdleHTTPParsers setGlobalProxyFromEnv')
   evidence(config, 'node:https', 'call', 'createServer')
   evidence(config, 'node:https.Server.prototype', 'call', 'getTicketKeys setTicketKeys setSecureContext addContext')
   const cancel = {}
+  const servers = [false, true].map(secure => {
+    const type = secure ? 'node:https.Server.prototype' : 'node:http.Server.prototype'
+    const server = {
+      [type + '[Symbol.asyncDispose]']: 'call',
+      [type + '[Symbol.for("nodejs.rejection")]']: 'call',
+    }
+    evidence(server, type, 'call', 'listen ref unref close address')
+    evidence(server, type, 'getter', 'listening')
+    return {
+      ...review(secure ? 'secure-listener' : 'listener', server, listen, secure),
+      mode: secure ? 'https-listener-loopback' : 'loopback',
+    }
+  })
+  const agents = {}
+  const releases = { 'node:http.ServerResponse.prototype.destroy': 'call' }
+  for (const name of ['OutgoingMessage', 'ServerResponse', 'ClientRequest']) {
+    releases['node:http.' + name + '.prototype[Symbol.for("nodejs.rejection")]'] = 'call'
+  }
+  const releaseH2 = {}
+  evidence(releaseH2, 'node:http2.Http2ServerResponse.prototype', 'call', 'pipe destroy')
+  for (const type of ['node:http.Agent', 'node:https.Agent']) {
+    evidence(agents, type + '.prototype', 'call', 'createSocket keepSocketAlive reuseSocket removeSocket addRequest')
+  }
+  evidence(agents, 'node:http.ClientRequest.prototype', 'call', 'onSocket')
   evidence(cancel, 'node:http', 'call', 'get request')
   evidence(cancel, 'node:https', 'call', 'get request')
   evidence(cancel, 'node:http.ClientRequest.prototype', 'call', 'abort setTimeout clearTimeout addTrailers')
@@ -909,6 +1246,14 @@ export function httpReviewCases() {
     review('information', interim, information),
     review('frame-information', frameHints, frameInformation),
     review('web-events', web, webEvents),
+    review('agent-sockets', agents, agentSockets),
+    review('public-data', values, publicData, JSON.stringify({
+      methods: METHODS, status: STATUS_CODES,
+      enumerable: Object.keys(http2Constants).length, all: Object.getOwnPropertyNames(http2Constants).length,
+    })),
+    review('release-messages', releases, releaseMessages),
+    review('release-frames', releaseH2, releaseFrames),
+    ...servers,
     {
       ...review('configuration', config, configuration),
       verifiedBranches: Object.fromEntries(Object.keys(config).filter(id => id.startsWith('node:https.Server.'))

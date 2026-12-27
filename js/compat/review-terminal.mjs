@@ -16,7 +16,8 @@ function emitterTypes(prefix) {
   return {
     ...entries(prefix, 'call', 'addAbortListener once on getEventListeners getMaxListeners listenerCount setMaxListeners init'),
     ...entries(prefix, 'constructor', 'EventEmitter EventEmitterAsyncResource'),
-    ...entries(prefix, 'value', 'usingDomains captureRejectionSymbol captureRejections errorMonitor defaultMaxListeners kMaxEventTargetListeners kMaxEventTargetListenersWarned'),
+    ...entries(prefix, 'getter', 'captureRejections defaultMaxListeners'),
+    ...entries(prefix, 'value', 'usingDomains captureRejectionSymbol errorMonitor kMaxEventTargetListeners kMaxEventTargetListenersWarned'),
   }
 }
 
@@ -386,9 +387,232 @@ async function reporters(require) {
   return 'ok'
 }
 
+// 由两种终端构造器分别创建内存流和 Web 流，不读取任何标准输入输出。
+async function ttyTools(require, { kind }, events) {
+  const assert = require('node:assert/strict')
+  const Type = require('node:tty')[kind]
+  await events(assert, Type, null, false)
+  const old = Type.getDefaultHighWaterMark(true)
+  try {
+    Type.setDefaultHighWaterMark(true, 7)
+    assert.equal(Type.getDefaultHighWaterMark(true), 7)
+  } finally {
+    Type.setDefaultHighWaterMark(true, old)
+  }
+  const source = new Type.Readable({ read() { this.push('ab'); this.push(null) } })
+  const state = new Type.ReadableState({ objectMode: true, highWaterMark: 4 }, source)
+  assert.equal(state.highWaterMark, 4)
+  const output = []
+  const sink = new Type.Writable({ write(bytes, encoding, done) { output.push(bytes); done() } })
+  const upper = new Type.Transform({ transform(bytes, encoding, done) { done(null, String(bytes).toUpperCase()) } })
+  const transform = Type.compose(upper, new Type.PassThrough())
+  assert.equal(Type.isReadable(source), true)
+  assert.equal(Type.isWritable(sink), true)
+  assert.equal(Type.isDisturbed(source), false)
+  const finished = new Promise((resolve, reject) => Type.finished(sink, error => error ? reject(error) : resolve()))
+  await new Promise((resolve, reject) => Type.pipeline(source, transform, sink, error => error ? reject(error) : resolve()))
+  await finished
+  assert.equal(Buffer.concat(output).toString(), 'AB')
+  assert.equal(Type.isDisturbed(source), true)
+  const wrapped = new Type.Stream()
+  const input = Type.wrap(wrapped)
+  wrapped.emit('data', 1)
+  wrapped.emit('end')
+  assert.deepEqual(await input.toArray(), [1])
+  assert.deepEqual(await Type.from([1, 2]).toArray(), [1, 2])
+  const [a, b] = Type.duplexPair()
+  const incoming = Type.once(b, 'data')
+  a.write('exchange')
+  assert.equal(String((await incoming)[0]), 'exchange')
+  a.destroy()
+  b.destroy()
+  const echo = new Type.Duplex({
+    read() {},
+    write(data, encoding, done) { this.push(data); done() },
+    final(done) { this.push(null); done() },
+  })
+  const roundTrip = Type.fromWeb(Type.toWeb(echo))
+  const read = Type.once(roundTrip, 'data')
+  roundTrip.end('loop')
+  assert.equal(String((await read)[0]), 'loop')
+  await Type.promises.finished(roundTrip)
+  const controller = new AbortController()
+  const channel = new Type.PassThrough()
+  const aborted = Type.once(channel, 'error')
+  assert.equal(Type.addAbortSignal(controller.signal, channel), channel)
+  controller.abort()
+  assert.equal((await aborted)[0].code, 'ABORT_ERR')
+  assert.equal(Type.isErrored(channel), true)
+  const broken = new Type.PassThrough()
+  const failure = Type.once(broken, 'error')
+  const reason = Error('done')
+  Type.destroy(broken, reason)
+  assert.equal((await failure)[0], reason)
+  assert.equal(Type.isDestroyed(broken), true)
+  return 'ok'
+}
+
+function ttyCases() {
+  return ['ReadStream', 'WriteStream'].map(kind => {
+    const prefix = 'node:tty.' + kind
+    return sample('tty-tools-' + kind, 'node:tty', {
+      ...emitterTypes(prefix),
+      ...entries(prefix, 'constructor', 'ReadableState Stream Readable Writable Duplex Transform PassThrough'),
+      ...entries(prefix, 'call', 'fromWeb toWeb from wrap isDestroyed isDisturbed isErrored isReadable isWritable duplexPair pipeline addAbortSignal finished destroy compose setDefaultHighWaterMark getDefaultHighWaterMark'),
+      [prefix + '.promises']: 'getter',
+    }, ttyTools, { kind }, emitters)
+  })
+}
+
+async function ttyStream(require, { input }, events) {
+  const tty = require('node:tty')
+  const assert = require('node:assert/strict')
+  const { once } = require('node:events')
+  const { PassThrough, Stream } = require('node:stream')
+  const master = Number(process.env.TEST_PTY_MASTER ?? 65536)
+  const slave = Number(process.env.TEST_PTY_SLAVE ?? 65537)
+  assert.ok(tty.isatty(master) && tty.isatty(slave))
+  const reader = new tty.ReadStream(slave)
+  const writer = new tty.WriteStream(master)
+  const stream = input ? reader : writer
+  const peer = input ? writer : reader
+  try {
+    await events(assert, input ? tty.ReadStream : tty.WriteStream, stream)
+    assert.equal(reader.setRawMode('io'), reader)
+    assert.equal(stream.pending, false)
+    assert.equal(stream.bufferSize, 0)
+    assert.equal(stream.readyState, 'open')
+    assert.equal(stream.setTimeout(0), stream)
+    assert.equal(stream.setNoDelay(), stream)
+    assert.equal(stream.setKeepAlive(true), stream)
+    assert.equal(stream.setTypeOfService(20), stream)
+    assert.equal(stream.getTypeOfService(), 20)
+    assert.equal(stream.unref().ref(), stream)
+    assert.deepEqual(stream.address(), {})
+    for (const key of ['remoteAddress', 'remoteFamily', 'remotePort', 'localAddress', 'localPort', 'localFamily']) {
+      assert.equal(stream[key], undefined)
+    }
+    assert.throws(() => stream.connect(), { code: 'ERR_MISSING_ARGS' })
+    assert.throws(() => stream.resetAndDestroy(), { code: 'ERR_INVALID_HANDLE_TYPE' })
+    assert.throws(() => stream[Symbol.for('Stream.toAsyncStreamable')](), { code: 'ERR_STREAM_ITER_MISSING_FLAG' })
+    assert.equal(stream.writable, true)
+    assert.equal(stream.readable, true)
+    assert.equal(stream.readableHighWaterMark, 0)
+    assert.ok(stream.writableHighWaterMark > 0)
+    assert.equal(stream.writableBuffer.length, 0)
+    assert.equal(stream.readableBuffer.length, 0)
+    assert.equal(stream.readableLength, 0)
+    assert.equal(stream.writableLength, 0)
+    assert.equal(stream.readableFlowing, null)
+    assert.equal(stream.errored, null)
+    for (const key of ['writableObjectMode', 'writableFinished', 'writableEnded', 'writableNeedDrain', 'readableDidRead',
+      'readableAborted', 'readableObjectMode', 'readableEnded', 'destroyed', 'closed']) assert.equal(stream[key], false, key)
+    stream.setDefaultEncoding('utf8')
+    stream.cork()
+    const received = once(peer, 'readable')
+    const written = new Promise((resolve, reject) => stream.write('x', error => error ? reject(error) : resolve()))
+    assert.equal(stream.writableCorked, 1)
+    assert.equal(stream.writableLength, 1)
+    stream.uncork()
+    await Promise.all([received, written])
+    assert.equal(String(peer.read(1)), 'x')
+    assert.equal(stream.bytesWritten, 1)
+    const inbound = once(stream, 'readable')
+    peer.write('y')
+    await inbound
+    assert.equal(stream.pause(), stream)
+    assert.equal(stream.isPaused(), true)
+    assert.equal(String(stream.read(1)), 'y')
+    assert.equal(stream.bytesRead, 1)
+    assert.equal(stream.resume(), stream)
+    stream.pause()
+    if (!input) {
+      assert.equal(writer.isTTY, true)
+      assert.deepEqual(writer.getWindowSize(), [80, 24])
+      assert.equal(writer.getColorDepth({ TERM: 'xterm-256color' }), 8)
+      assert.equal(writer.hasColors(256, { TERM: 'xterm-256color' }), true)
+      for (const [method, args, expected] of [
+        ['cursorTo', [1, 2], '\x1b[3;2H'], ['moveCursor', [-2, 0], '\x1b[2D'],
+        ['clearLine', [0], '\x1b[2K'], ['clearScreenDown', [], '\x1b[0J'],
+      ]) {
+        const ready = once(reader, 'readable')
+        writer[method](...args)
+        await ready
+        assert.equal(String(reader.read(expected.length)), expected)
+      }
+    }
+    const sink = new PassThrough()
+    assert.equal(stream.pipe(sink), sink)
+    assert.equal(stream.unpipe(sink), stream)
+    sink.destroy()
+    stream.pause()
+    stream.setEncoding('utf8')
+    assert.equal(stream.readableEncoding, 'utf8')
+    stream.push(Buffer.from('b'))
+    stream.unshift(Buffer.from('a'))
+    assert.equal(stream.read(2), 'ab')
+    const source = new Stream()
+    assert.equal(stream.wrap(source), stream)
+    source.emit('data', Buffer.from('sample'))
+    source.emit('end')
+    const result = await stream.map(value => String(value).toUpperCase()).toArray()
+    assert.deepEqual(result, ['SAMPLE'])
+    assert.deepEqual(await stream.toArray(), [])
+    assert.deepEqual(await stream.drop(1).toArray(), [])
+    assert.deepEqual(await stream.take(1).toArray(), [])
+    assert.deepEqual(await stream.filter(Boolean).toArray(), [])
+    assert.deepEqual(await stream.flatMap(value => [value]).toArray(), [])
+    assert.equal(await stream.every(Boolean), true)
+    assert.equal(await stream.some(Boolean), false)
+    assert.equal(await stream.find(Boolean), undefined)
+    assert.equal(await stream.reduce((n, value) => n + value, 42), 42)
+    assert.equal(await stream.forEach(() => assert.fail('unexpected input')), undefined)
+    assert.equal((await stream.iterator().next()).done, true)
+    assert.equal((await stream[Symbol.asyncIterator]().next()).done, true)
+    assert.throws(() => stream.compose(new PassThrough()), /must be readable/)
+    stream.end()
+    stream.destroySoon()
+    await stream[Symbol.asyncDispose]()
+    stream.destroy()
+    assert.equal(stream.destroyed, true)
+    assert.equal(stream[Symbol.for('nodejs.rejection')](new Error('late')), undefined)
+  } finally {
+    reader.destroy()
+    writer.destroy()
+  }
+  return 'ok'
+}
+
+function terminalCases() {
+  return [true, false].map(input => {
+    const prefix = 'node:tty.' + (input ? 'ReadStream' : 'WriteStream')
+    const proto = prefix + '.prototype'
+    const types = {
+      [prefix]: 'constructor',
+      'node:tty.isatty': 'call',
+      ...listenerTypes(proto),
+      ...entries(proto, 'call', 'setTimeout setNoDelay setKeepAlive setTypeOfService getTypeOfService address end pause resume read destroySoon ref unref write cork uncork setDefaultEncoding destroy push unshift isPaused setEncoding pipe unpipe wrap iterator drop filter flatMap map take every forEach reduce toArray some find'),
+      ...entries(proto, 'getter', 'pending readyState bufferSize bytesRead remoteAddress remoteFamily remotePort localAddress localPort localFamily bytesWritten writable writableHighWaterMark writableObjectMode writableBuffer writableLength writableFinished writableCorked writableEnded writableNeedDrain destroyed readable readableDidRead readableAborted readableHighWaterMark readableBuffer readableFlowing readableLength readableObjectMode readableEncoding errored closed readableEnded'),
+      ...entries(proto, 'error', 'connect resetAndDestroy compose'),
+      [proto + '[Symbol.for("nodejs.rejection")]']: 'call',
+      [proto + '[Symbol.asyncDispose]']: 'call',
+      [proto + '[Symbol.asyncIterator]']: 'call',
+      [proto + '[Symbol.for("Stream.toAsyncStreamable")]']: 'error',
+    }
+    if (input) types[proto + '.setRawMode'] = 'call'
+    else {
+      types[proto + '.isTTY'] = 'value'
+      Object.assign(types, entries(proto, 'call', 'getColorDepth hasColors cursorTo moveCursor clearLine clearScreenDown getWindowSize'))
+    }
+    const item = sample(input ? 'tty-input' : 'tty-output', 'node:tty', types, ttyStream, { input }, emitters)
+    item.mode = 'pty'
+    return item
+  })
+}
+
 export function terminalReviewCases() {
   return [
-    ...lineCases(), ...testCases(),
+    ...lineCases(), ...testCases(), ...ttyCases(), ...terminalCases(),
     sample('test-reporters', 'node:test/reporters', {
       ...entries('node:test/reporters', 'call', 'dot tap junit spec'),
       'node:test/reporters.lcov': 'constructor',
@@ -404,7 +628,8 @@ export function terminalReviewCases() {
     sample('repl-values', 'node:repl', {
       'node:repl.Recoverable': 'constructor',
       ...entries('node:repl', 'call', 'writer isValidSyntax Recoverable.captureStackTrace Recoverable.prepareStackTrace Recoverable.isError Recoverable.prototype.toString'),
-      ...entries('node:repl', 'value', 'writer.options REPL_MODE_SLOPPY REPL_MODE_STRICT builtinModules Recoverable.stackTraceLimit Recoverable.prototype.name Recoverable.prototype.message'),
+      'node:repl.builtinModules': 'getter',
+      ...entries('node:repl', 'value', 'writer.options REPL_MODE_SLOPPY REPL_MODE_STRICT Recoverable.stackTraceLimit Recoverable.prototype.name Recoverable.prototype.message'),
     }, replValues),
   ]
 }

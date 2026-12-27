@@ -392,7 +392,7 @@ function timerTypes() {
     ...paths('node:timers', 'call', 'setTimeout clearTimeout setImmediate clearImmediate setInterval clearInterval'),
     'node:timers.setTimeout[Symbol.for("nodejs.util.promisify.custom")]': 'call',
     'node:timers.setImmediate[Symbol.for("nodejs.util.promisify.custom")]': 'call',
-    'node:timers.promises': 'value',
+    'node:timers.promises': 'getter',
   }
   for (const prefix of ['node:timers.promises', 'node:timers/promises']) {
     Object.assign(types,
@@ -452,6 +452,7 @@ async function performanceEntries(require) {
     ]) {
       checkType(entry, Type)
       assert.ok(entry instanceof PerformanceEntry)
+      assert.ok(PerformanceEntry.prototype[custom].call(entry, 1, { depth: 2 }).startsWith(Type.name + ' '))
       assert.equal(entry.name, name)
       assert.equal(entry.entryType, entryType)
       assert.equal(entry.startTime, 3)

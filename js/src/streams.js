@@ -8,6 +8,7 @@ import { constructorNames } from './properties'
 import { invalidArgumentType } from './platform-operations'
 import EventEmitter from './events'
 import { installStreamInspection } from './inspect-streams'
+import { batchIterator } from './stream-iter'
 
 function bytes(chunk) {
   if (ArrayBuffer.isView(chunk)) {
@@ -187,7 +188,7 @@ class StreamIterFlagError extends TypeError {
   }
 }
 
-function installInterop() {
+function installInterop(experimentalStreamIter) {
   const { Readable, Writable, finished } = stream
   // 旧式流可能只提供 close 或事件接口。保持源的对象模式，并通过统一的流销毁入口收尾。
   Readable.wrap = function wrap(source, options) {
@@ -204,7 +205,8 @@ function installInterop() {
   Object.defineProperty(StreamIterFlagError.prototype, 'constructor', { get: () => TypeError })
   // 默认 Node 环境公开协议方法，但只有进程启动时启用实验选项才能使用批量迭代。
   Readable.prototype[Symbol.for('Stream.toAsyncStreamable')] = function () {
-    throw new StreamIterFlagError()
+    if (!experimentalStreamIter) throw new StreamIterFlagError()
+    return batchIterator(this, finished, AbortError)
   }
   // Duplex 继承读取侧的释放方式。读取侧只忽略本次取消，写入侧也忽略已有的取消错误。
   for (const Type of [Readable, Writable]) {
@@ -313,7 +315,7 @@ const consumers = {
   },
 }
 
-export function streamModules(bufferModule, zlib) {
+export function streamModules(bufferModule, zlib, experimentalStreamIter = false) {
   streamScheduler.nextTick = process.nextTick
   installCompletion()
   constructorNames({ Blob: MemoryBlob, File: MemoryFile }, true)
@@ -341,7 +343,7 @@ export function streamModules(bufferModule, zlib) {
   installDefaultEncoding()
   installChunks()
   installPipe()
-  installInterop()
+  installInterop(experimentalStreamIter)
   stream.setDefaultHighWaterMark(false, 64 * 1024)
   stream.duplexPair = options => {
     function side() {

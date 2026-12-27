@@ -26,7 +26,7 @@ import javax.net.ssl.SSLSocket
 // 每例单独生成证书，脚本只得到本次回环 TLS 端点。平台缺少导出接口时保留跳过状态。
 suspend fun runTlsLoopback(runtime: JavaScriptRuntime, test: JsonObject): JsonObject {
     val version = when (test.getValue("id").jsonPrimitive.content) {
-        "integration/tls-finished-12" -> return runFinishedLoopback(runtime, test, "TLSv1.2")
+        "integration/tls-finished-12", "integration/review-tls-connect" -> return runFinishedLoopback(runtime, test, "TLSv1.2")
         "integration/tls-finished-13" -> return runFinishedLoopback(runtime, test, "TLSv1.3")
         "integration/tls-agent-export-12" -> "TLSv1.2"
         "integration/tls-agent-export-13" -> "TLSv1.3"

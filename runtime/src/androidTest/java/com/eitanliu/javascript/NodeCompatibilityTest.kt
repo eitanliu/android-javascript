@@ -13,6 +13,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
@@ -26,6 +27,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.util.UUID
+import javax.net.ssl.SSLContext
 
 class NodeCompatibilityTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -93,6 +95,19 @@ class NodeCompatibilityTest {
                 file.writeBytes(Base64.decode(entry.jsonObject.getValue("base64").jsonPrimitive.content, Base64.DEFAULT))
             }
             val mode = test.getValue("mode").jsonPrimitive.content
+            if (mode == "certificate-exchange") {
+                check(test.getValue("id").jsonPrimitive.content == "behavior/crypto-rsa-exchange" && fixtures.isEmpty())
+                return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {
+                    val exchange = CertificateExchange(context)
+                    val value = runtime.openSession(exchange.options).use { session ->
+                        session.execute(test.getValue("source").jsonPrimitive.content)
+                    }
+                    val result = Json.parseToJsonElement(value).jsonObject
+                    if (result.getValue("status").jsonPrimitive.content != "pass") return@withTimeout result
+                    exchange.verify(result.getValue("value").jsonPrimitive.content)
+                    JsonObject(result + ("value" to JsonPrimitive("ok")))
+                }
+            }
             if (mode == "inspector-loopback") {
                 check(test.getValue("id").jsonPrimitive.content == "behavior/inspector-loopback")
                 val value = withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {
@@ -211,9 +226,14 @@ class NodeCompatibilityTest {
                 modules = modules,
                 memoryFileSystem = mode == "memory",
                 pseudoTerminal = mode == "pty" && test.getValue("id").jsonPrimitive.content in
-                    setOf("behavior/parity-tty-loopback", "behavior/parity-tty-cancel"),
+                    setOf(
+                        "behavior/parity-tty-loopback", "behavior/parity-tty-cancel",
+                        "behavior/review-tty-input", "behavior/review-tty-output",
+                        "behavior/review-iter-terminal",
+                    ),
                 useNodeReleaseMetadata = mode == "node-release-metadata",
                 noProcessWarnings = mode == "no-warnings",
+                experimentalStreamIter = test["experimentalStreamIter"]?.jsonPrimitive?.boolean == true,
                 coverageDirectory = if (mode == "memory" &&
                     test.getValue("id").jsonPrimitive.content == "integration/parity-memory-v8-coverage"
                 ) "coverage" else null,
@@ -233,12 +253,21 @@ class NodeCompatibilityTest {
                     mode == "files" || fixtures.isNotEmpty() -> FileAccess(directory, writable = true)
                     else -> null
                 },
-                socketAccess = if (mode == "loopback") {
-                    SocketAccess(
+                socketAccess = when {
+                    mode == "bound-socket" && test.getValue("id").jsonPrimitive.content == "integration/review-bound-socket" ->
+                        SocketAccess(boundSockets = List(4) { ListenEndpoint(0) })
+                    mode == "loopback" -> SocketAccess(
                         listeners = setOf(ListenEndpoint(0)),
                         datagramListeners = setOf(ListenEndpoint(0)),
                     )
-                } else null,
+                    mode == "https-listener-loopback" -> {
+                        check(test.getValue("id").jsonPrimitive.content == "behavior/http-review-secure-listener")
+                        SocketAccess(
+                            listeners = setOf(ListenEndpoint(0, host = "127.0.0.1", tlsContext = SSLContext.getDefault())),
+                        )
+                    }
+                    else -> null
+                },
             )
             val value = withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {
                 runtime.openSession(options).use { it.execute(test.getValue("source").jsonPrimitive.content) }

@@ -26,6 +26,7 @@ class SessionTestFiles(
         timeoutMillis = options.timeoutMillis,
         useNodeReleaseMetadata = options.useNodeReleaseMetadata,
         noProcessWarnings = options.noProcessWarnings,
+        experimentalStreamIter = options.experimentalStreamIter,
     )
     private val pending = mutableSetOf<Job>()
     private var create: (suspend (SessionOptions) -> JavaScriptSession)? = open

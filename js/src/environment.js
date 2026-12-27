@@ -93,7 +93,7 @@ function releaseInfo(process, enabled) {
 
 export function environment({
   arch = 'unknown', release = '', parallelism = 1, heapBytes = 0, priority = 0, sessionId = 1, tlsAlpn = false, tlsBoringSslVersion,
-  useNodeReleaseMetadata = false, noProcessWarnings = false, worker, identity,
+  useNodeReleaseMetadata = false, noProcessWarnings = false, experimentalStreamIter = false, worker, identity,
 }, constants) {
   const uptime = () => performance.now() / 1000
   const account = identity?.uid === undefined ? undefined : identity
@@ -132,7 +132,9 @@ export function environment({
     memoryUsage: () => ({ heapTotal: heapBytes }),
   })
   process.emitWarning = warningEmitter(process)
-  configureArguments(process, worker?.execArgv ?? (noProcessWarnings ? ['--no-warnings'] : []))
+  const argv = noProcessWarnings ? ['--no-warnings'] : []
+  if (experimentalStreamIter) argv.push('--experimental-stream-iter')
+  configureArguments(process, worker?.execArgv ?? argv)
   releaseInfo(process, useNodeReleaseMetadata)
   installEnvironmentGlobals(diagnosticModules.perf_hooks, { arch, parallelism, version: process.version })
   Object.defineProperties(process, {

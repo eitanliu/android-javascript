@@ -216,8 +216,84 @@ function writableCase(name) {
   })
 }
 
+// 独立仪器测试与历史报告不计入本批。这里按原文交付已有契约，报告仍以两端实际执行结果为准。
+const contractChecks = {
+  'parity-crypto': ['argon2', 'argon2Sync', 'hkdfSync', 'diffieHellman'],
+  'parity-kem': ['encapsulate', 'decapsulate'],
+  'parity-subtle': [
+    'hkdfSync', 'pbkdf2Sync', 'subtle.deriveKey', 'subtle.deriveBits',
+    'subtle.encapsulateBits', 'subtle.decapsulateBits', 'subtle.encapsulateKey', 'subtle.decapsulateKey',
+  ],
+  // 原契约先确认 FIPS 未启用，再请求维持关闭，不说明能启用 FIPS。
+  'parity-dh': ['setFips'],
+  // 只验证本端属性与 tls.DEFAULT_CIPHERS 的关系，不能说明两端套件列表一致。
+  'parity-namespaces': ['constants.defaultCipherList'],
+}
+
+function contractSource(name) {
+  return readFileSync(new URL('../test/contracts/' + name + '.js', import.meta.url), 'utf8') + "\nreturn 'ok'"
+}
+
+// 复用 parity-crypto.js 和 crypto.js 的公开短输入及已知答案，回调顺序、类型与内容分别核对。
+async function callbackForms(require) {
+  const assert = require('node:assert/strict')
+  const api = require('node:crypto')
+  async function call(method, ...args) {
+    let returned = false
+    const result = await new Promise((resolve, reject) => {
+      const pending = api[method](...args, (error, value) => {
+        if (!returned) reject(Error('Unexpected synchronous callback: ' + method))
+        else if (error) reject(error)
+        else resolve(value)
+      })
+      assert.equal(pending, undefined)
+      returned = true
+    })
+    return result
+  }
+  const hkdf = await call('hkdf', 'sha256', 'secret', 'salt', 'info', 24)
+  assert.ok(hkdf instanceof ArrayBuffer)
+  assert.equal(Buffer.from(hkdf).toString('hex'), 'f6d2fcc47cb939deafe3853a1e641a27e6924aff7a63d09c')
+  const pbkdf2 = await call('pbkdf2', 'p', 's', 10, 16, 'sha256')
+  assert.equal(Buffer.isBuffer(pbkdf2), true)
+  assert.equal(pbkdf2.toString('hex'), '1d6f1f7051b420b93e23f010e486cfea')
+  return 'ok'
+}
+
+export function attachCryptoEvidence(cases) {
+  for (const test of cases) {
+    const name = test.id.slice('behavior/'.length)
+    if (!test.id.startsWith('behavior/') || !Object.hasOwn(contractChecks, name)) continue
+    if (test.source !== contractSource(name)) throw Error('Unexpected contract source: ' + test.id)
+    const ids = contractChecks[name].map(key => 'node:crypto.' + key)
+    test.modules = [...new Set([...(test.modules ?? []), 'node:crypto'])]
+    test.apis = [...new Set([...(test.apis ?? []), ...ids])]
+    test.verifiedApis = [...new Set([...(test.verifiedApis ?? []), ...ids])]
+    test.verificationTypes = { ...test.verificationTypes }
+    for (const id of ids) test.verificationTypes[id] = id.endsWith('.defaultCipherList') ? 'value' : 'call'
+    if (name === 'parity-dh' || name === 'parity-namespaces') {
+      test.verifiedBranches = {
+        ...test.verifiedBranches,
+        [ids[0]]: name === 'parity-dh' ? 'setFips(false) while disabled' : 'matches local tls.DEFAULT_CIPHERS',
+      }
+    }
+  }
+  return cases
+}
+
 export function cryptoReviewCases(sourceDir) {
+  const contracts = Object.keys(contractChecks).map(name => ({
+    id: 'behavior/' + name, filename: 'behavior/' + name + '.js', category: 'behavior', source: contractSource(name),
+  }))
   return [
+    ...attachCryptoEvidence(contracts),
+    scenario('callback-forms', callbackForms, {}, { call: ['hkdf', 'pbkdf2'] }),
+    {
+      ...scenario('rsa-exchange', rsaExchange, {}, {
+        call: ['parsePKCS12', 'privateDecrypt', 'publicEncrypt', 'privateEncrypt', 'publicDecrypt'],
+      }),
+      mode: 'certificate-exchange',
+    },
     ...streamAliasCases('node:crypto', names, constructors),
     streamStaticCase('node:crypto', names),
     ...names.map(writableCase),
@@ -249,6 +325,12 @@ export function cryptoReviewCases(sourceDir) {
     x509Case(),
     ...(sourceDir ? [publicRequestCase(sourceDir)] : []),
   ]
+}
+
+// 两端只传输同一段测试程序。输入在各自的测试进程内生成，返回的密文也由各自宿主验证。
+function rsaExchange(require) {
+  const exchange = require('./exchange.cjs')
+  return exchange(require, require('./input.json')).output
 }
 
 // 逐一构造真实变换流，每个读取操作从新的实例开始。加解密使用同一个公开已知答案样本。

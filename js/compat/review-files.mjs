@@ -127,7 +127,10 @@ async function generators(require, separate, names) {
   await io.writeFile(root + '/one.txt', 'abc')
   for (const name of ['glob', 'watch']) {
     const controller = new AbortController()
-    const iterator = () => name === 'glob' ? io.glob('*.txt', { cwd: root }) : io.watch(root, { signal: controller.signal })
+    // 系统可能补发目录自身或先前夹具的通知。只放行订阅成功后新建的文件。
+    const iterator = () => name === 'glob' ? io.glob('*.txt', { cwd: root }) : io.watch(root, {
+      signal: controller.signal, ignore: filename => filename !== 'watched.txt',
+    })
     const active = iterator()
     const protocol = io[name].prototype
     assert.equal(Object.getPrototypeOf(active), protocol)
@@ -138,8 +141,8 @@ async function generators(require, separate, names) {
       const first = active.next()
       if (name === 'watch') {
         if (process.platform === 'darwin') await new Promise(resolve => setTimeout(resolve, 60))
-        await io.appendFile(root + '/one.txt', 'd')
-        assert.equal((await first).value.filename, 'one.txt')
+        await io.writeFile(root + '/watched.txt', 'new')
+        assert.equal((await first).value.filename, 'watched.txt')
       } else assert.deepEqual(await first, { done: false, value: 'one.txt' })
       assert.deepEqual(await active.return(7), { done: true, value: 7 })
       assert.deepEqual(await active.next(), { done: true, value: undefined })

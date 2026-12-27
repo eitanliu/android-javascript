@@ -85,9 +85,13 @@ function checkPunycode(require) {
   return 'ok'
 }
 
-function checkVersion(require) {
-  const version = require('node:punycode').version
-  require('node:assert/strict').match(version, /^\d+\.\d+\.\d+$/)
+async function checkVersion(require) {
+  const assert = require('node:assert/strict')
+  const code = require('node:punycode')
+  const { version } = code
+  assert.match(version, /^\d+\.\d+\.\d+$/)
+  assert.equal(require('punycode'), code)
+  assert.equal((await import('node:punycode')).version, version)
   return version
 }
 
@@ -690,10 +694,7 @@ export function textReviewCases() {
     review('punycode', 'node:punycode', checkPunycode, {
       call: ['encode', 'decode', 'toASCII', 'toUnicode'], value: ['ucs2'],
     }),
-    {
-      ...review('punycode-version', 'node:punycode', checkVersion, { value: ['version'] }),
-      platformReason: '内置模块和运行库实际加载的 Punycode 版本不同，分别保留其版本值。',
-    },
+    review('punycode-version', 'node:punycode', checkVersion, { value: ['version'] }),
     review('string-decoder', 'node:string_decoder', checkStringDecoder, {
       constructor: ['StringDecoder'],
       call: ['write', 'end', 'text'].map(name => 'StringDecoder.prototype.' + name),

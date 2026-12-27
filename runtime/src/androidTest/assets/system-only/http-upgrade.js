@@ -1,5 +1,5 @@
 // 两端共用。比较响应事件、原套接字所有权和完整字节串，不依赖 TCP 分包方式。
-async function exchangeHttpUpgrade(require, port, mode) {
+async function exchangeHttpUpgrade(require, port, mode, entry = 'net.connect') {
   const assert = require('node:assert/strict')
   const { once } = require('node:events')
   const http = require('node:http')
@@ -10,11 +10,21 @@ async function exchangeHttpUpgrade(require, port, mode) {
   const trace = []
   let socket
   function createConnection() {
-    socket = net.connect(port, '127.0.0.1')
+    const host = '127.0.0.1'
+    if (dial) socket = dial({ host, port })
+    else if (entry === 'net.createConnection') socket = net.createConnection(port, host)
+    else if (entry === 'net.Socket.prototype.connect') socket = new net.Socket().connect({ host, port })
+    else if (entry === 'net.Stream.prototype.connect') socket = new net.Stream().connect(port, host)
+    else {
+      assert.equal(entry, 'net.connect')
+      socket = net.connect(port, host)
+    }
+    assert.ok(socket instanceof net.Socket)
     socket.once('agentRemove', () => trace.push('removed'))
     return socket
   }
   const agent = mode === 'agent' || mode === 'connect-refused' ? new http.Agent() : undefined
+  const dial = mode === 'agent' ? agent.createConnection.bind(agent) : undefined
   if (agent) agent.createConnection = createConnection
   const request = http.request({
     host: '127.0.0.1', port, path,
@@ -23,6 +33,8 @@ async function exchangeHttpUpgrade(require, port, mode) {
     ...(agent ? { agent } : { createConnection }),
   })
   try {
+    assert.equal(request.setNoDelay(true), undefined)
+    assert.equal(request.setSocketKeepAlive(true, 1000), undefined)
     const closed = once(request, 'close')
     request.on('information', () => trace.push('information'))
     request.on('response', () => trace.push('response'))

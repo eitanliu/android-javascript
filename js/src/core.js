@@ -32,7 +32,9 @@ export function coreModules(constants, Socket, request, terminal) {
   accessors(util, ['aborted', 'debounce', 'throttle', 'transferableAbortController', 'transferableAbortSignal'])
   return {
     ...pathModules,
-    punycode, sea, tty: createTty(Socket, readline, request, terminal, constants.ECANCELED),
+    // 内置入口按构建所用 Node 声明版本。独立 npm 模块及其许可保留发行包版本。
+    punycode: { ...punycode, version: NODE_PUNYCODE_VERSION },
+    sea, tty: createTty(Socket, readline, request, terminal, constants.ECANCELED),
     readline, 'readline/promises': readlinePromises,
     test: nodeTest, 'test/reporters': testReporters,
     querystring, assert, 'assert/strict': assert.strict,

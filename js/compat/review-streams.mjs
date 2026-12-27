@@ -127,14 +127,18 @@ async function constructorAliases(require, [moduleId, names]) {
     })
     await completed
     assert.deepEqual(sink, ['ABC'])
-    const legacy = new Type.Stream()
-    const legacyOutput = new Type.PassThrough()
-    assert.equal(legacy.pipe(legacyOutput), legacyOutput)
-    legacy.emit('data', Buffer.from('line'))
-    assert.equal(legacyOutput.read().toString(), 'line')
-    legacy.emit('end')
-    assert.equal(legacyOutput.writableEnded, true)
-    legacyOutput.destroy()
+    const inputs = [new Type.Stream()]
+    // 模块本身与 .Stream 指向相同构造器，两个公开路径各自创建接收者并实际传输。
+    if (moduleId === 'node:stream' && !name) inputs.push(new streams())
+    for (const legacy of inputs) {
+      const legacyOutput = new Type.PassThrough()
+      assert.equal(legacy.pipe(legacyOutput), legacyOutput)
+      legacy.emit('data', Buffer.from('line'))
+      assert.equal(legacyOutput.read().toString(), 'line')
+      legacy.emit('end')
+      assert.equal(legacyOutput.writableEnded, true)
+      legacyOutput.destroy()
+    }
   }
   return names.length
 }
@@ -714,6 +718,7 @@ function webCase(name, run, descriptions) {
     entries.push([api + '.prototype[Symbol.for("nodejs.util.inspect.custom")]', 'call'])
   }
   if (name === 'readers') {
+    entries.push(['node:stream/web.ReadableStream.from', 'call'])
     entries.push(['node:stream/web.ReadableStreamTee', 'call'], ['node:stream/web.ReadableStream.prototype[Symbol.asyncIterator]', 'call'])
   }
   const test = sample('web-' + name, run, null, entries, ['node:stream/web'])

@@ -7,6 +7,11 @@ import { invalidArgumentType } from './platform-operations'
 import { registerReadable } from './streams'
 
 const STATUS_CODES = NODE_HTTP_STATUS_CODES
+// 解析器按下标识别 CONNECT 等方法。只追加新版方法，公开列表保持构建目标的顺序。
+const methods = NODE_HTTP_METHODS
+for (const method of methods) {
+  if (!HTTPParser.methods.includes(method)) HTTPParser.methods.push(method)
+}
 export const maxHeaders = 16 * 1024
 const idle = []
 let maxIdle = 1000
@@ -225,12 +230,22 @@ export class IncomingMessage extends Readable {
   }
 
   _destroy(error, done) {
-    if (!this.complete && !this.aborted) {
+    if ((!this.complete || !this.readableEnded) && !this.aborted) {
       this.aborted = true
       this.emit('aborted')
       this.#controller.abort()
     }
-    done(this.req && !this.listenerCount('error') ? null : error)
+    const finish = reason => done(this.listenerCount('error') ? reason : null)
+    // 提前结束读取时也要收回承载该消息的连接，等套接字的完成事件后再通知消息监听器。
+    if (this.aborted && this.socket && !this.socket.destroyed) {
+      const socket = this.socket
+      const cleanup = Stream.finished(socket, failure => {
+        cleanup()
+        process.nextTick(finish, failure?.code === 'ERR_STREAM_PREMATURE_CLOSE' ? error : failure || error)
+      })
+      socket.destroy(error)
+    } else if (error || this.aborted) process.nextTick(finish, error)
+    else done()
   }
 }
 
@@ -258,6 +273,7 @@ export class OutgoingMessage extends Stream {
   #sent = false
   #socket = null
   #queue
+  #release
 
   constructor(options) {
     super(options)
@@ -275,15 +291,18 @@ export class OutgoingMessage extends Stream {
         else done(error)
       },
     })
-    for (const event of ['drain', 'prefinish', 'finish', 'error', 'close']) {
+    for (const event of ['drain', 'prefinish', 'finish', 'error']) {
       this.#queue.on(event, (...args) => this.emit(event, ...args))
     }
+    this.#queue.on('close', () => {
+      if (!this.#release) this.emit('close')
+    })
   }
   get errored() {
-    return this.#queue.errored
+    return this.#release ? this.#release.error : this.#queue.errored
   }
   get closed() {
-    return this.#queue.closed
+    return this.#release ? this.#release.closed : this.#queue.closed
   }
   get writableFinished() {
     return this.#queue.writableFinished
@@ -332,8 +351,25 @@ export class OutgoingMessage extends Stream {
     return this
   }
   destroy(error) {
+    if (this.destroyed) return this
     this.destroyed = true
-    this.#queue.destroy(error)
+    // 客户端请求自有取消流程。普通出站消息把错误交给已绑定的套接字，不能重复发出 error。
+    if (this._destroy) {
+      this.#queue.destroy(error)
+      return this
+    }
+    const socket = this.socket
+    this.#release = { error, closed: false }
+    const close = () => {
+      if (this.#release.closed || socket && socket._httpMessage !== this) return
+      this.#release.closed = true
+      this.emit('close')
+    }
+    this.#queue.destroy()
+    if (socket && !socket.destroyed) {
+      if (socket._httpMessage === this) socket.once('close', close)
+      socket.destroy(error)
+    } else process.nextTick(close)
     return this
   }
   pipe() {
@@ -918,7 +954,7 @@ export function httpServer(base, secure) {
   }
   return {
     ...api, createServer: (options, listener) => new api.Server(options, listener),
-    IncomingMessage, ServerResponse, OutgoingMessage, STATUS_CODES, METHODS: HTTPParser.methods.slice(),
+    IncomingMessage, ServerResponse, OutgoingMessage, STATUS_CODES, METHODS: methods.slice(),
     isValidHeaderName, isValidHeaderValue, validateHeaderName, validateHeaderValue, maxHeaderSize: maxHeaders,
     setMaxIdleHTTPParsers,
   }

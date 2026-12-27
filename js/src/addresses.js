@@ -29,7 +29,7 @@ function addressText(address) {
   return ip.toString()
 }
 
-function integer(name, value, max, min = 0) {
+export function checkSocketInteger(name, value, max, min = 0) {
   if (typeof value !== 'number') invalidArgumentType(name, 'of type number', value)
   if (!Number.isInteger(value) || value < min || value > max) {
     const range = Number.isInteger(value) ? '>= ' + min + ' && <= ' + max : 'an integer'
@@ -62,7 +62,7 @@ export class SocketAddress {
         port < 0 || port > 65535) {
       throw Object.assign(new RangeError('Invalid port'), { code: 'ERR_SOCKET_BAD_PORT' })
     }
-    integer('options.flowlabel', flowlabel, 0xfffff)
+    checkSocketInteger('options.flowlabel', flowlabel, 0xfffff)
     if ('ipv' + isIP(address) !== this.#family) {
       throw Object.assign(new Error('Invalid socket address'), { code: 'ERR_INVALID_ADDRESS' })
     }
@@ -208,7 +208,7 @@ export class BlockList {
   }
   removeSubnet(value, prefix, family = 'ipv4') {
     const item = asAddress(value, family, 'network')
-    integer('prefix', prefix, item.family === 'ipv6' ? 128 : 32)
+    checkSocketInteger('prefix', prefix, item.family === 'ipv6' ? 128 : 32)
     this.#remove('Subnet', item, item.address + '/' + prefix)
   }
   removeRange(from, to, family = 'ipv4') {
@@ -236,7 +236,7 @@ export class BlockList {
   addSubnet(value, prefix, family = 'ipv4') {
     const item = asAddress(value, family, 'network')
     const bits = item.family === 'ipv6' ? 128 : 32
-    integer('prefix', prefix, bits)
+    checkSocketInteger('prefix', prefix, bits)
     const mask = (1n << BigInt(bits - prefix)) - 1n
     const start = numberOf(item.address) & ~mask
     this.#add('Subnet', item, item.address + '/' + prefix, start, start | mask)
@@ -272,7 +272,7 @@ export function familyOptions() {
       select = value
     },
     setDefaultAutoSelectFamilyAttemptTimeout(value) {
-      integer('value', value, 0x7fffffff, 1)
+      checkSocketInteger('value', value, 0x7fffffff, 1)
       timeout = Math.max(value, 10)
     },
   }

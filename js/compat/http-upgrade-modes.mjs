@@ -53,17 +53,26 @@ async function reference(require, mode, exchange) {
 
 export function httpUpgradeCases() {
   const client = readFileSync(new URL('../../runtime/src/androidTest/assets/system-only/http-upgrade.js', import.meta.url), 'utf8')
-  const modes = ['direct', 'agent', 'ignored', 'connect', 'connect-refused', 'connect-ignored']
-  return modes.map(mode => {
+  // 用相同的回环地址与响应验证不同的连接入口，按实际使用的方法登记证据。
+  const modes = [
+    ['direct', 'net.connect'], ['agent', 'http.Agent.prototype.createConnection'], ['ignored', 'net.connect'],
+    ['connect', 'net.createConnection'], ['connect-refused', 'net.Socket.prototype.connect'],
+    ['connect-ignored', 'net.Stream.prototype.connect'],
+  ]
+  return modes.map(([mode, entry]) => {
     const id = 'integration/http-switch-' + mode
-    const apis = ['node:http.request', 'node:net.connect']
+    const apis = [
+      'node:http.request', 'node:' + entry,
+      'node:http.ClientRequest.prototype.setNoDelay', 'node:http.ClientRequest.prototype.setSocketKeepAlive',
+    ]
     return {
       id, filename: id + '.cjs', category: 'integration', mode: 'http-upgrade-loopback',
       modules: ['node:http', 'node:net'], apis, verifiedApis: apis,
-      verificationTypes: { 'node:http.request': 'call', 'node:net.connect': 'call' },
+      verificationTypes: Object.fromEntries(apis.map(name => [name, 'call'])),
       source: client + '\nconst mode = ' + JSON.stringify(mode) + '\n' +
-        'if (typeof httpUpgradePort === "number") return await exchangeHttpUpgrade(require, httpUpgradePort, mode)\n' +
-        'return await (' + reference.toString() + ')(require, mode, exchangeHttpUpgrade)',
+        'const exchange = (...args) => exchangeHttpUpgrade(...args, ' + JSON.stringify(entry) + ')\n' +
+        'if (typeof httpUpgradePort === "number") return await exchange(require, httpUpgradePort, mode)\n' +
+        'return await (' + reference.toString() + ')(require, mode, exchange)',
     }
   })
 }

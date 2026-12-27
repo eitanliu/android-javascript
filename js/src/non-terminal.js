@@ -86,6 +86,8 @@ function unavailable(fd) {
 }
 
 // 逻辑编号只在 node:tty 中有效。两端都属于同一个会话，不访问宿主描述符或标准流。
+export const terminalStats = new WeakMap()
+
 export function createTty(Socket, readline, request, terminal, cancelled) {
   const endpoints = new WeakMap()
   let configured = Promise.resolve()
@@ -98,6 +100,7 @@ export function createTty(Socket, readline, request, terminal, cancelled) {
       readableHighWaterMark: 0, ...options, handle: undefined,
     }], Type)
     endpoints.set(stream, { side: fd - 65536 })
+    terminalStats.set(stream, { read: 0, written: 0, writing: 0 })
     return stream
   }
   function ReadStream(fd, options) {
@@ -120,20 +123,29 @@ export function createTty(Socket, readline, request, terminal, cancelled) {
     endpoint.pending = task
     task.promise.then(data => {
       endpoint.pending = undefined
-      if (!this.destroyed) this.push(data == null ? null : Buffer.from(data, 'base64'))
+      if (this.destroyed) return
+      const bytes = data == null ? null : Buffer.from(data, 'base64')
+      if (bytes) terminalStats.get(this).read += bytes.length
+      this.push(bytes)
     }, error => this.destroy(error))
   }
   function write(chunk, encoding, done) {
     const endpoint = endpoints.get(this)
+    const stats = terminalStats.get(this)
+    const bytes = typeof chunk === 'string' ? Buffer.from(chunk, encoding) : Buffer.from(chunk)
+    stats.writing = bytes.length
     let task
     function finish(error) {
       if (endpoint.writing !== cancel) return
       endpoint.writing = undefined
+      stats.writing = 0
+      if (!error) stats.written += bytes.length
       done(error)
     }
     // 桥取消只丢弃迟到的答复。显式结算当前写入，Writable 才能释放其余排队的回调和字节。
     function cancel() {
       endpoint.writing = undefined
+      stats.writing = 0
       task?.cancel()
       const failure = Object.assign(new Error('write ECANCELED'), { code: 'ECANCELED', syscall: 'write' })
       if (cancelled !== undefined) failure.errno = -cancelled
@@ -142,7 +154,7 @@ export function createTty(Socket, readline, request, terminal, cancelled) {
     endpoint.writing = cancel
     configured.then(() => {
       if (endpoint.writing !== cancel) return
-      task = request('terminal', ['write', endpoint.side, Buffer.from(chunk).toString('base64')])
+      task = request('terminal', ['write', endpoint.side, bytes.toString('base64')])
       return task.promise
     }).then(() => finish(), finish)
   }
