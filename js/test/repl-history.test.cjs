@@ -64,3 +64,49 @@ test('replHistoryKeepsFilesSeparate', async t => {
   `, true)
   assert.deepEqual(JSON.parse(result), ['original', 'replacement'])
 })
+
+// 每次 flushHistory 后都只能读到最新完整字节。清空再重开时，不能重新载入已经删除的记录。
+test('replHistoryClearsDeletedEntriesOnFlushAndReopen', async t => {
+  const run = await sandbox({}, {}, { memoryFileSystem: true })
+  t.after(run.close)
+  const result = await run(`
+    const assert = require('node:assert/strict')
+    const fs = require('node:fs/promises')
+    const { PassThrough } = require('node:stream')
+    const { once } = require('node:events')
+    const repl = require('node:repl')
+    for (const terminal of [false, true]) {
+      const file = 'updates-' + terminal + '.history'
+      await fs.writeFile(file, 'example line\\nold entry')
+      async function open() {
+        const server = repl.start({
+          terminal, input: new PassThrough(), output: new PassThrough(),
+          eval(code, context, name, callback) { callback() },
+        })
+        await new Promise((resolve, reject) => server.setupHistory(file, error => error ? reject(error) : resolve()))
+        return server
+      }
+      const active = await open()
+      for (const entries of [['短'], ['多行', 'x'.repeat(30)], []]) {
+        const expected = Buffer.from(entries.join('\\n'))
+        active.history = entries
+        const flushed = once(active, 'flushHistory')
+        active.input.write('\\n')
+        assert.equal(active.isFlushing, true)
+        await flushed
+        assert.equal(active.isFlushing, false)
+        assert.deepEqual(await fs.readFile(file), expected)
+      }
+      const exit = once(active, 'exit')
+      active.close()
+      await exit
+      const reopened = await open()
+      assert.deepEqual(reopened.history, [])
+      const closed = once(reopened, 'exit')
+      reopened.close()
+      await closed
+    }
+    return 'ok'
+  `, true)
+  assert.equal(result, 'ok')
+})

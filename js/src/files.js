@@ -372,8 +372,9 @@ export function fileSystem(request, root, mounted = false) {
       }
     },
   }
-  const constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1, COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4 }
-  const fs = { ...constants, constants, Dirent, Stats, promises }
+  const access = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 }
+  const constants = { ...access, COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4 }
+  const fs = { ...access, constants, Dirent, Stats, promises }
   for (const [name, fn] of Object.entries(promises)) {
     fs[name] = (...args) => {
       const callback = args.pop()

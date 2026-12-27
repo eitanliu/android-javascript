@@ -152,6 +152,23 @@ empty.on('readable', () => { notified.push(empty.read()) })
 await ended
 assert.deepEqual(notified, [null])
 
+// 同步 EOF 通过公开监听器计数判断是否需要延后通知。已经流动时不重复查询。
+for (const flowing of [false, true]) {
+  const queries = []
+  class Observed extends Readable {
+    listenerCount(name, listener) {
+      queries.push(name)
+      return super.listenerCount(name, listener)
+    }
+  }
+  const input = new Observed({ read() {} })
+  if (flowing) input.resume()
+  queries.length = 0
+  input.push(null)
+  assert.deepEqual(queries, flowing ? [] : ['readable'])
+  input.destroy()
+}
+
 // 迭代器按当前排序位置继续读取，外部修改返回的键值对不会篡改原始字段。
 const headers = new Headers([['B', '2'], ['A', '1']])
 const iterator = headers.entries()

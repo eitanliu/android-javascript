@@ -16,6 +16,18 @@ assert.equal(url.parse('http://example.org/path?q=1', true).query.q, '1')
 const util = require('node:util')
 assert.equal(util.format('%s:%d', 'n', 42), 'n:42')
 assert.equal(util.types.isString('a'), true)
+// 已依赖的本地别名仍能直接调用，但不得扩大可枚举的类型清单和 ESM 具名导出。
+const typeNamespace = await import('node:util/types')
+for (const [name, value] of [
+  ['isArray', []], ['isBoolean', false], ['isNull', null], ['isNullOrUndefined', undefined],
+  ['isNumber', 0], ['isString', 'x'], ['isSymbol', Symbol('x')], ['isUndefined', undefined],
+  ['isObject', {}], ['isError', new Error()], ['isFunction', () => {}], ['isPrimitive', true],
+  ['isBuffer', Buffer.from('bytes')],
+]) {
+  assert.equal(util.types[name](value), true, name)
+  assert.equal(Object.prototype.propertyIsEnumerable.call(util.types, name), false)
+  assert.equal(name in typeNamespace, false)
+}
 assert.equal(util.types.isDate(new Date()), true)
 assert.equal(util.stripVTControlCharacters('\x1b[31ma\x1b[0m'), 'a')
 assert.equal(await util.promisify(callback => callback(null, 42))(), 42)

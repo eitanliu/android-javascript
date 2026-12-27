@@ -1,6 +1,7 @@
 import { Writable } from '@jspm/core/nodelibs/stream'
 import stripAnsi from 'strip-ansi'
 import EventEmitter from './events'
+import { addAbortListener } from './event-target'
 import { invalidArgumentType } from './platform-operations'
 import { stringDecoder } from './string-decoder'
 
@@ -384,11 +385,13 @@ class LineReader extends InterfaceConstructor {
       input.removeListener('end', onEnd)
       input.removeListener('error', onError)
       output?.removeListener?.('resize', resize)
-      signal?.removeEventListener('abort', abort)
       this.#pending?.cleanup()
     })
     if (signal?.aborted) process.nextTick(abort)
-    else signal?.addEventListener('abort', abort, { once: true })
+    else if (signal) {
+      const registration = addAbortListener(signal, abort)
+      this.once('close', registration[Symbol.dispose])
+    }
     input.resume()
   }
 
@@ -489,9 +492,9 @@ class LineReader extends InterfaceConstructor {
       this.clearLine()
       reject?.(abortError(signal))
     }
-    const cleanup = () => signal?.removeEventListener('abort', cancel)
+    const registration = signal && addAbortListener(signal, cancel)
+    const cleanup = () => registration?.[Symbol.dispose]()
     this.#pending = { prompt, resolve, reject, cleanup }
-    signal?.addEventListener('abort', cancel, { once: true })
     this.setPrompt(query)
     this.prompt()
   }

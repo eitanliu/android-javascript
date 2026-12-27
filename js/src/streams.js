@@ -55,6 +55,10 @@ function installDefaultEncoding() {
     // Readable 从 Stream 继承静态方法。移除依赖加载时复制的旧值，使后续替换能沿继承链生效。
     if (name === 'Readable') {
       for (const key of Object.keys(stream)) delete descriptors[key]
+      // 依赖的 default 指向未封装的构造器。模块加载器单独提供 ESM 默认导出，不复制该自引用。
+      delete descriptors.default
+      // 旧版流库的迭代扩展不属于 Node 24，保留标准异步迭代和现有管道操作。
+      delete Base.prototype.asIndexedPairs
     }
     // Writable 的自定义 instanceof 还要识别 Duplex，派生类继续按自身原型判断。
     const instance = descriptors[Symbol.hasInstance]

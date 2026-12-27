@@ -6,8 +6,11 @@ import { inspect } from 'node-inspect-extracted'
 import { failure, invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 
-const tracers = new Set()
+const tracers = new Map()
 class Tracing {
+  #categories
+  #registered
+
   constructor(options) {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
       invalidArgumentType('options', 'of type object', options)
@@ -20,7 +23,13 @@ class Tracing {
     for (const [index, category] of categories.entries()) {
       if (typeof category !== 'string') invalidArgumentType('options.categories[' + index + ']', 'of type string', category)
     }
-    this.categories = categories.join(',')
+    this.#categories = categories
+    // 注册使用创建时的类别，公开的 categories 属性则按读取时的原数组生成。
+    this.#registered = categories.slice()
+  }
+
+  get categories() {
+    return this.#categories.join(',')
   }
 
   get enabled() {
@@ -28,19 +37,24 @@ class Tracing {
   }
 
   enable() {
-    tracers.add(this)
+    tracers.set(this, this.#registered)
   }
 
   disable() {
     tracers.delete(this)
   }
+
+  [inspect.custom](depth) {
+    if (typeof depth === 'number' && depth < 0) return this
+    return 'Tracing ' + inspect({ enabled: this.enabled, categories: this.categories })
+  }
 }
 
+constructorNames({ Tracing })
 const traceEvents = {
-  Tracing,
   createTracing: options => new Tracing(options),
   getEnabledCategories() {
-    const active = [...tracers].flatMap(item => item.categories.split(','))
+    const active = [...tracers.values()].flat()
     return [...new Set(active)].join(',') || undefined
   },
 }
@@ -158,8 +172,14 @@ class PerformanceEntry {
   }
 }
 
+// 标记和测量共用 detail 的内部存储。toJSON 按公开字段取值，但不读取同名用户属性。
+const timingDetails = new WeakMap()
+function timingJSON(entry) {
+  const { name, entryType, startTime, duration } = entry
+  return { name, entryType, startTime, duration, detail: timingDetails.get(entry) }
+}
+
 class PerformanceMark extends PerformanceEntry {
-  #detail
   constructor(name, options = {}) {
     if (!arguments.length) missing('name')
     name = markName(name)
@@ -169,30 +189,29 @@ class PerformanceMark extends PerformanceEntry {
     if (start < 0) fail('ERR_PERFORMANCE_INVALID_TIMESTAMP', start + ' is not a valid timestamp')
     super(permission, name, 'mark', start, 0)
     marks.set(name, start)
-    this.#detail = structuredClone(options?.detail ?? null)
+    timingDetails.set(this, structuredClone(options?.detail ?? null))
   }
   get detail() {
-    if (!(#detail in this)) invalidReceiver('PerformanceMark')
-    return this.#detail
+    if (!timingDetails.has(this)) invalidReceiver('PerformanceMark')
+    return timingDetails.get(this)
   }
   toJSON() {
-    return { ...super.toJSON(), detail: this.detail }
+    return timingJSON(this)
   }
 }
 
 class PerformanceMeasure extends PerformanceEntry {
-  #detail
   constructor(token = undefined, name, start, end, detail) {
     if (token !== permission) fail('ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor')
     super(token, name, 'measure', start, end - start)
-    this.#detail = structuredClone(detail ?? null)
+    timingDetails.set(this, structuredClone(detail ?? null))
   }
   get detail() {
-    if (!(#detail in this)) invalidReceiver('PerformanceMeasure')
-    return this.#detail
+    if (!timingDetails.has(this)) invalidReceiver('PerformanceMeasure')
+    return timingDetails.get(this)
   }
   toJSON() {
-    return { ...super.toJSON(), detail: this.detail }
+    return timingJSON(this)
   }
 }
 

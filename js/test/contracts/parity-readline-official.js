@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict')
 const { PassThrough } = require('node:stream')
-const { once } = require('node:events')
+const { once, getEventListeners } = require('node:events')
 const { promisify } = require('node:util')
 const rl = require('node:readline')
 const promises = require('node:readline/promises')
@@ -68,6 +68,32 @@ lifetime.abort()
 await closed
 await assert.rejects(ask.question('late'), { code: 'ERR_USE_AFTER_CLOSE' })
 assert.equal(source.listenerCount('data'), 0)
+
+// 用户先注册的监听器即使阻断后续普通事件，也不能阻止提问取消与接口释放。
+for (const api of [rl, promises]) {
+  const input = new PassThrough()
+  const lifetime = new AbortController()
+  const cancel = new AbortController()
+  for (const { signal } of [lifetime, cancel]) {
+    signal.addEventListener('abort', event => event.stopImmediatePropagation(), { once: true })
+  }
+  const active = api.createInterface({ input, signal: lifetime.signal, prompt: 'old>' })
+  try {
+    const ask = api === rl ? promisify(active.question) : active.question
+    const answer = ask.call(active, 'next?', { signal: cancel.signal })
+    cancel.abort('stop')
+    assert.equal(active.getPrompt(), 'old>')
+    await assert.rejects(answer, { code: 'ABORT_ERR', cause: 'stop' })
+    assert.equal(getEventListeners(cancel.signal, 'abort').length, 0)
+    lifetime.abort()
+    assert.equal(active.closed, true)
+    assert.equal(input.listenerCount('data'), 0)
+    assert.equal(getEventListeners(lifetime.signal, 'abort').length, 0)
+  } finally {
+    active.close()
+    input.destroy()
+  }
+}
 
 // 终端 Ctrl+C 和空行 Ctrl+D 都应拒绝正在等待的 Promise，并关闭接口。
 for (const name of ['c', 'd']) {

@@ -1,11 +1,12 @@
 import { pathModules } from './paths'
 import { assert, partial, same } from './assertions'
-import util from '@jspm/core/nodelibs/util'
+import helpers from '@jspm/core/nodelibs/util'
 import { querystring } from './querystring'
 import stripAnsi from 'strip-ansi'
 import { installConsole } from './console'
 import { utilityMethods } from './util'
 import { utilityTypes } from './util-types'
+import { installPromiseCheck } from './async-hooks'
 import { accessors } from './properties'
 import punycode from 'punycode/'
 import { createTty, sea } from './non-terminal'
@@ -15,20 +16,24 @@ import { testReporters } from './test-reporters'
 
 export function coreModules(constants, Socket, request, terminal) {
   installConsole(process)
-  util.types = utilityTypes()
+  const types = utilityTypes()
+  installPromiseCheck(types.isPromise)
   // 已有脚本仍会从 types 调用旧的 util.isString 等别名，不把它们混入标准 ESM 命名导出。
-  for (const [name, value] of Object.entries(util)) {
-    if (name.startsWith('is') && typeof value === 'function' && !Object.hasOwn(util.types, name)) {
-      Object.defineProperty(util.types, name, { value, configurable: true, writable: true })
+  for (const [name, value] of Object.entries(helpers)) {
+    if (name.startsWith('is') && typeof value === 'function' && !Object.hasOwn(types, name)) {
+      Object.defineProperty(types, name, { value, configurable: true, writable: true })
     }
   }
-  Object.assign(util, {
+  // 内部依赖仍可使用旧工具。公开 util 和 sys 共享单独的导出表，避免旧名称改变 npm 包的能力判断。
+  const util = {
+    _extend: helpers._extend, isArray: helpers.isArray, types,
     TextEncoder, TextDecoder,
     stripVTControlCharacters: stripAnsi,
     isDeepStrictEqual: same,
     isPartialDeepStrictEqual: (left, right) => partial(left, right),
     ...utilityMethods(constants),
-  })
+  }
+  Object.assign(helpers, util)
   accessors(util, ['aborted', 'debounce', 'throttle', 'transferableAbortController', 'transferableAbortSignal'])
   return {
     ...pathModules,

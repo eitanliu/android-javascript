@@ -1,6 +1,6 @@
 import { fileData } from './file-writers'
 import { bufferedHostRead, checkEmptyLookup, directoryError, emptyPath, validateFileCall } from './file-api'
-import { bindReaction, resumeContext } from './async-hooks'
+import { bindReaction, hasPromisePrototype, resumeContext } from './async-hooks'
 
 // 默认模式的同步调用只能由编译后的调用点进入。未转换的代码在发起 I/O 前失败。
 const entry = Object.freeze({})
@@ -53,6 +53,18 @@ operationTarget.callback = (name, fn, task) => {
 operationTarget.awaited = fn => callbacks.get(fn) ?? operationTarget(fn)
 
 const reactions = new Set([Promise.prototype.then, Promise.prototype.catch, Promise.prototype.finally])
+// catch/finally 会再次分派给接收者的 then。自定义实现必须得到原始实参，判断时不能求值 getter。
+function nativeReaction(receiver, method) {
+  if (!reactions.has(method)) return false
+  if (method === Promise.prototype.then) return true
+  if (!hasPromisePrototype(receiver)) return false
+  for (let owner = receiver; owner; owner = Object.getPrototypeOf(owner)) {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, 'then')
+    if (descriptor) return descriptor.value === Promise.prototype.then
+  }
+  return false
+}
+
 operationTarget.scheduled = receiver => receiver == null ? receiver : new Proxy(Object.create(null), {
   get(_, key) {
     const method = receiver[key]
@@ -63,7 +75,7 @@ operationTarget.scheduled = receiver => receiver == null ? receiver : new Proxy(
     }
     if (method === Reflect.apply) return (fn, self, args) => Reflect.apply(operationTarget.awaited(fn), self, args)
     return (...args) => {
-      if (reactions.has(method)) {
+      if (nativeReaction(receiver, method)) {
         const count = method === Promise.prototype.then ? 2 : 1
         for (let i = 0; i < Math.min(args.length, count); i++) args[i] = bindReaction(operationTarget.awaited(args[i]))
       }

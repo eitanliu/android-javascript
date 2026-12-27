@@ -173,6 +173,15 @@ const watchFiles = new Map([
   ['test/parallel/test-fs-watch-stop-sync.js', '0b07fbab79b8f1501282cf3c45b1150fa683e5b5d350630ba895843a5ff8b278'],
 ])
 
+// 只读自有文件或在本例新建的目录中读写。两端都使用独占工作目录。
+const localReadFiles = new Map([
+  ['test/parallel/test-readline-input-onerror.js', 'd2b1f54abbd292544a0d0f48a1bc023f82a3a7f441674690af5ea6641d9cbb9e'],
+  ['test/parallel/test-readline-async-iterators-destroy.js', '71d8969912c30119c35edf2aa37d4d96cf3997f9aa56f9cb3bd3b0255a5996e0'],
+  ['test/parallel/test-fs-promises-readfile-with-fd.js', '0f0e019a9c6bfb37f0dd30e004a59431e6187bc8faa20f2228c02296541947cc'],
+  ['test/parallel/test-fs-promises-readfile-empty.js', '20d85098184803bfb9392cb7db509c75e5fe6567c7b5461b487d136a79a809e0'],
+  ['test/parallel/test-fs-readfile-empty.js', '396ddfbcdc0057270d2aad2bc06e5ea20ad32caf9c5d89a8592a0ba1fe5bf427'],
+])
+
 // 只对这份锁定的拒绝测试接受其四个 data: 字面量，不给其它动态导入或协议增加例外。
 const invalidDataUrls = 'test/es-module/test-esm-invalid-data-urls.js'
 
@@ -180,6 +189,7 @@ const invalidDataUrls = 'test/es-module/test-esm-invalid-data-urls.js'
 // 文件名和内容摘要必须同时匹配，上游更改需重新审阅。
 const localOnly = new Map([
   ...watchFiles,
+  ...localReadFiles,
   // 锁定原文的本地事件、计时、数据及流测试，不需要网络或宿主目录。
   ['test/parallel/test-async-hooks-run-in-async-scope-caught-exception.js', '0114998e30f930326b0c739def9e58dd32c843627e1113e898a268521e853f39'],
   ['test/parallel/test-async-local-storage-deep-stack.js', '2a078949e1058ed4c2cefb2c145825a2b322d701de6354b83249ebe9ebc84860'],
@@ -451,6 +461,7 @@ function classify(filename, source, entry) {
   if (entry.dynamic && !fixtureFiles.has(filename)) return ['unsupported', '存在动态模块路径']
   if (!portable.has(filename) && !verifiedLocal) return ['untested', '尚未审阅执行条件']
   if (entry.imports.some(name => !compatibleImports.has(name.replace(/^node:/, '')) &&
+      !(verifiedLocal && localReadFiles.has(filename) && name === '../common/tmpdir') &&
       !(verifiedLocal && filename === invalidDataUrls && name.startsWith('data:')) &&
       !['../common', '../common/index.mjs', '../common/fixtures', '../common/wpt', '../common/arraystream', '../common/hijackstdio'].includes(name))) {
     return ['unsupported', '需要额外模块或测试辅助文件']
@@ -522,6 +533,24 @@ function mountedSource(run, file) {
     const absolute = path.resolve(file)
     load('../common').isIBMi = load('node:os').type() === 'OS400'
     return run(load, absolute, path.dirname(absolute), observe)
+  }
+}
+
+function readFixture(run) {
+  return async (load, filename, dirname, observe) => {
+    const path = load('node:path')
+    let directory
+    const temporary = {
+      refresh() { directory = load('node:fs').mkdtempSync('read-test-') },
+      resolve(...parts) { return path.resolve(directory, ...parts) },
+    }
+    const fixtures = { path: (...parts) => path.resolve(dirname, '../fixtures', ...parts) }
+    const requireTest = id => id === '../common/tmpdir' ? temporary : id === '../common/fixtures' ? fixtures : load(id)
+    await run(requireTest, filename, dirname, observe)
+    // 回调版 readFile 的打开、读取和关闭可以横跨多轮事件循环。
+    while (process.getActiveResourcesInfo().includes('FSReqCallback')) {
+      await new Promise(resolve => setImmediate(resolve))
+    }
   }
 }
 
@@ -614,10 +643,18 @@ export async function officialCases(sourceDir, catalog) {
     let execute = 'async function(' + loader + ',__filename,__dirname,' + observe + '){\n' + body + '\n}'
     if (filename === 'test/parallel/test-repl-colors.js') execute = '(' + waitForContext.toString() + ')(' + execute + ')'
     const files = {}
-    if (watchFiles.has(filename)) {
+    if (watchFiles.has(filename) || localReadFiles.has(filename)) {
       const path = 'upstream/' + filename
       files.mode = 'memory'
       files.fixtures = [{ path, base64: Buffer.from(original).toString('base64') }]
+      if (localReadFiles.has(filename)) {
+        if (item.imports.includes('../common/fixtures')) {
+          const bytes = await readFile(join(sourceDir, 'test/fixtures/empty.txt'))
+          if (bytes.length) throw Error('Expected empty.txt to be empty')
+          files.fixtures.push({ path: 'upstream/test/fixtures/empty.txt', base64: bytes.toString('base64') })
+        }
+        execute = '(' + readFixture.toString() + ')(' + execute + ')'
+      }
       execute = '(' + mountedSource.toString() + ')(' + execute + ',' + JSON.stringify(path) + ')'
     }
     selected.push({

@@ -473,7 +473,8 @@ function legacyStream(name) {
 
 export function compression(wasmCodecs, request) {
   Promise.resolve().then(bindTransform)
-  zlib.constants = { ...NODE_ZLIB_CONSTANTS, ...Object.fromEntries(Object.entries(zlib).filter(([name]) => name.startsWith('Z_'))) }
+  const publicConstants = NODE_ZLIB_CONSTANTS
+  zlib.constants = { ...publicConstants, ...Object.fromEntries(Object.entries(zlib).filter(([name]) => name.startsWith('Z_'))) }
   for (const [key, value] of Object.entries(zlib.constants)) {
     if (!key.startsWith('BROTLI_')) zlib[key] ??= value
   }
@@ -506,9 +507,15 @@ export function compression(wasmCodecs, request) {
     codes[code] = name
   }
   const fields = Object.getOwnPropertyDescriptors(zlib)
+  // 底层编解码器仍可使用自己的绑定和标记，只向脚本公开目标版本的常量。
+  delete fields.Zlib
   fields.codes = { value: Object.freeze(codes), enumerable: true }
   const constants = Object.create(null)
   for (const [name, value] of Object.entries(zlib.constants)) {
+    if (!Object.hasOwn(publicConstants, name)) {
+      delete fields[name]
+      continue
+    }
     Object.defineProperty(constants, name, { value, enumerable: true })
     if (!name.startsWith('BROTLI')) fields[name] = { value }
   }

@@ -66,7 +66,7 @@ const result = await build({
           // 同步 EOF 尚无人读取时暂存一次通知。非零 read 消费该通知，迟到的监听器则先于 end 收到 readable。
           ['state.ended = true;\n    if (state.sync) {', [
             'state.ended = true;',
-            'if (state.sync && !state.flowing && !state.needReadable && !stream._events?.readable) {',
+            'if (state.sync && !state.flowing && !state.needReadable && !(stream.listenerCount("readable") > 0)) {',
             '  deferredEOF.add(state);',
             '  return;',
             '}',
@@ -100,18 +100,35 @@ const result = await build({
   }, {
     // 取消时转换控制器会先清空算法，已解除背压的在途写入仍可能抵达。与 Node 的转换步骤一致，
     // 直接完成这次写入，交由原有取消流程决定 writable 的最终错误。
-    name: 'transform-stream-cancellation',
+    name: 'web-stream-state',
     setup(builder) {
       builder.onLoad({ filter: /[\\/]web-streams-polyfill[\\/]dist[\\/]ponyfill\.mjs$/ }, async ({ path }) => {
         const contents = await readFile(path, 'utf8')
         const pkg = JSON.parse(await readFile(join(path, '../../package.json'), 'utf8'))
         const start = 'let n=e._transformRejectCallback;'
-        if (pkg.version !== '4.5.1' || contents.split(start).length !== 2) {
-          throw Error('Unexpected TransformStream implementation')
+        const invalid = reason =>
+          'Object.assign(TypeError(' + JSON.stringify('Invalid state: ' + reason) + '), { code: "ERR_INVALID_STATE" })'
+        const edits = [
+          [start, 'if (e._transformAlgorithm === undefined) return completedTransform;' + start],
+          // 写端中止遇到并发转换失败时，取消算法可能已清空。同步抛错也必须进入完成 Promise，
+          // 否则 abort() 与 writer.closed 都不会结算。成功路径不额外排入微任务。
+          ['let i=n._cancelAlgorithm(t);', 'let i;try{i=n._cancelAlgorithm(t)}catch(error){i=rejectTransform(error)}', 2],
+          ['TypeError(`Readable side is not in a state that permits enqueue`)', invalid('Unable to enqueue')],
+          ['TypeError(`TransformStream terminated`)', invalid('TransformStream has been terminated')],
+          ['TypeError(`The stream is closing or closed and cannot be written to`)', invalid('WritableStream is closed')],
+          ['TypeError(`The stream (in ${t} state) is not in the writable state and cannot be closed`)', invalid('WritableStream is closed')],
+          ['H(this)?f(TypeError(`Cannot close an already-closing stream`))', 'H(this)?f(' + invalid('Failure closing WritableStream') + ')'],
+          ['H(e)?f(TypeError(`Cannot close an already-closing stream`))', 'H(e)?f(' + invalid('Failure to close WritableStream') + ')'],
+          // 只有默认读取器命中已缓存数据时，Node 的快速路径先写 done。等待中的读取、EOF 和 BYOB 保持原顺序。
+          ['this._promise=l({value:e,done:!1})}_closeSteps(){', 'this._promise=l({done:!1,value:e})}_closeSteps(){'],
+        ]
+        if (pkg.name !== 'web-streams-polyfill' || pkg.version !== '4.5.1' ||
+            edits.some(([before, , count = 1]) => contents.split(before).length !== count + 1)) {
+          throw Error('Unexpected Web Streams implementation')
         }
         return {
-          contents: 'const completedTransform = Promise.resolve()\n' +
-            contents.replace(start, 'if (e._transformAlgorithm === undefined) return completedTransform;' + start),
+          contents: 'const completedTransform = Promise.resolve(), rejectTransform = Promise.reject.bind(Promise)\n' +
+            edits.reduce((text, [before, after]) => text.replaceAll(before, () => after), contents),
         }
       })
     },

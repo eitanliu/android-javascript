@@ -427,11 +427,42 @@ export function compressionStream(stream, zlib, decode) {
   return CodecStream
 }
 
+// 借助流库自身的公开只读访问器校验接收者。只复制原型链的对象没有相应状态；
+// 真实请求即使已响应失效，仍需由原方法报告 ERR_INVALID_STATE。
+function controllerReceiver(Type, name) {
+  if (name === 'ReadableStreamDefaultController') return
+  const field = name === 'ReadableStreamBYOBRequest' ? 'view' :
+    name === 'WritableStreamDefaultController' ? 'signal' : 'desiredSize'
+  const prototype = Type.prototype
+  const probe = Object.getOwnPropertyDescriptor(prototype, field).get
+  const handler = {
+    apply(method, receiver, args) {
+      let value
+      try {
+        value = Reflect.apply(probe, receiver, [])
+      } catch {
+        throw Object.assign(new TypeError('Value of "this" must be of type ' + name), { code: 'ERR_INVALID_THIS' })
+      }
+      return method === probe ? value : Reflect.apply(method, receiver, args)
+    },
+  }
+  for (const key of Object.getOwnPropertyNames(prototype)) {
+    if (key === 'constructor') continue
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, key)
+    const kind = descriptor.get ? 'get' : 'value'
+    descriptor[kind] = new Proxy(descriptor[kind], handler)
+    Object.defineProperty(prototype, key, descriptor)
+  }
+}
+
 // 控制器和 BYOB 请求只能由对应流创建。保留流库实际创建的原型，使全局入口和模块入口识别同一实例。
 export function installControllerTypes(types) {
+  // 锁定版 Node 只公开 signal.reason。移除流依赖的旧访问器，不改动其内部中止状态。
+  delete types.WritableStreamDefaultController.prototype.abortReason
   for (const name of ['ReadableStreamBYOBRequest', 'ReadableByteStreamController', 'ReadableStreamDefaultController',
     'TransformStreamDefaultController', 'WritableStreamDefaultController']) {
     const Original = types[name]
+    controllerReceiver(Original, name)
     const Type = new Proxy(Original, {
       construct() {
         throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })

@@ -6,6 +6,12 @@ let current = { id: sequence, trigger: 0, owner: {}, stores: new Map() }
 const hooks = new Set()
 const ownerKey = Symbol('resourceOwner')
 let updateDomain
+export let hasPromisePrototype
+
+// 复用 util.types 现成的代理识别，不在异步钩子初始化时加载流及密钥模块。
+export function installPromiseCheck(check) {
+  hasPromisePrototype = check
+}
 
 // 只有首次加载 domain 后才跟踪它的公开活动值。调用和恢复两侧都要看到各自的存储。
 export function observeDomain(fn) {
@@ -125,6 +131,7 @@ export function ownedResource(type, owner) {
 export function resumeContext() {
   let frame
   let parent
+  let direct
   function leave() {
     if (!parent) return
     setFrame(parent)
@@ -132,6 +139,17 @@ export function resumeContext() {
   }
   return {
     pause(value) {
+      // 先在本次上下文读取 then。普通值也要防止引擎再次读取同一属性，原生 Promise 始终交还引擎。
+      if (storageCreated && value !== null && (typeof value === 'object' || typeof value === 'function') &&
+          !hasPromisePrototype(value)) {
+        try {
+          const then = value.then
+          if (typeof then === 'function') value = { __proto__: null, then: bindReaction(then, value) }
+          else value = direct = { __proto__: null, value }
+        } catch (error) {
+          value = { __proto__: null, get then() { throw error } }
+        }
+      }
       frame = { ...current }
       leave()
       return value
@@ -142,22 +160,24 @@ export function resumeContext() {
         setFrame(frame)
         frame = undefined
       }
-      return value
+      const result = direct && value === direct ? direct.value : value
+      direct = undefined
+      return result
     },
     leave,
   }
 }
 
-// 沿用已有的调用点识别，只对内建 Promise 方法在登记时捕获存储，不向队列额外添加任务。
+// 内建 Promise 的回调在登记时捕获存储。直接 await 的 thenable 保留原始接收者，不向队列额外添加任务。
 let storageCreated = false
-export function bindReaction(listener) {
+export function bindReaction(listener, receiver) {
   if (!storageCreated || typeof listener !== 'function') return listener
   const frame = { ...current }
   return (...args) => {
     const parent = current
     setFrame(frame)
     try {
-      return Reflect.apply(listener, undefined, args)
+      return Reflect.apply(listener, receiver, args)
     } finally {
       setFrame(parent)
     }

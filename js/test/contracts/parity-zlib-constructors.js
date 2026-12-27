@@ -3,6 +3,16 @@ const zlib = require('node:zlib')
 const { Transform } = require('node:stream')
 const parent = Object.getPrototypeOf
 const descriptor = Object.getOwnPropertyDescriptor
+const namespace = await import('node:zlib')
+// 不能由内部绑定推断公开构造器。正常流的继承链及编解码仍使用真实实现。
+for (const key of ['Zlib', 'Z_TREES', 'Z_BINARY', 'Z_TEXT', 'Z_UNKNOWN', 'Z_DEFLATED']) {
+  assert.equal(key in zlib, false)
+  assert.equal(key in zlib.constants, false)
+  assert.equal(key in namespace, false)
+}
+assert.equal(namespace.Gzip, zlib.Gzip)
+assert.equal(zlib.constants.Z_FINISH, zlib.Z_FINISH)
+assert.equal(zlib.inflateSync(zlib.deflateSync('payload')).toString(), 'payload')
 const Zlib = parent(zlib.Gzip)
 const ZlibBase = parent(Zlib)
 assert.equal(parent(ZlibBase), Transform)

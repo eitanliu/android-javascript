@@ -1,6 +1,15 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const io = require('node:fs/promises')
+const namespace = await import('node:fs')
+// 复制标记只从 constants 读取，保留回调、Promise 及 ESM 入口对同一常量表的引用。
+for (const key of ['COPYFILE_EXCL', 'COPYFILE_FICLONE', 'COPYFILE_FICLONE_FORCE']) {
+  assert.equal(key in fs, false)
+  assert.equal(key in namespace, false)
+  assert.ok(fs.constants[key] > 0)
+  assert.equal(io.constants[key], fs.constants[key])
+  assert.equal(namespace.constants[key], fs.constants[key])
+}
 
 // 验证直接构造的统计对象、时间缓存以及修改 mode 后的实时类型判断。
 assert.equal(fs.Stats.length, 14)

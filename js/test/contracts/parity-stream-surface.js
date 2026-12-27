@@ -4,6 +4,16 @@ const http2 = require('node:http2')
 const https = require('node:https')
 const { Readable, Duplex, Transform, PassThrough } = require('node:stream')
 
+// 模块的 ESM 默认导出与 CommonJS 一致，不应从类的 default 属性取得未校验的旧构造器。
+assert.equal((await import('node:stream')).default, require('node:stream'))
+assert.equal((await import('node:_stream_readable')).default, Readable)
+assert.equal(require('node:_stream_readable'), Readable)
+for (const Type of [Readable, Duplex, Transform, PassThrough]) {
+  const Imported = Type.default ?? Type
+  assert.equal(Imported, Type)
+  assert.throws(() => new Imported({ defaultEncoding: '' }), { code: 'ERR_UNKNOWN_ENCODING' })
+}
+
 // HTTP 输入沿用当前会话的实际 Readable。继承的方法应在同一条管道中交付数据。
 for (const Type of [http.IncomingMessage, http2.Http2ServerRequest]) {
   assert.equal(Object.getPrototypeOf(Type), Readable)
@@ -11,6 +21,9 @@ for (const Type of [http.IncomingMessage, http2.Http2ServerRequest]) {
   assert.equal(Type.finished, Readable.finished)
 }
 for (const Type of [Readable, Duplex, Transform, PassThrough, http.IncomingMessage, http2.Http2ServerRequest]) {
+  assert.equal('default' in Type, false)
+  assert.equal('asIndexedPairs' in Type.prototype, false)
+  assert.equal(typeof Type.prototype[Symbol.asyncIterator], 'function')
   const names = []
   for (const name in Type.prototype) names.push(name)
   assert.ok(names.includes('compose'))

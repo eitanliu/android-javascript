@@ -136,4 +136,99 @@ const thenable = {
 }
 assert.equal(storage.run('custom', () => thenable.then(read)), 'custom')
 assert.equal(read(), undefined)
+
+// 注册回调和调用 thenable 都不能重复取值。第一次 await 让后续表达式运行在恢复后的上下文里。
+const calls = []
+const record = key => { calls.push([key, read()]) }
+const sentinel = Error('sentinel')
+const dynamic = new Proxy({
+  get then() {
+    record('then:get')
+    return function (resolve) {
+      assert.equal(this, dynamic)
+      record('then:call')
+      resolve(42)
+    }
+  },
+}, { getPrototypeOf() { throw Error('unexpected prototype access') } })
+const task = storage.run('dynamic', async () => {
+  await 0
+  record('before')
+  const result = await dynamic
+  record('resumed')
+  assert.equal(result, 42)
+  const value = { get then() { record('plain:get'); return 0 } }
+  assert.equal(await value, value)
+  const native = Promise.resolve(7)
+  Object.defineProperty(native, 'then', { get() { throw Error('unexpected native then access') } })
+  assert.equal(await native, 7)
+  for (const evaluate of [
+    () => { record('pre'); throw sentinel },
+    () => ({ get then() { record('get'); throw sentinel } }),
+    () => ({ then() { record('call'); throw sentinel } }),
+  ]) {
+    try {
+      await evaluate()
+      assert.fail('Expected rejection')
+    } catch (error) {
+      assert.equal(error, sentinel)
+      record('caught')
+    } finally {
+      record('final')
+    }
+  }
+  await storage.run('inner', async () => {
+    await Promise.resolve()
+    record('nested')
+  })
+  record('restored')
+})
+const queued = Promise.resolve().then(() => record('queued'))
+await Promise.all([task, queued])
+record('outside')
+assert.deepEqual(calls, [
+  ['before', 'dynamic'], ['then:get', 'dynamic'], ['queued', undefined], ['then:call', 'dynamic'],
+  ['resumed', 'dynamic'], ['plain:get', 'dynamic'],
+  ...['pre', 'get', 'call'].flatMap(key => [[key, 'dynamic'], ['caught', 'dynamic'], ['final', 'dynamic']]),
+  ['nested', 'inner'], ['restored', 'dynamic'], ['outside', undefined],
+])
+
+// 借用 catch 或替换原生对象的 then 时，用户方法仍应收到原始回调和原始接收者。
+for (const target of [{ catch: Promise.prototype.catch }, Promise.resolve()]) {
+  const order = []
+  Object.defineProperty(target, 'then', {
+    get() {
+      order.push('get')
+      return function (fulfilled, rejected) {
+        order.push('call')
+        assert.equal(this, target)
+        assert.equal(fulfilled, undefined)
+        assert.equal(rejected, read)
+        return rejected()
+      }
+    },
+  })
+  const argument = () => { order.push('argument'); return read }
+  assert.equal(storage.run('borrowed', () => target.catch(argument())), 'borrowed')
+  assert.deepEqual(order, ['argument', 'get', 'call'])
+}
+const methodOrder = []
+const customReceiver = {}
+for (const key of ['then', 'catch', 'finally']) {
+  Object.defineProperty(customReceiver, key, {
+    get() {
+      methodOrder.push(key)
+      return function (...args) {
+        assert.equal(this, customReceiver)
+        assert.deepEqual(args, [read, 2, 3])
+        methodOrder.push('call')
+      }
+    },
+  })
+}
+const argument = () => { methodOrder.push('arg'); return read }
+customReceiver.then(argument(), 2, 3)
+customReceiver.catch(argument(), 2, 3)
+customReceiver.finally(argument(), 2, 3)
+assert.deepEqual(methodOrder, ['then', 'arg', 'call', 'catch', 'arg', 'call', 'finally', 'arg', 'call'])
 'ok'
