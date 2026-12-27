@@ -6,6 +6,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.nio.file.Files
 
 class NodeCommandsTest {
@@ -121,5 +122,90 @@ class NodeCommandsTest {
         for (cwd in listOf("/worker", "/work/..", "/work/out")) {
             assertTrue(runCatching { commands.prepare(request.copy(cwd = cwd)) }.exceptionOrNull() is SecurityException)
         }
+    }
+
+    // 从切换过目录的脚本启动子脚本，验证相对 cwd 会随请求传入授权器且不会改变父目录。
+    @Test
+    fun preserveWorkingDirectoryAcrossScriptRequests() = runBlocking {
+        val sub = work.resolve("sub").apply { mkdir() }
+        val sibling = root.resolve("sibling").apply { mkdir() }
+        for (directory in listOf(work, sub, sibling)) {
+            directory.resolve("probe.cjs").writeText(
+                "process.stdout.write(process.cwd() + ':' + require('node:fs').readFileSync('value', 'utf8'))",
+            )
+            directory.resolve("value").writeText(directory.name)
+        }
+        JavaScriptRuntime.connect(context).use { runtime ->
+            val commands = NodeCommands(root)
+            val options = SessionOptions(
+                fileAccess = FileAccess(root),
+                childProcessAccess = runtime.scriptProcesses(authorize = commands::script),
+                timeoutMillis = 20000,
+            )
+            runtime.openSession(options).use { session ->
+                val result = session.execute(
+                    """
+                    const assert = require('node:assert/strict')
+                    const { spawn } = require('node:child_process')
+                    const { once } = require('node:events')
+                    const { text } = require('node:stream/consumers')
+                    process.chdir('/project')
+                    for (const [cwd, expected] of [
+                      [undefined, '/project:project'], ['./sub', '/project/sub:sub'],
+                      [Buffer.from('sub'), '/project/sub:sub'], ['../sibling', '/sibling:sibling'],
+                      ['/sibling', '/sibling:sibling'],
+                    ]) {
+                      const child = spawn(process.execPath, ['probe.cjs'], { cwd, env: {} })
+                      const closed = once(child, 'close')
+                      child.stdin.end()
+                      const [output, error] = await Promise.all([text(child.stdout), text(child.stderr)])
+                      assert.deepEqual(await closed, [0, null], error)
+                      assert.equal(output, expected)
+                    }
+                    return process.cwd()
+                    """.trimIndent(),
+                )
+                assertEquals("/project", result)
+            }
+        }
+    }
+
+    // 系统命令与 Node 脚本共用目录校验。相对路径按父目录解析，空串和越界请求不能回落到授权根。
+    @Test
+    fun resolveChildDirectoryFromParent() {
+        val commands = NodeCommands(work, "/work")
+        val parent = work.resolve("parent").apply { mkdir() }
+        val child = parent.resolve("sub").apply { mkdir() }
+        val sibling = work.resolve("sibling").apply { mkdir() }
+        val other = root.resolve("foreign").apply { mkdir() }
+        Files.createSymbolicLink(parent.resolve("outside").toPath(), other.toPath())
+        val request = ChildProcessRequest(
+            file = "sh",
+            arguments = listOf("-c", "pwd"),
+            cwd = "./sub",
+            environment = mapOf("PWD" to "/ignored"),
+            detached = false,
+            stdio = listOf("ignore", "pipe", "pipe"),
+            parentCwd = "/work/parent",
+        )
+        fun script(cwd: String, base: String = request.parentCwd) = commands.script(
+            request.copy(file = "node", arguments = listOf("task.cjs"), cwd = cwd, parentCwd = base),
+        )
+        assertEquals(child.canonicalFile, commands.prepare(request)?.directory())
+        assertEquals(sibling.canonicalFile, commands.prepare(request.copy(cwd = "../sibling"))?.directory())
+        assertEquals("/parent/sub", script("./sub")?.cwd)
+        assertEquals("/sibling", script("../sibling")?.cwd)
+        assertEquals("/sibling", script("/work/sibling")?.cwd)
+        assertEquals("./sub", request.cwd)
+        assertEquals("/ignored", request.environment["PWD"])
+        for ((cwd, base) in listOf("../../foreign" to "/work/parent", "outside" to "/work/parent", "sub" to "/worker")) {
+            val invalid = request.copy(cwd = cwd, parentCwd = base)
+            assertTrue(runCatching { commands.prepare(invalid) }.exceptionOrNull() is SecurityException)
+            assertTrue(runCatching { script(cwd, base) }.exceptionOrNull() is SecurityException)
+        }
+        val empty = runCatching { commands.prepare(request.copy(cwd = "")) }.exceptionOrNull()
+        assertTrue(empty is IOException)
+        assertEquals("ENOENT", empty?.message)
+        assertEquals("ENOENT", runCatching { script("") }.exceptionOrNull()?.message)
     }
 }

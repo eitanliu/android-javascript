@@ -26,9 +26,10 @@ import java.io.IOException
 
 /**
  * 均为脚本请求的内容。cwd 是脚本路径，环境、参数、输入管道和程序本身均须由宿主核准。
+ * cwd 为相对路径时，parentCwd 提供调用脚本的工作目录。两者都不代表已授权的宿主路径。
  * 第四项 ipc 仅支持脚本命令，serialization 为 json 或 advanced，clusterId 是可选的集群逻辑编号。
  */
-data class ChildProcessRequest(
+data class ChildProcessRequest @JvmOverloads constructor(
     val file: String,
     val arguments: List<String>,
     val cwd: String,
@@ -37,6 +38,7 @@ data class ChildProcessRequest(
     val stdio: List<String>,
     val serialization: String = "json",
     val clusterId: Int? = null,
+    val parentCwd: String = "/",
 ) {
     val ipc: Boolean get() = stdio.getOrNull(3) == "ipc"
 }
@@ -89,6 +91,7 @@ class SessionChildren @JvmOverloads constructor(
                 stdio = spec.getValue("stdio").jsonArray.map { it.jsonPrimitive.content },
                 serialization = spec["serialization"]?.jsonPrimitive?.contentOrNull ?: "json",
                 clusterId = spec["clusterId"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.int,
+                parentCwd = spec["parentCwd"]?.jsonPrimitive?.contentOrNull ?: "/",
             )
             val ipc = request.ipc
             require(request.stdio.size == if (ipc) 4 else 3)

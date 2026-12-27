@@ -31,13 +31,25 @@ class NodeCommands(
             !selected.isAbsolute -> root.resolve(selected)
             else -> throw SecurityException("Working directory not granted")
         }
+        return granted(file)
+    }
+
+    private fun granted(file: File): File {
         val resolved = file.canonicalFile
         if (!resolved.startsWith(root)) throw SecurityException("Working directory not granted")
         return resolved
     }
 
-    private fun cwd(name: String): File {
-        val directory = local(name)
+    private fun cwd(request: ChildProcessRequest): File {
+        val name = request.cwd
+        if (name.isEmpty()) throw IOException("ENOENT")
+        val directory = if (File(name).isAbsolute) {
+            local(name)
+        } else {
+            // 先确认父目录在授权范围内，再由文件系统解析相对目标和软链接。
+            val parent = local(request.parentCwd)
+            granted(parent.resolve(name))
+        }
         if (!directory.exists()) throw IOException("ENOENT")
         if (!directory.isDirectory) throw IOException("ENOTDIR")
         return directory
@@ -47,7 +59,7 @@ class NodeCommands(
 
     override fun prepare(request: ChildProcessRequest): ProcessBuilder? {
         if (request.ipc || isNode(request.file)) return null
-        val directory = cwd(request.cwd)
+        val directory = cwd(request)
         val env = request.environment.toMutableMap()
         env.putIfAbsent("PATH", path)
         if (env["HOME"] == null || env["HOME"] == mount) env["HOME"] = root.path
@@ -70,7 +82,7 @@ class NodeCommands(
     /** 交给 runtime.scriptProcesses 的脚本授权器。相对入口及参数由 Node 加载器按工作目录解析。 */
     fun script(request: ChildProcessRequest): ScriptCommand? {
         if (request.ipc || !isNode(request.file)) return null
-        val directory = cwd(request.cwd)
+        val directory = cwd(request)
         val args = request.arguments.toMutableList()
         var index = 0
         while (index < args.size) {

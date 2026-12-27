@@ -530,7 +530,10 @@ class ChildProcess extends EventEmitter {
       return mode
     })
     if (options.killSignal != null) signalName(options.killSignal)
-    const cwd = options.cwd instanceof URL ? pathModules.url.fileURLToPath(options.cwd) : String(options.cwd ?? process.cwd())
+    const target = options.cwd
+    const cwd = target instanceof URL ? pathModules.url.fileURLToPath(target) : String(target ?? process.cwd())
+    // 授权器仍收到原始 cwd。相对目录的基准单独传递，不预先折叠 .. 或改动用户环境。
+    const parentCwd = cwd && !cwd.startsWith('/') ? process.cwd() : undefined
     const env = Object.create(null)
     for (const [key, value] of Object.entries(options.env ?? process.env)) {
       if (value === undefined) continue
@@ -539,7 +542,7 @@ class ChildProcess extends EventEmitter {
       validateName('options.env', env[key])
     }
     if (ipc) streams.push('ipc')
-    const command = { file, args: [...args], cwd, env, detached, stdio: streams, ...ipc }
+    const command = { file, args: [...args], cwd, parentCwd, env, detached, stdio: streams, ...ipc }
     let launch
     const begin = () => {
       launch = port('child', ['start', command])
