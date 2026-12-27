@@ -33,6 +33,28 @@ val nodeExecutable = rootProject.extra["nodeExecutable"] as File
 val installPiAi = rootProject.tasks.named("installPiAi")
 val piRoam = rootProject.layout.projectDirectory.dir("js/examples/pi-roam")
 
+abstract class NodeToolsAssets : DefaultTask() {
+    @get:InputDirectory
+    abstract val semver: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @get:Inject
+    abstract val fileSystem: FileSystemOperations
+
+    @TaskAction
+    fun prepare() {
+        fileSystem.sync {
+            from(semver) {
+                include("**/*.js", "package.json", "LICENSE")
+                into("node-tools/node_modules/semver")
+            }
+            into(outputDirectory)
+        }
+    }
+}
+
 abstract class RoamAssets : Exec() {
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
@@ -47,6 +69,11 @@ abstract class RoamAssets : Exec() {
 androidComponents.onVariants { variant ->
     variant.androidResources.ignoreAssetsPatterns.set(npmAssetExcludes)
     val variantName = variant.name.replaceFirstChar { it.uppercase() }
+    val tools = tasks.register<NodeToolsAssets>("prepare${variantName}NodeTools") {
+        dependsOn(":installJavaScript")
+        semver.set(rootProject.layout.projectDirectory.dir("js/node_modules/semver"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(tools, NodeToolsAssets::outputDirectory)
     val bundle = piAiAssets(variantName, "sample", nodeExecutable, installPiAi)
     variant.sources.assets?.addGeneratedSourceDirectory(bundle, PiAiAssets::outputDirectory)
     val roam = tasks.register<RoamAssets>("prepare${variantName}PiRoamAssets") {
@@ -82,6 +109,8 @@ dependencies {
     implementation(project(":runtime"))
     implementation(project(":webview"))
     implementation(libs.coroutines.android)
+    implementation(libs.okhttp)
+    implementation(libs.commons.compress)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
