@@ -4,7 +4,7 @@
 
 基于 Android 系统 WebView 提供程序的 Kotlin JavaScript 运行库。无页面脚本使用 `:runtime`，需要 DOM 的脚本使用 `:webview`，`:app` 提供可运行示例。
 
-[实施计划](docs/plans/ROADMAP.md) · [工程结构](docs/ARCHITECTURE.md) · [Node.js 模块兼容清单](docs/NODE_MODULES.md) · [剩余接口复核](docs/NODE_FOLLOWUP.md) · [测试规范](docs/TESTING.md)
+[实施计划](docs/plans/ROADMAP.md) · [工程结构](docs/ARCHITECTURE.md) · [Node.js 模块兼容清单](docs/NODE_MODULES.md) · [Node.js 兼容性验证](docs/NODE_OFFICIAL.md) · [剩余接口复核](docs/NODE_FOLLOWUP.md) · [测试规范](docs/TESTING.md)
 
 构建使用 Gradle 9.9.4、AGP 9.5.3、Kotlin 2.5.0、Android SDK 37.1、NDK 30.0.16248370 和 CMake 4.4.5。Gradle 守护进程按工程配置使用 JDK 25，Android 编译目标为 Java 17。在 Android Studio 直接运行 `app`，或在根目录执行 `./gradlew :app:assembleDebug`。首次构建时 Gradle 自动下载 Node.js 24.24.0 和配套 npm，缓存到项目的 `.gradle/nodejs/`，并按锁文件安装 JavaScript 依赖。接口对照使用相同版本的 Node.js。
 

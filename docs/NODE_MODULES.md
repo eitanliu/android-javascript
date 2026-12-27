@@ -19,6 +19,27 @@
 - 静态导入按词法作用域读取实时绑定。循环依赖可以提前调用函数声明，词法变量仍需等待初始化。星号转导出按来源绑定消歧，同一绑定经多个别名转出仍可读取，不同绑定即使当前值相同也会被排除。显式导出优先。动态自等待、混合 CommonJS 循环、自定义加载钩子及复杂跨模块星号转导出仍有限制。复杂项目或 TypeScript 可先预打包。没有设备端安装、生命周期脚本或原生插件。
 - `v8.setFlagsFromString` 检查参数并返回 `undefined`。AndroidX 不提供更改 V8 运行标志的接口，非空标志会向标准错误输出诊断，不能用它启用 GC 或改变编译选项。
 - `.js` 未声明明确的包类型时，先检查能否作为 CommonJS 函数体编译，再识别 ES 模块语法，包括静态导入导出、`import.meta`、顶层等待和与包装器参数同名的词法声明。动态 `import()` 可以单独用于 CommonJS。显式类型和 `.mjs`、`.cjs` 优先。
+- CommonJS 的无后缀查找尝试 `.js`、`.json` 和 `.node`，其余后缀须写全。ESM 相对路径按完整文件名加载，目录导入报 `ERR_UNSUPPORTED_DIR_IMPORT`。`require.resolve` 对已登记的内置模块保留原始裸名或 `node:` 前缀，`import.meta.resolve` 只解析地址。
+
+### 实验入口
+
+在创建会话时用 [SessionOptions](../runtime/src/main/java/com/eitanliu/javascript/JavaScriptRuntime.kt) 分别启用以下选项，默认均关闭。修改公开的 `process.execArgv` 数组不能开启模块。普通 Worker 默认继承启动参数，显式传入空的 `execArgv` 可关闭对应入口。子会话仍按原有规则隔离文件、网络和进程授权。
+
+| 选项 | 可用入口 | 适用范围 |
+| --- | --- | --- |
+| `experimentalStreamIter` | `node:stream/iter`、`node:zlib/iter`、`FileHandle.pull`、`pullSync`、`writer` | 处理批量字节、同步和异步管道、共享、广播、背压、取消与传统流转换。流式压缩参数和输出分块随编解码器而异 |
+| `experimentalVmModules` | `vm.Module`、`vm.SourceTextModule`、`vm.SyntheticModule` | 当前会话中的内存模块图，支持显式链接、循环依赖、顶层等待和动态导入回调。基类不能直接构造 |
+| `experimentalTestModuleMocks` | `node:test` 的 `mock.module` 与 `t.mock.module` | 为当前加载器后续的导入注册替身，测试结束或调用 `restore()` 时恢复。已有引用不变，未授予新的宿主能力 |
+| `experimentalEventSource` | 全局 `EventSource` | 使用会话的 HTTP 来源授权，逐次检查重定向和重连目标。支持跨块解析、`Last-Event-ID`、自定义事件和主动关闭。未授权时关闭，不使用自定义 dispatcher |
+| `experimentalWebStorage` | 全局 `Storage`、`sessionStorage`、`localStorage` | 会话存储相互隔离。持久化另需宿主指定 `localStorageFile`，缺少该选项时，读取 `localStorage` 报 `ERR_INVALID_ARG_VALUE` |
+
+Web Storage 按锁定版 Node.js 的语义，以键和值的 UTF-16 字节数合计 10 MiB 为每个存储区的配额。超额写入报告 `QuotaExceededError`。与原型重名的键可由 `getItem` 访问。JS 代理在 `for…in` 混合枚举原型名以及显式定义不可配置属性时与原生存在差异。
+
+`SessionOptions(experimentalWebStorage = true, localStorageFile = file)` 授权一个专用文件和系统 SQLite 的伴随文件。文件未加密，不授予所在目录的 `fs` 权限。每轮求值前刷新已提交的值，交付结果前按键提交变更。其他会话的更新在下一轮求值时可见。并发提交使总量超额时整批回滚，错误在交付结果时报告。强制关闭和异常中止不保证最后一次提交。旧系统 SQLite 无法读取新版文件格式或触发器时会报告错误。跨端交接应先关闭写入方，见[互读验证](../js/test/audit/web-storage-device.cjs)。
+
+内存卷可直接同步迭代。授权目录使用实时异步读写，脚本入口能识别从 `fs.promises.open` 或 `fs/promises.open` 得到的句柄直接传给 `textSync`、`bytesSync`、`arraySync`、`arrayBufferSync` 的无变换 `pullSync` 调用。迭代器离开该表达式、动态生成的代码、含变换器的同步组合和一般的同步循环无法在宿主回包前取得数据，使用异步 `pull`。写入器无法同步接收时返回 `false`，异步管道可等待写入完成。
+
+VM 模块与当前脚本共享全局对象，包括运行库提供的 `require`。标识符只用于标记模块，静态依赖由调用者的链接器提供，动态导入需要显式回调。跨独立上下文的模块身份、单模块 `timeout` 与 `breakOnSigint` 无法保持，求值前报告 `ERR_METHOD_NOT_IMPLEMENTED`。缓存只在原会话按源码匹配，不能和 V8 字节码交换。
 
 ### 子进程
 
@@ -32,6 +53,8 @@
 
 [NodeCommands](../runtime/src/main/java/com/eitanliu/javascript/NodeCommands.kt) 将挂载路径和子进程的初始工作目录对应到实际文件夹。可信宿主可用 `val commands = NodeCommands(directory, "/work")`，再显式传入 `childProcessAccess = runtime.scriptProcesses(commands, commands::script)`。普通命令交给 Android 系统执行，`node`、`nodejs` 和 `process.execPath` 的脚本入口在启动时从授权项目加载。脚本相对文件操作与 `process.cwd()` 和 `process.chdir()` 使用同一个逻辑目录。三条标准管道可分别调用 `ref()` 和 `unref()`，引用状态不影响读写。
 
+`ChildProcessRequest.cwd` 保留请求的原始目录。相对目录依据 `parentCwd` 解析，父目录与解析链接后的目标都必须位于授权范围。传入空字符串报 `ENOENT`。根脚本和脚本子进程的标准输入、输出与错误流使用逻辑编号 0、1、2。编号 1 与 2 可通过 `fs.write`、`writev` 及同步入口写入当前脚本管道。编号 0 不提供同步阻塞读取。Worker 不共享进程级描述符。
+
 系统命令拥有应用的文件和网络权限，指定工作目录只决定初始位置。此授权不会给设备安装桌面 Node、npm、GNU Bash 或其他外部程序。系统 Shell 内部查找的命令仍以设备实际安装为准。子脚本只获准执行宿主选定的代码，不能直接取得父进程的 IPC 或额外命令权限。
 
 `child_process.fork` 和 `cluster.fork` 需要第四个标准流为 `ipc`，且宿主逐条核准入口、参数、环境、`serialization` 和 `clusterId`，明确返回 `ScriptCommand(ipc = true, ...)`。未获准的 IPC 不会回退为系统命令。父子会话支持 JSON 和 `advanced` 数据传递、双向消息、主动断开和退出清理。高级序列化受当前 V8 序列化子集限制。集群编号只在当前父会话内有效，不共享监听句柄。
@@ -41,6 +64,10 @@
 可识别的 `spawnSync`、`execFileSync` 和 `execSync` 调用等命令结束并读完管道，交付普通值或抛出错误。覆盖文本和二进制输入、编码、超时、maxBuffer、非零退出及宿主拒绝。等待期间事件循环仍可执行其他任务。调度器明确等待的已登记回调可调用这些接口，动态生成代码和必须立即取值的未知调用仍在启动前报 `ERR_SYNC_CALL_UNSUPPORTED`。详见[默认权限](../js/test/contracts/parity-child-process.js)、[管道及退出](../js/test/host-contracts/child-commands.js)和[设备授权检查](../runtime/src/androidTest/java/com/eitanliu/javascript/ChildProcessTest.kt)。
 
 ### Worker
+
+Worker 默认没有父会话的目录权限。可以通过 `SessionOptions.workerFileAccess` 按 `WorkerFileRequest` 为直接子线程选择独立的只读或可写根目录。请求包含入口、是否为脚本文本、参数、名称和会话树内编号。名称和参数由脚本提供，授权时需核对实际入口。返回 `null` 保持默认隔离，回调异常会让该 Worker 启动失败。父子可分别获得同一真实目录，已完成的修改立即可读。内部加载器、孙线程和脚本子进程不继承该策略，关闭线程只释放其自身句柄。见[双向读写](../js/compat/worker-directory-cases.mjs)与[隔离检查](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerFileAccessTest.kt)。
+
+`SocketAddress` 在 Worker 间按值复制，保留标签、端口、地址族和对象引用关系。`BlockList` 在同一会话的克隆间共享规则。跨 Worker 的增删通过父子消息及正常退出同步，不保证消息之间的实时可见性、同一条规则的并发顺序或强制终止时提交。跨线程直接路由只传递本次快照。任何规则都不能替代宿主端点授权。
 
 `worker_threads` 在 Android 系统引擎中使用独立 isolate，支持字符串、项目路径和文件 URL 入口、`workerData`、`parentPort`、环境数据、双向消息、异常、退出和 `terminate()`。主线程也能使用 `MessageChannel`、`MessagePort`、`receiveMessageOnPort`。普通对象、循环引用、Map、Set、BigInt、日期、正则和二进制视图按值传递。ArrayBuffer 和 WASM 编译输入通过二进制消息传输，引用表保留多个视图的偏移和别名。转移 ArrayBuffer 会分离发送方缓冲区，底层传输仍有复制。线程编号仅用于区分同一父会话的子任务。
 
@@ -81,15 +108,15 @@ WASM 方案只在宿主目录保存合并了已提交 WAL 帧的标准 SQLite �
 | crypto | UUID、81 个摘要名称及别名、HMAC、PBKDF2、HKDF、scrypt、Argon2、AES-GCM、AES-KW、KeyObject、JWK、Ed25519、X25519、X448、ECDH、ECDSA、X.509、RSA、PKCS#12、SPKAC、MODP 和已校验的自定义参数、安全素数、DHKEM、RSA-SVE 和 ML-KEM | 大块同步随机数需可转换的调用点。GCM 可分块加密，解密在验证 16 字节标签后交付。算法、格式和用途组合有限。未提供 OpenSSL 引擎切换或 FIPS 提供程序，JS 比较不保证硬件级恒定时间 |
 | dgram | UDP 绑定、连接、队列计数、TTL、组播接口及来源过滤 | 监听与出站端点分别授权。组播需要宿主授权目标组和监听接口。同步形式依赖调用点转换 |
 | diagnostics_channel | 频道复用、订阅、发布、取消、store 绑定及同步、Promise 和回调跟踪，`fetch` 请求和收发分块事件 | 无订阅时返回 false。store 可由会话内的 AsyncLocalStorage 提供，不能观察系统引擎的全部 Promise |
-| dns | 地址查询、结果排序、Resolver、服务器切换、来源路由、超时重试、取消、反向解析及 A、AAAA、MX、TXT、SRV、SOA 等记录 | 系统记录查询需 API 29+，也可使用明确配置的 DNS 服务器或宿主应答器。查询名及来源路由须获授权 |
+| dns | 地址查询、结果排序、IPv4 映射、Resolver、服务器切换、来源路由、超时重试、取消、反向解析及 A、AAAA、MX、TXT、SRV、SOA 等记录 | 系统记录查询需 API 29+，也可使用明确配置的 DNS 服务器或宿主应答器。查询名及来源路由须获授权 |
 | events | EventEmitter、EventTarget、once、异步迭代的暂停和恢复、取消监听、errorMonitor、异步拒绝和 EventEmitterAsyncResource | 资源编号、生命周期和计时器作用域在会话内管理。系统引擎没有 Promise 钩子，只枚举运行库事件目标登记的监听器 |
 | fs | 两种模式均提供 44 个同步方法，支持文件编号、FileHandle、读写流、行迭代、Web 字节流、目录、链接、权限、时间、监听、statfs 和 Utf8Stream | 默认模式按可识别调用点等待宿主，可打开普通文件及只读目录。授权限制仍在宿主检查。内存卷直接同步操作，不回写项目 |
-| http | Agent 排队、异步建连、请求选项、头部校验、会话代理和 WebSocket。回环服务支持分块输入、提前发头、分段响应、尾部字段、HEAD 和空闲连接清理 | HTTP 与 WebSocket 分开授权。自建连接需要来源和套接字双重授权，每条连接只处理一次交换，默认客户端不支持请求尾部字段 |
+| http | Agent 排队、延迟交付、请求取消、严格正文长度、首部校验、代理和 WebSocket。服务端支持 HTTP/1.1 长连接、流水线请求、分块、尾部字段、HEAD 和空闲连接清理 | HTTP 与 WebSocket 分开授权。显式客户端连接需要来源和套接字双重授权，已传输数据的自建连接只处理一次交换，默认客户端不支持请求尾部字段 |
 | https | 证书校验、分段请求和响应、协议和套件约束、独立 Agent 缓存及禁用缓存、服务端切换和恢复 TLS 上下文 | 已验证回环服务与一个真实 HTTPS 来源。不能扩大信任或注入真实票据密钥 |
 | net | SocketAddress、BlockList、CIDR、地址选择、TCP 选项与超时、BoundSocket、监听和会话回收。内存卷支持按路径或抽象地址进行双向通信，路径可重命名 | 本地套接字只在同一会话内可见，不创建系统级文件或跨进程锁。预留端口仅限显式授权的明文 TCP。脚本编号不能作为原生描述符使用。地址回退为顺序尝试，BlockList 不能替代宿主权限 |
 | os | 平台、架构、系统版本、字节序、并行度、优先级查询和设置及常量组。授权后 userInfo 可读取应用用户名、用户和组 | 调度设置仅作用于获授权的宿主应用主线程，系统可能拒绝提高优先级。不披露设备账号、网卡和详细 CPU 信息。内存按沙箱配置报告，空闲量和系统负载为占位值 |
 | path | POSIX 与 Win32 路径拼接、格式化、命名空间和 matchesGlob | 默认根目录为 /。匹配使用 JS 实现，不保证全部扩展 glob 或驱动器工作目录语义 |
-| perf_hooks | 标记、测量、观察器、资源计时、timerify、滑动窗口、直方图互操作、指数加权统计、事件循环延迟和利用率 | 利用率按求值与宿主消息间隔估算。直方图已验证版本 1 的偏移、比例、64 位数值及计数，无完整网络阶段计时 |
+| perf_hooks | 标记、测量、观察器、资源和网络计时、timerify、滑动窗口、直方图互操作、指数加权统计、事件循环延迟和利用率 | 利用率按求值与宿主消息间隔估算。网络时间来自实际请求及协议事件，包含端口调度耗时。没有系统引擎的 GC 或 libuv 统计 |
 | process | argv、cwd、chdir、loadEnvFile、兼容绑定、nextTick、hrtime、会话信号、退出、异常捕获、致命错误报告、源码映射和 umask。可分别授权用户与组查询、资源计数及身份变更 | env 隔离，pid 为逻辑会话编号，version 默认空，可按会话启用目标发行信息。普通应用请求切换身份受系统调用策略限制。资源统计按宿主应用、主线程或 Java 堆区分 |
 | querystring | 重复键、最大字段数、分隔符、自定义编码、损坏 UTF-8 回退、转义与反转义 | 不把方括号键自动变成嵌套对象 |
 | stream | Readable、Writable、Transform、duplexPair、流状态和可读、可写、双工流的 fromWeb 与 toWeb | Web 流支持状态查询、finished 和 addAbortSignal。验证字节与对象模式、跨块解码、自带缓冲区读取、写入背压、关闭和报错。未覆盖所有底层文件句柄与并发时序 |
@@ -98,11 +125,11 @@ WASM 方案只在宿主目录保存合并了已提交 WAL 帧的标准 SQLite �
 | string_decoder | StringDecoder 分块解码，验证跨块中文字符 | 可用编码取决于兼容层的 Buffer |
 | timers | 全局与模块共享 Timeout 和 Immediate，支持取消、刷新、活动引用与回调上下文 | Timeout 支持转换为数字后取消。ref 改变会话的活动资源列表，不影响 Android 进程生命周期 |
 | timers/promises | 延迟值、立即值、间隔计数、scheduler、AbortSignal 取消原因和 ref 选项 | 计时由系统消息驱动，未模拟 libuv 的全部调度阶段 |
-| tls | 系统 TLS、双向认证、SNI 与 ALPN 选证书、握手记录跟踪、协商组、TLS 1.2 与 1.3 会话复用和应用协议数据导出 | 应用协议协商需 API 29，应用协议数据导出需 API 31。会话引用仅在本脚本会话内使用。系统不公开 TLS 1.3 原始票据及 Finished，API 35 不支持发起二次握手 |
+| tls | 系统 TLS、双向认证、SNI 与 ALPN 选证书、握手记录跟踪、协商组、TLS 1.2 与 1.3 会话复用和应用协议数据导出 | 应用协议协商需 API 29，应用协议数据导出需 API 31。会话引用仅在本脚本会话内使用。系统不公开 TLS 1.3 原始票据，TLS 1.2 和 1.3 均不公开 Finished，API 35 不支持发起二次握手 |
 | trace_events | 多组类别启停、去重、状态与清空 | 仅管理会话内类别，不输出原生跟踪文件 |
 | url | WHATWG URL、URLPattern、域名编码、文件 URL 字节、HTTP 选项和旧式解析 | resolve 返回普通字符串，文件转换按 POSIX 路径 |
 | util | 自定义对象显示及默认选项、格式化、参数与环境解析、MIME、差异比较、防抖、限流、会话内取消信号转移、SIGINT 跟踪和错误查询 | MessageChannel 只在同一会话内传递。不能跨 Worker 或安装进程信号处理器，堆栈依赖引擎 |
-| zlib | gzip、deflate、raw、unzip、Brotli、Zstandard、CRC32、同步、回调和流式刷新。一次性调用支持二进制视图、info、maxOutputLength 和尾部检查 | Brotli 和 Zstandard 压缩需要 WebAssembly 和 ArrayBuffer 传输。中途刷新分别使用字面块或多帧，不保证压缩字节及参数与原生一致。Zstandard 允许连续帧 |
+| zlib | gzip、deflate、raw、unzip、Brotli、Zstandard、CRC32、同步、回调和流式刷新。支持 Brotli 与 Zstandard 原始字典、连续压缩帧和尾部检查 | Brotli、Zstandard 压缩与 Zstandard 字典解压依赖 WebAssembly 和命名 ArrayBuffer 传输。部分刷新使用字面块或多帧，输出字节和全部参数不保证与原生一致 |
 
 ## 发行信息
 
@@ -116,11 +143,19 @@ WASM 方案只在宿主目录保存合并了已提交 WAL 帧的标准 SQLite �
 
 为核对 [EventEmitterAsyncResource 的上下文](https://nodejs.org/api/events.html#class-eventseventemitterasyncresource-extends-eventemitter)，额外提供 `node:async_hooks` 的 AsyncResource、AsyncLocalStorage、createHook 和当前资源查询。它是 29 个基线模块之外的配套接口。显式资源、计时器、queueMicrotask 和 nextTick 支持 init、before、after、destroy，手动销毁按调用通知，自动销毁受垃圾回收时机影响。
 
-JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每个 Promise 的创建或完成。未提供 promiseResolve 通知和原生提供程序编号表。跨任意 await、宿主回包或第三方调度时，可在交出回调之前调用 `AsyncLocalStorage.bind` 或 `snapshot` 保存上下文。nextTick 与 queueMicrotask 共用系统微任务队列。
+JavaScriptEngine 没有公开完整的 V8 Promise 生命周期。脚本入口会在可识别的 `await`、内建 Promise 回调和直接等待的 thenable 上恢复异步存储。动态代码、跨文件间接读取、异步生成器、`for await` 和组合器内部调度的 thenable 仍可能丢失上下文。跨边界时可用 `AsyncLocalStorage.bind` 或 `snapshot` 保存上下文。`nextTick` 与 `queueMicrotask` 共用系统微任务队列。
 
 兼容旧包使用的 `domain` 在首次导入后启用。支持 `process.domain`、嵌套进入与退出、成员转移、绑定、回调拦截和计时器异常路由。与 `process.setUncaughtExceptionCaptureCallback` 互斥，影响仅限当前会话。
 
 ## 监听与连接
+
+`net.createConnection`、`net.connect` 和 `tls.connect` 在工厂调用时接收取消信号和非零初始超时。已有 `Socket` 实例保留构造时的策略。连接前取消时，排队首笔写入回调收到 `ERR_SOCKET_CLOSED_BEFORE_CONNECTION`。自定义解析器同步返回时，连接尝试事件仍需等待授权回包。
+
+TCP 的出站 `BlockList` 可跳过单个候选。多地址时被阻止项发出失败事件，不加入尝试列表。入站在连接数检查后、交付连接和 TLS 握手前检查名单，命中时直接关闭。地址过滤与同会话内的管道相互独立。
+
+`net.connect` 和 `tls.connect` 可使用自定义 `lookup`。宿主先检查原主机，再核对返回的每个数字 IP，要求协议和端口相同。TLS 还需要地址端点允许实际使用的服务名，证书和会话仍按原主机及选定的 SNI 核对。任一候选未授权就拒绝本次连接，不回退到系统解析。使用系统解析时只需原端点授权，独立域名查询仍需 `SocketAccess.lookups`。
+
+自动选择地址时按首个结果的地址族优先，去重后交替尝试。有多个候选时，`connectionAttempt` 监听器能看到之前的列表，当前地址随后加入 `autoSelectFamilyAttemptedAddresses`。全部失败时按顺序交付 `AggregateError.errors`。系统解析只报告本次尝试的地址，无法在第一条连接前列出全部解析结果。TLS 握手失败不重试其他地址。见[双栈回环对照](../js/compat/return-network.mjs)与[连接授权测试](../runtime/src/androidTest/java/com/eitanliu/javascript/SocketTest.kt)。
 
 `tls.connect({ session })`、`new tls.TLSSocket(null, { session })` 与 `setSession()` 接受本会话内 `getSession()` 或 `session` 事件交付的 Buffer 副本。它引用 Android 系统缓存，不含可搬移的密钥，不能跨会话、跨进程或与桌面 Node.js 交换。TLS 1.3 的完整握手会先交付不可恢复的初始状态，应用应使用后续的 `session` 事件。系统可能合并多张票据，具体使用哪张由提供程序决定。
 
@@ -134,7 +169,11 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 
 服务创建与端口绑定分开处理。默认拒绝监听，宿主可按本机 IPv4 或 IPv6 地址、端口和传输方式分别授权。未传主机时选用 IPv4 回环。端口 0 仅匹配临时分配请求。明文与 TLS 授权互不替代。通配地址需要单独列入授权，可能让其他设备访问服务。实际接口可用性和网络访问由 Android 决定。
 
-调用 close 会停止接受新连接，既有连接退出后触发关闭回调。会话销毁时同时回收监听器和客户端。HTTP 服务处理 HTTP/1.x，支持提前发送响应头及分块响应。接收头部默认采用 Node.js 的 16 KiB，可通过 maxHeaderSize 调整。支持 `upgrade`、`connect` 事件和 `shouldUpgradeCallback`。升级时由监听器接收套接字和头部后的首批字节，`closeAllConnections()` 不会回收已升级连接。普通 HTTP 请求仍不复用长连接。独立的 `node:http2` 入口支持授权套接字上的明文和系统 TLS 传输。详见 [HTTP 服务端测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt) 和 [HTTP/2 互通测试](../runtime/src/androidTest/java/com/eitanliu/javascript/Http2TransportTest.kt)。
+调用 `close` 会停止接受新连接，既有连接退出后触发关闭回调。会话销毁时回收监听器和客户端。HTTP/1.1 服务按请求顺序发送响应，支持提前发头、分块、空闲超时、`maxRequestsPerSocket` 和超额请求事件。接收头部默认采用 Node.js 的 16 KiB，可通过 `maxHeaderSize` 调整。`HEAD` 保留显式长度，不依据传给 `end()` 的内容推算长度。支持 `upgrade`、`connect` 和 `shouldUpgradeCallback`。升级时由监听器接收套接字和头部后的首批字节，`closeAllConnections()` 不回收已升级连接。
+
+HTTP 与 HTTPS 共用 `http.ClientRequest`。默认客户端连接由宿主传输层管理。对自定义连接，取消时尚未交付、没有在途读写和缓存数据且目标和策略相同的连接才可交回 Agent 复用。宿主端口不能同步查询内核待读数据，已提交宿主 I/O 的连接不进该池。
+
+`node:http2` 支持授权套接字上的明文和系统 TLS 传输、ALTSVC、ORIGIN 和新会话设置。收到 421 响应时从当前连接移除相应来源。`respondWithFile` 在发送结束或取消后关闭自身打开的文件。`respondWithFD` 借用调用者的普通文件，持有 `FileHandle` 至传输结束，数字描述符由调用者保持有效。详见[文件响应对照](../js/compat/http2-files.mjs)、[HTTP 服务端测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt)和 [HTTP/2 互通测试](../runtime/src/androidTest/java/com/eitanliu/javascript/Http2TransportTest.kt)。
 
 ## 宿主授权与运行条件
 
@@ -161,6 +200,7 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 - `tls.getCACertificates('default')` 可读取宿主为 SocketAccess 提供的 [信任管理器公开签发者](https://developer.android.com/reference/javax/net/ssl/X509TrustManager)。会话只配置 NetworkAccess 时读取该客户端提供的签发者。该列表不包含私钥，设置会话默认 CA 不改变宿主上下文。
 - `ecdhCurve` 支持常用命名组和冒号分隔的列表。API 37 起使用 [SSLParameters.setNamedGroups](https://developer.android.com/reference/javax/net/ssl/SSLParameters) 传递优先顺序。提供程序可能忽略设置，旧版本没有设置接口。TLS 和 HTTPS 按公开的实际握手组核对，无法确认或不匹配时拒绝交付。系统不支持的组无法仅靠脚本开启。
 - `SocketAccess.lookups` 控制查询名。默认使用系统地址解析，API 29 起可调用系统 DNS 记录接口，也可通过 `SocketAccess.records` 注入受控应答。`dnsServers` 把规范化的服务器地址映射到宿主解析器，脚本不能改变设备 DNS。
+- `lookup` 指定 IPv6 和 `V4MAPPED` 时，缺少 IPv6 结果才映射已返回的 IPv4 地址。再指定 `ALL` 会保留两类地址。IP 字面量直接返回。地址族是否可用由 Android 系统解析器决定，不能独立切换系统的 `ADDRCONFIG` 策略。`lookupService` 反查实际主机名，并识别 20 个常见 TCP 服务，其余端口返回十进制字符串。
 - 需要指定网络解析器时，宿主构造 `val server = DnsServer(address, port)`，用 `dnsServers = mapOf(server.name to server)` 授权。可选来源地址由宿主传入，并通过 `dnsRoutes` 显式映射。先发 UDP，响应截断时通过同一服务器的 TCP 取得完整结果。Resolver 支持 timeout、tries 和 maxTimeout，默认尝试次数 4，网络解析器的首次等待以本机 Node.js 实测的 2 秒为基准。具体重试间隔可能与系统解析器不同。
 - `SocketAccess(boundSockets = listOf(ListenEndpoint(0)))` 在创建会话时绑定一个回环地址，等待脚本调用 `new net.BoundSocket({ host: '127.0.0.1', port: 0 })` 领取。服务器用 `server.listen(handle)` 或 `server.listen({ handle })` 接管。客户端用 `new net.Socket({ handle })` 接管，连接目标仍需 endpoints 授权。一次预留只能接管一次，关闭会话会释放未使用的预留。
 - `FileAccess` 的 writable 允许写入和删除，links、changeMode、changeOwner 分别控制链接、文件权限位和文件归属。授权 links 后允许跟随根目录内的软链接。绝对目标以授权根为起点，循环链接和越界目标会报错。文件归属和硬链接结果由 Android 文件系统决定。
@@ -174,7 +214,8 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 - `ProcessAccess(identity = true)` 允许访问应用自身的用户名、用户、组、补充组和应用所有文件的归属。`ProcessAccess(resources = true)` 允许按调用读取应用常驻内存、Java 堆、应用进程与应用主线程的资源计数。
 - `ProcessAccess(changeIdentity = true)` 允许请求变更宿主应用用户和组。`ProcessAccess(changePriority = true)` 允许设置应用主线程的 nice 值。四项权限相互独立，默认均关闭。已生效的系统变更会影响宿主，不随会话关闭而撤销。
 - `process.exit()`、`process.reallyExit()`、`process.abort()` 和未处理的终止信号只关闭当前会话。宿主通过 `JavaScriptExitException.exitCode` 和 `signal` 读取退出信息。超时、取消和直接关闭会话不会等待脚本的退出回调。
-- Brotli 与 Zstandard 压缩需要系统 WebAssembly 编译及命名 ArrayBuffer 传输。扩展随 AAR 分发，无需联网下载。缺少特性时保留 gzip、deflate、CRC32 和 Zstandard 解压。实际可用接口以当前引擎检测为准。
+- 编解码资源随 AAR 分发，无需联网下载。导入模块不会读取 WASM，Brotli 和 Zstandard 编码以及 Zstandard 字典解码在会话内按需初始化。缺少对应平台特性时仍可用 gzip、deflate、CRC32 和普通 Zstandard 解压。原始字典不携带内容校验，双方须使用相同字典。
+- 实验迭代器首次使用同步 Brotli、Zstandard 编码或 Zstandard 字典解码时，需要脚本入口能够识别初始化调用。动态创建且资源尚未加载时，消费阶段可能报告 `ERR_SYNC_CALL_UNSUPPORTED`。异步迭代器在实际遍历时初始化。Zstandard 编码会先收集一帧，分块输入不保证逐块输出。
 
 ## 验证入口
 
