@@ -114,8 +114,7 @@ export function compileCommonJs(source, context, host) {
 }
 
 // require 必须先检查整个静态依赖图，不能在发现异步依赖之前执行其他模块的副作用。
-export function moduleRequirements(source) {
-  const program = parse(source, { ecmaVersion: 'latest', sourceType: 'module' })
+export function moduleRequirements(source, program = parse(source, { ecmaVersion: 'latest', sourceType: 'module' })) {
   const dependencies = program.body.filter(item => item.source).map(item => ({
     name: item.source.value, attributes: importAttributes(item),
   }))
@@ -141,9 +140,9 @@ function importAttributes(node) {
   return Object.fromEntries(node.attributes.map(item => [nameOf(item.key), item.value.value]))
 }
 
-export function executeModule(source, context, script = false, host, synchronous = false) {
-  const tokens = []
-  const program = parse(source, {
+export function executeModule(source, context, script = false, host, synchronous = false, prepared) {
+  const tokens = prepared?.tokens ?? []
+  const program = prepared?.program ?? parse(source, {
     ecmaVersion: 'latest',
     sourceType: 'module',
     ranges: true,
@@ -163,7 +162,8 @@ export function executeModule(source, context, script = false, host, synchronous
   }
   function dependency(node) {
     const local = name + '_dep' + imports.length
-    const load = synchronous ? name + '.loadSync' : 'await ' + name + '.loadStatic'
+    // vm.Module 的静态依赖在独立的链接阶段已完成解析，不经项目加载器，也不能等待命名空间的 then 导出。
+    const load = synchronous || prepared ? name + '.loadSync' : 'await ' + name + '.loadStatic'
     const attributes = importAttributes(node)
     const options = attributes ? ', ' + quote(attributes) : ''
     const args = '(' + quote(node.source.value) + options + ')'
@@ -172,6 +172,8 @@ export function executeModule(source, context, script = false, host, synchronous
     return '(' + local + ' ?? ' + name + '.early' + args + ')'
   }
   function validate(dep, key, source) {
+    // 预链接图已经检查过导出名称。此处读取属性描述符会过早触发循环依赖内的暂时性死区。
+    if (prepared) return
     const message = 'Missing export ' + key + ' from ' + source
     imports.push('if (!Object.hasOwn(' + dep + ', ' + quote(key) + ')) throw new SyntaxError(' + quote(message) + ');')
   }
@@ -239,8 +241,9 @@ export function executeModule(source, context, script = false, host, synchronous
     return name + '.export(' + quote(key) + ', () => ' + expression + ', ' + quote(local) + ');'
   })
   if (context.pause) declarations.push(synchronous ? 'yield;' : 'await ' + name + '.pause;')
-  context.sourceMap(source, context.meta.url, imports.length + declarations.length + 3)
-  const code = ['"use strict";', ...declarations, ...imports, body, '//# sourceURL=' + context.meta.url].join('\n')
+  const address = prepared?.address ?? context.meta.url
+  context.sourceMap(source, address, imports.length + declarations.length + 3)
+  const code = ['"use strict";', ...declarations, ...imports, body, '//# sourceURL=' + address].join('\n')
   const Constructor = synchronous ? context.pause ? GeneratorFunction : Function : AsyncFunction
   if (host?.profile) {
     const { binding, hit } = host.profile

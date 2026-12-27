@@ -1,5 +1,6 @@
 import { fileData } from './file-writers'
-import { bufferedHostRead, checkEmptyLookup, directoryError, emptyPath, validateFileCall } from './file-api'
+import { bufferedHostRead, checkEmptyLookup, directoryError, emptyPath, standardWrite, validateFileCall } from './file-api'
+import { isStandardOutput } from './standard-output'
 import { bindReaction, hasPromisePrototype, resumeContext } from './async-hooks'
 
 // 默认模式的同步调用只能由编译后的调用点进入。未转换的代码在发起 I/O 前失败。
@@ -295,6 +296,7 @@ export function hostSyncFiles(fs, descriptor) {
   // 未经调用点转译时也应先给出同步参数错误。保留操作标记，只有文件入口使用这些校验。
   const fileOperation = (name, task) => hostOperation(name + 'Sync', task, args => {
     validateFileCall(name, args)
+    if (isStandardOutput(name, args[0])) return standardWrite(name, args)
     if (emptyPath(args[0])) checkEmptyLookup(name, args, true)
   })
   for (const name of paths) {

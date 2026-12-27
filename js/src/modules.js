@@ -167,6 +167,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, name)
     if (!descriptor || !Object.hasOwn(descriptor, 'value')) return
     const value = descriptor.value
+    if (name === 'require' && value === rootRequire) return 'require'
     if (isContextFunction(value)) return 'vmCallable'
     return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
   }
@@ -816,6 +817,24 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
   }
 
+  const requireMethod = Module.prototype.require
+  const owners = new WeakMap()
+  function knownLoader(value) {
+    const owner = owners.get(value)
+    if (owner === null) return true
+    return !!owner && Object.getPrototypeOf(owner) === Module.prototype && !Object.hasOwn(owner, 'require') &&
+      Object.getOwnPropertyDescriptor(Module.prototype, 'require')?.value === requireMethod
+  }
+  // 在实参完成求值后检查，不能提前读取脚本定义的 getter，也不能重复执行参数表达式。
+  const wrapResult = value => ({ __proto__: null, value })
+  operationTarget.immediate = (indices, sync, original, adapted) => function (...args) {
+    const known = indices.every(index => knownLoader(args[index]))
+    const result = Reflect.apply(known ? adapted : original, this, args)
+    // 同步原函数可能直接返回用户的 Promise。仅等待运行库副本，不展开用户返回的对象。
+    if (!sync) return result
+    return known ? Promise.resolve(result).then(wrapResult) : wrapResult(result)
+  }
+
   function loader(dir, parent = null, filename = parent?.filename) {
     const locate = (name, loading = true) => lookup(name, dir, 'require', filename, loading)
     function requireModule(name) {
@@ -838,6 +857,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     requireModule.cache = cache
     requireModule.extensions = extensions
     requireModule.main = builtins.process.mainModule
+    owners.set(requireModule, parent)
     return requireModule
   }
 

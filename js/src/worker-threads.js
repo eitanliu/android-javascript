@@ -64,14 +64,14 @@ function workerClass(request, enabled, environment, owner, variables) {
       const argv = (options.argv ?? []).map(String)
       const source = shareEnv ? process.env : scriptEnv ?? process.env
       const env = Object.fromEntries(Object.entries(source).map(([key, value]) => [key, String(value)]))
-      const environmentSilent = workerEnvironmentWarnings(process, scriptEnv && !shareEnv ? env : undefined)
+      const warningOptions = workerEnvironmentWarnings(process, scriptEnv && !shareEnv ? env : undefined)
       const data = packWorkerData([options.workerData, environment], options.transferList, this.#shared)
       // 桥请求编号只在本 isolate 内唯一。配对父会话编号与本地创建序号，构造函数即可同步交付线程编号。
       const diagonal = owner + ordinal++
       this.#threadId = diagonal * (diagonal + 1) / 2 + owner + 1
       const start = request('worker', [origin === loaderThread ? 'startLoader' : 'start', {
         entry, evaluate: !!options.eval, name: this.#name, env, argv, data, pid: process.pid, stdin: !!options.stdin,
-        threadId: this.#threadId, shareEnv, execArgv, environmentSilent,
+        threadId: this.#threadId, shareEnv, execArgv, warningOptions,
       }], data.buffers)
       if (shareEnv) variables.share()
       this.#id = start.id

@@ -8,6 +8,7 @@ import { processConfiguration } from './signals'
 import { queueCallback } from './bridge'
 import { invalidArgumentType, processOperations } from './platform-operations'
 import { configureArguments, warningsSuppressed } from './startup-options'
+import { bindStandardOutput, standardStream } from './standard-output'
 
 function output(write) {
   return new Writable({
@@ -71,7 +72,13 @@ function warningEmitter(owner) {
       if (owner.throwDeprecation) return owner.nextTick(() => { throw warning })
     }
     owner.nextTick(() => {
-      if (!owner.emit('warning', warning) && !warningsSuppressed(owner)) {
+      const trace = owner.traceProcessWarnings || owner.traceDeprecation && warning.name === 'DeprecationWarning'
+      if (trace && !warningsSuppressed(owner)) {
+        const prefix = '(' + owner.release.name + ':' + owner.pid + ') ' + (warning.code ? '[' + warning.code + '] ' : '')
+        const detail = warning.detail ? '\n' + warning.detail : ''
+        owner.stderr.write(prefix + (warning.stack || Error.prototype.toString.call(warning)) + detail + '\n')
+      }
+      if (!owner.emit('warning', warning) && !trace && !warningsSuppressed(owner)) {
         console.warn(Error.prototype.toString.call(warning))
       }
     })
@@ -93,7 +100,8 @@ function releaseInfo(process, enabled) {
 
 export function environment({
   arch = 'unknown', release = '', parallelism = 1, heapBytes = 0, priority = 0, sessionId = 1, tlsAlpn = false, tlsBoringSslVersion,
-  useNodeReleaseMetadata = false, noProcessWarnings = false, experimentalStreamIter = false, worker, identity,
+  useNodeReleaseMetadata = false, noProcessWarnings = false, experimentalStreamIter = false, experimentalVmModules = false,
+  worker, identity,
 }, constants) {
   const uptime = () => performance.now() / 1000
   const account = identity?.uid === undefined ? undefined : identity
@@ -134,7 +142,8 @@ export function environment({
   process.emitWarning = warningEmitter(process)
   const argv = noProcessWarnings ? ['--no-warnings'] : []
   if (experimentalStreamIter) argv.push('--experimental-stream-iter')
-  configureArguments(process, worker?.execArgv ?? argv, worker?.environmentSilent)
+  if (experimentalVmModules) argv.push('--experimental-vm-modules')
+  configureArguments(process, worker?.execArgv ?? argv, worker?.warningOptions)
   releaseInfo(process, useNodeReleaseMetadata)
   installEnvironmentGlobals(diagnosticModules.perf_hooks, { arch, parallelism, version: process.version })
   Object.defineProperties(process, {
@@ -149,9 +158,10 @@ export function environment({
   // 保存引擎原有的输出端。会话安装 Node 控制台后仍使用独立的宿主日志通道，避免再次进入 console。
   const print = console.log.bind(console)
   const report = console.error.bind(console)
-  lazy(process, 'stdout', () => output(text => print(text.replace(/\n$/, ''))))
-  lazy(process, 'stderr', () => output(text => report(text.replace(/\n$/, ''))))
-  lazy(process, 'stdin', () => Readable.from([]))
+  if (!worker) bindStandardOutput(process)
+  lazy(process, 'stdout', () => standardStream(1, output(text => print(text.replace(/\n$/, '')))))
+  lazy(process, 'stderr', () => standardStream(2, output(text => report(text.replace(/\n$/, '')))))
+  lazy(process, 'stdin', () => standardStream(0, Readable.from([])))
   const group = pattern => Object.fromEntries(Object.entries(constants).filter(([key]) => pattern.test(key)))
   const os = {
     arch: () => arch,

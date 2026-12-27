@@ -4,6 +4,7 @@ import { pathModules } from './paths'
 import { constructorNames } from './properties'
 import { inspect } from 'node-inspect-extracted'
 import { checkAbort } from './file-writers'
+import { isStandardOutput, writeOutput } from './standard-output'
 
 // 同步入口与回调入口共用参数槽。回调版多出最后一个回调，带默认形参的入口只公开默认值之前的长度。
 const signatures = {
@@ -215,6 +216,11 @@ function validateWrite(args) {
   args[4] = typeof position === 'number' ? position : null
 }
 
+export function standardWrite(name, args, callback) {
+  if (name === 'write') validateWrite(args)
+  return writeOutput(name, args, callback)
+}
+
 // 工厂接收整个文件大小，不受描述符当前偏移影响。校验完成之前不能消费任何文件数据。
 function* bufferReads(options, stat, signal) {
   const size = stat.isFile() ? stat.size : 0
@@ -350,6 +356,7 @@ function callbackApi(name, slots, original, memory, fs) {
     }
     if (args.length > slots) args.length = slots
     validateFileCall(name, args)
+    if (isStandardOutput(name, args[0])) return standardWrite(name, args, callback)
     if (name === 'readFile' && typeof args[0] !== 'number') {
       try {
         checkAbort(args[1]?.signal)
@@ -417,6 +424,14 @@ export function installFileApi(fs, memory) {
     fs[name] = callbackApi(name, slots, fs[name], memory, fs)
     // 宿主转译器以函数身份识别同步调用，因此保留原方法，仅还原公开签名。
     const key = name + 'Sync'
+    if (memory && (name === 'write' || name === 'writev')) {
+      const original = fs[key]
+      fs[key] = (...args) => {
+        if (!isStandardOutput(name, args[0])) return original(...args)
+        validateFileCall(name, args)
+        return standardWrite(name, args)
+      }
+    }
     if (memory && lookups.has(name)) {
       const original = fs[key]
       fs[key] = (...args) => {

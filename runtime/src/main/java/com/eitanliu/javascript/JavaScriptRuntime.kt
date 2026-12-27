@@ -65,7 +65,9 @@ data class WorkerInspectorRequest(
  * 可执行拥有父会话权限的代码。子线程不会直接继承这些权限。内部模块加载器、孙线程和脚本命令不参与授权。
  * 宿主回调抛错会使本次启动失败，线程退出或会话关闭时断开全部相关检查连接。
  * noProcessWarnings 对应 Node 的 --no-warnings，只关闭警告的默认输出，仍交付 warning 事件。
- * experimentalStreamIter 默认关闭。开启后当前会话可通过 Readable 的实验协议按批读取字节，提前退出会取消读取。
+ * experimentalStreamIter 默认关闭。开启后提供 stream/iter、zlib/iter 和文件句柄的批量流接口，文件权限与当前会话相同。
+ * experimentalVmModules 默认关闭。开启后可用显式链接器在当前会话求值内存模块，不授予文件或网络访问。
+ * 不能跨独立上下文传递模块。跨上下文和单模块中断请求会被拒绝，取消整个会话仍按普通脚本处理。
  * pseudoTerminal 仅在显式开启时为当前会话创建一对伪终端。node:tty 使用逻辑编号 65536（主端）和 65537（从端）。
  * 不接入宿主标准流，不启动命令，Worker 不继承授权。创建失败时打开会话失败，关闭会话取消读写并释放两端。
  * inspectorLoopbackPort 默认不授权。非空时只允许当前脚本的 Inspector 在 127.0.0.1 上监听该端口，0 由系统分配。
@@ -108,6 +110,7 @@ data class SessionOptions(
     val fileMounts: Map<String, NodeDirectory> = emptyMap(),
     val synchronousDatabases: Set<String> = emptySet(),
     val experimentalStreamIter: Boolean = false,
+    val experimentalVmModules: Boolean = false,
 ) {
     val usesMemoryFiles get() = memoryFileSystem || fileAccess is NodeStorage.MemoryDirectory ||
         fileMount != null || fileMounts.isNotEmpty()
@@ -259,6 +262,7 @@ class JavaScriptRuntime private constructor(
                 useNodeReleaseMetadata = options.useNodeReleaseMetadata,
                 noProcessWarnings = options.noProcessWarnings,
                 experimentalStreamIter = options.experimentalStreamIter,
+                experimentalVmModules = options.experimentalVmModules,
             )
             openSession(child, pipe, snapshot, testFileIsolation = testFileIsolation)
         }
@@ -413,6 +417,7 @@ private class Session(
                 put("useNodeReleaseMetadata", options.useNodeReleaseMetadata)
                 put("noProcessWarnings", options.noProcessWarnings)
                 if (options.experimentalStreamIter) put("experimentalStreamIter", true)
+                if (options.experimentalVmModules) put("experimentalVmModules", true)
                 options.coverageDirectory?.let { put("coverageDirectory", it) }
                 put("release", Build.VERSION.RELEASE)
                 put("parallelism", Runtime.getRuntime().availableProcessors())

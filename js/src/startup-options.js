@@ -5,7 +5,14 @@ import { constructorNames } from './properties'
 const startup = new WeakMap()
 
 // 仅接受脚本命令和显式 Worker 环境中已实现的警告开关。环境参数不进入 execArgv 或宿主命令行。
-const warningFlags = new Set(['--warnings', '--no-warnings'])
+const warningProperties = new Map([
+  ['throw-deprecation', 'throwDeprecation'],
+  ['deprecation', 'noDeprecation'],
+  ['trace-warnings', 'traceProcessWarnings'],
+  ['warnings', 'noProcessWarnings'],
+  ['trace-deprecation', 'traceDeprecation'],
+])
+const warningFlags = new Set([...warningProperties.keys()].flatMap(key => ['--' + key, '--no-' + key]))
 
 function canonical(flag) {
   return flag.split('=', 1)[0].replaceAll('_', '-')
@@ -49,19 +56,23 @@ export function allowedEnvironmentFlags() {
 }
 
 export function environmentWarnings(text) {
-  let silent = false
+  const flags = []
   for (const token of text?.match(/"[^"]*"|\S+/g) ?? []) {
     const name = canonical(token.startsWith('"') && token.endsWith('"') ? token.slice(1, -1) : token)
     if (!warningFlags.has(name)) {
       throw Object.assign(new Error(name + ' is not allowed in NODE_OPTIONS'), { code: 'ERR_INVALID_ARG_VALUE' })
     }
-    silent = name === '--no-warnings'
+    flags.push(name)
   }
-  return silent
+  return flags
+}
+
+export function isWarningOption(flag) {
+  return warningFlags.has(canonical(flag))
 }
 
 export function workerEnvironmentWarnings(owner, env) {
-  if (!env) return startup.get(owner).environmentSilent
+  if (!env) return startup.get(owner).environment
   try {
     return environmentWarnings(env.NODE_OPTIONS)
   } catch (error) {
@@ -86,24 +97,32 @@ export function workerArguments(owner, value) {
   return args
 }
 
-export function configureArguments(owner, argv, environmentSilent = false) {
-  let silent = environmentSilent
+export function configureArguments(owner, argv, environment = []) {
+  const active = new Set()
+  function apply(flag) {
+    const name = canonical(flag)
+    if (!warningFlags.has(name)) return
+    const negative = name.startsWith('--no-')
+    const property = warningProperties.get(name.slice(negative ? 5 : 2))
+    if (negative === property.startsWith('no')) active.add(property)
+    else active.delete(property)
+  }
+  for (const flag of environment) apply(flag)
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]
     if (flag === '--' || flag === '-e' || flag === '--eval') break
     if (['--import', '-r', '--require', '-C', '--conditions'].includes(flag)) i++
-    else if (/^--no[-_]warnings(?:=|$)/.test(flag)) silent = true
-    else if (/^--warnings(?:=|$)/.test(flag)) silent = false
+    else apply(flag)
   }
-  if (silent) {
-    Object.defineProperty(owner, 'noProcessWarnings', { value: true, enumerable: true, configurable: true })
-  } else if (startup.get(owner)?.silent) {
-    delete owner.noProcessWarnings
+  for (const property of warningProperties.values()) {
+    if (active.has(property)) {
+      Object.defineProperty(owner, property, { value: true, enumerable: true, configurable: true, writable: false })
+    } else if (startup.get(owner)?.active.has(property)) delete owner[property]
   }
   owner.execArgv = argv.slice()
-  startup.set(owner, { argv: argv.slice(), silent, environmentSilent })
+  startup.set(owner, { argv: argv.slice(), active, environment })
 }
 
 export function warningsSuppressed(owner) {
-  return startup.get(owner)?.silent
+  return startup.get(owner)?.active.has('noProcessWarnings')
 }

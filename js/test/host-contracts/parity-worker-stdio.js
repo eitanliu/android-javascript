@@ -7,6 +7,9 @@ const { Worker } = require('node:worker_threads')
 // 混合二进制、文本和正常用户消息。子端观察 EOF 后输出，验证标准流没有占用消息通道。
 const child = new Worker(`
   const { parentPort } = require('node:worker_threads')
+  for (const name of ['stdin', 'stdout', 'stderr']) {
+    require('node:assert/strict').equal('fd' in process[name], false)
+  }
   const chunks = []
   let input
   let packet

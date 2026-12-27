@@ -166,6 +166,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   const exported = new Map()
   const exportReferences = new WeakSet()
   const callbackReferences = new WeakSet()
+  let dynamicScope = false
   const root = { node: program, callable: true, active: false, calls: [] }
   const globals = new Map([
     ['process', 'process'], ['globalThis', 'global'], ['global', 'global'], ['require', 'require'],
@@ -223,6 +224,11 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   }
   function walk(node, parent, scope, owner) {
     if (!node?.type) return
+    if (node.type === 'WithStatement' || node.type === 'CallExpression' && node.callee.name === 'eval' ||
+        node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression' && property(node.left) === 'require' &&
+        ['globalThis', 'global', 'module'].includes(node.left.object.name)) {
+      dynamicScope = true
+    }
     if (owner === root) exportsOf(node)
     if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') bind(node.id, scope, node)
     if (functions.has(node.type)) {
@@ -297,7 +303,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     }
     if (node.type === 'CallExpression' && parent?.type === 'AwaitExpression') awaited.add(node.callee)
     if (node.type === 'AwaitExpression') scheduled.add(node.argument.type === 'ChainExpression' ? node.argument.expression : node.argument)
-    if (node.type === 'Identifier') identifiers.push({ node, parent })
+    if (node.type === 'Identifier') identifiers.push({ node, parent, owner })
     for (const [key, child] of Object.entries(node)) {
       if (key === 'params' || key === 'id' || key === 'param' || key === 'specifiers' ||
           (key === 'property' && !node.computed) || (key === 'key' && !node.computed)) continue
@@ -308,6 +314,61 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     }
   }
   walk(program, null, root.scope, root)
+
+  function bindingOf(node) {
+    for (let scope = scopes.get(node); scope; scope = scope.parent) {
+      const binding = scope.names.get(node.name)
+      if (binding) return binding
+    }
+  }
+
+  // 立即调用的函数只有一个已知调用点。只接受真实模块加载器或其不可变别名，不从形参名称推断来源。
+  function passRequire() {
+    if (dynamicScope || assigned.has('require') || globalKind && globalKind('require') !== 'require') return
+    const candidates = new Map()
+    for (const { node, parent, scope } of frames.values()) {
+      if (node.generator || parent.type !== 'CallExpression' || parent.callee !== node || parent.optional ||
+          node.params.some(item => item.type !== 'Identifier') ||
+          new Set(node.params.map(item => item.name)).size !== node.params.length) continue
+      for (const [index, arg] of parent.arguments.entries()) {
+        if (arg.type === 'SpreadElement' || index === node.params.length) break
+        if (arg.type !== 'Identifier') continue
+        const alias = bindingOf(arg)
+        const actual = alias?.constant && !alias.fields.length ? alias.value : arg
+        if (actual?.type !== 'Identifier' || actual.name !== 'require' || bindingOf(actual)) continue
+        const param = scope.names.get(node.params[index].name)
+        if (param?.parameter) candidates.set(param, node)
+      }
+    }
+    if (!candidates.size) return
+    const unsafe = new WeakSet()
+    const used = new Set()
+    for (const { node, parent, owner } of identifiers) {
+      const binding = bindingOf(node)
+      if (!binding && node.name === 'require' && parent.type !== 'CallExpression' &&
+          parent.type !== 'VariableDeclarator' && parent.type !== 'MemberExpression') return
+      // 参数被改写、转交未知代码或函数可递归重入时，保留原同步边界。
+      if (candidates.has(binding)) {
+        if (parent.type === 'CallExpression' && parent.callee === node && owner.node === candidates.get(binding)) {
+          used.add(binding)
+        } else candidates.delete(binding)
+      }
+      if (binding?.value?.type === 'FunctionExpression') unsafe.add(binding.value)
+      if (node.name === 'arguments') {
+        for (const frame of candidates.values()) {
+          if (node.start > frame.start && node.end < frame.end) unsafe.add(frame)
+        }
+      }
+    }
+    for (const [binding, node] of candidates) {
+      if (unsafe.has(node) || !used.has(binding)) continue
+      binding.value = 'require'
+      const frame = frames.get(node)
+      frame.loaders ??= []
+      frame.loaders.push(node.params.findIndex(param => frame.scope.names.get(param.name) === binding))
+    }
+  }
+  passRequire()
 
   function globalBinding(name, node) {
     const value = assigned.get(name)
@@ -729,6 +790,17 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       if (mapper?.type === 'ArrowFunctionExpression' && mapper.expression) scheduled.add(mapper.body)
     }
   }
+  // 参数值求出后再核实加载器身份，非运行库提供的实参不能进入可等待副本。
+  for (const frame of frames.values()) {
+    if (!frame.loaders) continue
+    if (!frame.active || !frame.callable || frame.deferred) {
+      frame.loaders = undefined
+      continue
+    }
+    frame.deferred = new Map()
+    delayed.push(frame)
+    if (!frame.node.async) for (const call of frame.calls) call.loaderResult = true
+  }
   let name = '__hostCall'
   while (source.includes(name)) name += '_'
   const edits = new Map()
@@ -745,12 +817,12 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   }
   // 只在需要等待中间值或异常清理时生成 async 副本。直接返回的 Promise 交给消费者等待，
   // 让未进入宿主调用的早退分支继续同步交付，不推迟下游回调。
-  for (const { owner, operation, wait, receiver, deferredCall, returns } of calls) {
-    if (owner.deferred && (operation || wait || receiver || deferredCall) && (!returns || owner.cleanup)) {
+  for (const { owner, operation, wait, receiver, deferredCall, returns, loaderResult } of calls) {
+    if (owner.deferred && (operation || wait || receiver || deferredCall) && (!returns || owner.cleanup || loaderResult)) {
       owner.awaitResult = true
     }
   }
-  for (const { node, owner, operation, wait, receiver, adapter, binding, target, derived, deferredCall, fileSource } of calls) {
+  for (const { node, owner, operation, wait, receiver, adapter, binding, target, derived, deferredCall, fileSource, loaderResult } of calls) {
     if (binding) {
       insert(binding.start, name + '.binding(')
       insert(binding.end, ')')
@@ -806,7 +878,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       add(fn.start, (construct ? '(' : '') + name + (derived ? '.derived(' : '('))
       add(fn.end, construct ? '))' : ')')
     }
-    add(node.end, ')', true)
+    add(node.end, loaderResult ? ').value' : ')', true)
   }
   if (!edits.size && !delayed.length) return
   for (const { node, callable, active, start, deferred } of frames.values()) {
@@ -829,7 +901,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   }
   // 嵌套回调只在最近的可等待副本中登记，避免内层副本同时复制进外层的两条路径。
   // 原函数仍保留本来就能等待的嵌套函数。声明与原函数一起提升，放在指令序言之后。
-  for (const { node, parent, deferred, enclosing, awaitResult } of [...frames.values()].reverse()) {
+  for (const { node, parent, deferred, enclosing, awaitResult, loaders } of [...frames.values()].reverse()) {
     if (!deferred?.size) continue
     let outer = enclosing
     while (outer && !outer.deferred) outer = outer.enclosing
@@ -838,8 +910,11 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       if (index > node.start && index < node.end) insert(index, text, false, deferred)
     }
     const body = render(node.start, node.end, deferred)
-    const prefix = awaitResult ? 'async ' : ''
-    if (node.type === 'FunctionDeclaration') {
+    const prefix = awaitResult && !node.async ? 'async ' : ''
+    if (loaders) {
+      register(node.start, name + '.immediate(' + JSON.stringify(loaders) + ',' + !node.async + ',')
+      register(node.end, ',' + prefix + body + ')')
+    } else if (node.type === 'FunctionDeclaration') {
       const first = (parent.body ?? program.body).find(statement => !statement.directive)
       // 声明的名称来自外层绑定。副本若改成同名函数表达式，自引用就会指向副本本身。
       const copy = body.slice(0, node.id.start - node.start) + body.slice(node.id.end - node.start)

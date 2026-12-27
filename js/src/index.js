@@ -39,6 +39,7 @@ import { installInspectorLoopback } from './inspector-loopback'
 import { configureCluster } from './cluster'
 import { wasi } from './wasi'
 import { createVM } from './vm'
+import { installVmModules } from './vm-modules'
 import { v8 } from './v8-serialization'
 import { v8Runtime } from './v8-runtime'
 import { createCoverage } from './v8-coverage'
@@ -225,6 +226,10 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const sqlite = sqliteModule(request, system, fs)
   const locks = workerLocks(request, system.worker?.threadId ?? 0)
   installNavigatorLocks(locks)
+  const vm = createVM(request)
+  if (system.experimentalVmModules === true && process.execArgv.includes('--experimental-vm-modules')) {
+    installVmModules(vm)
+  }
   const loader = createLoader(sources, {
     ...coreModules(constants, sockets.net.Socket, request, system.pseudoTerminal),
     ...streams,
@@ -246,7 +251,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     async_hooks: asyncHooks,
     string_decoder: stringDecoder,
     fs, 'fs/promises': fs.promises,
-    http, https, http2, wasi, vm: createVM(request), v8,
+    http, https, http2, wasi, vm, v8,
     inspector, 'inspector/promises': inspectorPromises,
     get repl() {
       loadDomain()
