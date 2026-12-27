@@ -15,7 +15,7 @@ test('runtimeEvidenceSeparatesLoaderCases', async () => {
   for (const item of cases) {
     assert.equal(item.category, item.filename.startsWith('host-contracts/') ? 'integration' : 'behavior')
     assert.deepEqual(item.verifiedApis, Object.keys(item.verificationTypes))
-    assert.deepEqual(item.apis, item.verifiedApis)
+    assert.deepEqual(item.apis, [...item.verifiedApis, ...Object.keys(item.sourceVerificationTypes ?? {})])
     assert.deepEqual(item.modules, [...new Set(item.apis.map(id => id.split('.')[0]))])
   }
   const invalid = cases.find(item => item.id === 'behavior/parity-memory-module-register')

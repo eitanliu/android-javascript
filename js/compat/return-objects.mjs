@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { connectionEndpoint } from './connection-endpoint.mjs'
 import { inspectFileMembers } from './file-members.mjs'
 import { networkCollectors, networkFamilies } from './return-network.mjs'
 
@@ -36,6 +37,14 @@ const families = {
     ['node:async_hooks.RunScope', 'storage.withScope()', 'dispose'],
     ['node:diagnostics_channel.TracingChannel', 'diagnostics_channel.tracingChannel()', 'start end asyncStart asyncEnd error hasSubscribers subscribe unsubscribe traceCallback tracePromise traceSync'],
   ],
+  messaging: [
+    ['global.MessageChannel', 'new globalThis.MessageChannel()', 'port1 port2'],
+    ['global.NodeEventTarget', 'MessageChannel.port1 → MessagePort 继承 NodeEventTarget', ''],
+  ],
+  locks: [
+    ['node:worker_threads.locks.LockManager', 'worker_threads.locks', 'request query'],
+    ['node:worker_threads.locks.Lock', 'worker_threads.locks.request(name, callback) → callback(lock)', 'name mode'],
+  ],
   ...networkFamilies,
   timing: [
     ['node:perf_hooks.PerformanceNodeTiming', 'performance.nodeTiming', 'bootstrapComplete duration entryType environment idleTime loopExit loopStart name nodeStart startTime toJSON uvMetricsInfo uvMetricsInfoBigInt v8Start'],
@@ -63,8 +72,10 @@ const families = {
     ['node:perf_hooks.ELDHistogram', 'monitorEventLoopDelay()', metrics + ' disable enable [Symbol.dispose]'],
     ['node:perf_hooks.SlidingWindowHistogram', 'createSlidingWindowHistogram()', 'record reset snapshot'],
   ],
+  'http2-limit': [
+    ['node:http2.Http2Server', 'http2.createServer()，会话内管道拒绝连接后恢复 HTTP/2 请求', serverMembers],
+  ],
   http2: [
-    ['node:http2.Http2Server', 'http2.createServer()', serverMembers],
     ['node:http2.Http2Session', 'http2.connect() → Http2Session', session],
     ['node:http2.ClientHttp2Session', 'http2.connect()', session + ' request'],
     ['node:http2.ServerHttp2Session', 'http2.performServerHandshake()', session + ' altsvc origin server'],
@@ -77,18 +88,21 @@ const families = {
 export const returnObjectManifest = Object.entries(families).flatMap(([family, items]) =>
   items.flatMap(([owner, route, members]) => {
     const prefix = owner.endsWith('.scheduler') ? owner : owner + '.prototype'
-    return [null, ...members.split(' ')].map(member => ({
+    return [null, ...members.split(' ').filter(Boolean)].map(member => ({
       id: member === null ? owner : prefix + (member.startsWith('[') ? '' : '.') + member,
       owner, route, member, testId: 'behavior/returned-' + family,
-      mode: family === 'terminal' ? 'pty' : ['files', 'tests', 'watchers', 'connection-limit'].includes(family) ? 'memory' : 'default',
+      mode: family === 'tcp-family' ? 'tcp-family-loopback' : family === 'terminal' ? 'pty' :
+        ['files', 'tests', 'watchers', 'connection-limit', 'http2-limit'].includes(family) ? 'memory' : 'default',
     }))
   }))
 
 function recorder(require, members) {
   const rows = Object.create(null)
   function capture(owner, target) {
-    const [module, type] = owner.split('.')
-    const exported = Object.hasOwn(require(module), type)
+    const [module, ...path] = owner.split('.')
+    const namespace = module === 'global' ? globalThis : require(module)
+    const parent = path.slice(0, -1).reduce((object, key) => object[key], namespace)
+    const exported = Object.hasOwn(parent, path.at(-1))
     rows[owner] = { kind: 'instance', className: target.constructor?.name ?? null, exported, operation: 'factory' }
     const prefix = owner.endsWith('.scheduler') ? owner : owner + '.prototype'
     const ids = new Map()
@@ -267,21 +281,87 @@ async function hooks(require, capture) {
   scope.dispose()
   assert.equal(storage.getStore(), undefined)
   binding('dispose')
-  const trace = require('node:diagnostics_channel').tracingChannel('returned-object')
+  const channels = require('node:diagnostics_channel')
+  const trace = channels.tracingChannel('returned-object')
   const diagnostic = capture('node:diagnostics_channel.TracingChannel', trace)
   const calls = []
-  const listener = { start: () => calls.push('start'), end: () => calls.push('end') }
+  const phases = ['start', 'end', 'asyncStart', 'asyncEnd', 'error']
+  const listener = {}
+  for (const phase of phases) {
+    assert.equal(Object.hasOwn(channels, phase), false)
+    assert.equal(trace[phase], channels.channel('tracing:returned-object:' + phase))
+    listener[phase] = () => calls.push(phase)
+  }
   trace.subscribe(listener)
   try {
     assert.equal(trace.hasSubscribers, true)
     assert.equal(await trace.tracePromise(async () => 3), 3)
-    assert.deepEqual(calls, ['start', 'end'])
-    diagnostic('subscribe', 'tracePromise')
+    assert.deepEqual(calls.splice(0), ['start', 'end', 'asyncStart', 'asyncEnd'])
+    const context = {}
+    assert.equal(trace.traceSync(x => x + 1, context, null, 3), 4)
+    assert.equal(context.result, 4)
+    assert.deepEqual(calls.splice(0), ['start', 'end'])
+    const error = Error('trace failure')
+    assert.throws(() => trace.traceSync(() => { throw error }, context), value => value === error)
+    assert.equal(context.error, error)
+    assert.deepEqual(calls.splice(0), ['start', 'error', 'end'])
+    trace.traceCallback((value, done) => done(null, value), -1, {}, null, 5, (err, result) => {
+      assert.equal(err, null)
+      assert.equal(result, 5)
+      calls.push('callback')
+    })
+    assert.deepEqual(calls, ['start', 'asyncStart', 'callback', 'asyncEnd', 'end'])
+    diagnostic('subscribe', 'tracePromise', 'traceSync', 'traceCallback', ...phases)
   } finally {
     trace.unsubscribe(listener)
   }
   assert.equal(trace.hasSubscribers, false)
   diagnostic('hasSubscribers', 'unsubscribe')
+}
+
+function messaging(require, capture) {
+  const assert = require('node:assert/strict')
+  const channel = new globalThis.MessageChannel()
+  const mark = capture('global.MessageChannel', channel)
+  try {
+    assert.notEqual(channel.port1, channel.port2)
+    assert.equal(Object.hasOwn(globalThis, 'NodeEventTarget'), false)
+    for (const port of [channel.port1, channel.port2]) {
+      assert.ok(port instanceof globalThis.MessagePort)
+      const parent = Object.getPrototypeOf(globalThis.MessagePort.prototype)
+      assert.equal(parent.constructor.name, 'NodeEventTarget')
+      assert.ok(parent.isPrototypeOf(port))
+    }
+    capture('global.NodeEventTarget', channel.port1)
+    mark('port1', 'port2')
+  } finally {
+    channel.port1.close()
+    channel.port2.close()
+  }
+}
+
+async function locks(require, capture) {
+  const assert = require('node:assert/strict')
+  const manager = require('node:worker_threads').locks
+  assert.equal(manager, globalThis.navigator.locks)
+  assert.equal(manager.constructor.name, 'LockManager')
+  assert.equal(Object.hasOwn(manager, 'LockManager'), false)
+  assert.equal(Object.hasOwn(manager, 'Lock'), false)
+  const mark = capture('node:worker_threads.locks.LockManager', manager)
+  const name = 'returned-lock'
+  const result = await manager.request(name, { mode: 'shared' }, async lock => {
+    const fields = capture('node:worker_threads.locks.Lock', lock)
+    assert.equal(lock.constructor.name, 'Lock')
+    assert.equal(lock.name, name)
+    assert.equal(lock.mode, 'shared')
+    const held = (await manager.query()).held.filter(item => item.name === name)
+    assert.deepEqual(held.map(item => item.mode), ['shared'])
+    fields('name', 'mode')
+    return lock.name
+  })
+  assert.equal(result, name)
+  assert.equal((await manager.query()).held.some(item => item.name === name), false)
+  mark('request', 'query')
 }
 
 function timing(require, capture) {
@@ -404,13 +484,68 @@ async function histograms(require, capture) {
   capture('node:perf_hooks.ELDHistogram', loop)
 }
 
+// 原生端仅使用临时工作目录中的本地管道，系统引擎仅使用会话内存卷。被拒连接不应产生 HTTP/2 会话。
+async function http2Limit(require, capture) {
+  const assert = require('node:assert/strict')
+  const { once } = require('node:events')
+  const http2 = require('node:http2')
+  const net = require('node:net')
+  const path = 'http2-limit.sock'
+  const server = http2.createServer()
+  const count = () => new Promise((resolve, reject) => {
+    server.getConnections((error, value) => error ? reject(error) : resolve(value))
+  })
+  assert.equal('maxConnections' in server, false)
+  assert.equal('connections' in server, false)
+  server.maxConnections = 0
+  const sessions = []
+  server.on('session', session => sessions.push(session))
+  let dropped
+  let client
+  try {
+    server.listen(path)
+    await once(server, 'listening')
+    const mark = capture('node:http2.Http2Server', server)
+    assert.equal(server.listening, true)
+    assert.equal(server.maxConnections, 0)
+    const drop = once(server, 'drop')
+    dropped = net.connect(path)
+    const closed = once(dropped, 'close')
+    dropped.resume()
+    assert.deepEqual(await drop, [])
+    await closed
+    assert.equal(await count(), 0)
+    assert.equal(sessions.length, 0)
+
+    server.maxConnections = 1
+    server.once('stream', stream => {
+      stream.respond({ ':status': 204 })
+      stream.end()
+    })
+    client = http2.connect('http://localhost', { createConnection: () => net.connect(path) })
+    const request = client.request({ ':path': '/limit' })
+    const response = once(request, 'response')
+    const end = once(request, 'end')
+    request.resume()
+    assert.equal((await response)[0][':status'], 204)
+    await end
+    assert.equal(server.maxConnections, 1)
+    assert.equal(await count(), 1)
+    assert.equal(sessions.length, 1)
+    mark('maxConnections', 'listen', 'listening', 'getConnections')
+  } finally {
+    dropped?.destroy()
+    client?.destroy()
+    for (const session of sessions) session.destroy()
+    await new Promise(resolve => server.close(resolve))
+  }
+}
+
 // 客户端和服务端只使用同一会话中的双工流，不监听端口，不进行地址解析。
 async function http2(require, capture) {
   const assert = require('node:assert/strict')
   const http2 = require('node:http2')
   const { once } = require('node:events')
-  const service = http2.createServer()
-  capture('node:http2.Http2Server', service)
   const [a, b] = require('node:stream').duplexPair()
   const server = http2.performServerHandshake(a)
   const client = http2.connect('http://objects.test', { createConnection: () => b })
@@ -445,13 +580,15 @@ async function http2(require, capture) {
   } finally {
     client.destroy()
     server.destroy()
-    service.close()
     a.destroy()
     b.destroy()
   }
 }
 
-const collect = { files, timers, tests, histograms, http2, watchers, hooks, timing, secure, ...networkCollectors }
+const collect = {
+  files, timers, tests, histograms, 'http2-limit': http2Limit, http2, watchers, hooks, messaging, locks, timing, secure,
+  ...networkCollectors,
+}
 const contextSource = `const { test, suite } = require('node:test')
 suite('group', s => {
   globalThis.captureReturnedContext('SuiteContext', s, 'group')
@@ -462,7 +599,7 @@ export function returnedObjectCases() {
   return Object.entries(collect).map(([family, execute]) => {
     const id = 'behavior/returned-' + family
     const returnedObjects = returnObjectManifest.filter(item => item.testId === id)
-    const members = Object.fromEntries(families[family].map(([owner, , list]) => [owner, list.split(' ')]))
+    const members = Object.fromEntries(families[family].map(([owner, , list]) => [owner, list.split(' ').filter(Boolean)]))
     return {
       id, filename: id + '.cjs', category: 'structure', mode: returnedObjects[0].mode,
       modules: [...new Set(returnedObjects.map(item => item.owner.split('.')[0]))],
@@ -470,6 +607,7 @@ export function returnedObjectCases() {
       fixtures: family === 'tests' ? [{ path: 'returned-context.cjs', base64: Buffer.from(contextSource).toString('base64') }] : [],
       source: 'const { rows, capture } = (' + recorder.toString() + ')(require,' + JSON.stringify(members) + ')\n' +
         'await (' + execute.toString() + ')(require, capture' +
+        (family === 'tcp-family' ? ', ' + connectionEndpoint.toString() : '') +
         (family === 'files' ? ', ' + inspectFileMembers.toString() : '') + ')\nreturn rows',
     }
   })
@@ -521,12 +659,13 @@ function locationNote({ owner, member }, status, target) {
   if (status !== 'UNOBSERVED') return
   if (owner === 'node:net.Server' && member === 'dropMaxConnection') return '该属性用于集群工作进程，本例未启用集群。'
   if (owner === 'node:net.Socket' && member === 'autoSelectFamilyAttemptedAddresses') {
-    return '启用自动选择且去重后至少有两个候选地址时，Node.js 在首次尝试前创建列表。当前回环仅授权单一数字地址，未验证多地址回退。'
+    return '启用自动选择且去重后至少有两个候选地址时，Node.js 在首次尝试前创建列表。'
   }
   if (owner === 'node:test.MockTracker' && member === 'module') return '模块模拟需要独立的实验性启动开关。'
   if (member === 'asIndexedPairs') return '类型继承清单包含此名称，锁定版本的可读流上未观察到。'
   if (member === 'writableAborted') return '可写流声明包含此属性，当前双工流实例上未观察到。'
-  if (member === 'maxConnections' || member === 'connections') return '未监听且未设置连接上限的服务器上未观察到此属性。'
+  if (member === 'connections') return 'Node.js 15.0.0 已移除 Server.connections（DEP0020），当前连接数通过 server.getConnections() 读取。'
+  if (member === 'maxConnections') return '未监听且未设置连接上限的服务器上未观察到此属性。'
 }
 
 function compareItem(item, reference, target) {

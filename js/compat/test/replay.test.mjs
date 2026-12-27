@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { checkDestination, checkHistory, checkRaw, checkSelection, compareFiles } from '../replay.mjs'
+import { checkDestination, checkHistory, checkRaw, checkReturned, checkSelection, compareFiles } from '../replay.mjs'
 
 const plan = [{ id: 'behavior/read', category: 'behavior', modules: ['node:fs'] }]
 const metadata = { generatedAt: '2026-12-01T00:00:00.000Z', referenceVersion: 'v24.24.0',
@@ -45,6 +45,23 @@ test('replayRejectsUnmatchedRawRecords', () => {
   for (const change of [{ status: 'PASS' }, { id: 'other' }, { sdk: 36 }, { runtimeVersion: '2' }]) {
     assert.throws(() => checkRaw(plan, [{ ...row, ...change }], target, 'android'))
   }
+})
+
+// 返回对象证据按路径核对，清单或实测缺行均不可通过。明确记录成员不存在不等于漏测。
+test('replayMatchesReturnedMembersAgainstBothRawPayloads', () => {
+  const sample = { id: 'behavior/returned-files', apis: ['node:fs.Dir', 'node:fs.Dir.prototype.path'] }
+  const [dir, path] = sample.apis
+  sample.returnedObjects = sample.apis.map(id => ({ id }))
+  const row = { id: sample.id, status: 'pass',
+    value: JSON.stringify({ [path]: { kind: 'missing' }, [dir]: { kind: 'instance' } }) }
+  checkReturned([sample], [row], [row])
+  const omitted = { ...row, value: JSON.stringify({ [dir]: { kind: 'instance' } }) }
+  assert.throws(() => checkReturned([sample], [row], [omitted]), /实测路径/)
+  assert.throws(() => checkReturned([sample], [omitted], [row]), /实测路径/)
+  assert.throws(() => checkReturned([{ ...sample, returnedObjects: [{ id: dir }] }], [row], [row]), /返回对象路径/)
+  assert.throws(() => checkReturned([{ ...sample, returnedObjects: [{ id: dir }, { id: dir }] }], [row], [row]), /重复/)
+  assert.throws(() => checkReturned([sample, { ...sample, id: 'other' }], [row], [row]), /跨组重复/)
+  checkReturned([], [], [])
 })
 
 // 仅以输出副本做逐字节核验，目录别名也不能覆盖归档；缺失文件和实际不一致分别报告。

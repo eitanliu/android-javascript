@@ -1,4 +1,5 @@
 import { streamIteratorFlag } from './protocol.mjs'
+import { includeMemberEvidence } from './declaration-evidence.mjs'
 
 async function handleIteration(require, enabled, sync) {
   const assert = require('node:assert/strict')
@@ -142,5 +143,5 @@ export function iterFileHandleCases() {
       })
     }
   }
-  return cases
+  return cases.map(includeMemberEvidence)
 }

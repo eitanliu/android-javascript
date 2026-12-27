@@ -85,6 +85,29 @@ export function checkRaw(plan, results, metadata, label) {
   })
 }
 
+// 一个探针返回多条路径。只核对探针 ID 会漏掉清单删行、重行或两端返回不同路径的情况。
+export function checkReturned(plan, reference, android) {
+  const seen = new Set()
+  const sides = [entries(reference, 'reference/returned-objects'), entries(android, 'android/returned-objects')]
+  for (const test of plan) {
+    const paths = entries(test.returnedObjects, test.id)
+    check(paths.size && Array.isArray(test.apis), '返回对象清单为空 ' + test.id)
+    const expected = [...paths.keys()].sort()
+    match([...test.apis].sort(), expected, test.id + ' 返回对象路径')
+    for (const id of expected) {
+      check(!seen.has(id), '返回对象跨组重复 ' + id)
+      seen.add(id)
+    }
+    for (const side of sides) {
+      const row = side.get(test.id)
+      if (row?.status !== 'pass') continue
+      const observations = JSON.parse(row.value)
+      check(record(observations), '无效返回对象记录 ' + test.id)
+      match(Object.keys(observations).sort(), expected, test.id + ' 返回对象实测路径')
+    }
+  }
+}
+
 async function readSide(directory, folder, plan, metadata) {
   const read = file => json(join(directory, folder, file + '.json'))
   const snapshot = await read('runtime')
@@ -221,6 +244,7 @@ export async function replay({ report: input, baseline: prior, gapBaseline: gap,
   checkHistory(archived, baseline, gapBaseline, auditBaseline, published)
   const node = await readSide(directory, 'reference', plan, metadata)
   const android = await readSide(directory, 'android', plan, metadata)
+  checkReturned(plan['returned-objects'], node['returned-objects'], android['returned-objects'])
   const sources = await read('manifest/sources')
   checkManifest(await read('manifest/api'), sources, node.snapshot, metadata, plan.results, await read('manifest/test-mapping'))
   const report = await rebuild(plan, node, android, sources, metadata, baseline, gapBaseline, await read('structure-evidence'))

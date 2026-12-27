@@ -2,6 +2,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { globalOperation } from './global-members.mjs'
 import { secondaryDeclarations } from './secondary-members.mjs'
+import { cryptoDestination, declarationRole } from './declaration-roles.mjs'
+import { memberCondition, memberDestination, promiseHookPaths } from './declaration-evidence.mjs'
 import { processOptionDeclarations } from './process-option-cases.mjs'
 import { testModuleMocksFlag, vmModulesFlag } from './protocol.mjs'
 
@@ -11,14 +13,17 @@ const categories = {
   sameName: '默认反射同名', globalMember: '全局成员附表', returned: '返回对象附表',
   conditional: '条件入口', otherPath: '其他公开路径', tested: '资料原路径已有独立断言',
   factoryCandidate: '工厂或回调接收者候选',
+  argumentDictionary: '调用方提供的参数字典', resultDictionary: '返回值数据结构',
   callback: '调用方提供的钩子', typeDeclaration: '仅类型资料', instance: '实例声明', unresolved: '待定位',
 }
 const outcomes = {
+  dataShape: '数据结构声明',
+  callback: '运行时已触发调用方的回调',
   operation: '原路径有操作断言', value: '原路径仅取值', restricted: '仅拒绝或警告',
   factory: '取得实例', structure: '仅结构观察', linked: '仅关联用例', pending: '待验证',
 }
 const actions = new Set(['call', 'getter', 'setter', 'event', 'constructor'])
-const checks = new Set([...actions, 'value', 'error', 'warning', 'factory'])
+const checks = new Set([...actions, 'value', 'error', 'warning', 'factory', 'callback'])
 const moduleOf = id => id.split(/\.|\[/, 1)[0]
 const alphabetical = object => Object.keys(object).sort()
 const group = (values, key) => Object.fromEntries(Object.entries(Object.groupBy(values, key))
@@ -57,6 +62,16 @@ for (const isolation of ['none', 'process']) {
   }
 }
 
+// process IPC 成员只在经授权的 fork 脚本中可用。父端 ChildProcess 同名调用不能代替子端断言。
+const ipcScripts = new Map([
+  ['node:process.channel', ['child']],
+  ['node:process.channel.ref', ['child']],
+  ['node:process.channel.unref', ['child']],
+  ['node:process.send', ['child']],
+  ['node:process.connected', ['child', 'advanced']],
+  ['node:process.disconnect', ['advanced']],
+])
+
 function testIndex(tests) {
   const index = new Map()
   const byId = new Map()
@@ -69,14 +84,19 @@ function testIndex(tests) {
       const vmOperation = test.flags?.includes(vmModulesFlag) && condition(path) === vmModulesFlag ?
         test.vmVerificationTypes?.[path] : undefined
       const declared = !condition(path) || test.flags?.includes(condition(path)) ? test.sourceVerificationTypes?.[path] : undefined
-      const operation = explicit.has(path) ? test.verificationTypes?.[path] :
+      const ipc = ipcScripts.get(path)
+      const child = ipc && test.mode === 'fork' && test.category === 'integration' &&
+        ipc.find(name => test.id === 'integration/fork-' + name)
+      let operation = explicit.has(path) ? test.verificationTypes?.[path] :
         source && Object.hasOwn(source, path) ? source[path] : vmOperation ?? declared ?? null
+      if (ipc) operation = child ? declared ?? null : null
       const item = {
         id: test.id, mode: test.mode ?? 'default', flags: test.flags ?? [],
         status: test.status, reference: test.reference?.status ?? null, target: test.target?.status ?? null,
         operation: operation ?? null, verified: checks.has(operation) && eligible(test) && passed(test),
       }
       if (test.verifiedBranches?.[path]) item.branch = test.verifiedBranches[path]
+      if (child) item.receiver = { entry: child + '.cjs', role: 'ipc-child' }
       if (!index.has(path)) index.set(path, [])
       index.get(path).push(item)
     }
@@ -115,6 +135,17 @@ for (const field of ['auth', 'hash', 'host', 'hostname', 'href', 'path', 'pathna
 for (const field of ['categories', 'enabled', 'enable', 'disable']) {
   destinations.set('node:trace_events.' + field, 'node:trace_events.Tracing.prototype.' + field)
 }
+destinations.set('node:perf_hooks.PerformanceObserver.prototype.supportedEntryTypes', 'node:perf_hooks.PerformanceObserver.supportedEntryTypes')
+for (const field of ['start', 'end', 'error', 'asyncStart', 'asyncEnd']) {
+  destinations.set('node:diagnostics_channel.' + field, 'node:diagnostics_channel.TracingChannel.prototype.' + field)
+}
+for (const field of ['hardwareConcurrency', 'language', 'languages', 'locks', 'platform', 'userAgent']) {
+  destinations.set('global.' + field, 'global.Navigator.prototype.' + field)
+}
+for (const field of ['addListener', 'emit', 'eventNames', 'getMaxListeners', 'listenerCount', 'off', 'on', 'once',
+  'removeAllListeners', 'removeListener', 'setMaxListeners']) {
+  destinations.set('global.NodeEventTarget.prototype.' + field, 'global.MessagePort.prototype.' + field)
+}
 for (const field of ['close', 'getCursorPos', 'getPrompt', 'pause', 'prompt', 'resume', 'setPrompt', 'write', 'line',
   'cursor', '[Symbol.asyncIterator]', '[Symbol.dispose]']) {
   const suffix = '.prototype' + (field.startsWith('[') ? field : '.' + field)
@@ -134,6 +165,11 @@ for (const format of ['Gzip', 'Deflate', 'Brotli', 'Zstd']) {
 }
 
 function destination(id) {
+  const member = memberDestination(id)
+  if (member) return member
+  if (id === 'node:net.connect.connect') return 'node:net.connect'
+  if (id === 'node:net.createConnection.createConnection') return 'node:net.createConnection'
+  if (id.startsWith('node:crypto.')) return cryptoDestination(id)
   const path = destinations.get(id)
   if (path) return path
   if (/^node:path\/(?:win32|posix)\.(?:win32|posix)\./.test(id)) {
@@ -160,8 +196,11 @@ function category(id, declaration, facts) {
   if (facts.global) return 'globalMember'
   if (facts.returned.length) return 'returned'
   if (facts.condition) return 'conditional'
+  if (/^node:stream\._(construct|destroy|final|flush|read|transform|write|writev)$/.test(id) ||
+      /^node:v8\.(init|before|after|settled)$/.test(id)) return 'callback'
   if (facts.tests.some(item => item.verified && (actions.has(item.operation) || item.operation === 'value'))) return 'tested'
   if (facts.crossPath) return 'otherPath'
+  if (facts.role) return facts.role.category
   if (id === 'node:module.initialize' || /^node:async_hooks\.AsyncHook\.prototype\.(init|before|after|destroy|promiseResolve)$/.test(id)) {
     return 'callback'
   }
@@ -172,6 +211,12 @@ function category(id, declaration, facts) {
 }
 
 function condition(id) {
+  if (/^node:process\.permission(?:\.|$)/.test(id)) return '--permission'
+  if (/^global\.EventSource(?:\.|$)/.test(id)) return '--experimental-eventsource'
+  if (/^global\.(?:Storage|localStorage|sessionStorage)(?:\.|$)/.test(id)) return '--experimental-webstorage'
+  if (id === 'global.gc') return '--expose-gc'
+  const flag = memberCondition(id)
+  if (flag) return flag
   if (id.startsWith('node:stream/iter.') || id.startsWith('node:stream/iter[') ||
       destinations.get(id)?.startsWith('node:zlib/iter.')) return '--experimental-stream-iter'
   if (/^node:vm\.(?:SourceTextModule|SyntheticModule|Module)(?:\.|$)/.test(id)) return vmModulesFlag
@@ -190,6 +235,7 @@ function describeShape(row) {
 
 function classify(operations, observed, linked) {
   if (operations.some(type => actions.has(type))) return 'operation'
+  if (operations.includes('callback')) return 'callback'
   if (operations.includes('value')) return 'value'
   if (operations.includes('factory')) return 'factory'
   if (operations.some(type => type === 'error' || type === 'warning')) return 'restricted'
@@ -242,31 +288,42 @@ function returnedEvidence(supplement, byId) {
 
 // 全局成员的 modulePaths 是其他模块中的同名位置，不代表对象身份或调用等价。
 export function declarationReport(report, sources, supplements = {}) {
-  const { index, byId } = testIndex(report.tests ?? [])
+  // 原生 Promise 生命周期样本在系统引擎上只检查能力是否存在。保留边界关联，禁止作为方法通过。
+  const hooks = (report.boundaries ?? [])
+    .filter(test => test.id === 'boundary/v8.promiseHooks' && test.category === 'boundary' && test.apis?.includes('node:v8.promiseHooks'))
+    .map(test => ({ ...test, apis: promiseHookPaths }))
+  const { index, byId } = testIndex([...(report.tests ?? []), ...hooks])
   const globals = new Map((supplements.globals?.rows ?? []).map(row => [row.id, row]))
   const returned = returnedEvidence(supplements.returned, byId)
   const iterators = new Map((supplements.iterators?.rows ?? []).map(row => [row.id, iteratorEvidence(row, byId)]))
   const api = report.apis
-  const rows = alphabetical(sources.apis).map(id => {
-    const declaration = sources.apis[id]
-    const reflection = Object.hasOwn(api, id) ? describeShape(api[id]) : null
+  function evidenceFor(id) {
     const global = globals.get(id)
-    const alternate = destination(id)
     const associated = index.get(id) ?? []
     // 按本批用例重新核对全局附表，排除旧档案、模块同名路径和未通过的操作。
-    const tests = !global ? associated : associated.map(item => {
+    return !global ? associated : associated.map(item => {
       const operation = globalOperation(byId.get(item.id), id)
       const verified = !!operation && passed(byId.get(item.id)) && !!global.evidence?.some(sample =>
         sample.id === item.id && sample.operation === operation && sample.verified === true)
       return { ...item, operation, verified }
     })
+  }
+  const rows = alphabetical(sources.apis).map(id => {
+    const declaration = sources.apis[id]
+    const reflection = Object.hasOwn(api, id) ? describeShape(api[id]) : null
+    const global = globals.get(id)
+    const alternate = destination(id)
+    const tests = evidenceFor(id)
+    const role = declarationRole(id, declaration)
     const facts = {
+      ...(role && { role }),
       reflection, global: describeShape(global), modulePaths: global?.modulePaths ?? [],
       sourceRecord: report.sources?.[id] ?? null,
-      condition: condition(id) ?? null, iterator: iterators.get(id) ?? null,
+      condition: ipcScripts.has(id) ? 'fork (IPC child)' : condition(id) ?? null, iterator: iterators.get(id) ?? null,
       returned: returned.get(id) ?? [], tests,
       crossPath: alternate ? {
-        id: alternate, reflection: describeShape(api[alternate]), tests: index.get(alternate) ?? [],
+        id: alternate, reflection: describeShape(api[alternate]), global: describeShape(globals.get(alternate)),
+        tests: evidenceFor(alternate),
         iterator: iterators.get(alternate) ?? null, returned: returned.get(alternate) ?? [],
       } : null,
     }
@@ -278,13 +335,15 @@ export function declarationReport(report, sources, supplements = {}) {
       const samples = [...tests, ...(iterator?.tests ?? []), ...instances]
       const observed = instances.some(row => ['PASS', 'DIFFERENCE'].includes(row.status))
       facts.crossPath.outcome = classify(samples.filter(row => row.verified).map(row => row.operation),
-        observed || !!reflection || !!iterator?.structure.length, samples.length > 0)
+        observed || !!reflection || !!facts.crossPath.global || !!iterator?.structure.length, samples.length > 0)
     }
     const observed = !!reflection || !!global || !!facts.iterator?.structure.length ||
       facts.returned.some(item => ['PASS', 'DIFFERENCE'].includes(item.status))
+    const kind = category(id, declaration, facts)
+    const dictionary = kind === 'argumentDictionary' || kind === 'resultDictionary'
     return {
-      id, module: moduleOf(id), declaration, category: category(id, declaration, facts), ...facts,
-      outcome: classify(operations, observed, tests.length > 0),
+      id, module: moduleOf(id), declaration, category: kind, ...facts,
+      outcome: dictionary ? 'dataShape' : classify(operations, observed, tests.length > 0),
     }
   })
   const reflectionOnly = alphabetical(api).filter(id => !Object.hasOwn(sources.apis, id)).map(id => ({
@@ -311,7 +370,7 @@ export function declarationReport(report, sources, supplements = {}) {
 
 function declarationsCsv(data) {
   const fields = ['section', 'id', 'module', 'kind', 'category', 'outcome', 'condition', 'declaration', 'sourceRecord',
-    'reflection', 'global', 'modulePaths', 'returned', 'iterator', 'tests', 'crossPath']
+    'reflection', 'global', 'modulePaths', 'returned', 'iterator', 'tests', 'crossPath', 'role']
   const quote = field => {
     const value = field == null ? '' : typeof field === 'string' ? field : JSON.stringify(field)
     return '"' + value.replaceAll('"', '""') + '"'
@@ -373,7 +432,8 @@ function declarationsMarkdown(data) {
     for (const row of groupRows) {
       const alternate = row.crossPath && row.crossPath.id + '（' + outcomes[row.crossPath.outcome] + '）'
       const routes = row.returned.map(item => item.route + '（' + item.status + '）')
-      const positions = [row.condition, alternate, ...new Set(routes)].filter(Boolean)
+      const role = row.role && row.role.route + (row.role.optional ? '（类型可选字段）' : '')
+      const positions = [row.condition, alternate, role, ...new Set(routes)].filter(Boolean)
       lines.push('| ' + [row.id, row.declaration.kind, categories[row.category], outcomes[row.outcome],
         positions.join('、') || '—'].map(cell).join(' | ') + ' |')
     }

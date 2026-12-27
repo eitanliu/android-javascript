@@ -39,6 +39,21 @@ test('returnedObjectsSeparateFactoryResultsAndSingleSidedEvidence', async t => {
   assert.match(await readFile(join(directory, 'returned-objects.md'), 'utf8'), /fs\.promises\.open/)
 })
 
+// 本地管道的拒绝和恢复必须全部通过，才能把连接上限登记为实际取值。历史 connections 字段始终不存在。
+test('returnedHttp2LimitUsesLocalPipe', async () => {
+  const tests = returnedObjectCases().filter(test => test.id === 'behavior/returned-http2-limit')
+  assert.equal(tests.length, 1)
+  assert.equal(tests[0].mode, 'memory')
+  const [result] = await executeSuite(new NodeReferenceAdapter(), tests)
+  assert.equal(result.status, 'pass', result.error?.message)
+  const rows = JSON.parse(result.value)
+  const prefix = 'node:http2.Http2Server.prototype.'
+  assert.equal(rows[prefix + 'maxConnections'].placement, 'own')
+  assert.equal(rows[prefix + 'maxConnections'].operation, 'value')
+  assert.equal(rows[prefix + 'getConnections'].operation, 'call')
+  assert.equal(rows[prefix + 'connections'].kind, 'missing')
+})
+
 // 区分有效描述符、两端都没有成员、单侧失败、损坏记录与真正的调用。次序不影响按 ID 对齐。
 test('returnedObjectsDoNotPromoteMissingOrMalformedDescriptors', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'returned-objects-'))

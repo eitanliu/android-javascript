@@ -18,8 +18,10 @@ export const networkFamilies = {
     ['node:net.Server', 'net.createServer()，会话内管道，先拒绝再恢复接收，未启用集群', 'dropMaxConnection maxConnections'],
   ],
   connections: [
-    ['node:net.Socket', 'new net.Socket()，未连接，已设置超时', connection + ' autoSelectFamilyAttemptedAddresses'],
     ['node:tls.TLSSocket', 'new tls.TLSSocket()，握手前，已设置超时', connection + ' alpnProtocol authorizationError authorized encrypted servername'],
+  ],
+  'tcp-family': [
+    ['node:net.Socket', 'new net.Socket()，设置超时后通过自定义 lookup 依次尝试两个本机会话地址', connection + ' autoSelectFamilyAttemptedAddresses'],
   ],
   terminal: [
     ['node:tty.ReadStream', 'new tty.ReadStream(slave)，当前会话专用伪终端', 'isRaw isTTY rawMode'],
@@ -198,30 +200,134 @@ async function connectionLimit(require, capture) {
 
 async function connections(require, capture) {
   const assert = require('node:assert/strict')
-  const net = require('node:net')
   const tls = require('node:tls')
-  for (const secure of [false, true]) {
-    const socket = secure ? new tls.TLSSocket() : new net.Socket()
+  const socket = new tls.TLSSocket()
+  try {
+    assert.equal(Object.hasOwn(socket, 'timeout'), false)
+    socket.setTimeout(2000)
+    const mark = capture('node:tls.TLSSocket', socket)
+    assert.equal(socket.timeout, 2000)
+    assert.equal(socket.connecting, true)
+    assert.equal(socket.server, undefined)
+    socket.setTimeout(0)
+    assert.equal(socket.timeout, 0)
+    mark('timeout', 'connecting', 'server')
+    assert.equal(socket.alpnProtocol, null)
+    assert.equal(socket.authorizationError, null)
+    assert.equal(socket.authorized, false)
+    assert.equal(socket.encrypted, true)
+    assert.equal(socket.servername, null)
+    mark('alpnProtocol', 'authorizationError', 'authorized', 'encrypted', 'servername')
+  } finally {
+    socket.destroy()
+  }
+}
+
+// 两个地址的端口在整个请求期间均由当前夹具持有。只建立 TCP 连接，不发送应用数据。
+async function tcpFamily(require, capture, endpoint) {
+  const assert = require('node:assert/strict')
+  const { Socket } = require('node:net')
+  const errno = -require('node:os').constants.errno.ECONNREFUSED
+  const candidates = [{ address: '::1', family: 6 }, { address: '127.0.0.1', family: 4 }]
+  async function probe(port, success) {
+    const socket = new Socket()
+    const trace = []
+    const failures = []
+    let aggregate
+    const record = (event, ...fields) => {
+      trace.push([event, socket.autoSelectFamilyAttemptedAddresses?.slice(), ...fields])
+    }
     try {
       assert.equal(Object.hasOwn(socket, 'timeout'), false)
       socket.setTimeout(2000)
-      const mark = capture(secure ? 'node:tls.TLSSocket' : 'node:net.Socket', socket)
       assert.equal(socket.timeout, 2000)
-      assert.equal(socket.connecting, secure)
-      assert.equal(socket.server, secure ? undefined : null)
+      assert.equal(socket.connecting, false)
+      assert.equal(socket.server, null)
       socket.setTimeout(0)
       assert.equal(socket.timeout, 0)
-      mark('timeout', 'connecting', 'server')
-      if (secure) {
-        assert.equal(socket.alpnProtocol, null)
-        assert.equal(socket.authorizationError, null)
-        assert.equal(socket.authorized, false)
-        assert.equal(socket.encrypted, true)
-        assert.equal(socket.servername, null)
-        mark('alpnProtocol', 'authorizationError', 'authorized', 'encrypted', 'servername')
+      assert.equal(Object.hasOwn(socket, 'autoSelectFamilyAttemptedAddresses'), false)
+      socket.on('lookup', (...args) => record('lookup', ...args))
+      socket.on('connectionAttempt', (...args) => record('attempt', ...args))
+      socket.on('connectionAttemptTimeout', () => record('unexpected timeout'))
+      socket.on('connectionAttemptFailed', (ip, number, family, error) => {
+        record('failed', ip, number, family)
+        failures.push(error)
+      })
+      socket.on('connect', () => {
+        record('connect', socket.remoteAddress, socket.remotePort, socket.remoteFamily)
+        if (!success || socket.remoteAddress !== '127.0.0.1') socket.destroy()
+      })
+      socket.on('ready', () => {
+        record('ready')
+        socket.destroy()
+      })
+      socket.on('error', error => {
+        aggregate = error
+        record('error')
+      })
+      const closed = new Promise(resolve => socket.once('close', hadError => {
+        record('close', hadError)
+        resolve()
+      }))
+      socket.connect({
+        host: 'localhost', port, autoSelectFamily: true,
+        lookup(host, options, callback) {
+          record('resolver', host, options.all)
+          process.nextTick(callback, null, candidates)
+        },
+      })
+      await closed
+      const first = ['::1:' + port]
+      const both = [...first, '127.0.0.1:' + port]
+      assert.deepEqual(trace, [
+        ['resolver', undefined, 'localhost', true],
+        ['lookup', undefined, null, '::1', 6, 'localhost'],
+        ['lookup', undefined, null, '127.0.0.1', 4, 'localhost'],
+        ['attempt', [], '::1', port, 6],
+        ['failed', first, '::1', port, 6],
+        ['attempt', first, '127.0.0.1', port, 4],
+        ...(success ? [['connect', both, '127.0.0.1', port, 'IPv4'], ['ready', both]]
+          : [['failed', both, '127.0.0.1', port, 4], ['error', both]]),
+        ['close', both, !success],
+      ])
+      assert.equal(failures.length, success ? 1 : 2)
+      for (const [index, error] of failures.entries()) {
+        assert.ok(error instanceof Error)
+        assert.equal(error.code, 'ECONNREFUSED')
+        assert.equal(error.errno, errno)
+        assert.equal(error.syscall, 'connect')
+        assert.equal(error.address, candidates[index].address)
+        assert.equal(error.port, port)
+        assert.equal(error.message, 'connect ECONNREFUSED ' + both[index])
+      }
+      if (success) assert.equal(aggregate, undefined)
+      else {
+        assert.ok(aggregate instanceof AggregateError)
+        assert.equal(aggregate.code, 'ECONNREFUSED')
+        assert.equal(aggregate.errors.length, 2)
+        failures.forEach((error, index) => assert.equal(aggregate.errors[index], error))
+      }
+      assert.deepEqual(socket.autoSelectFamilyAttemptedAddresses, both)
+      if (success) {
+        const mark = capture('node:net.Socket', socket)
+        mark('timeout', 'connecting', 'server', 'autoSelectFamilyAttemptedAddresses')
       }
     } finally {
       socket.destroy()
+    }
+  }
+  for (const success of [true, false]) {
+    if (typeof familyFixturePorts !== 'undefined') {
+      await probe(familyFixturePorts[success ? 0 : 1], success)
+      continue
+    }
+    const first = await endpoint(require, 6)
+    let second
+    try {
+      second = await endpoint(require, 4, first.port, success)
+      await probe(first.port, success)
+    } finally {
+      await Promise.all([first.close(), second?.close()])
     }
   }
 }
@@ -250,4 +356,6 @@ async function terminal(require, capture) {
   }
 }
 
-export const networkCollectors = { 'http-fields': httpFields, 'connection-limit': connectionLimit, connections, terminal }
+export const networkCollectors = {
+  'http-fields': httpFields, 'connection-limit': connectionLimit, connections, 'tcp-family': tcpFamily, terminal,
+}

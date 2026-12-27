@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { inspectorEventFlags, inspectorResourceFlag } from './protocol.mjs'
+import { includeMemberEvidence } from './declaration-evidence.mjs'
 
 // 只登记脚本实际调用或断言的公开路径。模块别名、未调用的继承方法和未启用的实验分支不随之计入。
 function paths(module, type, names) {
@@ -317,7 +318,7 @@ export async function runtimeCases() {
       item.coverageDirectory = 'coverage'
       item.measurement = { node: 'V8 原生覆盖计数', android: '项目模块源码插桩计数' }
     }
-    cases.push(item)
+    cases.push(includeMemberEvidence(item))
   }
   return cases
 }

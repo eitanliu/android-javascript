@@ -427,6 +427,30 @@ const spawnInstance = observeChild + `
   return result
 `
 
+function childSpawnCase() {
+  const test = example('process-child-spawn', 'script-command', {
+    'node:child_process.ChildProcess': 'constructor',
+    'node:child_process.ChildProcess.prototype.spawn': 'call',
+    'node:child_process.spawn': 'call',
+    'node:child_process.spawnSync': 'call',
+    'node:cluster.Worker': 'constructor',
+    'node:cluster.Worker.prototype.kill': 'call',
+    'node:cluster.Worker.prototype.destroy': 'call',
+    'node:cluster.Worker.prototype.isDead': 'call',
+  }, spawnInstance, [probe])
+  // 这里只登记 ChildProcess 实例上的直接断言，不把 spawnSync 的同名结果或配置当作接收者字段。
+  test.sourceVerificationTypes = {
+    'node:child_process.ChildProcess.prototype.pid': 'value',
+    'node:child_process.ChildProcess.prototype.spawnfile': 'value',
+    'node:child_process.ChildProcess.prototype.spawnargs': 'value',
+    'node:child_process.ChildProcess.prototype.exitCode': 'value',
+    'node:child_process.ChildProcess.prototype.signalCode': 'value',
+    'node:child_process.ChildProcess.prototype.killed': 'value',
+  }
+  test.apis = [...test.apis, ...Object.keys(test.sourceVerificationTypes)]
+  return test
+}
+
 // exec 在原生端只用当前 Node 所在目录查找程序，Android 按完整参数匹配后直接运行同一脚本。
 function promisifiedCommand(method) {
   const shell = method === 'exec'
@@ -596,13 +620,7 @@ export function processModeCases() {
       fixture('process-main.cjs', main),
       fixture('process-child.cjs', 'module.exports = process.mainModule === require.main && module.parent'),
     ]),
-    example('process-child-spawn', 'script-command', {
-      'node:child_process.ChildProcess.prototype.spawn': 'call',
-      'node:child_process.spawn': 'call',
-      'node:child_process.spawnSync': 'call',
-      'node:cluster.Worker.prototype.kill': 'call',
-      'node:cluster.Worker.prototype.destroy': 'call',
-    }, spawnInstance, [probe]),
+    childSpawnCase(),
     promisifiedCommand('exec'),
     promisifiedCommand('execFile'),
     usageCase('cpuUsage'),

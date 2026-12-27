@@ -10,6 +10,8 @@ const lineCalls = [
 ]
 
 export const secondaryDeclarations = {
+  'behavior/secondary-global-wasm': { 'global.WebAssembly': 'value' },
+  'behavior/secondary-global-buffer-reverse': { 'global.Buffer.prototype.reverse': 'call' },
   'behavior/secondary-url-record': paths('node:url.Url.prototype.', urlFields, 'value'),
   'behavior/secondary-readline': paths('node:readline.Interface.prototype.', lineFields, 'value'),
   'behavior/secondary-readline-promises': {
@@ -192,6 +194,30 @@ function resolverCancellation(require) {
   return 'ok'
 }
 
+// 全局成员扫描在 Uint8Array.prototype 停止。单独验证 Buffer 继承的原地反转及视图边界。
+function reverseBuffer(require) {
+  const assert = require('node:assert/strict')
+  const bytes = globalThis.Buffer.from([9, 1, 2, 3, 8])
+  const view = bytes.subarray(1, 4)
+  assert.equal(globalThis.Buffer.prototype.reverse.call(view), view)
+  assert.deepEqual([...bytes], [9, 3, 2, 1, 8])
+  assert.throws(() => globalThis.Buffer.prototype.reverse.call({}), TypeError)
+  return 'ok'
+}
+
+// WebAssembly 是全局命名空间。验证内存中的最小模块，不把命名空间登记为可构造类。
+function wasmNamespace(require) {
+  const assert = require('node:assert/strict')
+  const wasm = globalThis.WebAssembly
+  assert.equal(typeof wasm, 'object')
+  const bytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)
+  assert.equal(wasm.validate(bytes), true)
+  const module = new wasm.Module(bytes)
+  assert.deepEqual(wasm.Module.exports(module), [])
+  assert.ok(new wasm.Instance(module) instanceof wasm.Instance)
+  return 'ok'
+}
+
 function sample(name, body, linked = [], verificationTypes = {}, ...args) {
   const id = 'behavior/secondary-' + name
   const verifiedApis = Object.keys(verificationTypes)
@@ -206,6 +232,8 @@ function sample(name, body, linked = [], verificationTypes = {}, ...args) {
 export function secondaryMemberCases() {
   const constructor = 'node:readline.InterfaceConstructor'
   return [
+    sample('global-wasm', wasmNamespace),
+    sample('global-buffer-reverse', reverseBuffer),
     sample('url-record', urlRecord, urlFields.map(key => 'node:url.' + key), {
       'node:url.parse': 'call', 'node:url.format': 'call',
     }),

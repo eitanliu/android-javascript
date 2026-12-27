@@ -71,6 +71,44 @@ test('declarationsKeepRelatedEvidenceSeparate', () => {
   assert.equal(data.summary.byCrossPathOutcome.operation, 1)
 })
 
+// 全局访问器和继承方法只在附表有同批双端证据时关联，不能把访问器写成顶层导出。
+test('declarationsMatchGlobalInstanceReceivers', () => {
+  for (const [id, path, type] of [
+    ['global.language', 'global.Navigator.prototype.language', 'getter'],
+    ['global.NodeEventTarget.prototype.on', 'global.MessagePort.prototype.on', 'event'],
+  ]) {
+    const probe = execution('behavior/instance', [path], { globalVerificationTypes: { [path]: type } })
+    const row = { id: path, ...shape, evidence: [{ id: probe.id, operation: type, verified: true }] }
+    const run = () => find(declarationReport({ metadata, apis: {}, tests: [probe] }, { apis: { [id]: docs } },
+      { globals: { rows: [row] } }), id)
+    assert.equal(run().outcome, 'pending')
+    assert.equal(run().crossPath.id, path)
+    assert.equal(run().crossPath.outcome, 'operation')
+    probe.target.status = 'fail'
+    assert.equal(run().crossPath.outcome, 'structure')
+    probe.target.status = 'pass'
+    row.evidence[0].id = 'previous-run'
+    assert.equal(run().crossPath.outcome, 'structure')
+  }
+})
+
+// 子进程 process 成员必须由对应的已授权脚本证明，父端同名方法和普通会话都不能记为调用。
+test('declarationsKeepProcessIpcOnChild', () => {
+  const id = 'node:process.channel.ref'
+  const child = execution('integration/fork-child', [id], {
+    category: 'integration', mode: 'fork', sourceVerificationTypes: { [id]: 'call' },
+  })
+  const run = overrides => find(declarationReport(
+    { metadata, apis: {}, tests: [{ ...child, ...overrides }] }, { apis: { [id]: docs } },
+  ), id)
+  assert.equal(run().category, 'conditional')
+  assert.equal(run().outcome, 'operation')
+  assert.deepEqual(run().tests[0].receiver, { entry: 'child.cjs', role: 'ipc-child' })
+  assert.equal(run({ mode: 'default' }).outcome, 'linked')
+  assert.equal(run({ id: 'integration/fork-advanced' }).outcome, 'linked')
+  assert.equal(run({ verifiedApis: [id], verificationTypes: { [id]: 'call' }, sourceVerificationTypes: {} }).outcome, 'linked')
+})
+
 // 独立资料用例按具体测试和原路径核验，双端失败、过滤和未声明的方法不算通过。
 test('declarationsRequireBothExecutionsAndExactPaths', () => {
   const id = 'node:punycode.ucs2.decode'

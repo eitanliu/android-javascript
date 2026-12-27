@@ -58,18 +58,20 @@ async function localService(require) {
   const dns = require('node:dns')
   const results = []
   for (const api of [dns, dns.promises, require('node:dns/promises')]) {
-    const result = api === dns ? await new Promise((resolve, reject) => {
-      let returned = false
-      api.lookupService('127.0.0.1', 80, (error, hostname, service) => {
-        if (!returned) reject(Error('Early lookupService callback'))
-        else if (error) reject(error)
-        else resolve({ hostname, service })
-      })
-      returned = true
-    }) : await api.lookupService('127.0.0.1', 80)
-    assert.ok(result.hostname === 'localhost', 'Unexpected loopback hostname')
-    assert.ok(result.service === 'http', 'Unexpected local service')
-    results.push([result.hostname, result.service])
+    for (const [port, name] of [[80, 'http'], ['021', 'ftp'], [110, 'pop3'], [993, 'imaps'], [65535, '65535']]) {
+      const result = api === dns ? await new Promise((resolve, reject) => {
+        let returned = false
+        api.lookupService('127.0.0.1', port, (error, hostname, service) => {
+          if (!returned) reject(Error('Early lookupService callback'))
+          else if (error) reject(error)
+          else resolve({ hostname, service })
+        })
+        returned = true
+      }) : await api.lookupService('127.0.0.1', port)
+      assert.ok(result.hostname === 'localhost', 'Unexpected loopback hostname')
+      assert.equal(result.service, name)
+      if (port === 80) results.push([result.hostname, result.service])
+    }
   }
   return results
 }
@@ -233,7 +235,23 @@ async function query(require, path, instance, cancel, port) {
     return 'cancelled'
   }
   assert.deepEqual(await run('resolve', host, 'A'), ['127.0.0.42'])
-  assert.deepEqual(await run('resolve4', host, { ttl: true }), [{ address: '127.0.0.42', ttl: 30 }])
+  const { PerformanceObserver } = require('node:perf_hooks')
+  const timings = []
+  const observer = new PerformanceObserver(list => timings.push(...list.getEntries()))
+  observer.observe({ type: 'dns' })
+  try {
+    const results = await run('resolve4', host, { ttl: true })
+    assert.deepEqual(results, [{ address: '127.0.0.42', ttl: 30 }])
+    await new Promise(resolve => setImmediate(resolve))
+    timings.push(...observer.takeRecords())
+    assert.equal(timings.length, 1)
+    assert.equal(timings[0].name, 'queryA')
+    assert.equal(timings[0].entryType, 'dns')
+    assert.ok(timings[0].duration >= 0)
+    assert.deepEqual(timings[0].detail, { host, ttl: true, result: results })
+  } finally {
+    observer.disconnect()
+  }
   assert.deepEqual(await run('resolve6', host, { ttl: true }), [{ address: '::1', ttl: 30 }])
   assert.deepEqual(await run('resolveNs', host), ['ns.review.test'])
   assert.deepEqual(await run('resolveCname', host), ['alias.review.test'])

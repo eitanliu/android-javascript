@@ -33,6 +33,10 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.file.Files
 import java.util.UUID
 import javax.net.ssl.SSLContext
@@ -88,6 +92,37 @@ class NodeCompatibilityTest {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // 拒绝端口只绑定不监听。两个地址由本例持有到脚本完成，避免空闲端口被其他服务占用。
+    private suspend fun withTcpPair(accepting: Boolean, block: suspend (Int) -> String) = Socket().use { ipv6 ->
+        ipv6.bind(InetSocketAddress("::1", 0))
+        val port = ipv6.localPort
+        val ipv4 = InetAddress.getByName("127.0.0.1")
+        if (accepting) {
+            ServerSocket(port, 1, ipv4).use { block(port) }
+        } else {
+            Socket().use { refused ->
+                refused.bind(InetSocketAddress(ipv4, port))
+                block(port)
+            }
+        }
+    }
+
+    private suspend fun runTcpFamily(runtime: JavaScriptRuntime, source: String) = withTcpPair(true) { fallback ->
+        withTcpPair(false) { rejected ->
+            val endpoints = buildSet {
+                for (port in listOf(fallback, rejected)) {
+                    for (host in listOf("localhost", "::1", "127.0.0.1")) {
+                        add(SocketEndpoint(host, port, Transport.TCP))
+                    }
+                }
+            }
+            val options = SessionOptions(socketAccess = SocketAccess(endpoints = endpoints))
+            runtime.openSession(options).use { session ->
+                session.execute("const familyFixturePorts = [$fallback, $rejected]\n$source")
             }
         }
     }
@@ -232,6 +267,13 @@ class NodeCompatibilityTest {
                     runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
                         session.execute("const serviceFixtureMapped = $mapped\n$source")
                     }
+                }
+                return Json.parseToJsonElement(value).jsonObject
+            }
+            if (mode == "tcp-family-loopback") {
+                check(test.getValue("id").jsonPrimitive.content == "behavior/returned-tcp-family" && fixtures.isEmpty())
+                val value = withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {
+                    runTcpFamily(runtime, test.getValue("source").jsonPrimitive.content)
                 }
                 return Json.parseToJsonElement(value).jsonObject
             }

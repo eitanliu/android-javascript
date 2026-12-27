@@ -28,6 +28,10 @@ async function exchange(require, port, scenario) {
   let response
   let body = ''
   let info
+  const timings = []
+  const { PerformanceObserver } = require('node:perf_hooks')
+  const observer = new PerformanceObserver(list => timings.push(...list.getEntries()))
+  if (complete) observer.observe({ entryTypes: ['net', 'http'] })
   const request = http.request({
     host: '127.0.0.1', port, path: '/lifecycle', signal: controller.signal,
     createConnection() {
@@ -100,8 +104,24 @@ async function exchange(require, port, scenario) {
       assert.equal(body, partial ? 'start' : 'done')
       if (partial) assert.equal(errors.response.cause, errors.request)
     }
+    if (complete) {
+      await new Promise(resolve => setImmediate(resolve))
+      timings.push(...observer.takeRecords())
+      const connection = timings.find(item => item.entryType === 'net' && item.name === 'connect')
+      const client = timings.find(item => item.entryType === 'http' && item.name === 'HttpClient')
+      assert.equal(timings.length, 2)
+      assert.ok(connection.duration >= 0 && client.duration >= 0)
+      assert.deepEqual(connection.detail, { host: '127.0.0.1', port })
+      assert.equal(client.detail.req.method, 'GET')
+      assert.equal(client.detail.req.url, 'http://127.0.0.1:' + port + '/lifecycle')
+      assert.equal(client.detail.req.headers.host, '127.0.0.1:' + port)
+      assert.equal(client.detail.res.statusCode, 200)
+      assert.equal(client.detail.res.statusMessage, 'OK')
+      assert.equal(client.detail.res.headers['content-length'], '4')
+    }
     return { trace, states, body }
   } finally {
+    observer.disconnect()
     request.destroy()
     socket?.destroy()
   }

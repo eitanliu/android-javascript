@@ -17,6 +17,8 @@ import { httpLifecycleCases } from './http-lifecycle.mjs'
 import { httpUpgradeCases } from './http-upgrade-modes.mjs'
 import { http2FileCases } from './http2-files.mjs'
 import { inspectorModeCases } from './inspector-modes.mjs'
+import { instanceCases } from './instance-cases.mjs'
+import { networkPerformanceCases } from './performance-network.mjs'
 import { iterCases } from './iter-cases.mjs'
 import { writeIterReport } from './iter-report.mjs'
 import { platformBoundaryCases } from './platform-boundaries.mjs'
@@ -79,7 +81,7 @@ const selected = selectTests([
   ...linkCases(), ...watchCases(), ...processModeCases(), ...processOptionCases(),
   ...httpLifecycleCases(), ...httpUpgradeCases(), ...http2FileCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
   ...reviewCases(sourceDir), ...sourceCallCases(), ...secondaryMemberCases(),
-  ...globalMemberCases(),
+  ...globalMemberCases(), ...instanceCases(), ...networkPerformanceCases(),
   ...iterCases(), ...vmModuleCases(), ...mockModuleCases(),
   ...returnedObjectCases(),
   ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
