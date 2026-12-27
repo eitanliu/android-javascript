@@ -1,7 +1,6 @@
 package com.eitanliu.javascript
 
 import okhttp3.Call
-import okhttp3.EventListener
 import okhttp3.Handshake
 import okhttp3.Protocol
 import java.io.EOFException
@@ -15,7 +14,7 @@ import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocketFactory
 
 /** 只允许在初次 TLS 握手中断，且请求头尚未发送时重连。证书、主机名和协议校验失败不重试。 */
-class DefaultSiteHandshake : EventListener() {
+class DefaultSiteHandshake(onSent: (() -> Unit)? = null) : RequestProgress(onSent) {
     private val handshakes = mutableSetOf<Thread>()
     private val interrupted = mutableSetOf<IOException>()
     private var sent = false

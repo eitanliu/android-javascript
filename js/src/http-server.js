@@ -698,6 +698,8 @@ function handleConnection(server, socket) {
   socket.once('close', () => {
     clearTimeout(timeout)
     clearTimeout(headerTimeout)
+    const response = socket._httpMessage
+    if (response && !response.finished) response.destroy()
     done = true
     if (idle.length >= maxIdle || parser.hadError) return
     // 不在池中保留上个请求的对象、缓冲区或回调。
@@ -712,7 +714,11 @@ function handleConnection(server, socket) {
   })
   const onError = error => server.emit('clientError', error, socket)
   const onEnd = () => {
-    if (!done) socket.destroy()
+    // 请求体读完后客户端仍可能中止流式响应。默认结束写端，显式允许半关闭时留给应用继续写。
+    if (!done) {
+      request?.destroy()
+      socket.destroy()
+    } else if (!server.httpAllowHalfOpen && !socket.writableEnded) socket.end()
   }
   socket.on('error', onError)
   socket.once('end', onEnd)
@@ -770,7 +776,6 @@ function handleConnection(server, socket) {
     if (upgrade) return
     // 不把同一数据块内剩余的字节解析成第二个请求。
     parser.offset = parser.end
-    socket.pause()
   }
   function onData(chunk) {
     if (done) return
@@ -806,6 +811,7 @@ export function httpServer(base, secure) {
     constructor(options, listener) {
       const [settings, handler] = serverOptions(options, listener)
       super({ ...settings, allowHalfOpen: true })
+      this.httpAllowHalfOpen = false
       this.joinDuplicateHeaders = settings.joinDuplicateHeaders
       if (settings.shouldUpgradeCallback !== undefined) {
         if (typeof settings.shouldUpgradeCallback !== 'function') {

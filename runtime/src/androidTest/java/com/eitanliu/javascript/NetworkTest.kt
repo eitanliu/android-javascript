@@ -7,6 +7,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.tls.HandshakeCertificates
@@ -478,6 +479,105 @@ class NetworkTest {
                 }
             }
             assertEquals(-1, peer.await())
+        }
+    }
+
+    // 接到 bodySent 才发响应头，接到第一个响应块的通知才发尾段和尾字段，验证实际流式顺序。
+    @Test
+    fun fetchDiagnostics() = runBlocking {
+        server().use { server ->
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val sent = CompletableDeferred<Unit>()
+            val first = CompletableDeferred<Unit>()
+            val source = context.assets.open("audit/fetch-diagnostics.cjs").bufferedReader().use { it.readText() }
+            val options = SessionOptions(
+                modules = mapOf("check.cjs" to source),
+                networkAccess = NetworkAccess(setOf(origin)),
+                functions = mapOf("seen" to { data ->
+                    when (data.single().jsonPrimitive.content) {
+                        "sent" -> sent.complete(Unit)
+                        "first" -> first.complete(Unit)
+                    }
+                    JsonNull
+                }),
+                timeoutMillis = 15000,
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val peer = async(Dispatchers.IO) {
+                        server.accept().use { socket ->
+                            socket.soTimeout = 5000
+                            val input = socket.getInputStream().bufferedReader()
+                            assertEquals("POST /stream?value=1 HTTP/1.1", input.readLine())
+                            val fields = input.headers()
+                            assertEquals("*/*", fields["accept"])
+                            assertEquals("*", fields["accept-language"])
+                            assertEquals("cors", fields["sec-fetch-mode"])
+                            assertEquals("node", fields["user-agent"])
+                            assertEquals("hello", CharArray(5) { input.read().toChar() }.concatToString())
+                            withTimeout(5000) { sent.await() }
+                            val output = socket.getOutputStream().bufferedWriter()
+                            output.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n")
+                            output.write("Transfer-Encoding: chunked\r\nTrailer: X-End\r\nConnection: close\r\n\r\n")
+                            output.write("5\r\nfirst\r\n")
+                            output.flush()
+                            withTimeout(5000) { first.await() }
+                            output.write("6\r\nsecond\r\n0\r\nX-End: done\r\n\r\n")
+                            output.flush()
+                        }
+                    }
+                    assertEquals("ok", session.execute("await require('./check.cjs')('$origin', host.seen)"))
+                    peer.await()
+                }
+            }
+        }
+    }
+
+    // 实际上传两块，保留显式请求头，响应中断后不再发布结束事件。
+    @Test
+    fun abortFetchDiagnostics() = runBlocking {
+        server().use { server ->
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val source = context.assets.open("audit/fetch-diagnostics.cjs").bufferedReader().use { it.readText() }
+            val options = SessionOptions(
+                modules = mapOf("check.cjs" to source),
+                networkAccess = NetworkAccess(setOf(origin)),
+                timeoutMillis = 15000,
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val peer = async(Dispatchers.IO) {
+                        server.accept().use { socket ->
+                            socket.soTimeout = 5000
+                            val input = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                            assertEquals("POST /cancel HTTP/1.1", input.readLine())
+                            val headers = input.headers()
+                            assertEquals("client", headers["user-agent"])
+                            assertEquals("zh", headers["accept-language"])
+                            assertEquals("text/plain", headers["accept"])
+                            assertEquals("chunked", headers["transfer-encoding"])
+                            val body = mutableListOf<Int>()
+                            while (true) {
+                                val size = input.readLine().toInt(16)
+                                repeat(size) { body.add(input.read()) }
+                                assertEquals("", input.readLine())
+                                if (size == 0) break
+                            }
+                            assertEquals(listOf(1, 2, 3, 4, 5), body)
+                            val output = socket.getOutputStream()
+                            output.write("HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nhello".encodeToByteArray())
+                            output.flush()
+                            try {
+                                assertEquals(-1, input.read())
+                            } catch (_: SocketException) {
+                                // 取消后也可能直接复位连接。
+                            }
+                        }
+                    }
+                    assertEquals("ok", session.execute("await require('./check.cjs').cancel('$origin')"))
+                    peer.await()
+                }
+            }
         }
     }
 

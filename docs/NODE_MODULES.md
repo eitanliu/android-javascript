@@ -76,7 +76,7 @@ WASM 方案只在宿主目录保存合并了已提交 WAL 帧的标准 SQLite �
 | constants | 兼容标志、优先级、协议常量、默认套件、Android 文件标志、动态加载标志和错误号 | 版本号为已识别的系统 Conscrypt 对应的 AOSP 兼容宏，不表示补丁级别。没有 SIGINFO，不提供动态库加载能力 |
 | crypto | UUID、81 个摘要名称及别名、HMAC、PBKDF2、HKDF、scrypt、Argon2、AES-GCM、AES-KW、KeyObject、JWK、Ed25519、X25519、X448、ECDH、ECDSA、X.509、RSA、PKCS#12、SPKAC、MODP 和已校验的自定义参数、安全素数、DHKEM、RSA-SVE 和 ML-KEM | 大块同步随机数需可转换的调用点。GCM 可分块加密，解密在验证 16 字节标签后交付。算法、格式和用途组合有限。未提供 OpenSSL 引擎切换或 FIPS 提供程序，JS 比较不保证硬件级恒定时间 |
 | dgram | UDP 绑定、连接、队列计数、TTL、组播接口及来源过滤 | 监听与出站端点分别授权。组播需要宿主授权目标组和监听接口。同步形式依赖调用点转换 |
-| diagnostics_channel | 频道复用、订阅、发布、取消、store 绑定及同步、Promise 和回调跟踪 | 无订阅时返回 false。store 可由会话内的 AsyncLocalStorage 提供，不能观察系统引擎的全部 Promise |
+| diagnostics_channel | 频道复用、订阅、发布、取消、store 绑定及同步、Promise 和回调跟踪，`fetch` 请求和收发分块事件 | 无订阅时返回 false。store 可由会话内的 AsyncLocalStorage 提供，不能观察系统引擎的全部 Promise |
 | dns | 地址查询、结果排序、Resolver、服务器切换、来源路由、超时重试、取消、反向解析及 A、AAAA、MX、TXT、SRV、SOA 等记录 | 系统记录查询需 API 29+，也可使用明确配置的 DNS 服务器或宿主应答器。查询名及来源路由须获授权 |
 | events | EventEmitter、EventTarget、once、异步迭代的暂停和恢复、取消监听、errorMonitor、异步拒绝和 EventEmitterAsyncResource | 资源编号、生命周期和计时器作用域在会话内管理。系统引擎没有 Promise 钩子，只枚举运行库事件目标登记的监听器 |
 | fs | 两种模式均提供 44 个同步方法，支持文件编号、FileHandle、读写流、行迭代、Web 字节流、目录、链接、权限、时间、监听、statfs 和 Utf8Stream | 默认模式按可识别调用点等待宿主，可打开普通文件及只读目录。授权限制仍在宿主检查。内存卷直接同步操作，不回写项目 |
@@ -145,6 +145,8 @@ JavaScriptEngine 没有公开的 V8 Promise 生命周期回调，无法观察每
 - `fs.promises.writeFile`、`appendFile` 及 FileHandle 对应方法支持字符串、二进制视图、同步与异步迭代器、Node 流和 Web 流。逐块等待写入完成，取消与输入错误会保留已写字节。路径写入关闭自有句柄，传入的句柄由调用方关闭。同步和回调入口只接受字符串或二进制视图。详见[共享写入断言](../js/test/host-contracts/parity-stream-write.js)。
 - `fetch` 可在无网络权限时读取 `data:` 与本会话的 `blob:`。支持百分号编码、Base64、单一字节范围和 URL 撤销。撤销后已取得的响应仍然可读。文件来源仍需目录授权，不能用对象 URL 访问另一会话的数据。`Request.blob()`、`Response.blob()` 与表单解析从合并的 Content-Type 中提取有效类型，保留引号内的逗号。
 - `fetch` 支持带 `duplex: 'half'` 的 Web 流和异步迭代器上传。请求结束前可分块写入，返回的正文也可通过 `Readable.fromWeb(response.body)` 交给 Node 流。表单解析支持 UTF-8 扩展文件名和 Base64 分段。请求和响应的 `text()`、`json()`、`arrayBuffer()`、`blob()` 与 `formData()` 仍需容纳完整内容。重定向受来源授权限制，不自动跟随。
+- `fetch` 提供 [Undici 请求诊断频道](https://github.com/nodejs/undici/blob/main/docs/docs/api/DiagnosticsChannel.md) 中的 `undici:request:create`、`bodyChunkSent`、`bodySent`、`headers`、`bodyChunkReceived`、`trailers` 和 `error`，七个名称共用 `undici:request:` 前缀。一次请求的订阅者收到同一个请求对象。响应块按解压前的字节交付，接收可早于正文消费。订阅时可以看到请求头和原始数据，避免直接记录密钥。底层使用 Android 网络连接，未暴露 Undici 原生连接池和完整请求内部对象。见[双端断言](../js/test/audit/fetch-diagnostics.cjs)。
+- HTTP 服务端在请求已读完、响应还未结束时收到对端 EOF，默认结束写端并回收未完成的响应。显式设置 `server.httpAllowHalfOpen = true` 时允许继续发送。升级后的连接由接管方处理。见[半关闭对照](../js/test/contracts/parity-memory-http-half-close.js)。
 - `fetch` 自动协商 gzip、deflate，HTTPS 在可用时加入 br。按响应头逆序解码 gzip、x-gzip、deflate、br 和 zstd，保留原始 `Content-Encoding` 与 `Content-Length`。遇到未知编码时保留整条编码链的原始字节。`http.get` 和 `https.get` 不自动解压。不同实现对损坏数据的详细错误码及分块大小可能有差异。
 - `node:stream/web` 的 18 个导出中有 17 个与全局共享。`ReadableStreamTee(stream, true)` 仅在模块中提供，可按需克隆第二支的对象，字节流保留 BYOB 读取。文本流支持跨块多字节解码与严格模式，已验证 UTF-8、UTF-16BE、GBK、GB18030、Big5、Shift_JIS 和 EUC-KR。
 - `CompressionStream` 和 `DecompressionStream` 支持 gzip、deflate、deflate-raw 和 brotli。Web 解压流要求完整的单帧，普通 gunzip 默认支持多个 gzip 成员。Brotli 需要系统沙箱支持 WebAssembly 和命名二进制传输。

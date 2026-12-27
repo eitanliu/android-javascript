@@ -48,6 +48,7 @@ await cp('test/audit/http-exchange.cjs', join(process.argv[2], 'audit/http-excha
 await cp('test/audit/http-stream.cjs', join(process.argv[2], 'audit/http-stream.cjs'))
 await cp('test/audit/http-upload.cjs', join(process.argv[2], 'audit/http-upload.cjs'))
 await cp('test/audit/fetch-failures.cjs', join(process.argv[2], 'audit/fetch-failures.cjs'))
+await cp('test/audit/fetch-diagnostics.cjs', join(process.argv[2], 'audit/fetch-diagnostics.cjs'))
 await cp('test/audit/fetch-encoding.cjs', join(process.argv[2], 'audit/fetch-encoding.cjs'))
 const encoded = join(process.argv[2], 'audit/encoding')
 await mkdir(encoded, { recursive: true })

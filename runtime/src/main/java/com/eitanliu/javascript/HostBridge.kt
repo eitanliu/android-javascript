@@ -248,7 +248,22 @@ class HostBridge(
                     "inspectorSocket" -> inspectorSockets?.perform(id, args) ?: throw SecurityException("Inspector access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
                     "fetch" -> checkNotNull(network) { "Network access denied" }.fetch(args)
-                    "fetchStream" -> checkNotNull(network) { "Network access denied" }.fetchStream(id, args)
+                    "fetchStream" -> {
+                        val session = checkNotNull(network) { "Network access denied" }
+                        if (args.getOrNull(7) == JsonPrimitive(true)) {
+                            session.fetchStream(id, args) {
+                                scope.launch {
+                                    if (jobs.containsKey(id)) {
+                                        val event = buildJsonObject {
+                                            put("id", id)
+                                            put("progress", "sent")
+                                        }
+                                        port?.postMessage(Message.createStringMessage(event.toString()))
+                                    }
+                                }
+                            }
+                        } else session.fetchStream(id, args)
+                    }
                     "fetchWrite" -> {
                         val session = checkNotNull(network) { "Network access denied" }
                         session.write(args.first().jsonPrimitive.long, args[1].jsonPrimitive.contentOrNull)

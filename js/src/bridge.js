@@ -16,10 +16,18 @@ export function connect(port) {
     }
     const buffers = parts
     parts = []
-    const { id, error, code, result, binary = 0 } = JSON.parse(data)
+    const { id, error, code, result, progress, binary = 0 } = JSON.parse(data)
     const task = pending.get(id)
     if (!task) return
     beginTurn()
+    if (progress !== undefined) {
+      try {
+        task.progress?.(progress)
+      } finally {
+        Promise.resolve().then(endTurn)
+      }
+      return
+    }
     pending.delete(id)
     if (binary !== buffers.length) {
       task.reject(new Error('Incomplete message buffers'))
@@ -35,7 +43,7 @@ export function connect(port) {
     request.onIdle?.()
   }
 
-  function request(method, args, buffers) {
+  function request(method, args, buffers, progress) {
     const id = ++nextId
     const promise = new Promise((resolve, reject) => {
       if (terminated) throw new Error('Session exited')
@@ -47,7 +55,7 @@ export function connect(port) {
       const tracked = method !== 'delay' && (!['socket', 'inspectorSocket'].includes(method) || !['read', 'accept'].includes(args[0]))
         && (method !== 'worker' || !['read', 'receive'].includes(args[0]))
         && (method !== 'context' || args[0] !== 'receive')
-      pending.set(id, { resolve, reject, method, tracked })
+      pending.set(id, { resolve, reject, method, tracked, progress })
     })
     function cancel() {
       if (pending.delete(id)) {

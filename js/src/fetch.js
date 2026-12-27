@@ -1,6 +1,7 @@
 import { Stream } from '@jspm/core/nodelibs/stream'
 import { formatWithOptions } from 'node-inspect-extracted'
 import { performance } from './diagnostics'
+import { fetchDiagnostics } from './fetch-diagnostics'
 import { bodyMimeType, FormData, multipart, parseForm } from './form-data'
 import { isValidHeaderName } from './http-server'
 import { localResponse } from './local-urls'
@@ -194,6 +195,7 @@ const moveBody = Symbol('moveBody')
 const consume = Symbol('consume')
 const streaming = Symbol('streaming')
 const uploadReader = Symbol('uploadReader')
+const bodyLengths = new WeakMap()
 
 function iterableBody(source) {
   const iterator = source[Symbol.asyncIterator]()
@@ -238,7 +240,10 @@ function bodyStream(body, headers) {
     body = String(body)
   }
   if (type && !headers.has('content-type')) headers.set('content-type', type)
-  return body instanceof Blob ? body.stream() : new Blob([body]).stream()
+  const blob = body instanceof Blob ? body : new Blob([body])
+  const stream = blob.stream()
+  bodyLengths.set(stream, blob.size)
+  return stream
 }
 
 // 保留调用方传入的流和读写锁，消费状态与 node:stream 使用同一来源。
@@ -270,6 +275,10 @@ class Body {
     this.#available()
     if (!this.body) return null
     const [original, copy] = this.body.tee()
+    if (bodyLengths.has(this.body)) {
+      bodyLengths.set(original, bodyLengths.get(this.body))
+      bodyLengths.set(copy, bodyLengths.get(this.body))
+    }
     this.#body = original
     return copy
   }
@@ -277,7 +286,9 @@ class Body {
   [moveBody]() {
     this.#available()
     if (!this.body) return null
-    return this.body.pipeThrough(new TransformStream())
+    const moved = this.body.pipeThrough(new TransformStream())
+    if (bodyLengths.has(this.body)) bodyLengths.set(moved, bodyLengths.get(this.body))
+    return moved
   }
 
   [uploadReader]() {
@@ -435,8 +446,22 @@ export class Response extends Body {
 
 for (const key of ['error', 'json', 'redirect']) Object.defineProperty(Response, key, { enumerable: true })
 
-// 收到响应头后即可交付 Response。按需向当前脚本会话读取下一块，取消和异常都会释放宿主连接。
-function receiveBody(request, id, signal, finish, fields, headers) {
+// 传输结束后仍可取消未读字节。长寿命 AbortSignal 不应持有每个已完成请求的整个响应和诊断数据。
+const bufferedBodies = new FinalizationRegistry(({ ref, discard }) => ref.deref()?.removeEventListener('abort', discard))
+
+function keepBufferedAbort(signal, controller) {
+  const pending = new WeakRef(controller)
+  function discard(event) {
+    bufferedBodies.unregister(pending)
+    pending.deref()?.error(event.target.reason)
+  }
+  signal.addEventListener('abort', discard, { once: true })
+  bufferedBodies.register(controller, { ref: new WeakRef(signal), discard }, pending)
+}
+
+// fetch 按字节流背压预读，诊断订阅者不必先消费正文。HTTP 客户端有自己的预读和背压控制。
+function receiveBody(request, id, signal, finish, fields, headers, trace) {
+  const highWaterMark = fields ? 0 : Stream.getDefaultHighWaterMark(false)
   let complete = false
   let size = 0
   let abort
@@ -451,6 +476,7 @@ function receiveBody(request, id, signal, finish, fields, headers) {
     type: 'bytes',
     start(controller) {
       abort = () => {
+        trace?.fail(signal.reason)
         controller.error(signal.reason)
         end(true)?.catch(() => {})
       }
@@ -459,15 +485,18 @@ function receiveBody(request, id, signal, finish, fields, headers) {
     },
     async pull(controller) {
       try {
-        const part = await request('fetchRead', [id, !!fields]).promise
+        const part = await request('fetchRead', [id, !!fields || !!trace]).promise
         if (complete) return
         if (part == null || Array.isArray(part)) {
           if (fields && part) fields.trailers = part.flat()
+          trace?.finish(part ?? [])
+          if (controller.desiredSize < highWaterMark) keepBufferedAbort(signal, controller)
           controller.close()
           controller.byobRequest?.respond(0)
           end(false)
         } else {
           const chunk = Buffer.from(part, 'base64')
+          trace?.receive(chunk)
           size += chunk.length
           controller.enqueue(Uint8Array.from(chunk))
         }
@@ -481,14 +510,16 @@ function receiveBody(request, id, signal, finish, fields, headers) {
           error.name = 'HTTPParserError'
           delete error.code
         }
+        trace?.fail(error)
         controller.error(new TypeError('terminated', { cause: error }))
         await end(true)
       }
     },
-    cancel() {
+    cancel(reason) {
+      trace?.fail(reason ?? new DOMException('The operation was aborted.', 'AbortError'))
       return end(true)
     },
-  }, { highWaterMark: 0 })
+  }, { highWaterMark })
 }
 
 function contentDecoders(headers, zlib) {
@@ -558,7 +589,7 @@ function decodeBody(source, decoders, zlib, signal, finish) {
   })
 }
 
-async function writeUpload(request, id, reader) {
+async function writeUpload(request, id, reader, trace) {
   while (true) {
     const { done, value } = await reader.read()
     let data = null
@@ -570,7 +601,11 @@ async function writeUpload(request, id, reader) {
       data = bytes.toString('base64')
     }
     await request('fetchWrite', [id, data]).promise
-    if (done) return
+    if (done) {
+      trace?.sent()
+      return
+    }
+    trace?.send(value)
   }
 }
 
@@ -590,21 +625,37 @@ export function createFetch(request, zlib) {
       for (const [key, value] of Object.entries(init.headers)) {
         if (Array.isArray(value)) headers[key] = key === 'cookie' ? value.join('; ') : value.map(String)
       }
-    } else if (req.headers.has('range')) {
-      const requested = req.headers.get('accept-encoding')
-      headers['accept-encoding'] = requested === null ? 'identity' : requested + ', identity'
-    } else if (!req.headers.has('accept-encoding')) {
-      headers['accept-encoding'] = req.url.startsWith('https:') && zlib.createBrotliDecompress
-        ? 'br, gzip, deflate'
-        : 'gzip, deflate'
+    } else {
+      headers.accept ??= '*/*'
+      headers['accept-language'] ??= '*'
+      headers['sec-fetch-mode'] = req.mode
+      headers['user-agent'] ??= 'node'
+      if (req.headers.has('range')) {
+        const requested = req.headers.get('accept-encoding')
+        headers['accept-encoding'] = requested === null ? 'identity' : requested + ', identity'
+      } else if (!req.headers.has('accept-encoding')) {
+        headers['accept-encoding'] = req.url.startsWith('https:') && zlib.createBrotliDecompress
+          ? 'br, gzip, deflate'
+          : 'gzip, deflate'
+      }
     }
+    const trace = init?.[socketOptions] ? undefined : fetchDiagnostics(
+      req, headers, bodyLengths.get(req.body), headerLists.get(req.headers).fields,
+    )
     const reader = req[streaming] ? req[uploadReader]() : null
-    const data = reader ? null : (await req[consume](signal)).toString('base64')
-    signal.throwIfAborted()
+    let payload
+    try {
+      payload = reader ? null : await req[consume](signal)
+      signal.throwIfAborted()
+    } catch (error) {
+      trace?.fail(error)
+      throw error
+    }
+    const progress = trace && !reader ? () => trace.sent(payload) : undefined
     const task = request('fetchStream', [
-      req.url, req.method, headers, data, proxyFor(req.url, init), policy,
-      init?.[socketOptions] ?? null,
-    ])
+      req.url, req.method, headers, payload?.toString('base64') ?? null, proxyFor(req.url, init), policy,
+      init?.[socketOptions] ?? null, !!progress,
+    ], undefined, progress)
     let abort
     const cancelled = new Promise((_, reject) => {
       abort = () => {
@@ -615,9 +666,11 @@ export function createFetch(request, zlib) {
     })
     try {
       const pending = reader
-        ? Promise.all([task.promise, writeUpload(request, task.id, reader)]).then(([head]) => head)
+        ? Promise.all([task.promise, writeUpload(request, task.id, reader, trace)]).then(([head]) => head)
         : task.promise
       const result = await Promise.race([pending, cancelled])
+      trace?.sent(payload)
+      trace?.headers(result)
       const empty = req.method === 'HEAD' || [204, 205, 304].includes(result.status)
       const fields = init?.[socketOptions]
         ? { headers: result.headers.flat(), trailers: [], version: result.version } : undefined
@@ -631,10 +684,12 @@ export function createFetch(request, zlib) {
       if (result.stream != null) {
         const decoders = fields ? [] : contentDecoders(responseHeaders, zlib)
         const received = decoders.length ? size => { encoded = size } : timing
-        body = receiveBody(request, result.stream, signal, received, fields, responseHeaders)
+        body = receiveBody(request, result.stream, signal, received, fields, responseHeaders, trace)
         if (decoders.length) body = decodeBody(body, decoders, zlib, signal, timing)
       } else {
         if (!empty) body = Buffer.from(result.body, 'base64')
+        trace?.receive(body)
+        trace?.finish(result.trailers)
         timing(body?.length ?? 0)
       }
       const response = new Response(body, { ...result, [networkResponse]: { type: 'basic', url: result.url } })
@@ -645,6 +700,7 @@ export function createFetch(request, zlib) {
         task.cancel()
         reader.cancel(error).catch(() => {})
       }
+      trace?.fail(error)
       if (signal.aborted || !error.code || error.code === 'EACCES') throw error
       if (init?.[socketOptions]) {
         if (error.code === 'UND_ERR_SOCKET') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })

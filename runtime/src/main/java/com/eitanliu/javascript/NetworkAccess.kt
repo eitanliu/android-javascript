@@ -24,6 +24,7 @@ import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.EventListener
 import okhttp3.ConnectionPool
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -50,6 +51,17 @@ fun Headers.httpFields() = buildJsonArray {
             add(name)
             add(value)
         }
+    }
+}
+
+/** 有订阅者时在请求发出后通知会话。无请求体时以请求头发送结束为准，不等待响应头。 */
+open class RequestProgress(private val sent: (() -> Unit)?) : EventListener() {
+    override fun requestHeadersEnd(call: Call, request: Request) {
+        if (request.body == null) sent?.invoke()
+    }
+
+    override fun requestBodyEnd(call: Call, byteCount: Long) {
+        sent?.invoke()
     }
 }
 
@@ -129,8 +141,8 @@ class NetworkAccess(
 
         suspend fun fetch(args: JsonArray) = submit(args, clients)
 
-        suspend fun fetchStream(id: Long, args: JsonArray): JsonElement {
-            if (args[3] != JsonNull) return submit(args, clients, bodies, id)
+        suspend fun fetchStream(id: Long, args: JsonArray, sent: (() -> Unit)? = null): JsonElement {
+            if (args[3] != JsonNull) return submit(args, clients, bodies, id, sent = sent)
             val length = args[2].jsonObject["content-length"]?.jsonPrimitive?.long ?: -1L
             val upload = RequestUpload(length)
             check(uploads.putIfAbsent(id, upload) == null)
@@ -168,6 +180,7 @@ class NetworkAccess(
         bodies: FetchBodies? = null,
         id: Long = 0,
         upload: RequestUpload? = null,
+        sent: (() -> Unit)? = null,
     ): JsonElement {
         val url = authorize(args)
         val method = args[1].jsonPrimitive.content
@@ -247,8 +260,9 @@ class NetworkAccess(
         }
         val attempt = if (retryDefaultTlsSite && bodies != null && url.isHttps && proxySettings == null &&
             policy?.get("identity") == null && policy?.get("groups") == null
-        ) DefaultSiteHandshake() else null
+        ) DefaultSiteHandshake(sent) else null
         val prepared = request.method(method, body).build()
+        if (sent != null) builder.eventListener(RequestProgress(sent))
         val transport = builder.build()
         val first = if (attempt == null) transport else transport.newBuilder().eventListener(attempt).build()
         val call = first.newCall(prepared)
