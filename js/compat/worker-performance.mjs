@@ -142,9 +142,82 @@ async function lifecycle(require) {
   return 'ok'
 }
 
+// 同一条消息的后续监听器仍会完成，异步失败只经子线程未捕获异常流程交付一次。
+async function rejections(require) {
+  const assert = require('node:assert/strict')
+  const { Worker } = require('node:worker_threads')
+  const source = `
+    const { parentPort, workerData: { kind, handled } } = require('node:worker_threads')
+    const failure = new TypeError('worker rejection')
+    const trace = []
+    process.on('unhandledRejection', () => {
+      parentPort.postMessage('unexpected unhandled rejection')
+      parentPort.close()
+    })
+    process.on('uncaughtExceptionMonitor', (error, origin) => trace.push(['monitor', error === failure, origin]))
+    if (handled) process.on('uncaughtException', (error, origin) => {
+      trace.push(['caught', error === failure, origin, error.code])
+      setImmediate(() => {
+        parentPort.postMessage(trace)
+        parentPort.close()
+      })
+    })
+    if (kind === 'promise') {
+      parentPort.on('message', async value => {
+        trace.push(value)
+        await Promise.resolve()
+        throw failure
+      })
+    } else if (kind === 'thenable') {
+      parentPort.onmessage = event => {
+        trace.push(event.data)
+        const result = {
+          then(fulfilled, rejected) {
+            trace.push(['then', this === result, fulfilled === undefined])
+            rejected(failure)
+          },
+        }
+        return result
+      }
+    } else {
+      parentPort.addEventListener('message', event => {
+        trace.push(event.data)
+        return { get then() { throw failure } }
+      })
+    }
+    parentPort.once('message', () => {
+      failure.code = 'E_OTHER_LISTENER'
+      trace.push('second')
+    })
+  `
+  for (const kind of ['promise', 'thenable', 'getter']) {
+    for (const handled of [false, true]) {
+      const worker = new Worker(source, { eval: true, workerData: { kind, handled } })
+      const events = []
+      const ended = new Promise(resolve => worker.once('exit', code => {
+        events.push(['exit', code])
+        resolve()
+      }))
+      worker.on('message', value => events.push(['message', value]))
+      worker.on('error', error => events.push(['error', error.name, error.message, error.code]))
+      worker.postMessage('first')
+      await ended
+      const trace = ['first']
+      if (kind === 'thenable') trace.push(['then', true, true])
+      trace.push('second', ['monitor', true, 'uncaughtException'], ['caught', true, 'uncaughtException', 'E_OTHER_LISTENER'])
+      assert.deepEqual(events, handled ? [
+        ['message', trace], ['exit', 0],
+      ] : [
+        ['error', 'TypeError', 'worker rejection', 'E_OTHER_LISTENER'], ['exit', 1],
+      ])
+    }
+  }
+  return 'ok'
+}
+
 export function workerPerformanceCases() {
   const path = 'node:worker_threads.Worker.prototype.performance'
-  return [messages, lifecycle].map(run => {
+  const cases = [messages, lifecycle].map(run => {
     const id = 'behavior/worker-performance-' + run.name
     const sourceVerificationTypes = { [path]: 'value', [path + '.eventLoopUtilization']: 'call' }
     return {
@@ -154,4 +227,20 @@ export function workerPerformanceCases() {
       source: 'return await (' + run.toString() + ')(require)',
     }
   })
+  const id = 'behavior/worker-message-rejections'
+  const verificationTypes = {
+    'node:worker_threads.Worker.prototype.postMessage': 'call',
+    'node:worker_threads.Worker.prototype.on': 'event',
+    'node:worker_threads.Worker.prototype.once': 'event',
+    'node:worker_threads.MessagePort.prototype.on': 'event',
+    'node:worker_threads.MessagePort.prototype.once': 'event',
+    'node:worker_threads.MessagePort.prototype.onmessage': 'setter',
+    'node:worker_threads.MessagePort.prototype.addEventListener': 'event',
+  }
+  const apis = Object.keys(verificationTypes)
+  cases.push({
+    id, filename: id + '.cjs', category: 'behavior', modules: ['node:worker_threads'],
+    apis, verifiedApis: apis, verificationTypes, source: 'return await (' + rejections + ')(require)',
+  })
+  return cases
 }

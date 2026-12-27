@@ -23,6 +23,9 @@ export async function secureLimit(require, capture) {
   const requests = []
   const failures = []
   const protocols = []
+  let mark
+  let closes = 0
+  server.on('close', () => { closes++ })
   server.on('session', session => sessions.push(session))
   server.on('secureConnection', socket => protocols.push(socket.alpnProtocol))
   server.on('tlsClientError', error => failures.push(error.code))
@@ -39,7 +42,10 @@ export async function secureLimit(require, capture) {
       await once(server, 'listening')
     }
     const { port } = server.address()
-    const mark = capture('node:http2.Http2SecureServer', server)
+    mark = capture('node:http2.Http2SecureServer', server)
+    assert.equal(server.listening, true)
+    assert.equal(server.unref(), server)
+    assert.equal(server.ref(), server)
     assert.equal(server.maxConnections, 0)
     const drop = once(server, 'drop')
     let remotePort
@@ -82,11 +88,17 @@ export async function secureLimit(require, capture) {
     assert.deepEqual(protocols, ['h2'])
     assert.deepEqual(failures, [])
     assert.deepEqual(requests, [['GET', '/limit', 'h2']])
-    mark('maxConnections')
+    mark('maxConnections', 'listen', 'ref', 'unref', 'getConnections')
   } finally {
     dropped?.destroy()
     client?.destroy()
     for (const session of sessions) session.destroy()
-    await new Promise(resolve => server.close(resolve))
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
   }
+  assert.equal(server.listening, false)
+  assert.equal(server.address(), null)
+  // 已关闭的 TLS 服务器允许重复异步释放，不得再次交付 close 事件。
+  assert.equal(await server[Symbol.asyncDispose](), undefined)
+  assert.equal(closes, 1)
+  mark('close', '[Symbol.asyncDispose]')
 }

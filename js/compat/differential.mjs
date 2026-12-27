@@ -59,6 +59,13 @@ const checks = {
     'node:stream/consumers.bytes': 'call',
     'node:stream/consumers.text': 'call',
   },
+  'parity-stream-late-close': {
+    'node:http2.performServerHandshake': 'call',
+    'node:http2.connect': 'call',
+    'node:stream.duplexPair': 'call',
+    'node:stream.finished': 'call',
+    'node:events.once': 'call',
+  },
   // 连接完全由测试回调接管。请求对象收到预期错误，没有建立网络连接。
   'parity-http-connections': {
     'node:http.Agent': 'constructor',

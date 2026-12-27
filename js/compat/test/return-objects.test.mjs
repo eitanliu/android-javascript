@@ -62,7 +62,14 @@ test('returnedObjectsSeparateFactoryResultsAndSingleSidedEvidence', async t => {
   assert.equal(find('node:test.TestsStream.prototype[Symbol.asyncIterator]').reference.operation, 'call')
   assert.equal(find('node:async_hooks.AsyncHook.prototype.executionAsyncId').reference.kind, 'missing')
   assert.equal(find('node:async_hooks.RunScope.prototype.dispose').reference.operation, 'call')
-  assert.equal(find('node:http2.Http2SecureServer.prototype.listen').reference.operation, undefined)
+  for (const type of ['Http2Server', 'Http2SecureServer']) {
+    const prefix = 'node:http2.' + type + '.prototype'
+    const members = report.rows.filter(row => row.id.startsWith(prefix) && row.member !== 'connections')
+    assert.ok(members.length > 0)
+    for (const row of members) assert.ok(row.reference.operation, row.id)
+    assert.equal(find(prefix + '.listen').reference.operation, 'call')
+    assert.equal(find(prefix + '.connections').reference.kind, 'missing')
+  }
   const secure = find('node:http2.Http2SecureServer.prototype.maxConnections')
   assert.equal(secure.mode, 'http2-limit-loopback')
   assert.equal(secure.reference.placement, 'own')
@@ -79,7 +86,13 @@ test('secureLimitDoesNotRepeatTheFactory', async t => {
   t.after(() => rm(directory, { recursive: true, force: true }))
   const sample = returnedObjectCases().find(item => item.id === 'behavior/returned-secure-limit')
   const result = { id: sample.id, status: 'pass', returnType: 'object', exitCode: 0 }
-  const data = { [sample.apis[0]]: { kind: 'value', placement: 'own', enumerable: true, writable: true, configurable: true } }
+  const data = Object.fromEntries(sample.apis.map(id => {
+    const field = id.endsWith('.maxConnections')
+    return [id, {
+      kind: field ? 'value' : 'method', placement: field ? 'own' : 'prototype',
+      enumerable: true, writable: true, configurable: true,
+    }]
+  }))
   const report = await writeReturnedObjects(directory, {
     tests: [sample],
     referenceResults: [{ ...result, value: JSON.stringify(data) }],
