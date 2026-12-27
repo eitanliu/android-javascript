@@ -1,9 +1,9 @@
 import { build } from 'esbuild'
 import { asyncWrapProviders } from 'node:async_hooks'
-import { copyFile, readFile, readdir, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { METHODS, STATUS_CODES } from 'node:http'
 import { constants as http2Constants, getDefaultSettings } from 'node:http2'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { kStringMaxLength } from 'node:buffer'
 import { getSystemErrorMap, inspect } from 'node:util'
 import { constants as cryptoConstants } from 'node:crypto'
@@ -27,7 +27,23 @@ const target = { version: process.version, node: process.versions.node, release:
 // 仅打包与架构无关的事件阶段和无扩展名文件格式编号。
 const { trace, internal } = process.binding('constants')
 const output = join(process.argv[2] ?? '../build/javascript-test', 'javascript', page ? 'webview' : 'runtime')
-const result = await build({
+const notices = []
+
+// 源码里的许可声明可能不在包级 LICENSE 中。交给 esbuild 提取，随现有 NOTICE.txt 一起发布。
+async function buildScript(options) {
+  const result = await build({ ...options, legalComments: 'external', write: false })
+  for (const file of result.outputFiles) {
+    if (file.path.endsWith('.LEGAL.txt')) {
+      notices.push(basename(options.outfile) + '\n' + file.text.trimEnd())
+    } else {
+      await writeFile(file.path, file.contents)
+    }
+  }
+  return result.metafile
+}
+
+await mkdir(output, { recursive: true })
+const metafile = await buildScript({
   entryPoints: [page ? 'src/execute.js' : 'src/index.js'],
   globalName: page ? 'scriptBody' : undefined,
   outfile: output + '/bootstrap.js',
@@ -181,13 +197,12 @@ const result = await build({
 
 // 只收集实际进入运行库的依赖，不把开发工具打包到 AAR。
 const packages = new Set()
-for (const input of Object.keys(result.metafile.inputs)) {
+for (const input of Object.keys(metafile.inputs)) {
   if (input.startsWith('node_modules/')) {
     const { dir } = /^(?<dir>.*node_modules\/(?:@[^/]+\/)?[^/]+)/.exec(input).groups
     packages.add(dir)
   }
 }
-const notices = []
 for (const dir of [...packages].sort()) {
   const { name, version, license: identifier } = JSON.parse(await readFile(dir + '/package.json', 'utf8'))
   const license = (await readdir(dir)).find(file => /^licen[sc]e\b/i.test(file))
@@ -227,7 +242,7 @@ if (!page) {
   // 引导代码与二进制分开，未打开数据库的会话不需要读取或运行 SQLite。
   const pkg = 'node_modules/@sqlite.org/sqlite-wasm'
   const { name, version } = JSON.parse(await readFile(pkg + '/package.json', 'utf8'))
-  await build({
+  await buildScript({
     entryPoints: [pkg + '/dist/index.mjs'],
     outfile: output + '/sqlite3.js',
     bundle: true,

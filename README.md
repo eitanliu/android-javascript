@@ -100,6 +100,8 @@ runtime.openSession(options).use { session ->
 node js/bundle.mjs /path/to/project/src/main.ts /path/to/output/main.cjs
 ```
 
+打包时提取的许可注释随运行库各自的 `NOTICE.txt` 发布。独立打包命令将许可注释写入输出文件旁的 `main.cjs.LEGAL.txt`，分发时请一并保留。示例直接复制的 npm 文件保持原样。
+
 运行期文件与网络均默认关闭。文件绝对路径以授权的私有目录为根，不能越过该目录。文件读写和 HTTP 正文不设固定字节配额。文件流、`fetch`、`node:http` 和 `node:https` 支持分段读写。网络按协议、主机、端口匹配，不自动跟随重定向。脚本联网需要应用具有 INTERNET 权限、宿主显式授予 NetworkAccess，并遵守 Android 网络安全策略。
 
 使用 `FileAccess` 时，可识别的同步调用会在脚本执行前自动转换。下例每次读取宿主授权目录中的真实文件，脚本可直接使用返回值或捕获读取错误。

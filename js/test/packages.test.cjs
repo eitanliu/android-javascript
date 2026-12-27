@@ -1,6 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const { tmpdir } = require('node:os')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const sandbox = require('./sandbox.cjs')
@@ -146,6 +147,20 @@ test('bundleEsm', async () => {
   execFileSync(process.execPath, ['bundle.mjs', 'test/entry.ts', out])
   const run = await sandbox({ 'entry.cjs': fs.readFileSync(out, 'utf8') })
   assert.equal(await run("require('./entry').default"), '60000')
+})
+
+// 预打包只将许可注释移到旁边的文本文件，保留内容像注释的字符串。
+test('bundleExternalizesLicenseComments', t => {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'bundle-license-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const entry = path.join(dir, 'input.js')
+  const out = path.join(dir, 'output.cjs')
+  const literal = '/*! @license string value */'
+  fs.writeFileSync(entry, `/*! @license source notice */\nmodule.exports = ${JSON.stringify(literal)}`)
+  execFileSync(process.execPath, ['bundle.mjs', entry, out])
+  assert.doesNotMatch(fs.readFileSync(out, 'utf8'), /source notice|\.LEGAL\.txt/)
+  assert.match(fs.readFileSync(out + '.LEGAL.txt', 'utf8'), /@license source notice/)
+  assert.equal(require(out), literal)
 })
 
 // 验证 require.main、父子关系、缓存与基于文件地址的 createRequire。
