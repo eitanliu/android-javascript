@@ -742,7 +742,7 @@ async function writeUpload(request, id, reader, trace) {
 }
 
 export function createFetch(request, zlib) {
-  return async function fetch(input, init = undefined) {
+  async function execute(input, init) {
     const req = new Request(input, init)
     const signal = req.signal
     signal.throwIfAborted()
@@ -845,4 +845,9 @@ export function createFetch(request, zlib) {
       signal.removeEventListener('abort', abort)
     }
   }
+  // 公开入口是普通函数。直接交还请求的 Promise，参数转换失败也由异步实现拒绝。
+  function fetch(input, init = undefined) {
+    return execute(input, init)
+  }
+  return Object.defineProperty(fetch, 'name', { value: 'fetch' })
 }

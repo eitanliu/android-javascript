@@ -187,8 +187,14 @@ export class MockTimers {
     const clear = 'clear' + name.slice(3)
     const cancel = timer => this.#clear(timer)
     const timers = globalThis.require('node:timers')
+    // 替身仍不可构造。模拟时钟下模块与全局的 setImmediate 绑定不同，但公开名称相同。
+    const moduleStart = immediate ? start.bind(this) : start
+    const label = immediate ? 'bound #setImmediate' : 'bound #createTimer'
+    Object.defineProperty(start, 'name', { value: label })
+    if (immediate) Object.defineProperty(moduleStart, 'name', { value: label })
+    Object.defineProperty(cancel, 'name', { value: 'bound #clearTimer' })
     this.#replace(globalThis, name, start)
-    this.#replace(timers, name, immediate ? start.bind(this) : start)
+    this.#replace(timers, name, moduleStart)
     this.#replace(globalThis, clear, cancel)
     this.#replace(timers, clear, cancel)
     // 原有异步迭代器按首次 next 时的全局 setInterval 排队，保留其取消与积压处理。

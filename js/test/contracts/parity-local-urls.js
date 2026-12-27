@@ -3,6 +3,19 @@ const { resolveObjectURL } = require('node:buffer')
 const { URL } = require('node:url')
 const failure = error => error instanceof TypeError && error.message === 'fetch failed' && error.cause instanceof Error
 
+// 公开函数可作构造调用，仍然返回请求的 Promise。输入转换异常不可同步抛出。
+assert.equal(fetch.name, 'fetch')
+assert.equal(fetch.length, 1)
+assert.equal(Object.getPrototypeOf(fetch), Function.prototype)
+assert.equal(Symbol.toStringTag in fetch, false)
+assert.equal(fetch.prototype.constructor, fetch)
+const pending = new fetch('data:,constructed')
+assert.ok(pending instanceof Promise)
+assert.equal(await (await pending).text(), 'constructed')
+const invalid = fetch('invalid')
+assert.ok(invalid instanceof Promise)
+await assert.rejects(invalid, TypeError)
+
 // 内嵌数据直接还原百分号编码的字节，不能用表单解码或先当作 UTF-8 文本。
 for (const [input, mime, hex] of [
   ['data:,', 'text/plain;charset=US-ASCII', ''],

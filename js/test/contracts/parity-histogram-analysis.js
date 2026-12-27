@@ -120,4 +120,33 @@ assert.equal(monitor.disable(), false)
   assert.equal(timing.count, monitor.count)
   assert.equal(timing.enable, undefined)
 }
+
+// 窗口方法来自共享原型，提取后按调用时的实际接收者记录与重置。
+{
+  const { createSlidingWindowHistogram } = require('node:perf_hooks')
+  const options = { chunks: 1, recordsPerChunk: 2 }
+  const first = createSlidingWindowHistogram(options)
+  const second = createSlidingWindowHistogram(options)
+  assert.equal(first.constructor.name, 'SlidingWindowHistogram')
+  assert.throws(() => new first.constructor(), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
+  assert.deepEqual(Object.keys(first), [])
+  for (const key of ['record', 'snapshot', 'reset']) {
+    const method = first[key]
+    assert.equal(method, second[key])
+    assert.equal(Object.hasOwn(first.constructor.prototype, key), true)
+    assert.throws(() => method(), TypeError)
+    assert.throws(() => method.call({}), { code: 'ERR_INVALID_THIS' })
+  }
+  const { record, snapshot, reset } = first
+  record.call(second, 1)
+  record.call(second, 2)
+  const prior = snapshot.call(second)
+  record.call(second, 3)
+  assert.equal(prior.count, 2)
+  assert.equal(second.snapshot().count, 1)
+  assert.equal(second.snapshot().min, 3)
+  assert.equal(first.snapshot().count, 0)
+  reset.call(second)
+  assert.equal(second.snapshot().count, 0)
+}
 'ok'

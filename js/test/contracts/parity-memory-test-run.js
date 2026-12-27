@@ -53,6 +53,75 @@ try {
   assert.match(text, /not ok 3 - pending # TODO unfinished/)
   assert.match(text, /    ok 1 - nested/)
   assert.match(text, /1\.\.4\n# tests 4/)
+
+  // 用真实套件和两个测试接收者核对原型、方法提取、断言隔离与清理时序。
+  const contexts = path.resolve(directory, 'contexts.cjs')
+  fs.writeFileSync(contexts, `
+    const assert = require('node:assert/strict')
+    const { test, suite } = require('node:test')
+    function check(value, name) {
+      const Type = value.constructor
+      const proto = Object.getPrototypeOf(value)
+      assert.equal(Type.name, name)
+      assert.equal(Type.length, 1)
+      assert.equal(Object.getPrototypeOf(proto), Object.prototype)
+      assert.deepEqual(Object.keys(value), [])
+      assert.ok(new Type() instanceof Type)
+      assert.throws(() => Type(), TypeError)
+      assert.equal(value.filePath, __filename)
+      assert.equal(value.signal.aborted, false)
+      assert.equal(value.attempt, 0)
+      const descriptor = Object.getOwnPropertyDescriptor(proto, 'name')
+      assert.equal(descriptor.enumerable, false)
+      assert.equal(descriptor.set, undefined)
+      assert.equal(descriptor.get.call(value), value.name)
+      assert.throws(() => descriptor.get.call({}), TypeError)
+      const { diagnostic } = value
+      assert.throws(() => diagnostic('invalid'), TypeError)
+      diagnostic.call(value, 'ready')
+    }
+    suite('receiver', s => {
+      check(s, 'SuiteContext')
+      assert.equal(s.name, 'receiver')
+      assert.equal('test' in s, false)
+      let previous
+      test('first', async t => {
+        check(t, 'TestContext')
+        assert.equal(t.fullName, 'receiver > first')
+        assert.equal(t.passed, false)
+        assert.equal(t.assert, t.assert)
+        assert.equal(t.mock, t.mock)
+        const { after, waitFor } = t
+        assert.throws(() => after(() => {}), TypeError)
+        after.call(t, () => assert.equal(t.passed, true))
+        assert.throws(() => waitFor(1), { code: 'ERR_INVALID_ARG_TYPE' })
+        assert.throws(() => waitFor(() => {}, { interval: -1 }), { code: 'ERR_OUT_OF_RANGE' })
+        let calls = 0
+        assert.equal(await waitFor(() => {
+          if (++calls === 1) throw Error('retry')
+          return 42
+        }, { interval: 1 }), 42)
+        await assert.rejects(waitFor(() => new Promise(() => {}), { timeout: 5 }), /waitFor\\(\\) timed out/)
+        previous = t
+      })
+      test('second', t => {
+        assert.equal(previous.passed, true)
+        assert.equal(previous.signal.aborted, true)
+        assert.equal(previous.after, t.after)
+        assert.notEqual(previous.assert, t.assert)
+        const descriptor = Object.getOwnPropertyDescriptor(t.constructor.prototype, 'name')
+        assert.equal(descriptor.get.call(previous), 'first')
+        assert.equal(descriptor.get.call(t), 'second')
+        assert.throws(() => descriptor.get.call(s), TypeError)
+      })
+    })
+  `)
+  const names = []
+  for await (const { type, data } of run({ files: [contexts], isolation: 'none' })) {
+    if (type === 'test:fail') throw data.details.error
+    if (type === 'test:pass') names.push(data.name)
+  }
+  assert.deepEqual(names, ['first', 'second', 'receiver'])
 } finally {
   fs.rmSync(directory, { recursive: true, force: true })
 }

@@ -4,6 +4,7 @@ const timers = require('node:timers')
 const promised = require('node:timers/promises')
 const clock = mock.timers
 const original = { Date, setTimeout, setInterval, setImmediate, wait: promised.setTimeout, abort: AbortSignal.timeout }
+const registrations = { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate }
 assert.equal(clock, mock.timers)
 assert.throws(() => clock.tick(), { code: 'ERR_INVALID_STATE' })
 assert.throws(() => clock.enable({ apis: ['unsupported'] }), { code: 'ERR_INVALID_ARG_VALUE' })
@@ -29,6 +30,17 @@ try {
 // 重复定时器补齐已到期的次数，回调内注销不影响同一时刻的其他句柄。
 clock.enable()
 try {
+  // 启用模拟时钟才会替换为不可构造的绑定函数。复原后仍应使用原有函数和原型。
+  for (const name of Object.keys(registrations)) {
+    const method = globalThis[name]
+    const expected = name.startsWith('clear') ? 'bound #clearTimer' :
+      name === 'setImmediate' ? 'bound #setImmediate' : 'bound #createTimer'
+    assert.equal(method.name, expected)
+    assert.equal(timers[name].name, expected)
+    assert.equal(method === timers[name], name !== 'setImmediate')
+    assert.equal(Object.hasOwn(method, 'prototype'), false)
+    assert.throws(() => new method(() => {}, 1), TypeError)
+  }
   const calls = []
   const record = label => calls.push([label, Date.now()])
   const canceled = timers.setTimeout(record, 1, 'canceled')
@@ -78,6 +90,11 @@ try {
   setTimeout(() => assert.fail('timer survived reset'), 1)
 } finally {
   mock.reset()
+}
+for (const [name, method] of Object.entries(registrations)) {
+  assert.equal(globalThis[name], method)
+  assert.equal(timers[name], method)
+  assert.equal(method.prototype.constructor, method)
 }
 assert.equal(Date, original.Date)
 assert.equal(setTimeout, original.setTimeout)

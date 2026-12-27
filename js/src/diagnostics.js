@@ -396,6 +396,57 @@ function positiveInteger(name, value, maximum = Number.MAX_SAFE_INTEGER) {
   }
 }
 
+const windows = new WeakMap()
+const windowToken = Symbol()
+
+function windowState(value) {
+  if (value == null) throw new TypeError('Missing histogram receiver')
+  const state = windows.get(value)
+  if (!state) invalidReceiver('SlidingWindowHistogram')
+  return state
+}
+
+function rotateWindow(state) {
+  const { chunkDuration, recordsPerChunk, index, start, buckets, chunks } = state
+  const id = chunkDuration !== undefined
+    ? Math.floor((now() - start) / chunkDuration)
+    : Math.floor(Math.max(index - 1, 0) / recordsPerChunk)
+  for (const key of buckets.keys()) if (key <= id - chunks) buckets.delete(key)
+  return id
+}
+
+class SlidingWindowHistogram {
+  constructor(token = undefined, options) {
+    if (token !== windowToken) fail('ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor')
+    windows.set(this, { ...options, buckets: new Map(), index: 0, start: now() })
+  }
+  record(n) {
+    const state = windowState(this)
+    if (typeof n === 'bigint') {
+      if (n < 1n || n > 2n ** 63n - 1n) throw failure(RangeError, 'ERR_OUT_OF_RANGE', 'value is out of range')
+    } else positiveInteger('val', n)
+    state.index++
+    const id = rotateWindow(state)
+    if (!state.buckets.has(id)) state.buckets.set(id, [])
+    state.buckets.get(id).push(n)
+  }
+  snapshot() {
+    const state = windowState(this)
+    rotateWindow(state)
+    const histogram = createHistogram(state.settings)
+    for (const bucket of state.buckets.values()) for (const n of bucket) histogram.record(n)
+    return histogram.snapshot()
+  }
+  reset() {
+    const state = windowState(this)
+    state.buckets.clear()
+    state.index = 0
+    state.start = now()
+  }
+}
+
+constructorNames({ SlidingWindowHistogram })
+
 function createSlidingWindowHistogram(options) {
   checkOptions(options)
   const { chunks, recordsPerChunk, chunkDuration } = options
@@ -412,36 +463,7 @@ function createSlidingWindowHistogram(options) {
   const settings = { lowest, highest, figures }
   // 构造时校验窗口精度与范围。各快照使用独立计数，避免重置代数干扰 diff。
   createHistogram(settings)
-  const buckets = new Map()
-  let index = 0
-  let start = now()
-  function rotate() {
-    const id = byTime ? Math.floor((now() - start) / chunkDuration) : Math.floor(Math.max(index - 1, 0) / recordsPerChunk)
-    for (const key of buckets.keys()) if (key <= id - chunks) buckets.delete(key)
-    return id
-  }
-  return {
-    record(n) {
-      if (typeof n === 'bigint') {
-        if (n < 1n || n > 2n ** 63n - 1n) throw failure(RangeError, 'ERR_OUT_OF_RANGE', 'value is out of range')
-      } else positiveInteger('val', n)
-      index++
-      const id = rotate()
-      if (!buckets.has(id)) buckets.set(id, [])
-      buckets.get(id).push(n)
-    },
-    snapshot() {
-      rotate()
-      const histogram = createHistogram(settings)
-      for (const bucket of buckets.values()) for (const n of bucket) histogram.record(n)
-      return histogram.snapshot()
-    },
-    reset() {
-      buckets.clear()
-      index = 0
-      start = now()
-    },
-  }
+  return new SlidingWindowHistogram(windowToken, { chunks, recordsPerChunk, chunkDuration, settings })
 }
 
 function monitorEventLoopDelay(options = {}) {

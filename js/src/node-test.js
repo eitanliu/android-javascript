@@ -1,7 +1,7 @@
 import { assert } from './assertions'
 import { operationTarget } from './host-sync'
 import { invalidArgumentType } from './platform-operations'
-import { lazy } from './properties'
+import { constructorNames, lazy } from './properties'
 import { ResourceReference } from './resources'
 import { mockAssertions, MockTracker } from './test-mock'
 import { runFiles } from './test-run'
@@ -63,64 +63,125 @@ function registerHook(group, name, fn, options = {}) {
   group[name].push({ fn, options })
 }
 
-function createContext(group) {
-  let methods
-  const context = {
-    name: group.name,
-    fullName: group.fullName,
-    filePath: group.parent?.file ?? group.parent?.context?.filePath ?? process.argv[1],
-    attempt: 0,
-    get passed() { return group.passed },
-    get signal() { return group.controller.signal },
-    diagnostic(message) {
-      if (group.report) group.messages.push(String(message))
-      else write(group.depth + 1, '# ' + message)
-    },
-    log(...messages) {
-      if (group.report) {
-        const [message, data] = messages
-        group.report.send('test:log', { ...group.info, message, data })
-      } else this.diagnostic(messages.join(' '))
-    },
+function diagnostic(group, message) {
+  if (group.report) group.messages.push(String(message))
+  else write(group.depth + 1, '# ' + message)
+}
+
+function log(group, message, data) {
+  if (group.report) group.report.send('test:log', { ...group.info, message, data })
+  else diagnostic(group, data === undefined ? message : message + ' ' + data)
+}
+
+// 两种上下文各有独立原型，方法从调用时的接收者取所属测试，断言表只在同一实例内复用。
+class SuiteContext {
+  #suite
+  constructor(suite) {
+    this.#suite = suite
   }
-  if (group.suite) return context
-  Object.defineProperties(context, Object.getOwnPropertyDescriptors({
-    get error() { return group.error },
-    get mock() { return group.mock ??= new MockTracker() },
-    get tags() { return group.tags },
-    get workerId() { return Number(process.env.NODE_TEST_WORKER_ID) || undefined },
-    runOnly(value) { group.runOnlySubtests = !!value },
-    skip(reason) { group.options.skip = reason || true },
-    todo(reason) { group.options.todo = reason || true },
-    plan(count) {
-      if (!Number.isSafeInteger(count) || count < 0) {
-        throw Object.assign(new RangeError('Invalid plan'), { code: 'ERR_OUT_OF_RANGE' })
+  get signal() { return this.#suite.signal }
+  get name() { return this.#suite.name }
+  get filePath() { return this.#suite.entryFile }
+  get fullName() { return this.#suite.fullName }
+  get passed() { return this.#suite.passed }
+  get attempt() { return this.#suite.attempt ?? 0 }
+  diagnostic(message) {
+    diagnostic(this.#suite, message)
+  }
+  log(message, data) {
+    log(this.#suite, message, data)
+  }
+}
+
+class TestContext {
+  #test
+  #assertions
+  constructor(test) {
+    this.#test = test
+  }
+  get signal() { return this.#test.signal }
+  get name() { return this.#test.name }
+  get filePath() { return this.#test.entryFile }
+  get fullName() { return this.#test.fullName }
+  get error() { return this.#test.error }
+  get passed() { return this.#test.passed }
+  get attempt() { return this.#test.attempt ?? 0 }
+  get tags() { return this.#test.tags }
+  get workerId() { return Number(process.env.NODE_TEST_WORKER_ID) || undefined }
+  diagnostic(message) {
+    diagnostic(this.#test, message)
+  }
+  log(message, data) {
+    log(this.#test, message, data)
+  }
+  plan(count) {
+    if (this.#test.plan !== undefined) throw failure('ERR_TEST_FAILURE', 'cannot set plan more than once')
+    if (typeof count !== 'number') invalidArgumentType('count', 'of type number', count)
+    if (!Number.isInteger(count) || count < 0 || count > 0xffffffff) {
+      throw Object.assign(new RangeError('Invalid plan'), { code: 'ERR_OUT_OF_RANGE' })
+    }
+    this.#test.plan = count
+  }
+  get assert() {
+    return this.#assertions ??= contextAssertions(this.#test, this)
+  }
+  get mock() {
+    return this.#test.mock ??= new MockTracker()
+  }
+  runOnly(value) { this.#test.runOnlySubtests = !!value }
+  skip(reason) { this.#test.options.skip = reason || true }
+  todo(reason) { this.#test.options.todo = reason || true }
+  test(name, options, fn) {
+    this.#test.checks++
+    return register(this.#test, false, undefined, name, options, fn)
+  }
+  before(fn, options) { registerHook(this.#test, 'before', fn, options) }
+  after(fn, options) { registerHook(this.#test, 'after', fn, options) }
+  beforeEach(fn, options) { registerHook(this.#test, 'beforeEach', fn, options) }
+  afterEach(fn, options) { registerHook(this.#test, 'afterEach', fn, options) }
+
+  // waitFor 可独立提取。超时与单次异步调用并行，即使条件一直未决也能按期拒绝。
+  waitFor(condition, options = {}) {
+    if (typeof condition !== 'function') invalidArgumentType('condition', 'of type function', condition)
+    if (!options || typeof options !== 'object' || Array.isArray(options)) invalidArgumentType('options', 'of type object', options)
+    const { interval = 50, timeout = 1000 } = options
+    for (const [key, value] of Object.entries({ interval, timeout })) {
+      if (typeof value !== 'number') invalidArgumentType('options.' + key, 'of type number', value)
+      if (!(value >= 0 && value <= 2147483647)) {
+        throw Object.assign(new RangeError('The value of "options.' + key +
+          '" is out of range. It must be >= 0 && <= 2147483647. Received ' + value), { code: 'ERR_OUT_OF_RANGE' })
       }
-      if (group.plan !== undefined) throw failure('ERR_INVALID_STATE', 'Plan already set')
-      group.plan = count
-    },
-    get assert() { return methods ??= contextAssertions(group, context) },
-    test(name, options, fn) {
-      group.checks++
-      return register(group, false, undefined, name, options, fn)
-    },
-    async waitFor(condition, { interval = 50, timeout = 1000 } = {}) {
-      const start = Date.now()
-      for (;;) {
-        if (context.signal.aborted) throw context.signal.reason
-        try {
-          return await operationTarget.awaited(condition)()
-        } catch (error) {
-          if (Date.now() - start >= timeout) {
-            throw Object.assign(failure('ERR_TEST_FAILURE', 'Condition was not met before timeout'), { cause: error })
-          }
-          await new Promise(resolve => setTimeout(resolve, interval))
-        }
+    }
+    const result = Promise.withResolvers()
+    let pending
+    let reason
+    let completed = false
+    const deadline = setTimeout(() => {
+      completed = true
+      clearTimeout(pending)
+      result.reject(new Error('waitFor() timed out', reason))
+    }, timeout)
+    async function poll() {
+      try {
+        const value = await operationTarget.awaited(condition)()
+        clearTimeout(deadline)
+        result.resolve(value)
+      } catch (cause) {
+        reason = { cause }
+        if (!completed) pending = setTimeout(poll, interval)
       }
-    },
-  }))
-  for (const name of hookNames) context[name] = (fn, options) => registerHook(group, name, fn, options)
-  return context
+    }
+    poll()
+    return result.promise
+  }
+}
+
+constructorNames({ SuiteContext, TestContext })
+
+function createContext(group) {
+  group.signal = group.controller.signal
+  group.entryFile = group.parent?.file ?? group.parent?.context?.filePath ?? process.argv[1]
+  return group.suite ? new SuiteContext(group) : new TestContext(group)
 }
 
 // 在上下文首次读取 assert 时绑定当前断言。后续重新注册只影响尚未取过断言表的上下文。

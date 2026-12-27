@@ -2,6 +2,7 @@ import { uncaught } from './session-process'
 import { beginTurn, endTurn } from './diagnostics'
 import { ResourceReference } from './resources'
 import { ownedResource } from './async-hooks'
+import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 
 export function connect(port) {
@@ -158,8 +159,8 @@ export function installTimers(request) {
     if (!state.resource) {
       state.resource = ownedResource(state.type, handle)
       state.id = state.resource.asyncId()
-      state.reference.start()
     }
+    state.reference.start()
     const task = state.task = request('delay', [Math.trunc(state.delay)])
     task.promise.then(() => {
       if (state.task !== task) return
@@ -210,85 +211,117 @@ export function installTimers(request) {
     clear(byId ? handles.get(String(value)) : value, 'Timeout')
   }
 
-  class Timer {
-    constructor(type, repeat, fn, delay, args) {
-      if (typeof fn !== 'function') {
-        throw Object.assign(new TypeError('Expected a callback'), { code: 'ERR_INVALID_ARG_TYPE' })
-      }
-      const ms = duration(delay)
-      if (type === 'Timeout') {
-        this._idleTimeout = ms
-        this._repeat = repeat ? ms : null
-        this._onTimeout = fn
-      } else this._onImmediate = fn
-      if (globalThis.process?.domain) this.domain = process.domain
-      const state = {
-        type, args, delay: ms,
-        reference: new ResourceReference(type), referenced: true,
-      }
-      timers.set(this, state)
-      schedule(this, state)
-    }
-    ref() {
-      const state = timers.get(this)
-      if (state.finished) return this
-      state.referenced = true
-      state.reference.ref()
-      return this
-    }
-    unref() {
-      const state = timers.get(this)
-      state.referenced = false
-      state.reference.unref()
-      return this
-    }
-    hasRef() {
-      return timers.get(this).referenced
-    }
+  function initialize(handle, type, args, delay, referenced) {
+    if (globalThis.process?.domain) handle.domain = process.domain
+    const reference = new ResourceReference(type)
+    if (!referenced) reference.unref()
+    const state = { type, args: args ?? [], delay, reference, referenced }
+    timers.set(handle, state)
+    state.resource = ownedResource(type, handle)
+    state.id = state.resource.asyncId()
+    return state
   }
 
-  class Timeout extends Timer {
-    constructor(repeat, fn, delay, args) {
-      super('Timeout', repeat, fn, delay, args)
+  function setReferenced(handle, value) {
+    const state = timers.get(handle)
+    if (!state.finished && !!state.referenced !== value) {
+      state.referenced = value
+      if (value) state.reference.ref()
+      else state.reference.unref()
+    }
+    return handle
+  }
+
+  // 直接构造 Timeout 只创建计时资源，由公开工厂或 refresh 启动。
+  class Timeout {
+    constructor(fn, delay, args, repeat, referenced) {
+      const ms = duration(delay)
+      this._idleTimeout = ms
+      this._repeat = repeat ? ms : null
+      this._onTimeout = fn
+      this._destroyed = false
+      initialize(this, 'Timeout', args, ms, referenced)
     }
     refresh() {
       const state = timers.get(this)
       if (!state.cleared) schedule(this, state)
       return this
     }
-    close() {
-      clear(this, 'Timeout')
-      return this
+    unref() {
+      return setReferenced(this, false)
     }
-    [Symbol.dispose]() {
-      clear(this, 'Timeout')
+    ref() {
+      return setReferenced(this, true)
     }
-    [Symbol.toPrimitive]() {
-      // 只有实际发生过原始值转换的活跃句柄才能按数字或原样的十进制字符串清除。
-      const state = timers.get(this)
-      if (state.resource) handles.set(String(state.id), this)
-      return state.id
+    hasRef() {
+      return timers.get(this).referenced
     }
   }
+  Timeout.prototype.close = function () {
+    clear(this, 'Timeout')
+    return this
+  }
+  Timeout.prototype[Symbol.dispose] = function () {
+    clear(this, 'Timeout')
+  }
+  Timeout.prototype[Symbol.toPrimitive] = function () {
+    // 只有实际发生过原始值转换的活跃句柄才能按数字或原样的十进制字符串清除。
+    const state = timers.get(this)
+    if (state.resource) handles.set(String(state.id), this)
+    return state.id
+  }
 
-  class Immediate extends Timer {
+  class Immediate {
     constructor(fn, args) {
-      super('Immediate', false, fn, 1, args)
+      this._onImmediate = fn
+      this._destroyed = false
+      schedule(this, initialize(this, 'Immediate', args, 1, true))
     }
-    [Symbol.dispose]() {
-      clear(this, 'Immediate')
+    ref() {
+      return setReferenced(this, true)
     }
+    unref() {
+      return setReferenced(this, false)
+    }
+    hasRef() {
+      return !!timers.get(this).referenced
+    }
+  }
+  Immediate.prototype[Symbol.dispose] = function () {
+    clear(this, 'Immediate')
+  }
+
+  function timeout(fn, ms, args, repeat) {
+    if (typeof fn !== 'function') invalidArgumentType('callback', 'of type function', fn)
+    const handle = new Timeout(fn, ms, args, repeat, true)
+    schedule(handle, timers.get(handle))
+    return handle
   }
 
   constructorNames({ Timeout, Immediate })
+  // 这些全局入口在 Node 中是可构造的普通函数。注册返回调度句柄，清理保持隐式返回值。
   const api = {
-    setTimeout: (fn, delay, ...args) => new Timeout(false, fn, delay, args),
-    setInterval: (fn, delay, ...args) => new Timeout(true, fn, delay, args),
-    setImmediate: (fn, ...args) => new Immediate(fn, args),
-    clearTimeout: value => clearTimer(value),
-    clearInterval: value => clearTimer(value),
-    clearImmediate: value => clear(value, 'Immediate'),
+    setTimeout: function (fn, delay, ...args) {
+      return timeout(fn, delay, args, false)
+    },
+    setInterval: function (fn, delay, ...args) {
+      return timeout(fn, delay, args, true)
+    },
+    setImmediate: function (fn, ...args) {
+      if (typeof fn !== 'function') invalidArgumentType('callback', 'of type function', fn)
+      return new Immediate(fn, args)
+    },
+    clearTimeout: function (value) {
+      clearTimer(value)
+    },
+    clearInterval: function (value) {
+      clearTimer(value)
+    },
+    clearImmediate: function (value) {
+      clear(value, 'Immediate')
+    },
   }
+  constructorNames(api)
   Object.assign(globalThis, api)
   return api
 }
