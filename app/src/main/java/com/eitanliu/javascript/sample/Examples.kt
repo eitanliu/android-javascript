@@ -146,7 +146,7 @@ enum class Example(val title: Int, val hint: Int, val code: String) {
     }
 }
 
-suspend fun piModules(context: Context) = NodeProject.load(context.assets, "pi-ai")
+suspend fun piModules(context: Context) = PiVersions(context).current().modules(context, "pi-ai")
 
 /** 挂起凭据与实际日志一起保留。前一次中断时优先恢复原任务，不再提交相同计算。 */
 private suspend fun runDurable(

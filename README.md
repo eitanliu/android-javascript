@@ -231,6 +231,8 @@ Gecko 提供页面与 DOM，不实现 AndroidX JavaScriptEngine 的独立沙箱�
 
 ### Pi AI 示例
 
+打开「Pi AI → 示例菜单 → Pi 版本」，选择官方 npm 版本后点击「下载并编译」。应用在本机安装 Pi AI、Durable、Roam 和依赖，验证启动后统一切换。已有版本可离线切换，也可随时选回内置版。详见[应用内更新和项目编译](docs/PI_UPDATE.md)。
+
 在「Pi AI」点击「连接设置」，选择协议并填写 Base URL、API Key 和模型。普通对话、Durable 和 Roam 共用一份连接配置，重启后自动恢复。保存和清除时同步更新应用私有的 Android 偏好和 Roam 的 `models.json`。两处密钥均未额外加密。进入「在线对话」发送消息，或用「工具示例」查看乘法调用和结果回传。「运行」执行无需密钥的离线示例。
 
 在「Pi AI」的示例菜单选择「Pi Durable」提交消息并读取助手记录，选择「挂起与恢复」或「SQLite 恢复」在新会话中接续工具任务，选择「Code Mode」在默认 Worker 的内置 QuickJS 沙箱中执行可编辑代码。普通对话、Durable 日志、SQLite 和 Code Mode 状态默认保存到磁盘。点击「磁盘」可切换到共用的临时内存卷。切回磁盘时恢复原记录，临时数据随之释放。进入「Durable 对话」可用同一份连接配置测试真实模型、流式回复和嵌套工具。原生 Node.js 与 Android 双向恢复及复测命令见 [Pi Durable 接入说明](docs/PI_AI.md)。

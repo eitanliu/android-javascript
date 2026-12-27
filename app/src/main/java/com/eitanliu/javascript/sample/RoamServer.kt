@@ -7,7 +7,6 @@ import com.eitanliu.javascript.JavaScriptSession
 import com.eitanliu.javascript.ListenEndpoint
 import com.eitanliu.javascript.NetworkAccess
 import com.eitanliu.javascript.NodeCommands
-import com.eitanliu.javascript.NodeProject
 import com.eitanliu.javascript.NodeStorage
 import com.eitanliu.javascript.ProcessAccess
 import com.eitanliu.javascript.ScriptCommand
@@ -15,7 +14,6 @@ import com.eitanliu.javascript.SessionOptions
 import com.eitanliu.javascript.SocketAccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
@@ -37,21 +35,15 @@ class RoamServer private constructor(
             storage: File = File(context.noBackupFilesDir, "pi/roam"),
             files: NodeStorage = NodeStorage.Disk,
             workspace: File? = null,
+            release: PiRelease? = null,
             onConsole: (String) -> Unit = {},
         ): RoamServer {
             val profile = settings.synchronize().takeIf { it.model.isNotBlank() }
             val home = workspace ?: Workspace.directory(context)
             val network = profile?.network() ?: NetworkAccess(emptySet())
-            val assets = context.assets
-            val modules = NodeProject.load(assets, "pi-roam/modules") as NodeProject.Sources
-            withContext(Dispatchers.IO) {
-                val index = assets.open("pi-roam/resources.json").bufferedReader().use { it.readText() }
-                for (entry in Json.parseToJsonElement(index).jsonArray) {
-                    val name = entry.jsonPrimitive.content
-                    modules.resourceFiles[name] = { assets.open("pi-roam/resources/$name").use { it.readBytes() } }
-                }
-            }
-            val worker = NodeProject.load(assets, "pi-roam/worker")
+            val selected = release ?: PiVersions(context).current()
+            val modules = selected.serverModules(context)
+            val worker = selected.modules(context, "pi-roam/worker")
             val (directory, commands) = withContext(Dispatchers.IO) {
                 FileAccess(home, writable = true, exposeRealPaths = true) to NodeCommands(home, "/home", network)
             }

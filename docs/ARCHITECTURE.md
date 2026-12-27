@@ -96,6 +96,8 @@ Pi AI、Durable 和 Roam 共用应用私有的 `SharedPreferences`，连接参�
 
 三个入口将同一个 NodeStorage 实例用于会话和数据库。普通对话保存模型消息和显示内容。Durable 直接打开选定存储中的官方 JSONL 日志，单独保存界面记录。两者按连接和对话类型隔离。离线示例分别在所选存储中使用独立目录，挂起任务以提交和任务标识接续。可编辑 Code Mode 和在线工具使用官方默认 Worker 沙箱，QuickJS 只接收注册工具和脚本数据。
 
+示例应用的 [npm 安装和 esbuild 编译](PI_UPDATE.md)可由不同示例使用。Pi 版本管理在临时目录准备新版本并验证启动，成功后保存完整目录和当前选择。每次打开会话时只解析一次版本，服务端、插件、网页和 Worker 使用同一份发行内容。
+
 [Pi Roam](PI_ROAM.md) 由系统 JavaScriptEngine 启动服务端。WebView 通过本机回环端口和一次性链接登录。工作目录与服务数据分别挂载，供官方服务和插件读写真实文件。默认会话启动器经 `fork` 进入另一个系统 isolate，单独核准包内 Worker 入口、IPC、工作目录、Worker 数据目录和模型服务来源。
 
 Roam 主服务和会话 Worker 显式使用 [NodeCommands](../runtime/src/main/java/com/eitanliu/javascript/NodeCommands.kt)。系统程序从实际工作目录启动，具有应用权限。直接启动的 Node 脚本使用独立系统会话和标准管道。每个 Roam 服务独立持有 NetworkAccess，主服务与其 Worker 共享模型来源和当前启用的 MCP 来源。[宿主授权入口](../js/examples/pi-roam/mcp-origins.mjs)读取官方服务的策略判定与 Worker 报告，只交付 HTTP(S) 来源。MCP 配置解析、工具发现和调用仍由官方插件负责。

@@ -1,0 +1,48 @@
+const semver = require('semver')
+
+// 先放置直接依赖，再按 Node 的查找顺序复用上层包。冲突的版本留在发起依赖的包下面。
+exports.resolve = async function resolve({ dependencies, locked }, metadata) {
+  const modules = new Map()
+  const pending = []
+  const manifests = new Map()
+
+  async function select(name, range, path) {
+    const pinned = locked[path] ?? locked['node_modules/' + name]
+    if (pinned?.integrity && semver.satisfies(pinned.version, range)) return pinned
+    if (!manifests.has(name)) manifests.set(name, metadata(name))
+    const { versions, tags } = await manifests.get(name)
+    const version = tags[range] ?? semver.maxSatisfying(Object.keys(versions), range)
+    if (!version || !versions[version]) throw Error('No npm version for ' + name + '@' + range)
+    return versions[version]
+  }
+
+  async function visit(parent, name, range) {
+    if (!/^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(name)) throw Error('Invalid npm package name')
+    let target
+    for (let base = parent; ; base = base.split('node_modules/').slice(0, -1).join('node_modules/')) {
+      const path = base + 'node_modules/' + name
+      const existing = modules.get(path)
+      if (existing) {
+        if (semver.satisfies(existing.version, range)) return
+        break
+      }
+      target = path
+      if (!base) break
+    }
+    if (!target) throw Error('Conflicting npm dependency ' + name)
+    const pkg = await select(name, range, target)
+    modules.set(target, { name, version: pkg.version, integrity: pkg.integrity })
+    for (const [child, spec] of Object.entries(pkg.dependencies ?? {})) {
+      if (!Object.hasOwn(pkg.optionalDependencies ?? {}, child)) pending.push([target + '/', child, spec])
+    }
+    for (const [peer, spec] of Object.entries(pkg.peerDependencies ?? {})) {
+      if (!pkg.peerDependenciesMeta?.[peer]?.optional && !Object.hasOwn(pkg.dependencies ?? {}, peer)) {
+        pending.push([parent, peer, spec])
+      }
+    }
+  }
+
+  for (const [name, range] of Object.entries(dependencies)) await visit('', name, range)
+  for (const args of pending) await visit(...args)
+  return Object.fromEntries(modules)
+}

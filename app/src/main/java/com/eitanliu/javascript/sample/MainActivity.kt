@@ -37,6 +37,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -90,20 +91,26 @@ class MainActivity : ComponentActivity() {
     private val chat by viewModels<PiChatViewModel>()
     private val console by viewModels<ConsoleViewModel>()
     private val roam by viewModels<RoamViewModel>()
+    private val versions by viewModels<PiVersionsViewModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             SampleTheme {
-                Playground(chat, console, roam)
+                Playground(chat, console, roam, versions)
             }
         }
     }
 }
 
 @Composable
-private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: RoamViewModel) {
+private fun Playground(
+    chat: PiChatViewModel,
+    console: ConsoleViewModel,
+    roam: RoamViewModel,
+    versions: PiVersionsViewModel,
+) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val resources = LocalResources.current
@@ -168,6 +175,10 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: R
         canGoBack = false
         output = null
         failed = false
+    }
+
+    LaunchedEffect(versions.revision) {
+        if (versions.revision > 0 && example.tab == Example.PiAi) reset()
     }
 
     fun isWebsite() = example == Example.Dom && pageUrl.isNotBlank()
@@ -263,6 +274,9 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: R
             }
         }
     }
+    if (versions.visible) {
+        PiVersionsDialog(versions.state, versions::choose, versions::refresh, versions::apply, versions::dismiss)
+    }
     if (editingPi) {
         PiSettingsDialog(chat.connection, onDismiss = { editingPi = false }, roam = roam.visible) { next ->
             val previous = chat.connection
@@ -296,6 +310,7 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: R
         piStorage = chat.storage,
         onStorage = ::selectStorage,
         onPiSettings = { editingPi = true },
+        onVersions = versions::open,
         onRoam = { roam.start(chat.files) },
         example = example,
         code = currentScript(),
@@ -406,6 +421,7 @@ private fun Editor(
     piStorage: PiStorage = PiStorage.Disk,
     onStorage: (PiStorage) -> Unit = {},
     onPiSettings: () -> Unit = {},
+    onVersions: () -> Unit = {},
     onRoam: () -> Unit = {},
     onSelect: (Example) -> Unit = {},
     onReset: () -> Unit = {},
@@ -494,7 +510,7 @@ private fun Editor(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PiExamples(example, !running && piReady, Modifier.weight(1f), onRoam) {
+                    PiExamples(example, !running && piReady, Modifier.weight(1f), onRoam, onVersions) {
                         focus.clearFocus()
                         onSelect(it)
                     }
@@ -609,6 +625,7 @@ private fun PiExamples(
     enabled: Boolean,
     modifier: Modifier,
     onRoam: () -> Unit,
+    onVersions: () -> Unit,
     onSelect: (Example) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -641,6 +658,14 @@ private fun PiExamples(
                 onClick = {
                     expanded = false
                     onRoam()
+                },
+            )
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.pi_versions)) },
+                onClick = {
+                    expanded = false
+                    onVersions()
                 },
             )
         }

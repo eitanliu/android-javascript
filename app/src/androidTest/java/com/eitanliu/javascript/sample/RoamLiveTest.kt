@@ -200,7 +200,7 @@ class RoamLiveTest {
         proof: String,
         previous: Boolean,
     ): JsonObject {
-        val modules = piModules(context) as NodeProject.Sources
+        val modules = piModules(context)
         val extras = NodeProject.load(context.assets, "pi-roam/modules/node_modules")
         for ((name, content) in extras) {
             if (!name.startsWith("@earendil-works/pi-roam/")) modules.putIfAbsent("node_modules/$name", content)
