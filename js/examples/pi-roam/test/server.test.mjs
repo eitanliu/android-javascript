@@ -107,7 +107,10 @@ test('servePublishedRoam', { timeout: 120000 }, async t => {
   for (const file of JSON.parse(await readFile(join(root, 'resources.json')))) {
     wasmFiles[file] = () => readFile(join(root, 'resources', file))
   }
-  const identity = Object.fromEntries(['uid', 'gid', 'euid', 'egid', 'groups'].map(key => [key, process['get' + key]()]))
+  // Windows 没有 POSIX 身份接口，给隔离的内存文件系统提供一致的非特权身份。
+  const identity = process.platform === 'win32'
+    ? { uid: 10000, gid: 10000, euid: 10000, egid: 10000, groups: [10000] }
+    : Object.fromEntries(['uid', 'gid', 'euid', 'egid', 'groups'].map(key => [key, process['get' + key]()]))
   const run = await sandbox(modules, {}, {
     socketTransport: loopback(t).transport, memoryFileSystem: true, identity,
     useProcessFileOwner: true, useNodeReleaseMetadata: true, wasmFiles,
