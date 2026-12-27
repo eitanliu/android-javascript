@@ -41,6 +41,9 @@ test('ecosystemReferenceExercisesBehavior', async () => {
   assert.deepEqual(read('platform/process-inputs'), [['a b', '中文'], '示例', false])
   assert.deepEqual(read('platform/denied-child'), Array(4).fill(['ERR_ACCESS_DENIED', 'ChildProcess', 'node-compat-missing-command']))
   assert.deepEqual(read('platform/worker-directory'), ['0080ff0a'])
+  assert.deepEqual(read('platform/iterator-listener-state'), {
+    complete: [false, false], closed: [false, false], preserve: [false, false], destroy: [false, false],
+  })
   assert.deepEqual(read('platform/vm-port-realm'), [false, false])
   assert.deepEqual(read('integration/worker-transfer'), [0, 'Uint8Array', 42, 255])
   assert.deepEqual(read('integration/loopback-dispose'), [

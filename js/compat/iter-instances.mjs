@@ -23,7 +23,7 @@ async function shared(require, sync) {
   assert.equal(first.value[0][0], 97)
   assert.equal(pulls, 1)
   if (sync) {
-    // 锁定版文档列有该字段，但有待读批次时原生对象仍未公开它。仅关联，不登记取值成功。
+    // 文档中有该字段，锁定版在积压时仍未公开。只登记缺席，不计作取值成功。
     assert.equal('bufferSize' in group, false)
   }
   assert.equal((await slow.next()).value[0][0], 97)
@@ -134,16 +134,17 @@ async function writing(require, factory) {
 
 export function iterInstanceCases() {
   const module = 'node:stream/iter'
-  function sample(label, run, argument, prefix, getter, methods, linked = []) {
+  function sample(label, run, argument, prefix, getter, methods, absent = []) {
     const id = 'behavior/iter-instance-' + label
     const sourceVerificationTypes = { [prefix + '.' + getter]: 'getter' }
     for (const method of methods) {
       const key = prefix + (method.startsWith('[') ? '' : '.') + method
       sourceVerificationTypes[key] = 'call'
     }
+    for (const path of absent) sourceVerificationTypes[path] = 'absent'
     return {
       id, filename: id + '.cjs', category: 'behavior', flags: [streamIteratorFlag],
-      modules: [module], apis: [...Object.keys(sourceVerificationTypes), ...linked], sourceVerificationTypes,
+      modules: [module], apis: Object.keys(sourceVerificationTypes), sourceVerificationTypes,
       source: 'return await (' + run.toString() + ')(require, ' + JSON.stringify(argument) + ')',
     }
   }

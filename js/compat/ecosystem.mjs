@@ -77,11 +77,95 @@ const binaryFixture = { path: 'input/样本.bin', base64: Buffer.from([0, 128, 2
 const componentFields = ['ares', 'modules', 'openssl', 'uv', 'v8', 'zlib']
 const componentVersions = Object.fromEntries(componentFields.map(key => ['node:process.versions.' + key, 'value']))
 
+// 比较移除迭代监听器的实际时点。只允许中间的流动状态不同，缓冲数据、错误、最终状态必须相同。
+async function iteratorHandoff(require) {
+  const assert = require('node:assert/strict')
+  const { once } = require('node:events')
+  const { duplexPair } = require('node:stream')
+  const http2 = require('node:http2')
+  const records = {}
+  for (const scenario of ['complete', 'closed', 'preserve', 'destroy', 'buffered']) {
+    const [left, right] = duplexPair()
+    const server = http2.performServerHandshake(left)
+    const client = http2.connect('http://iteration.test', { createConnection: () => right })
+    try {
+      const ready = once(server, 'stream')
+      const input = client.request({ ':method': 'POST', ':path': '/body' })
+      const [reply] = await ready
+      const headers = once(input, 'response')
+      reply.respond({ ':status': 200 })
+      await headers
+      input.setEncoding('utf8')
+      reply.resume()
+      input.end()
+      const keep = scenario === 'preserve' || scenario === 'buffered'
+      const iterator = keep ? input.iterator({ destroyOnReturn: false }) : input.iterator()
+      if (scenario === 'closed') {
+        const closed = once(reply, 'close')
+        reply.end('data')
+        await closed
+        await new Promise(resolve => setImmediate(resolve))
+        assert.equal(input.closed, true)
+        assert.equal(input.readableLength, 4)
+      } else reply.write('data')
+      assert.deepEqual(await iterator.next(), { value: 'data', done: false })
+      assert.equal(input.readableFlowing, false)
+      if (scenario === 'buffered') {
+        const readable = once(input, 'readable')
+        reply.write('cached')
+        await readable
+        await new Promise(resolve => setImmediate(resolve))
+        assert.equal(input.readableLength, 6)
+        await iterator.return()
+        const [block] = await once(input, 'data')
+        assert.equal(block, 'cached')
+        reply.end()
+        continue
+      }
+      if (scenario === 'complete') {
+        reply.end()
+        assert.equal((await iterator.next()).done, true)
+      } else if (scenario === 'closed') {
+        await assert.rejects(iterator.next(), { code: 'ERR_STREAM_PREMATURE_CLOSE' })
+      } else {
+        assert.equal((await iterator.return()).done, true)
+        assert.equal(input.destroyed, !keep)
+      }
+      const states = [input.readableFlowing]
+      await Promise.resolve()
+      states.push(input.readableFlowing)
+      assert.ok(states.every(value => value === false || value === null))
+      await new Promise(resolve => process.nextTick(resolve))
+      const settled = scenario === 'destroy' ? false : null
+      assert.equal(input.readableFlowing, settled)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(input.readableFlowing, settled)
+      if (keep) {
+        input.resume()
+        reply.end()
+      }
+      records[scenario] = states
+    } finally {
+      client.destroy()
+      server.destroy()
+      left.destroy()
+      right.destroy()
+    }
+  }
+  return records
+}
+
 /** 各例只使用该测试新建的目录、合成数据和脚本。系统信息用例与普通行为用例分开统计。 */
 export async function ecosystemCases() {
   const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url), 'utf8'))
   return [
     ...packageCases(lock),
+    caseOf('platform', 'iterator-listener-state', 'return await (' + iteratorHandoff + ')(require)', [
+      'node:stream.Readable.prototype.iterator', 'node:stream.Readable.prototype.readableFlowing',
+      'node:process.nextTick', 'node:http2.performServerHandshake',
+    ], {
+      platformReason: '系统端用 Promise 微任务调度 nextTick，异步迭代结束后 readableFlowing 的瞬时值可能先变为 null',
+    }),
     caseOf('platform', 'os-identity', `
       const os = require('node:os')
       return JSON.stringify([os.platform(), os.type(), os.arch(), os.endianness()])
@@ -93,6 +177,22 @@ export async function ecosystemCases() {
       return JSON.stringify([os.cpus().length > 0, os.totalmem() > 0, os.freemem() > 0, os.availableParallelism() >= 1])
     `, ['node:os.cpus', 'node:os.totalmem', 'node:os.freemem', 'node:os.availableParallelism'], {
       platformReason: '独立会话默认不披露宿主 CPU 清单或系统内存计数',
+    }),
+    caseOf('platform', 'engine-start-timing', `
+      const assert = require('node:assert/strict')
+      const entry = require('node:perf_hooks').performance.nodeTiming
+      const { nodeStart, v8Start, bootstrapComplete } = entry
+      assert.ok(nodeStart === -1 || nodeStart >= 0 && nodeStart <= bootstrapComplete)
+      assert.ok(v8Start === -1 || v8Start >= 0 && v8Start <= bootstrapComplete)
+      assert.equal(entry.toJSON().nodeStart, nodeStart)
+      assert.equal(entry.toJSON().v8Start, v8Start)
+      return { nodeStart: nodeStart >= 0, v8Start: v8Start >= 0 }
+    `, ['node:perf_hooks.PerformanceNodeTiming.prototype.nodeStart', 'node:perf_hooks.PerformanceNodeTiming.prototype.v8Start'], {
+      sourceVerificationTypes: {
+        'node:perf_hooks.PerformanceNodeTiming.prototype.nodeStart': 'value',
+        'node:perf_hooks.PerformanceNodeTiming.prototype.v8Start': 'value',
+      },
+      platformReason: 'Android 没有独立的 Node 主进程，系统接口未提供 V8 启动时刻。两项返回未观测值 -1',
     }),
     caseOf('platform', 'process-release', `
       const versions = {}
