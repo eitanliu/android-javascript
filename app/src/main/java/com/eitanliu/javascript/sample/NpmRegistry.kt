@@ -2,6 +2,7 @@ package com.eitanliu.javascript.sample
 
 import android.content.Context
 import android.util.Base64
+import com.eitanliu.javascript.HostFunction
 import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.NodeProject
 import com.eitanliu.javascript.SessionOptions
@@ -17,6 +18,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -119,21 +121,28 @@ class NpmRegistry(context: Context) {
     }
 
     /** 使用 npm semver 解析版本范围。可传入 package-lock.json 的 packages，匹配时沿用锁定版本。 */
-    suspend fun resolve(dependencies: Map<String, String>, locked: JsonObject = JsonObject(emptyMap())): JsonObject {
+    suspend fun resolve(
+        dependencies: Map<String, String>,
+        locked: JsonObject = JsonObject(emptyMap()),
+        installed: (suspend (String, String) -> JsonObject?)? = null,
+    ): JsonObject {
         val input = buildJsonObject {
             put("dependencies", JsonObject(dependencies.mapValues { JsonPrimitive(it.value) }))
             put("locked", locked)
         }
         val options = SessionOptions(
             modules = NodeProject.load(app.assets, "node-tools"),
-            functions = mapOf(
-                "input" to { input },
-                "metadata" to { args -> metadata(args.single().jsonPrimitive.content) },
-            ),
+            functions = buildMap<String, HostFunction> {
+                put("input") { input }
+                put("metadata") { args -> metadata(args.single().jsonPrimitive.content) }
+                if (installed != null) put("installed") { args ->
+                    installed(args[0].jsonPrimitive.content, args[1].jsonPrimitive.content) ?: JsonNull
+                }
+            },
         )
         val output = JavaScriptRuntime.connect(app).use { runtime ->
             runtime.openSession(options).use { session ->
-                session.execute("await require('./resolve.cjs').resolve(await host.input(), host.metadata)")
+                session.execute("await require('./resolve.cjs').resolve(await host.input(), host.metadata, host.installed)")
             }
         }
         return Json.parseToJsonElement(output).jsonObject

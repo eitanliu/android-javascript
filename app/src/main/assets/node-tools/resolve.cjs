@@ -1,14 +1,23 @@
 const semver = require('semver')
 
 // 先放置直接依赖，再按 Node 的查找顺序复用上层包。冲突的版本留在发起依赖的包下面。
-exports.resolve = async function resolve({ dependencies, locked }, metadata) {
+exports.resolve = async function resolve({ dependencies, locked }, metadata, installed) {
   const modules = new Map()
   const pending = []
   const manifests = new Map()
 
   async function select(name, range, path) {
     const pinned = locked[path] ?? locked['node_modules/' + name]
-    if (pinned?.integrity && semver.satisfies(pinned.version, range)) return pinned
+    const useLock = pinned?.integrity && semver.satisfies(pinned.version, range)
+    const parent = path.lastIndexOf('/node_modules/')
+    // 父包要整体替换时，不能复用即将被移走的嵌套依赖。
+    if (installed && (parent < 0 || modules.get(path.slice(0, parent))?.reuse)) {
+      const local = await installed(path, name)
+      if (local && (useLock ? local.version === pinned.version : semver.satisfies(local.version, range))) {
+        return { ...(useLock ? pinned : local), reuse: true }
+      }
+    }
+    if (useLock) return { ...pinned, reuse: false }
     if (!manifests.has(name)) manifests.set(name, metadata(name))
     const { versions, tags } = await manifests.get(name)
     const version = tags[range] ?? semver.maxSatisfying(Object.keys(versions), range)
@@ -31,7 +40,7 @@ exports.resolve = async function resolve({ dependencies, locked }, metadata) {
     }
     if (!target) throw Error('Conflicting npm dependency ' + name)
     const pkg = await select(name, range, target)
-    modules.set(target, { name, version: pkg.version, integrity: pkg.integrity })
+    modules.set(target, { name, version: pkg.version, integrity: pkg.integrity, ...(installed && pkg.reuse ? { reuse: true } : {}) })
     for (const [child, spec] of Object.entries(pkg.dependencies ?? {})) {
       if (!Object.hasOwn(pkg.optionalDependencies ?? {}, child)) pending.push([target + '/', child, spec])
     }
