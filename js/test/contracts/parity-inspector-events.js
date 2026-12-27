@@ -11,10 +11,41 @@ const command = (session, method, params) => session instanceof promises.Session
   })
 
 assert.equal(process.execArgv.includes('--experimental-inspector-network-resource'), false)
+// 再次断开不影响后续本地会话。参数错误优先于连接状态，协议错误保留错误码与可打印文本。
+for (const api of [inspector, promises]) {
+  const client = new api.Session()
+  const disconnected = error => error.code === 'ERR_INSPECTOR_NOT_CONNECTED' &&
+    String(error) === 'Error [ERR_INSPECTOR_NOT_CONNECTED]: Session is not connected'
+  assert.equal(client.disconnect(), undefined)
+  await assert.rejects(command(client, null, 1), { code: 'ERR_INVALID_ARG_TYPE', message: /"method"/ })
+  await assert.rejects(command(client, 'Runtime.disable', []), { code: 'ERR_INVALID_ARG_TYPE', message: /"params"/ })
+  await assert.rejects(command(client, 'Runtime.disable'), disconnected)
+  const invalid = { code: 'ERR_INVALID_ARG_TYPE', message: /"callback"/ }
+  if (api === promises) await assert.rejects(client.post('Runtime.disable', {}, 'bad'), invalid)
+  else assert.throws(() => client.post('Runtime.disable', {}, 'bad'), invalid)
+  for (let cycle = 0; cycle < 2; cycle++) {
+    client.connect()
+    try {
+      assert.throws(() => client.connect(), error => error.code === 'ERR_INSPECTOR_ALREADY_CONNECTED' &&
+        String(error) === 'Error [ERR_INSPECTOR_ALREADY_CONNECTED]: The inspector session is already connected')
+      await assert.rejects(command(client, 'Runtime.releaseObject', {}), error =>
+        String(error) === 'Error [ERR_INSPECTOR_COMMAND]: Inspector error -32602: Invalid parameters')
+      assert.deepEqual(await command(client, 'Runtime.disable', false), {})
+      if (api === promises) await assert.rejects(client.post('Runtime.disable', {}, 'bad'), invalid)
+      else assert.throws(() => client.post('Runtime.disable', {}, 'bad'), invalid)
+    } finally {
+      assert.equal(client.disconnect(), undefined)
+      assert.equal(client.disconnect(), undefined)
+    }
+    await assert.rejects(command(client, 'Runtime.disable'), disconnected)
+  }
+}
+
 for (const api of [inspector, promises]) {
   const { Session } = api
   assert.equal(api.url(), undefined)
-  assert.throws(() => api.waitForDebugger(), { code: 'ERR_INSPECTOR_NOT_ACTIVE' })
+  assert.throws(() => api.waitForDebugger(), error => error.code === 'ERR_INSPECTOR_NOT_ACTIVE' &&
+    String(error) === 'Error [ERR_INSPECTOR_NOT_ACTIVE]: Inspector is not active')
   assert.throws(() => api.Network.loadingFinished('invalid'), { code: 'ERR_INVALID_ARG_TYPE' })
   assert.throws(() => api.DOMStorage.domStorageItemsCleared(null), { code: 'ERR_INVALID_ARG_TYPE' })
   {

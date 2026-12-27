@@ -922,7 +922,14 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       DatagramSocket.prototype[name] = hostMethod(name, async function (...args) {
         const source = specific ? args.shift() : null
         const [group, local] = args
-        if (typeof group !== 'string' || (specific && typeof source !== 'string')) {
+        if (this.closed) throw Object.assign(new Error('Not running'), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' })
+        if (specific) {
+          if (typeof source !== 'string') invalidArgumentType('sourceAddress', 'of type string', source)
+          if (typeof group !== 'string') invalidArgumentType('groupAddress', 'of type string', group)
+        } else if (!group) {
+          throw Object.assign(new TypeError('The "multicastAddress" argument must be specified'), { code: 'ERR_MISSING_ARGS' })
+        }
+        if (typeof group !== 'string') {
           throw Object.assign(new TypeError('Expected a multicast address'), { code: 'ERR_INVALID_ARG_TYPE' })
         }
         if (!this.peer || this.closed) throw Object.assign(new Error('Socket not bound'), { code: 'EBADF' })

@@ -1,8 +1,12 @@
 package com.eitanliu.javascript
 
+import android.system.ErrnoException
+import android.system.OsConstants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -13,8 +17,35 @@ import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.SocketException
+
+// 仅端口配对阶段的 EADDRINUSE 需要重新分配。其他绑定错误和测试本身的异常均交给调用者。
+suspend fun <T> withDnsPair(
+    local: InetAddress,
+    bindUdp: (DatagramSocket, ServerSocket) -> Unit = { socket, server -> socket.bind(server.localSocketAddress) },
+    execute: suspend (ServerSocket, DatagramSocket) -> T,
+): T {
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        ServerSocket().use candidate@ { server ->
+            DatagramSocket(null).use { socket ->
+                try {
+                    server.bind(InetSocketAddress(local, 0), 1)
+                    bindUdp(socket, server)
+                } catch (error: SocketException) {
+                    val errno = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<ErrnoException>().firstOrNull()
+                    val busy = if (errno != null) errno.errno == OsConstants.EADDRINUSE
+                    else Regex("""\bEADDRINUSE\b""").containsMatchIn(error.message.orEmpty())
+                    if (busy) return@candidate
+                    throw error
+                }
+                return execute(server, socket)
+            }
+        }
+    }
+}
 
 // 只有固定的问题名称和记录类型能找到应答。夹具不查询系统 DNS，不给脚本通用文件或网络权限。
 suspend fun runDnsReview(runtime: JavaScriptRuntime, test: JsonObject, directory: File): JsonObject = coroutineScope {
@@ -22,32 +53,30 @@ suspend fun runDnsReview(runtime: JavaScriptRuntime, test: JsonObject, directory
     check(Regex("integration/dns-(callback|namespace|promises)-(default|resolver|cancel)").matches(id))
     val cancel = id.endsWith("-cancel")
     val local = InetAddress.getByName("127.0.0.1")
-    ServerSocket(0, 1, local).use { server ->
+    withDnsPair(local) { server, udp ->
         val port = server.localPort
         server.soTimeout = 5000
-        DatagramSocket(port, local).use { udp ->
-            udp.soTimeout = 5000
-            val resolver = DnsServer(local, port, local)
-            val access = SocketAccess(
-                lookups = setOf("review.test", "cancel.test", "42.0.0.127.in-addr.arpa"),
-                dnsServers = mapOf(resolver.name to resolver),
-                dnsRoutes = mapOf(DnsRoute("127.0.0.1", resolver.name) to resolver),
-            )
-            val peer = async(Dispatchers.IO) {
-                try {
-                    serveDnsAnswers(udp, server, directory, if (cancel) 1 else 15)
-                } catch (error: SocketException) {
-                    if (!udp.isClosed) throw error
-                }
+        udp.soTimeout = 5000
+        val resolver = DnsServer(local, port, local)
+        val access = SocketAccess(
+            lookups = setOf("review.test", "cancel.test", "42.0.0.127.in-addr.arpa"),
+            dnsServers = mapOf(resolver.name to resolver),
+            dnsRoutes = mapOf(DnsRoute("127.0.0.1", resolver.name) to resolver),
+        )
+        val peer = async(Dispatchers.IO) {
+            try {
+                serveDnsAnswers(udp, server, directory, if (cancel) 1 else 15)
+            } catch (error: SocketException) {
+                if (!udp.isClosed) throw error
             }
-            val source = test.getValue("source").jsonPrimitive.content
-            val result = runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
-                val value = session.execute("const dnsFixturePort = $port\n$source")
-                Json.parseToJsonElement(value).jsonObject
-            }
-            if (result["status"]?.jsonPrimitive?.content == "pass") peer.await()
-            result
         }
+        val source = test.getValue("source").jsonPrimitive.content
+        val result = runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+            val value = session.execute("const dnsFixturePort = $port\n$source")
+            Json.parseToJsonElement(value).jsonObject
+        }
+        if (result["status"]?.jsonPrimitive?.content == "pass") peer.await()
+        result
     }
 }
 

@@ -1,10 +1,11 @@
 import { alternateCall, hostOperation } from './host-sync'
 import { inspectorPeer } from './inspector-websocket'
+import { failure as nodeFailure } from './platform-operations'
 
 const loopback = '127.0.0.1'
 
 function failure(code, message, Type = Error) {
-  return Object.assign(new Type(message), { code })
+  return nodeFailure(Type, code, message)
 }
 
 function inactive() {

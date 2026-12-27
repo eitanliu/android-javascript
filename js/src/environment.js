@@ -93,9 +93,10 @@ function releaseInfo(process, enabled) {
 
 export function environment({
   arch = 'unknown', release = '', parallelism = 1, heapBytes = 0, priority = 0, sessionId = 1, tlsAlpn = false, tlsBoringSslVersion,
-  useNodeReleaseMetadata = false, noProcessWarnings = false, worker,
+  useNodeReleaseMetadata = false, noProcessWarnings = false, worker, identity,
 }, constants) {
   const uptime = () => performance.now() / 1000
+  const account = identity?.uid === undefined ? undefined : identity
   const process = Object.assign(processConfiguration(new SessionProcess()), {
     ...processOperations(),
     env: Object.create(null),
@@ -112,12 +113,12 @@ export function environment({
     },
     constrainedMemory: () => heapBytes,
     ref(value) {
-      const ref = value?.[Symbol.for('nodejs.ref')] ?? value?.ref
-      if (typeof ref === 'function') ref.call(value)
+      const ref = value?.[Symbol.for('nodejs.ref')] || value?.ref
+      if (typeof ref === 'function') Reflect.apply(ref, value, [])
     },
     unref(value) {
-      const unref = value?.[Symbol.for('nodejs.unref')] ?? value?.unref
-      if (typeof unref === 'function') unref.call(value)
+      const unref = value?.[Symbol.for('nodejs.unref')] || value?.unref
+      if (typeof unref === 'function') Reflect.apply(unref, value, [])
     },
     openStdin() {
       this.stdin.resume()
@@ -166,10 +167,18 @@ export function environment({
     },
     hostname: () => 'localhost',
     userInfo(options) {
-      const bytes = options?.encoding === 'buffer'
-      const username = bytes ? Buffer.from('sandbox') : 'sandbox'
-      const homedir = bytes ? Buffer.from('/') : '/'
-      return { username, homedir, uid: -1, gid: -1, shell: null }
+      // 只转换已授权的用户名和会话目录。系统身份变更会更新同一份快照。
+      const option = options?.encoding
+      const encoding = typeof option === 'string' ? option.toLowerCase() : undefined
+      const encode = value => {
+        if (encoding === 'buffer') return Buffer.from(value)
+        if (encoding && Buffer.isEncoding(encoding)) return Buffer.from(value).toString(encoding)
+        return value
+      }
+      return {
+        uid: account?.uid ?? -1, gid: account?.gid ?? -1,
+        username: encode(account?.username || 'sandbox'), homedir: encode('/'), shell: null,
+      }
     },
     availableParallelism: () => parallelism,
     getPriority(pid = 0) {

@@ -1,14 +1,19 @@
 package com.eitanliu.javascript
 
+import android.system.ErrnoException
+import android.system.OsConstants
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.BindException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -16,6 +21,39 @@ import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicInteger
 
 class DnsTest {
+    // 确定性模拟首次配对冲突，两端资源都要先释放。查询阶段即使错误码相同也不能重放。
+    @Test
+    fun releasePairBeforeRetryingBind() = runBlocking(Dispatchers.IO) {
+        val host = InetAddress.getByName("127.0.0.1")
+        val busy = BindException().apply { initCause(ErrnoException("bind", OsConstants.EADDRINUSE)) }
+        val denied = BindException().apply { initCause(ErrnoException("bind", OsConstants.EACCES)) }
+        val candidates = mutableListOf<Pair<ServerSocket, DatagramSocket>>()
+        var queries = 0
+        val failure = runCatching {
+            withDnsPair(host, bindUdp = { udp, tcp ->
+                assertTrue(candidates.all { (server, socket) -> server.isClosed && socket.isClosed })
+                candidates.add(tcp to udp)
+                if (candidates.size == 1) throw busy
+            }) { _, _ ->
+                queries++
+                assertEquals(1, queries)
+                throw busy
+            }
+        }
+        assertSame(busy, failure.exceptionOrNull())
+        assertEquals(1, queries)
+        assertEquals(2, candidates.size)
+        val rejected = runCatching {
+            withDnsPair(host, bindUdp = { udp, tcp ->
+                candidates.add(tcp to udp)
+                throw denied
+            }) { _, _ -> error("Unexpected query") }
+        }
+        assertSame(denied, rejected.exceptionOrNull())
+        assertEquals(3, candidates.size)
+        assertTrue(candidates.all { (server, socket) -> server.isClosed && socket.isClosed })
+    }
+
     // 真实回环 DNS 覆盖 UDP、截断后同端口 TCP、无记录、超时重试和主动取消。
     @Test
     fun queryNetworkResolver() = runBlocking {

@@ -1,8 +1,10 @@
+import { failure } from './platform-operations'
+
 // 当前连接仅持有脚本可见的值。对象编号和分组不跨连接复用，也不暴露宿主句柄。
 let nextConnection = 0
 
 export function commandError(message, number = -32000) {
-  return Object.assign(new Error('Inspector error ' + number + ': ' + message), { code: 'ERR_INSPECTOR_COMMAND' })
+  return failure(Error, 'ERR_INSPECTOR_COMMAND', 'Inspector error ' + number + ': ' + message)
 }
 
 export function parameter(value, type = 'string') {

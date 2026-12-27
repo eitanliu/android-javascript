@@ -6,6 +6,8 @@ import { globalReviewCases } from './review-globals.mjs'
 import { httpReviewCases } from './review-http.mjs'
 import { moduleReviewCases } from './review-modules.mjs'
 import { networkReviewCases } from './review-network.mjs'
+import { platformReviewCases } from './review-platform.mjs'
+import { processReviewCases } from './review-process.mjs'
 import { streamReviewCases } from './review-streams.mjs'
 import { terminalReviewCases } from './review-terminal.mjs'
 import { textReviewCases } from './review-text.mjs'
@@ -18,7 +20,8 @@ export function reviewCases(sourceDir) {
   return [
     ...cryptoReviewCases(sourceDir), ...dnsReviewCases(), ...eventReviewCases(), ...fileReviewCases(),
     ...globalReviewCases(), ...httpReviewCases(), ...moduleReviewCases(), ...networkReviewCases(),
-    ...streamReviewCases(), ...terminalReviewCases(), ...textReviewCases(),
+    ...platformReviewCases(), ...processReviewCases(), ...streamReviewCases(),
+    ...terminalReviewCases(), ...textReviewCases(),
     ...utilityReviewCases(), ...workerReviewCases(), ...zlibReviewCases(),
   ]
 }

@@ -114,6 +114,24 @@ class NodeCompatibilityTest {
             if (mode == "dns-review-loopback") {
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runDnsReview(runtime, test, directory) }
             }
+            if (mode == "dns-local-service") {
+                check(test.getValue("id").jsonPrimitive.content == "integration/dns-local-service")
+                // 只授权系统 hosts 明确列出的回环地址，脚本没有文件、套接字连接或通用解析权限。
+                val hosts = File("/system/etc/hosts")
+                val localhost = Regex("""^\s*127\.0\.0\.1\s+localhost(?:\s|$)""")
+                val mapped = hosts.canRead() && hosts.useLines { lines -> lines.any(localhost::containsMatchIn) }
+                val access = if (mapped) SocketAccess(lookups = setOf("127.0.0.1")) else null
+                val source = test.getValue("source").jsonPrimitive.content
+                val value = withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {
+                    runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                        session.execute("const serviceFixtureMapped = $mapped\n$source")
+                    }
+                }
+                return Json.parseToJsonElement(value).jsonObject
+            }
+            if (mode == "dgram-review-loopback") {
+                return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runDatagramReview(runtime, test) }
+            }
             if (mode == "http-upgrade-loopback") {
                 val id = test.getValue("id").jsonPrimitive.content
                 val scenario = httpUpgradeModes.single { id == "integration/http-switch-$it" }
@@ -188,6 +206,7 @@ class NodeCompatibilityTest {
                     ) ScriptCommand(permitted, project) else null
                 }
             } else null
+            val appUsage = mode == "app-usage" && test.getValue("id").jsonPrimitive.content == "behavior/review-platform-app-usage"
             val options = SessionOptions(
                 modules = modules,
                 memoryFileSystem = mode == "memory",
@@ -203,7 +222,10 @@ class NodeCompatibilityTest {
                 ) {
                     { worker -> worker.evaluate }
                 } else null,
-                processAccess = ProcessAccess(resources = mode == "app-process-cpu" || mode == "app-main-thread-cpu"),
+                processAccess = ProcessAccess(
+                    identity = appUsage,
+                    resources = appUsage || mode == "app-process-cpu" || mode == "app-main-thread-cpu",
+                ),
                 childProcessAccess = scripts,
                 fileAccess = when {
                     mode == "script-command" || mode == "fork" -> null

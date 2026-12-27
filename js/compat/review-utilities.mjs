@@ -247,6 +247,8 @@ function consoleOutput(require, prototype) {
   const previous = [api._stdout, api._stderr]
   try {
     if (!prototype) {
+      assert.equal(api[Symbol.toStringTag], 'console')
+      assert.equal(Object.prototype.toString.call(api), '[object console]')
       api._stdout = out
       api._stderr = err
     }
@@ -309,6 +311,7 @@ function consoleCases() {
   const methods = 'log info debug warn error dir time timeEnd timeLog trace assert clear count countReset group groupEnd table dirxml groupCollapsed'
   return [
     sample('console', ['node:console'], {
+      'node:console[Symbol.toStringTag]': 'value',
       ...select('node:console', 'call', methods + ' profile profileEnd timeStamp context createTask'),
     }, consoleOutput, false),
     sample('console-instance', ['node:console'], {

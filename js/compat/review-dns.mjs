@@ -24,7 +24,7 @@ function paths(owners, names, kind = 'call') {
   return owners.flatMap(owner => names.map(name => [owner + '.' + name, kind]))
 }
 
-// 数值地址直接返回，不调用系统解析器。lookupService 只检查同步参数拒绝，不查询宿主服务表。
+// 数值地址直接返回，不调用系统解析器。
 async function literals(require, codes) {
   const assert = require('node:assert/strict')
   const dns = require('node:dns')
@@ -44,9 +44,57 @@ async function literals(require, codes) {
       ? await new Promise((resolve, reject) => api.lookup('127.0.0.1', options, (e, v) => e ? reject(e) : resolve(v)))
       : await api.lookup('127.0.0.1', options)
     assert.deepEqual(result, [{ address: '127.0.0.1', family: 4 }])
+  }
+  return 'ok'
+}
+
+// lookupService 使用系统反查而非 Resolver.setServers。在调用前确认标准回环映射，不向脚本传入 hosts 内容。
+async function localService(require) {
+  const mapped = typeof serviceFixtureMapped === 'boolean' ? serviceFixtureMapped :
+    require('node:fs').readFileSync('/etc/hosts', 'utf8').split('\n').some(line =>
+      /^\s*127\.0\.0\.1\s+localhost(?:\s|$)/.test(line))
+  if (!mapped) throw Object.assign(Error('Localhost entry unavailable'), { code: 'ERR_TEST_SKIP' })
+  const assert = require('node:assert/strict')
+  const dns = require('node:dns')
+  const results = []
+  for (const api of [dns, dns.promises, require('node:dns/promises')]) {
+    const result = api === dns ? await new Promise((resolve, reject) => {
+      let returned = false
+      api.lookupService('127.0.0.1', 80, (error, hostname, service) => {
+        if (!returned) reject(Error('Early lookupService callback'))
+        else if (error) reject(error)
+        else resolve({ hostname, service })
+      })
+      returned = true
+    }) : await api.lookupService('127.0.0.1', 80)
+    assert.ok(result.hostname === 'localhost', 'Unexpected loopback hostname')
+    assert.ok(result.service === 'http', 'Unexpected local service')
+    results.push([result.hostname, result.service])
+  }
+  return results
+}
+
+// 只走参数拒绝，不查询宿主服务表，不加入任何组。
+async function invalidInputs() {
+  const assert = require('node:assert/strict')
+  const dns = require('node:dns')
+  for (const api of [dns, dns.promises, require('node:dns/promises')]) {
     const args = api === dns ? ['not-an-address', 80, () => {}] : ['not-an-address', 80]
     assert.throws(() => api.lookupService(...args), { code: 'ERR_INVALID_ARG_VALUE' })
   }
+  const dgram = require('node:dgram')
+  const socket = dgram.createSocket('udp4')
+  const missing = { code: 'ERR_MISSING_ARGS', message: 'The "multicastAddress" argument must be specified' }
+  const wrong = { code: 'ERR_INVALID_ARG_TYPE', message: /"sourceAddress"/ }
+  try {
+    assert.throws(() => socket.addMembership(), missing)
+    assert.throws(() => socket.dropMembership(), missing)
+    assert.throws(() => socket.addSourceSpecificMembership(), wrong)
+    assert.throws(() => socket.dropSourceSpecificMembership(), wrong)
+  } finally {
+    await socket[Symbol.asyncDispose]()
+  }
+  assert.throws(() => socket.addMembership(), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' })
   return 'ok'
 }
 
@@ -80,10 +128,31 @@ function answers() {
   ]
 }
 
-async function reference(require, execute) {
+// 两个协议共享端口号。配对冲突时 finally 先释放两端，执行查询后发生的任何错误均原样返回。
+export async function withDnsPair(require, execute) {
   const { once } = require('node:events')
+  while (true) {
+    const server = require('node:net').createServer()
+    const socket = require('node:dgram').createSocket('udp4')
+    try {
+      try {
+        server.listen(0, '127.0.0.1')
+        await once(server, 'listening')
+        socket.bind(server.address().port, '127.0.0.1')
+        await once(socket, 'listening')
+      } catch (error) {
+        if (error.code === 'EADDRINUSE') continue
+        throw error
+      }
+      return await execute(server, socket)
+    } finally {
+      await Promise.all([new Promise(resolve => socket.close(resolve)), new Promise(resolve => server.close(resolve))])
+    }
+  }
+}
+
+async function reference(require, execute, server, socket) {
   const { readFileSync } = require('node:fs')
-  const socket = require('node:dgram').createSocket('udp4')
   const failure = Promise.withResolvers()
   let retry
   const read = question => {
@@ -93,7 +162,7 @@ async function reference(require, execute) {
     question.copy(answer, 0, 0, 2)
     return { answer, end, mx: question.readUInt16BE(end - 4) === 15 }
   }
-  const server = require('node:net').createServer(peer => {
+  server.on('connection', peer => {
     retry = peer
     let pending = Buffer.alloc(0)
     peer.on('error', failure.reject)
@@ -126,16 +195,11 @@ async function reference(require, execute) {
       failure.reject(error)
     }
   })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
   try {
-    socket.bind(server.address().port, '127.0.0.1')
-    await once(socket, 'listening')
     socket.on('error', failure.reject)
     return await Promise.race([execute(socket.address().port), failure.promise])
   } finally {
     retry?.destroy()
-    await Promise.all([new Promise(resolve => socket.close(resolve)), new Promise(resolve => server.close(resolve))])
   }
 }
 
@@ -196,13 +260,150 @@ async function query(require, path, instance, cancel, port) {
   return all
 }
 
+async function echo(require, execute) {
+  const { once } = require('node:events')
+  const socket = require('node:dgram').createSocket('udp4')
+  socket.bind(0, '127.0.0.1')
+  await once(socket, 'listening')
+  const messages = []
+  socket.on('message', (data, remote) => {
+    if (remote.address !== '127.0.0.1') return
+    messages.push(data.toString('hex'))
+    socket.send(data, remote.port, '127.0.0.1')
+  })
+  try {
+    const result = await execute(socket.address().port)
+    require('node:assert/strict').deepEqual(messages, ['00ff2a', '6f6b'])
+    return result
+  } finally {
+    await new Promise(resolve => socket.close(resolve))
+  }
+}
+
+// 保留脚本入口的 require 绑定，让通用同步调用转换识别 UDP 接收者。
+async function datagram(port, sync) {
+  const assert = require('node:assert/strict')
+  const { once } = require('node:events')
+  const dgram = require('node:dgram')
+  const host = '127.0.0.1'
+  const socket = dgram.createSocket('udp4')
+  const errors = []
+  socket.on('error', error => errors.push(error.code))
+  const response = async (expected, send) => {
+    const reply = once(socket, 'message')
+    const count = await new Promise((resolve, reject) => {
+      const returned = send((error, size) => error ? reject(error) : resolve(size))
+      assert.equal(returned, undefined)
+    })
+    assert.equal(count, expected.length)
+    const [data, remote] = await reply
+    assert.deepEqual(data, expected)
+    assert.deepEqual(remote, { family: 'IPv4', address: host, port, size: expected.length })
+    assert.equal(socket.getSendQueueSize(), 0)
+    assert.equal(socket.getSendQueueCount(), 0)
+  }
+  let closed = false
+  try {
+    const ready = once(socket, 'listening')
+    if (sync) {
+      const local = socket.bindSync({ address: host, port: 0 })
+      assert.deepEqual(socket.address(), local)
+    } else assert.equal(socket.bind(0, host), socket)
+    await ready
+    const local = socket.address()
+    assert.ok(local.port > 0)
+    assert.equal(local.family, 'IPv4')
+    assert.equal(local.address, host)
+    assert.equal(socket.unref(), socket)
+    assert.equal(socket.ref(), socket)
+    assert.equal(socket.setBroadcast(false), undefined)
+    assert.equal(socket.setTTL(33), 33)
+    assert.equal(socket.setRecvBufferSize(16384), undefined)
+    assert.equal(socket.setSendBufferSize(16384), undefined)
+    assert.ok(socket.getRecvBufferSize() > 0)
+    assert.ok(socket.getSendBufferSize() > 0)
+    await response(Buffer.of(0, 255, 42), done => socket.sendto(Buffer.of(9, 0, 255, 42, 8), 1, 3, port, host, done))
+    const linked = once(socket, 'connect')
+    if (sync) assert.equal(socket.connectSync(port, host), undefined)
+    else assert.equal(socket.connect(port, host), undefined)
+    await linked
+    assert.deepEqual(socket.remoteAddress(), { address: host, family: 'IPv4', port })
+    await response(Buffer.from('ok'), done => socket.send([Buffer.from('o'), Buffer.from('k')], done))
+    assert.equal(socket.disconnect(), undefined)
+    assert.throws(() => socket.remoteAddress(), { code: 'ERR_SOCKET_DGRAM_NOT_CONNECTED' })
+    assert.deepEqual(errors, [])
+    const closing = once(socket, 'close')
+    if (sync) assert.equal(await socket[Symbol.asyncDispose](), undefined)
+    else assert.equal(socket.close(), socket)
+    closed = true
+    await closing
+    return ['00ff2a', '6f6b']
+  } finally {
+    if (!closed) await socket[Symbol.asyncDispose]()
+  }
+}
+
+// 单独验证已经授权的回环接口成员操作，不向组播目标发送数据。
+async function memberships() {
+  const assert = require('node:assert/strict')
+  const dgram = require('node:dgram')
+  const socket = dgram.createSocket('udp4')
+  const address = '127.0.0.1'
+  const group = '239.255.42.17'
+  const errors = []
+  socket.on('error', error => errors.push(error.code))
+  try {
+    const local = socket.bindSync({ address, port: 0 })
+    assert.equal(local.address, address)
+    assert.equal(socket.setMulticastTTL(2), 2)
+    assert.equal(socket.setMulticastLoopback(true), true)
+    assert.equal(socket.setMulticastInterface(address), undefined)
+    assert.equal(socket.addMembership(group, address), undefined)
+    assert.equal(socket.dropMembership(group, address), undefined)
+    assert.equal(socket.addSourceSpecificMembership(address, group, address), undefined)
+    assert.equal(socket.dropSourceSpecificMembership(address, group, address), undefined)
+  } finally {
+    await socket[Symbol.asyncDispose]()
+  }
+  assert.deepEqual(errors, [])
+  return 'ok'
+}
+
+function datagramCases() {
+  const prototype = ['node:dgram.Socket.prototype']
+  const cases = [false, true].map(sync => {
+    const source = 'const execute = port => (' + datagram.toString() + ')(port, ' + sync + ')\n' +
+      'if (typeof udpFixturePort === "number") return await execute(udpFixturePort)\n' +
+      'return await (' + echo.toString() + ')(require, execute)'
+    return sample('dgram-' + (sync ? 'sync' : 'async'), source, [
+      ['node:dgram.createSocket', 'call'],
+      ...paths(prototype, ['address', 'remoteAddress', 'disconnect', 'send', 'sendto', 'unref', 'ref',
+        'setBroadcast', 'setTTL', 'setRecvBufferSize', 'setSendBufferSize', 'getRecvBufferSize', 'getSendBufferSize',
+        'getSendQueueSize', 'getSendQueueCount', ...(sync ? ['bindSync', 'connectSync'] : ['bind', 'connect', 'close'])]),
+      ...(sync ? [['node:dgram.Socket.prototype[Symbol.asyncDispose]', 'call']] : []),
+    ], 'dgram-review-loopback')
+  })
+  cases.push(sample('dgram-membership', 'return await (' + memberships.toString() + ')()',
+    paths(prototype, ['setMulticastTTL', 'setMulticastLoopback', 'setMulticastInterface', 'addMembership',
+      'dropMembership', 'addSourceSpecificMembership', 'dropSourceSpecificMembership']), 'dgram-review-loopback'))
+  return cases
+}
+
 export function dnsReviewCases() {
   const cases = [
     ...streamAliasCases('node:dgram', ['Socket'], { Socket: ['udp4'] }).slice(0, 2),
+    ...datagramCases(),
+    sample('dns-local-service', 'return await (' + localService.toString() + ')(require)',
+      paths(routes, ['lookupService']), 'dns-local-service'),
     sample('dns-literals', 'return await (' + literals.toString() + ')(require,' + JSON.stringify(codes) + ')', [
       ...paths(routes, Object.keys(codes), 'value'), ...paths(['node:dns'], ['ADDRCONFIG', 'ALL', 'V4MAPPED'], 'value'),
       ...paths(routes, ['lookup', 'setDefaultResultOrder', 'getDefaultResultOrder']),
-      ...paths(routes, ['lookupService'], 'error'), ['node:dns.promises', 'getter'],
+      ['node:dns.promises', 'getter'],
+    ]),
+    sample('dns-udp-arguments', 'return await (' + invalidInputs.toString() + ')()', [
+      ...paths(routes, ['lookupService'], 'error'),
+      ...paths(['node:dgram.Socket.prototype'], ['addMembership', 'dropMembership',
+        'addSourceSpecificMembership', 'dropSourceSpecificMembership'], 'error'),
     ]),
   ]
   const methods = ['getServers', 'setServers', 'resolve', 'resolve4', 'resolve6', 'resolveNs', 'resolveCname',
@@ -216,7 +417,8 @@ export function dnsReviewCases() {
       if (instance && !cancel) entries.push([route + '.Resolver', 'constructor'], [route + '.Resolver.prototype.setLocalAddress', 'call'])
       const source = 'const execute = port => (' + query.toString() + ')(require, ' + JSON.stringify(route) + ', ' +
         instance + ', ' + cancel + ', port)\nif (typeof dnsFixturePort === "number") return await execute(dnsFixturePort)\n' +
-        'return await (' + reference.toString() + ')(require, execute)'
+        'return await (' + withDnsPair.toString() + ')(require, (server, socket) => (' +
+        reference.toString() + ')(require, execute, server, socket))'
       cases.push(sample(id, source, entries, 'dns-review-loopback', answers()))
     }
   }

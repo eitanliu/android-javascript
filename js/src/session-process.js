@@ -23,8 +23,9 @@ function finalizers(process) {
     }
   }
   function register(event, value, callback) {
-    if (!value || !['function', 'object'].includes(typeof value) || Array.isArray(value)) invalid('obj')
-    if (typeof callback !== 'function') invalid('fn')
+    if (!value || !['function', 'object'].includes(typeof value) || Array.isArray(value)) {
+      invalidArgumentType('obj', 'of type object', value)
+    }
     let group = subscriptions.get(event)
     if (!group) {
       const items = new Set()
@@ -42,6 +43,14 @@ function finalizers(process) {
     const item = { event, ref: new WeakRef(value), callback }
     group.items.add(item)
     registry.register(value, item, item)
+    return cancellation(item)
+  }
+  // 不捕获 register 的 value 参数。同一对象的其他注册仍然有效。
+  function cancellation(item) {
+    function unregister() {
+      remove(item)
+    }
+    return Object.defineProperty(unregister, 'name', { value: 'unregister' })
   }
   return {
     register: (value, fn) => register('exit', value, fn),
@@ -305,8 +314,15 @@ export function sessionProcess(process, os, fs, request, resources, coverage) {
           return
         }
         if (typeof value === 'string' && value.length && !Number.isNaN(Number(value))) value = Number(value)
-        if (typeof value !== 'number') invalid('code')
-        if (!Number.isSafeInteger(value)) throw Object.assign(new RangeError('Invalid exit code'), { code: 'ERR_OUT_OF_RANGE' })
+        if (typeof value !== 'number') invalidArgumentType('code', 'of type number', value)
+        if (!Number.isSafeInteger(value)) {
+          const integer = Number.isInteger(value)
+          const expected = integer ? '>= -9007199254740991 && <= 9007199254740991' : 'an integer'
+          const text = String(value)
+          const received = integer ? text.replace(/([^-])(?=(?:.{3})+$)/g, '$1_') : text
+          throw failure(RangeError, 'ERR_OUT_OF_RANGE',
+            'The value of "code" is out of range. It must be ' + expected + '. Received ' + received)
+        }
         code = value | 0
       },
     },

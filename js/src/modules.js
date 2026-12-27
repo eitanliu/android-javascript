@@ -4,6 +4,7 @@ import { compileCommonJs, executeModule, moduleRequirements } from './esm'
 import { findSourceMap, getSourceMapsSupport, registerMap, setSourceMapsSupport, SourceMap } from './source-maps'
 import { onVolumeChange } from './memory-volume'
 import { bindings } from './bindings'
+import { invalidArgumentType } from './platform-operations'
 import { contextPattern, inspectorPattern, prepareCalls, processPattern, randomPattern, socketPattern } from './host-calls'
 import { alternateCall, exposedOperation, hostOperation, isHostOperation, operationTarget } from './host-sync'
 import { identityChanges, usageQueries } from './process-info'
@@ -823,7 +824,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   const loadedModules = new Set()
   const moduleLoadList = []
   builtins.process.getBuiltinModule = name => {
-    if (typeof name !== 'string') throw new TypeError('Expected a module name')
+    if (typeof name !== 'string') invalidArgumentType('id', 'of type string', name)
     return Module.isBuiltin(name) ? load('node:' + builtinKey(name), null) : undefined
   }
   // 直接求值沿用宿主会话的公开属性。Worker 在真正加载 CommonJS 文件时才登记主模块。

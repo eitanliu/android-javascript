@@ -1,5 +1,5 @@
 import EventEmitter from './events'
-import { invalidArgumentType } from './platform-operations'
+import { failure, invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 import { consoleMessage, inspectorConsole, subscribeConsole } from './inspector-console'
 import { commandError, parameter, RemoteValues } from './inspector-values'
@@ -13,7 +13,7 @@ const contextId = 1
 let nextScript = 0
 
 function fail(code, message) {
-  throw Object.assign(new Error(message), { code })
+  throw failure(Error, code, message)
 }
 
 function remoteError(error) {
@@ -395,9 +395,11 @@ class Session extends EventEmitter {
 }
 
 class PromiseSession extends Session {}
+const postCommand = Session.prototype.post
 PromiseSession.prototype.post = function post(method, params, callback) {
   return new Promise((resolve, reject) => {
-    Session.prototype.post.call(this, method, params, (error, result) => {
+    // 与 promisify 一样将回调追加在实际参数之后，不能丢掉调用方提供的第三个参数。
+    postCommand.call(this, ...arguments, (error, result) => {
       if (error) reject(error)
       else resolve(result)
     })

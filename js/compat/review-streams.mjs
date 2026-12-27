@@ -49,7 +49,8 @@ function listeners(require, [moduleId, names, constructorArgs]) {
     assert.equal(target.removeAllListeners(key), target)
     assert.equal(target.emit(key, 3), false)
     assert.equal(target.eventNames().includes(key), false)
-    target.destroy?.()
+    if (typeof target.destroy === 'function') target.destroy()
+    else target.close?.()
   }
   return names.length
 }
