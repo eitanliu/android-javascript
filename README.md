@@ -233,7 +233,9 @@ Gecko 提供页面与 DOM，不实现 AndroidX JavaScriptEngine 的独立沙箱�
 
 在「Pi AI」的示例菜单选择「Pi Durable」提交消息并读取助手记录，选择「挂起与恢复」或「SQLite 恢复」在新会话中接续工具任务，选择「Code Mode」在默认 Worker 的内置 QuickJS 沙箱中执行可编辑代码。普通对话、Durable 日志、SQLite 和 Code Mode 状态默认保存到磁盘。点击「磁盘」可切换到共用的临时内存卷。切回磁盘时恢复原记录，临时数据随之释放。进入「Durable 对话」可用同一份连接配置测试真实模型、流式回复和嵌套工具。原生 Node.js 与 Android 双向恢复及复测命令见 [Pi Durable 接入说明](docs/PI_AI.md)。
 
-选择「Pi AI → 示例菜单 → Pi Roam」启动本机服务并进入官方网页。工作文件直接读写「Node.js → 工作目录」中选定的目录。切换存储会重启服务，连接配置和工作目录不变。退出示例后服务停止。重开后可以从侧栏继续原会话。服务端、插件、独立 Worker 和 WebView 的双端测试见 [Pi Roam 运行说明](docs/PI_ROAM.md)。
+选择「Pi AI → 示例菜单 → Pi Roam」启动本机服务并进入官方网页。工作文件直接读写「Node.js → 工作目录」中选定的目录。Roam 默认允许执行系统命令和连接已配置的 MCP 服务。Shell 具有应用权限，可访问工作目录以外的应用私有文件。请只使用可信的工作目录和程序。
+
+切换存储会重启服务，连接配置和工作目录不变。退出示例后服务停止。重开后可以从侧栏继续原会话。MCP 配置、两种协议下的多轮工具调用和重启验证见 [Pi Roam 运行说明](docs/PI_ROAM.md)。
 
 主分支与 `sqlite-wasm` 使用官方 SQLite WASM，支持 `node:sqlite` 的同步语句和回调。文件写入在脚本交付结果前完成。独立的 `sqlite-native` 分支使用宿主 SQLite 实时访问文件。选型、共享内存和同步调用限制见 [Worker 与 SQLite 双端对照](docs/WORKER_SQLITE.md)。
 

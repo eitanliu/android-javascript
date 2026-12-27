@@ -19,12 +19,106 @@ class RoamTest {
     private val directory = Files.createTempDirectory(context.cacheDir.toPath(), "roam-test-").toFile()
     private val settings = PiSettings(context, "test_pi_connection", directory)
     private val data = directory.resolve("state")
+    private val scripts = InstrumentationRegistry.getInstrumentation().context.assets
+    private fun script(name: String) = scripts.open(name).bufferedReader().use { it.readText() }
+
+    // MCP 服务仅接收 POST，GET 的 405 说明请求已经到达服务，EACCES 则来自运行库。
+    private val checkOrigin = """
+        async function checkOrigin(url, enabled) {
+          for (let i = 0; i < 100; i++) {
+            const actual = await fetch(url).then(async response => {
+              await response.text()
+              return response.status
+            }, error => error.code)
+            if (actual === (enabled ? 405 : 'EACCES')) return
+            await new Promise(resolve => setTimeout(resolve, 50))
+          }
+          throw Error('Unexpected MCP permission: ' + enabled)
+        }
+    """.trimIndent()
 
     // 仅移除本用例创建的服务数据。
     @After
     fun releaseStorage() {
         context.deleteSharedPreferences("test_pi_connection")
         directory.deleteRecursively()
+    }
+
+    // 实际机器配置默认启用，项目文件按官方开关生效。Worker 停止后应收回两个来源。
+    @Test
+    fun workerMcpFileSettings() = runBlocking {
+        val home = directory.resolve("home").apply { mkdir() }
+        withTimeout(90000) {
+            RoamServer.start(context, settings, data, workspace = home).use { server ->
+                val result = server.session.execute(
+                    """
+                    import { McpFilesKind } from './node_modules/@earendil-works/pi-roam/dist/plugins/mcp/files-kind.js'
+                    import { McpFileStatus } from './node_modules/@earendil-works/pi-roam/dist/plugins/mcp/file-status.js'
+                    ${script("http-mcp.mjs")}
+                    ${script("mcp-files.mjs")}
+                    $checkOrigin
+                    await globalThis.verifyMcpFiles(server, '/home', { McpFilesKind, McpFileStatus }, checkOrigin)
+                    'ok'
+                    """.trimIndent(),
+                )
+                assertEquals("ok", result)
+                server.session.evaluate("server.close()")
+            }
+        }
+        Unit
+    }
+
+    // 在服务运行时用正式接口新增、修改和删除 MCP 服务，直接请求实际回环地址核对授权生效与撤销。
+    @Test
+    fun changeConfiguredMcpOrigins() = runBlocking {
+        val home = directory.resolve("home").apply { mkdir() }
+        home.resolve("workspace-mcp.mjs").writeText(script("workspace-mcp.mjs"))
+        withTimeout(60000) {
+            RoamServer.start(context, settings, data, workspace = home).use { server ->
+                val result = server.session.execute(
+                    """
+                    import { BACKGROUND_CONTEXT as context, withTicks } from '@earendil-works/pi-roam/v1'
+                    import { makeThing, People, Things } from '@earendil-works/pi-roam/v1/server'
+                    import { McpServerKind } from '@earendil-works/pi-roam/v1/mcp'
+                    ${script("http-mcp.mjs")}
+                    ${script("mcp-clients.mjs")}
+                    $checkOrigin
+                    const first = await openTestMcp()
+                    const second = await openTestMcp()
+                    const transport = service => ({ kind: 'http', url: service.url })
+                    try {
+                      await checkOrigin(first.url, false)
+                      await server.host.root(async root => {
+                        const { person, name } = await (await root.get(People, {})).owner({}, root)
+                        const things = await root.get(Things, {})
+                        const workspace = await things.pi({}, root)
+                        const { thing } = await makeThing(things, McpServerKind, {
+                          workspace, name: 'Counter', by: { kind: 'person', person },
+                          input: { transport: transport(first) },
+                        }, root)
+                        await checkOrigin(first.url, true)
+                        await checkOrigin(second.url, false)
+                        await verifyMcpClients('/home', first)
+                        await server.host.root(async ctx => {
+                          const ref = await ctx.get(McpServerKind.contract, { workspace, thing })
+                          await withTicks(ref, 'configure').setTransport({ transport: transport(second) }, ctx)
+                          await checkOrigin(second.url, true)
+                          await checkOrigin(first.url, false)
+                        }, root, { principal: { kind: 'person', person, name } })
+                        await things.remove({ thing }, root)
+                        await checkOrigin(second.url, false)
+                      }, context)
+                    } finally {
+                      await Promise.all([first.close(), second.close()])
+                    }
+                    'ok'
+                    """.trimIndent(),
+                )
+                assertEquals("ok", result)
+                server.session.evaluate("server.close()")
+            }
+        }
+        Unit
     }
 
     // 从同一份 Android 配置恢复三个入口，通过官方模型账户取得鉴权结果，只回报匹配状态。

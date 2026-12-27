@@ -13,9 +13,10 @@ import { PLUGINS, WORKER, version } from './node_modules/@earendil-works/pi-roam
 import { ASK_MS, askServer } from './node_modules/@earendil-works/pi-roam/dist/src/local-socket.js'
 import { pluginPolicyOf } from './node_modules/@earendil-works/pi-roam/dist/src/plugin-policy.js'
 import { startServer } from './node_modules/@earendil-works/pi-roam/dist/src/server.js'
+import { observeMcpOrigins } from './mcp-origins.mjs'
 
 // 两端都从发布包的服务入口启动，保留其目录校验、插件发现、登录流程和 HTTP 监听。
-export async function openServer(directory, home, options = {}, configuration = directory) {
+export async function openServer(directory, home, { onMcpOrigins, ...options } = {}, configuration = directory) {
   const context = BACKGROUND_CONTEXT
   const dirs = await openPiDirs({ ...inOneDirectory(directory), config: configuration }, [])
   const config = await openConfig(await configPlaces(dirs.config, NO_ADMIN), context)
@@ -28,6 +29,10 @@ export async function openServer(directory, home, options = {}, configuration = 
     onError(event) { console.error('Pi Roam', event.kind) },
     ...options,
   }, context)
+  const stopObserving = onMcpOrigins && await observeMcpOrigins(server.runtime.host, onMcpOrigins).catch(async error => {
+    await server.close(context)
+    throw error
+  })
   async function command(name, args = null) {
     const result = await askServer(server.dataDir, { kind: 'command', name, args }, ASK_MS)
     if (result.kind !== 'answered' || result.answer.kind !== 'answer') {
@@ -91,6 +96,12 @@ export async function openServer(directory, home, options = {}, configuration = 
       }, context)
       return openWorker(session)
     },
-    close: () => server.close(context),
+    async close() {
+      try {
+        await stopObserving?.()
+      } finally {
+        await server.close(context)
+      }
+    },
   }
 }

@@ -11,7 +11,7 @@ const output = resolve(process.argv[2], 'pi-roam')
 const prefix = 'node_modules/@earendil-works/'
 const installed = prefix + 'pi-roam/'
 const preload = []
-const files = new Set(['server.mjs', 'android.mjs'])
+const files = new Set(['server.mjs', 'android.mjs', 'mcp-origins.mjs'])
 const resources = new Set()
 const packages = new Set()
 const local = file => relative(root, file).split(sep).join('/')

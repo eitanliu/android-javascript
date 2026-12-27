@@ -56,6 +56,7 @@ androidComponents.onVariants { variant ->
         inputs.files(
             piRoam.file("package-lock.json"), piRoam.file("prepare.mjs"),
             piRoam.file("server.mjs"), piRoam.file("android.mjs"),
+            piRoam.file("mcp-origins.mjs"),
             piRoam.file("../pi-ai/endpoint.mjs"),
             piRoam.file("../pi-ai/LICENSE.pi"), piRoam.file("../pi-ai/LICENSE.quickjs"),
         )
@@ -66,7 +67,7 @@ androidComponents.onVariants { variant ->
             dependsOn(roam, ":testJavaScript")
             workingDir(piRoam)
             executable(nodeExecutable)
-            args("--test", "test/server.test.mjs")
+            args("--test", "test/server.test.mjs", "test/mcp.test.mjs")
             environment("ROAM_ASSETS", roam.get().outputDirectory.get().asFile)
         }
     }

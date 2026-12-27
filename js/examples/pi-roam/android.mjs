@@ -18,6 +18,7 @@ export async function start() {
   // 搜索插件在 vm.Script 的同步回调中开库。先由可等待的脚本入口装入同一数据库。
   const search = new DatabaseSync('/state/roam/server/search.sqlite')
   const server = await openServer('/state/roam', process.env.HOME, {
+    onMcpOrigins: globalThis.host?.mcpOrigins,
     onError(event) {
       // 错误对象可能携带请求内容，只报告类型和插件名称。
       console.error('Roam:', event.kind, event.error?.kind, event.error?.object, event.plugin)

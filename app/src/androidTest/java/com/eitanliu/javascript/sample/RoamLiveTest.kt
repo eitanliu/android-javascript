@@ -4,24 +4,28 @@ import android.app.Instrumentation
 import android.os.Bundle
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
-import com.eitanliu.javascript.FileAccess
 import com.eitanliu.javascript.NodeStorage
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.io.File
 import java.util.UUID
 import kotlin.random.Random
 
@@ -42,32 +46,43 @@ class RoamLiveTest {
         assumeTrue(args.getString("live") == "true")
         val id = UUID.fromString(args.getString("case"))
         val phase = args.getString("phase")
+        val tools = args.getString("tools") == "true"
         val directory = context.cacheDir.resolve("roam-live-$id")
+        val home = if (tools) Workspace.directory(context).resolve("roam-test-$id") else directory.resolve("home")
         val preferences = "test_roam_$id"
         fun clean() {
             context.deleteSharedPreferences(preferences)
+            if (tools) home.deleteRecursively()
             directory.deleteRecursively()
         }
         if (phase == "clean") {
             clean()
+            for (step in listOf("start", "memory", "resume")) {
+                context.cacheDir.resolve("roam-result-$id-$step.json").delete()
+            }
             return@runBlocking
         }
         val memory = phase == "memory"
         val restart = phase == "resume"
         require(memory || restart || phase == "start")
-        val home = directory.resolve("home")
         val state = directory.resolve("state")
         val challenge = directory.resolve("challenge.json")
         val note = home.resolve("proof.txt")
         val store = if (memory) NodeStorage(NodeStorage.Mode.Memory) else NodeStorage.Disk
         val prior = if (restart) Json.parseToJsonElement(challenge.readText()).jsonObject else null
-        if (prior == null) check(directory.mkdir() && home.mkdir())
+        if (prior == null) {
+            context.cacheDir.resolve("pi-ai-import").delete()
+            check(directory.mkdir() && home.mkdir())
+        }
+        val receipt = context.cacheDir.resolve("roam-result-$id-$phase.json")
+        val summaries = mutableListOf<JsonObject>()
         var retain = false
         try {
             val profile = PiSettings(context, preferences, directory)
             if (!restart) {
                 val supplied = withTimeout(60000) { checkNotNull(piImporter)(context) }
                 profile.save(supplied)
+                if (tools) prepareTools(profile, home)
             }
             val input = profile.read()
             assertEquals("deepseek-flash", input.model)
@@ -80,15 +95,15 @@ class RoamLiveTest {
                 assertFalse(note.exists())
             } else note.writeText(proof)
             val script = instrumentation.context.assets.open("roam-conversation.mjs").bufferedReader().use { it.readText() }
-            suspend fun run(previous: JsonObject? = null) = withTimeout(200000) {
+            suspend fun run(previous: JsonObject? = null, expected: String = proof) = withTimeout(200000) {
                 val settings = buildJsonObject {
                     put("home", "/home")
                     put("model", input.model)
-                    put("proof", proof)
+                    put("proof", expected)
+                    put("tools", tools)
                     if (previous != null) put("previous", previous.getValue("session"))
                 }
-                val workspace = FileAccess(home, writable = true, exposeRealPaths = true)
-                RoamServer.start(context, profile, state, store, workspace) { line ->
+                RoamServer.start(context, profile, state, store, home) { line ->
                     if (line.startsWith("step ")) report(line)
                 }.use { server ->
                     val ready = withTimeout(30000) {
@@ -101,6 +116,7 @@ class RoamLiveTest {
                         )
                     }
                     assertEquals("true", ready)
+                    if (tools && previous == null) startCounter(server)
                     val content = server.session.execute(
                         """
                         $script
@@ -108,43 +124,132 @@ class RoamLiveTest {
                         """.trimIndent(),
                     )
                     val result = Json.parseToJsonElement(content).jsonObject
+                    if (tools && previous == null) checkCounter(server, proof)
                     server.session.evaluate("server.close()")
                     if (memory) assertFalse(state.exists())
                     if (previous != null) {
                         assertEquals(previous.getValue("session"), result.getValue("session"))
                         assertEquals(previous.getValue("conversation"), result.getValue("conversation"))
                     }
-                    verify(result, api, previous != null)
+                    verify(result, api, previous != null, tools)
+                    summaries.add(buildJsonObject {
+                        put("history", result.getValue("history"))
+                        put("rounds", result.getValue("rounds"))
+                    })
                     result
                 }
             }
             val result = run(prior)
             if (prior == null) {
+                if (tools) verifyWorkspace(home, proof)
                 check(note.delete())
+                val answer = if (tools) (proof.toInt() + 20).toString() else proof
                 if (memory) {
-                    run(result)
+                    run(result, answer)
                 } else {
                     val ticket = buildJsonObject {
                         put("api", api)
                         put("session", result.getValue("session"))
                         put("conversation", result.getValue("conversation"))
                         put("pid", Process.myPid())
-                        put("proof", proof)
+                        put("proof", answer)
                     }
                     challenge.writeText(ticket.toString())
                     retain = true
                 }
             }
+            // ADB 临时断开时可取回本轮已经验证的回执。文件只含统计，不含问题、回复或连接字段。
+            receipt.writeText(JsonArray(summaries).toString())
+        } catch (failure: Throwable) {
+            receipt.writeText("[]")
+            throw failure
         } finally {
             if (!retain) clean()
         }
     }
 
-    private fun verify(result: JsonObject, api: String, resumed: Boolean) {
+    private fun prepareTools(profile: PiSettings, home: File) {
+        val file = "workspace-mcp.mjs"
+        instrumentation.context.assets.open(file).use { input ->
+            home.resolve(file).outputStream().use { input.copyTo(it) }
+        }
+        val config = buildJsonObject {
+            putJsonObject("mcpServers") {
+                putJsonObject("workspace") {
+                    put("command", "node")
+                    put("args", buildJsonArray { add(file) })
+                    put("cwd", "/home")
+                }
+            }
+        }
+        profile.models.directory.resolve("mcp.json").writeText(config.toString())
+    }
+
+    private suspend fun startCounter(server: RoamServer) {
+        val source = instrumentation.context.assets.open("http-mcp.mjs").bufferedReader().use { it.readText() }
+        server.session.execute(
+            """
+            import { BACKGROUND_CONTEXT as context } from '@earendil-works/pi-roam/v1'
+            import { makeThing, People, Things } from '@earendil-works/pi-roam/v1/server'
+            import { McpServerKind } from '@earendil-works/pi-roam/v1/mcp'
+            $source
+            globalThis.counter = await openTestMcp()
+            globalThis.counterId = await server.host.root(async ctx => {
+              const { person } = await (await ctx.get(People, {})).owner({}, ctx)
+              const things = await ctx.get(Things, {})
+              const { thing } = await makeThing(things, McpServerKind, {
+                workspace: await things.pi({}, ctx), name: 'counter', by: { kind: 'person', person },
+                input: { transport: { kind: 'http', url: counter.url } },
+              }, ctx)
+              return thing
+            }, context)
+            """.trimIndent(),
+        )
+    }
+
+    private suspend fun checkCounter(server: RoamServer, proof: String) {
+        val output = server.session.execute(
+            """
+            import { BACKGROUND_CONTEXT as context } from '@earendil-works/pi-roam/v1'
+            import { Things } from '@earendil-works/pi-roam/v1/server'
+            await server.host.root(async ctx => (await ctx.get(Things, {})).remove({ thing: counterId }, ctx), context)
+            await counter.close()
+            counter.events
+            """.trimIndent(),
+        )
+        val messages = Json.parseToJsonElement(output).jsonArray.map { it.jsonObject }
+        val call = checkMcp(messages, "finish")
+        assertEquals(proof.toInt() + 3, call.getValue("value").jsonPrimitive.int)
+    }
+
+    private fun checkMcp(messages: List<JsonObject>, name: String): JsonObject {
+        val methods = messages.map { it.getValue("method").jsonPrimitive.content }
+        assertTrue(methods.containsAll(listOf("initialize", "notifications/initialized", "tools/list", "tools/call")))
+        assertEquals(1, methods.count { it == "tools/call" })
+        val call = messages[methods.indexOf("tools/call")]
+        assertEquals(name, call.getValue("name").jsonPrimitive.content)
+        return call
+    }
+
+    private fun verifyWorkspace(home: File, proof: String) {
+        val messages = home.resolve("stdio.jsonl").readLines().map { Json.parseToJsonElement(it).jsonObject }
+        checkMcp(messages, "inspect")
+        for (name in listOf("task.txt", "checked.txt")) {
+            val file = home.resolve(name)
+            assertEquals("ticket=$proof stage=ready", file.readText().trimEnd())
+            check(file.delete())
+        }
+    }
+
+    private fun verify(result: JsonObject, api: String, resumed: Boolean, workspace: Boolean) {
         val rounds = result.getValue("rounds").jsonArray
         val history = result.getValue("history").jsonPrimitive.int
         report("history=$history rounds=$rounds")
-        val phases = if (resumed) listOf("resume") else listOf("stream", "tool")
+        val phases = when {
+            resumed -> listOf("resume")
+            workspace -> listOf("read", "write", "edit", "bash", "stdio", "http")
+            else -> listOf("stream", "tool")
+        }
         assertEquals(phases, rounds.map { it.jsonObject.getValue("phase").jsonPrimitive.content })
         for (round in rounds) {
             fun field(name: String) = round.jsonObject.getValue(name).jsonPrimitive
@@ -152,10 +257,12 @@ class RoamLiveTest {
             assertEquals("deepseek-flash", field("model").content)
             assertEquals("stop", field("stop").content)
             assertTrue(field("match").boolean)
-            val tools = if (field("phase").content == "tool") 1 else 0
+            val phase = field("phase").content
+            val tools = if (phase == "stream" || phase == "resume") 0 else 1
             assertEquals(tools, field("calls").int)
             assertEquals(tools, field("results").int)
-            assertEquals(tools, field("reads").int)
+            assertEquals(if (phase == "tool" || phase == "read") 1 else 0, field("reads").int)
+            if (workspace && !resumed) assertTrue(field("verified").boolean)
             if (field("phase").content == "stream") {
                 assertTrue(field("partial").int > 0 && field("ordered").boolean)
             }

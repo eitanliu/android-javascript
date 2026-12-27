@@ -101,7 +101,7 @@
     <string name="pi_draft_error">无法读写脚本草稿，请检查应用存储空间。</string>
     <string name="pi_history_error">无法读取对话记录。可开启新对话，原文件会保留。</string>
     <string name="pi_history_save_error">无法保存对话记录，请检查可用空间。</string>
-    <string name="pi_restart_roam">更改连接会重启 Roam，已保存的会话仍可从侧栏打开。</string>
+    <string name="pi_restart_roam">更改连接会重启 Roam，已保存的会话仍可从侧栏打开。Roam 可执行 Shell 命令和已配置的 MCP 程序，它们能以应用身份访问私有文件。</string>
     <string name="pi_model">模型</string>
     <string name="pi_models">获取列表</string>
     <string name="pi_loading">获取中…</string>
