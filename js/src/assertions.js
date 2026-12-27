@@ -1,7 +1,7 @@
 import assert from '@jspm/core/nodelibs/assert'
 import { inspect } from 'node-inspect-extracted'
 import { invalidArgumentType } from './platform-operations'
-import { assertionFailure } from './assert-details'
+import { assertionFailure, assertionMessage } from './assert-details'
 import { constructorNames } from './properties'
 
 const legacy = { ...assert }
@@ -11,9 +11,29 @@ Object.setPrototypeOf(assert.AssertionError.prototype, Error.prototype)
 // 保留旧断言创建的错误原型，直接构造的错误也应带有当前使用的差异显示模式。
 const AssertionError = new Proxy(assert.AssertionError, {
   __proto__: null,
-  construct(Type, args, target) {
-    const error = Reflect.construct(Type, args, target)
-    const { diff = 'simple' } = args[0]
+  construct(Type, [options], target) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      invalidArgumentType('options', 'of type object', options)
+    }
+    const { message, operator, stackStartFn, details, stackStartFunction, diff = 'simple', actual, expected } = options
+    // 严格比较保留自定义标题后的实际差异。无标题时保留底层对两个 Error 实例的复制语义。
+    const copyErrors = message == null && actual instanceof Error && expected instanceof Error
+    const text = copyErrors ? message : assertionMessage(actual, expected, operator, message, diff)
+    const error = Reflect.construct(Type, [{
+      actual, expected, operator, message: text, stackStartFn: stackStartFn || stackStartFunction,
+    }], target)
+    error.generatedMessage = !message
+    if (details) {
+      error.actual = error.expected = error.operator = undefined
+      for (let i = 0; i < details.length; i++) {
+        const item = details[i]
+        error['message ' + i] = item.message
+        error['actual ' + i] = item.actual
+        error['expected ' + i] = item.expected
+        error['operator ' + i] = item.operator
+        error['stack trace ' + i] = item.stack
+      }
+    }
     error.diff = diff
     return error
   },

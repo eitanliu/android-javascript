@@ -1,6 +1,7 @@
 import { inspect } from 'node-inspect-extracted'
 import { failure, invalidArgumentType } from '../platform-operations'
 import { addAbortListener } from '../event-target'
+import { constructorNames } from '../properties'
 import { from as normalize } from './source'
 import { pull } from './pipeline'
 import { batch, changed, resized } from './push'
@@ -179,14 +180,16 @@ class Channel {
   }
 
   end(sync, signal) {
-    if (signal?.aborted) return Promise.reject(signal.reason)
     if (this.failed) return sync ? -1 : Promise.reject(this.reason)
+    if (this.finished) return sync ? this.written : Promise.resolve(this.written)
+    if (signal?.aborted) return Promise.reject(signal.reason)
     this.closing = true
     settle(this.drains, false)
     this.advance()
     if (sync) return this.finished ? this.written : -1
     if (this.finished) return Promise.resolve(this.written)
-    return waiter(this.ends, signal, undefined, () => {})
+    if (signal) return waiter(this.ends, signal, undefined, () => {})
+    return this.ending ??= waiter(this.ends)
   }
 
   stop(reason, failed = false) {
@@ -260,10 +263,35 @@ class BroadcastWriter {
   #channel
   constructor(channel) { this.#channel = channel }
   get canWrite() { return this.#channel.capacity }
-  write(chunk, options) { return this.#channel.write(batch([chunk]), false, signalOf(options)) }
-  writev(chunks, options) { return this.#channel.write(batch(chunks), false, signalOf(options)) }
-  writeSync(chunk) { return this.#channel.write(batch([chunk]), true) }
-  writevSync(chunks) { return this.#channel.write(batch(chunks), true) }
+  // 写入端已结束时不访问块内容。信号或背压使异步写入走等待路径，转换失败也以拒绝交付。
+  #submit(chunks, sync, signal) {
+    const channel = this.#channel
+    if (channel.closing) return sync ? false : Promise.reject(channel.failed ? channel.reason : stateError('Writer is closed'))
+    if (signal?.aborted) return Promise.reject(signal.reason)
+    const immediate = sync || (!signal && channel.capacity)
+    let data
+    try {
+      data = batch(chunks)
+    } catch (error) {
+      if (immediate) throw error
+      return Promise.reject(error)
+    }
+    return channel.write(data, sync, signal)
+  }
+  write(chunk, options) {
+    return this.#submit([chunk], false, signalOf(options))
+  }
+  writev(chunks, options) {
+    if (!Array.isArray(chunks)) invalidArgumentType('chunks', 'an instance of Array', chunks)
+    return this.#submit(chunks, false, signalOf(options))
+  }
+  writeSync(chunk) {
+    return this.#submit([chunk], true)
+  }
+  writevSync(chunks) {
+    if (!Array.isArray(chunks)) invalidArgumentType('chunks', 'an instance of Array', chunks)
+    return this.#submit(chunks, true)
+  }
   end(options) { return this.#channel.end(false, signalOf(options)) }
   endSync() { return this.#channel.end(true) }
   fail(reason) {
@@ -275,7 +303,12 @@ class BroadcastWriter {
     return waiter(this.#channel.drains)
   }
   [Symbol.dispose]() { this.fail() }
-  async [Symbol.asyncDispose]() { this.fail() }
+  [Symbol.asyncDispose]() {
+    const channel = this.#channel
+    if (channel.closing && !channel.finished && !channel.failed) return channel.end(false)
+    this.fail()
+    return Promise.resolve()
+  }
 }
 
 class BroadcastImpl {
@@ -287,6 +320,8 @@ class BroadcastImpl {
   cancel(reason) { this.#channel.stop(reason) }
   [Symbol.dispose]() { this.cancel() }
 }
+
+constructorNames({ BroadcastImpl, BroadcastWriter })
 
 function create(options, source) {
   const state = new Channel(options)

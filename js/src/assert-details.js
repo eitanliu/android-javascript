@@ -55,7 +55,7 @@ function strictDiff(actual, expected, operator, message) {
   return (message || header) + '\n+ actual - expected\n\n' + lines.join('\n') + '\n'
 }
 
-function comparison(actual, expected, operator, message, diff) {
+export function assertionMessage(actual, expected, operator, message, diff) {
   if (['strictEqual', 'deepStrictEqual', 'partialDeepStrictEqual'].includes(operator)) {
     return strictDiff(actual, expected, operator, message)
   }
@@ -71,8 +71,10 @@ function comparison(actual, expected, operator, message, diff) {
     return header + '\n\n' + lines.join('\n') + '\n'
   }
   const limit = value => diff !== 'full' && value.length > 512 ? value.slice(0, 509) + '...' : value
-  if (operator === 'deepEqual') {
-    return 'Expected values to be loosely deep-equal:\n\n' + limit(text) + '\n\nshould loosely deep-equal\n\n' + limit(describe(expected))
+  if (operator === 'deepEqual' || operator === 'notDeepEqual') {
+    const negative = operator === 'notDeepEqual' ? 'not ' : ''
+    return 'Expected values ' + negative + 'to be loosely deep-equal:\n\n' + limit(text) +
+      '\n\nshould ' + negative + 'loosely deep-equal\n\n' + limit(describe(expected))
   }
   return limit(text) + ' ' + operator + ' ' + limit(describe(expected))
 }
@@ -110,7 +112,7 @@ Object.defineProperty(assert.AssertionError.prototype, inspect.custom, {
 
 export function assertionFailure(actual, expected, operator, message, start, diff = 'simple') {
   if (message instanceof Error) throw message
-  const text = comparison(actual, expected, operator, message, diff)
+  const text = assertionMessage(actual, expected, operator, message, diff)
   const error = new Error(text)
   Object.setPrototypeOf(error, assert.AssertionError.prototype)
   Object.defineProperty(error, 'name', {

@@ -1,6 +1,7 @@
 import { inspect } from 'node-inspect-extracted'
 import { failure, invalidArgumentType } from '../platform-operations'
 import { addAbortListener } from '../event-target'
+import { constructorNames } from '../properties'
 import { from, fromSync } from './source'
 import { pull, pullSync } from './pipeline'
 import { batch, changed, resized } from './push'
@@ -12,7 +13,7 @@ const syncProtocol = Symbol.for('Stream.shareSyncProtocol')
 const modes = ['strict', 'unbounded', 'drop-oldest', 'drop-newest']
 
 function result(value) {
-  return { __proto__: null, value, done: value === undefined }
+  return { __proto__: null, done: value === undefined, value }
 }
 
 function validateSignal(signal) {
@@ -284,6 +285,8 @@ class SyncShareImpl {
   cancel(reason) { this.#buffer.cancel(reason) }
   [Symbol.dispose]() { this.cancel() }
 }
+
+constructorNames({ ShareImpl, SyncShareImpl })
 
 export function share(source, options = {}) {
   return new ShareImpl(source, options)

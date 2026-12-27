@@ -22,6 +22,7 @@ import { inspectorModeCases } from './inspector-modes.mjs'
 import { instanceCases } from './instance-cases.mjs'
 import { networkPerformanceCases } from './performance-network.mjs'
 import { iterCases } from './iter-cases.mjs'
+import { iterInstanceCases } from './iter-instances.mjs'
 import { writeIterReport } from './iter-report.mjs'
 import { platformBoundaryCases } from './platform-boundaries.mjs'
 import { processModeCases } from './process-modes.mjs'
@@ -44,6 +45,7 @@ import { reviewCases } from './review-cases.mjs'
 import { returnedObjectCases, writeReturnedObjects } from './return-objects.mjs'
 import { streamEventCases } from './return-stream-events.mjs'
 import { sourceCallCases } from './review-source-calls.mjs'
+import { sourceObjectCases } from './source-objects.mjs'
 import { secondaryMemberCases } from './secondary-members.mjs'
 import { attachWorkerEvidence } from './review-workers.mjs'
 import { surfaceCases } from './surface.mjs'
@@ -84,10 +86,10 @@ const selected = selectTests([
   ...official, ...ecosystem, ...attachWorkerEvidence(differential), ...fileEvidenceCases(), ...directoryCases(), ...isolatedTestCases(),
   ...linkCases(), ...watchCases(), ...processModeCases(), ...processOptionCases(),
   ...httpLifecycleCases(), ...httpUpgradeCases(), ...http2FileCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
-  ...reviewCases(sourceDir), ...sourceCallCases(), ...secondaryMemberCases(),
+  ...reviewCases(sourceDir), ...sourceCallCases(), ...sourceObjectCases(), ...secondaryMemberCases(),
   ...globalMemberCases(), ...instanceCases(), ...networkPerformanceCases(),
   ...eventSourceCases(), ...webStorageCases(), ...localStorageCases(),
-  ...iterCases(), ...vmModuleCases(), ...mockModuleCases(),
+  ...iterCases(), ...iterInstanceCases(), ...vmModuleCases(), ...mockModuleCases(),
   ...returnedObjectCases(), ...streamEventCases(),
   ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
 ], filters)

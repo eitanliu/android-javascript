@@ -160,7 +160,8 @@ class Channel {
   }
 
   async read() {
-    if (this.state === 'failed') return Promise.reject(this.reason)
+    // 写入端失败时，已接收的批次先交付给消费者，再由下一次读取报告失败。
+    if (this.state === 'failed' && !this.size) return Promise.reject(this.reason)
     if (this.size) {
       const chunks = []
       for (const entry of this.buffered) {
@@ -222,12 +223,14 @@ class Channel {
     return wait.promise
   }
 
-  stop(state, reason) {
+  stop(state, reason, keepBuffered = false) {
     if (this.state !== 'open' && this.state !== 'closing') return
     this.state = state
     this.reason = reason
-    this.buffered.length = 0
-    this.size = 0
+    if (!keepBuffered) {
+      this.buffered.length = 0
+      this.size = 0
+    }
     this.cleanup?.()
     this.notify()
     for (const request of this.reads.splice(0)) {
@@ -294,17 +297,18 @@ class PushWriter {
     return this.#channel.finish()
   }
   fail(reason) {
-    this.#channel.stop('failed', reason === undefined ? invalid('Failed', Error) : reason)
+    this.#channel.stop('failed', reason === undefined ? invalid('Failed', Error) : reason, true)
   }
   [drain]() {
     return this.#channel.wait()
   }
   [Symbol.dispose]() {
-    if (this.#channel.state === 'open') this.fail()
+    this.fail()
   }
-  async [Symbol.asyncDispose]() {
-    if (this.#channel.state === 'closing') await this.end()
-    else this[Symbol.dispose]()
+  [Symbol.asyncDispose]() {
+    if (this.#channel.state === 'closing') return this.#channel.end()
+    if (this.#channel.state === 'open') this.fail()
+    return Promise.resolve()
   }
 }
 Object.defineProperty(PushWriter, 'name', { value: 'PushWriter' })
