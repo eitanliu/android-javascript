@@ -80,6 +80,17 @@ function compareTest(test, reference, target, metadata) {
         !test.verifiedApis?.includes(path) || typeof branch !== 'string' || !branch.trim()))) {
     throw Error('用例的 verifiedBranches 须为已核验路径指定非空分支名称 ' + id)
   }
+  const experimental = /^node:(?:stream|zlib)\/iter\./
+  if (test.verifiedApis?.some(path => experimental.test(path))) {
+    throw Error('实验流证据应单独登记到 iterVerificationTypes ' + id)
+  }
+  const iter = test.iterVerificationTypes
+  if (iter !== undefined && (!iter || typeof iter !== 'object' || Array.isArray(iter) ||
+      !test.flags?.includes('--experimental-stream-iter') || !Object.keys(iter).length ||
+      Object.entries(iter).some(([path, type]) => !experimental.test(path) ||
+        !['structure', 'value', 'call', 'error'].includes(type)))) {
+    throw Error('用例的 iterVerificationTypes 须在启用实验流时按路径指定核验类型 ' + id)
+  }
   const differences = []
   const result = (status, reason) => ({
     id, category, filename, status, reason, differences, normalize: rules,
@@ -92,6 +103,7 @@ function compareTest(test, reference, target, metadata) {
     ...(test.measurement ? { measurement: test.measurement } : {}),
     ...(test.verifiedApis ? { verifiedApis: [...new Set(test.verifiedApis)] } : {}),
     ...(test.verificationTypes ? { verificationTypes: test.verificationTypes } : {}),
+    ...(iter ? { iterVerificationTypes: { ...iter } } : {}),
     ...(test.verifiedBranches ? { verifiedBranches: test.verifiedBranches } : {}),
     modules: [...new Set(test.modules)], apis: [...new Set(test.apis)],
     reference: reference ?? null, target: target ?? null,
@@ -351,6 +363,8 @@ small { display:block; font-size:13px; color:var(--muted); margin-top:5px }
       ${report.structureSummary ? '<a href="structure-evidence.json">结构操作证据</a>' : ''}
       <a href="api-review.html">全量复核</a><a href="api-review.csv">逐项表格</a>
       <a href="global-members.md">全局静态与原型成员</a>
+      <a href="iter-report.md">实验流模块</a>
+      <a href="returned-objects.md">工厂返回对象</a><a href="declarations.md">文档与类型声明</a>
       <a href="api-audit.md">运行条件与人工复核</a><a href="error-branches.md">错误分支</a><a href="api-gaps.md">逐项说明</a>
       <a href="api-boundaries.json">边界记录</a><a href="api-gaps.json">缺口 JSON</a>
       <a href="compatibility.json">完整 JSON</a><a href="junit.xml">JUnit XML</a>

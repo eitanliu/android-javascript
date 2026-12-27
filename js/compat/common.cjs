@@ -103,6 +103,7 @@ module.exports = function officialHarness(load, file, usesThreadPool, observesRe
   const mustCall = checked
   let catchWarning
   const fixtures = new Map()
+  const fixtureData = new Map()
   function skip(message) {
     throw Object.assign(new Error(message), { code: 'ERR_TEST_SKIP' })
   }
@@ -129,7 +130,16 @@ module.exports = function officialHarness(load, file, usesThreadPool, observesRe
     if (fixtures.has(id)) return fixtures.get(id)
     if (id === '../common/fixtures') {
       const path = load('node:path')
-      return { path: (...parts) => path.resolve(path.dirname(absolute), '../fixtures', ...parts) }
+      const resolve = (...parts) => path.resolve(path.dirname(absolute), '../fixtures', ...parts)
+      return {
+        path: resolve,
+        readSync(name, encoding) {
+          const file = resolve(...Array.isArray(name) ? name : [name])
+          if (!fixtureData.has(file)) throw Error('Unknown fixture: ' + file)
+          const data = Buffer.from(fixtureData.get(file))
+          return encoding ? data.toString(encoding) : data
+        },
+      }
     }
     if (id === '../common/wpt') {
       return { harness: {

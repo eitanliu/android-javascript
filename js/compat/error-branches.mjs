@@ -65,7 +65,8 @@ function counts(rows) {
 export function errorBranches({ report, audit, auditBaseline, before, now }, actions) {
   const rows = classify(report, now, actions)
   const previous = auditBaseline ? classify(auditBaseline, before, actions) : []
-  const conditions = new Map([...audit.rows, ...audit.scoped].map(row => [row.id, row.condition]))
+  const conditions = new Map([...audit.rows, ...audit.scoped, ...audit.manual ?? []]
+    .filter(row => row.condition).map(row => [row.id, row.condition]))
   for (const row of rows) {
     if (row.classification !== 'unverified' && conditions.has(row.id)) row.condition = conditions.get(row.id)
   }

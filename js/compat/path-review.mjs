@@ -28,7 +28,24 @@ function verdict(row) {
   return outcomes[row.outcome]
 }
 
-function explain(id, api, decision, current, context, boundaries) {
+// 启动参数、授权与数据归属按同一份实测样本组合，不能由其他模式的失败或通过记录推断。
+export function sampleCondition(sample, modes = {}) {
+  if (!sample.verified && !sample.observed) return
+  const details = []
+  const { mode = 'default', flags, measurement } = sample
+  if (mode !== 'default' && Object.hasOwn(modes, mode)) details.push(modes[mode])
+  if (flags?.length) details.push('启动参数 ' + flags.join(' '))
+  if (measurement?.node) details.push('Node.js 数据来源为 ' + measurement.node)
+  if (measurement?.android) details.push('Android 数据来源为 ' + measurement.android)
+  if (measurement?.unit) details.push('单位为 ' + measurement.unit)
+  if (!details.length && mode === 'default') return
+  const kind = {
+    error: '预期错误', warning: '警告', borrowed: '借用', boundary: '边界观察', value: '取值或身份',
+  }[sample.type] ?? '正向'
+  return kind + '样本（' + mode + '）' + details.join('，')
+}
+
+function explain(api, decision, current, context, boundaries, modes) {
   const notes = new Set()
   if (api.status === 'PLATFORM_LIMITED' && api.differences?.includes('constant')) {
     notes.add('平台编号不同。相同平台内的别名检查不表示数值跨平台一致。')
@@ -38,10 +55,10 @@ function explain(id, api, decision, current, context, boundaries) {
   for (const item of boundaries) {
     if (item.observed && item.reason && !context?.condition?.includes(item.reason)) notes.add(item.reason)
   }
-  for (const test of current) {
-    if (!test.verified) continue
-    if (test.flags?.length) notes.add('启动参数 ' + test.flags.join(' '))
-    if (test.measurement?.android) notes.add(test.measurement.android)
+  // 只有对应分支通过时才标注条件。错误或平台观察的模式不能作为正向操作的授权证据。
+  for (const sample of [...current, ...boundaries]) {
+    const condition = sampleCondition(sample, modes)
+    if (condition && !context?.notes?.includes(condition)) notes.add(condition + '。')
   }
   if (decision === 'pending') notes.add('本次没有通过的显式操作或独立边界观察。静态关联不能替代实际执行。')
   if (decision === 'borrowed') notes.add('仅借用其他接收者，未用该类型的真实对象直接验证。')
@@ -56,7 +73,7 @@ function summarize(rows) {
 
 // 结构、实测行为和启动条件是三个不同维度。只按参考端本次列出的路径计数，不合并同名别名。
 export function reviewPaths({ report, audit, now, observations, regression }) {
-  const context = new Map([...audit.rows, ...audit.scoped].map(row => [row.id, row]))
+  const context = new Map([...audit.rows, ...audit.scoped, ...audit.manual ?? []].map(row => [row.id, row]))
   const rows = Object.entries(report.apis).map(([id, api]) => {
     const { status, classification } = audit.inventory[id]
     const tests = now.get(id) ?? []
@@ -74,7 +91,7 @@ export function reviewPaths({ report, audit, now, observations, regression }) {
       } : {}),
       differences: api.differences ?? [],
       modes: [...new Set(observed.map(sample => sample.mode))],
-      notes: explain(id, api, decision, tests, context.get(id), boundaries),
+      notes: explain(api, decision, tests, context.get(id), boundaries, audit.modes),
       tests, boundaries,
     }
   }).sort((a, b) => a.module.localeCompare(b.module, 'en') || a.id.localeCompare(b.id, 'en'))

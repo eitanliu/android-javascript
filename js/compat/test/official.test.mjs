@@ -21,6 +21,23 @@ async function tree(t, sources) {
   return { root, catalog: await discoverOfficial(root) }
 }
 
+// 同名文件、普通已审阅文件和未知模块均不能凭额外启动参数进入实验流分组。
+test('streamIterationRequiresPinnedSource', async t => {
+  const source = "// Flags: --experimental-stream-iter\nrequire('stream/iter'); require('node:zlib/iter')"
+  const { root, catalog } = await tree(t, {
+    'parallel/test-stream-iter-from-sync.js': source,
+    'parallel/test-path-join.js': source,
+    'parallel/test-stream-iter-disabled.js': "require('../common')",
+    'parallel/test-stream-iter-broadcast-waiter-cleanup.js': source,
+  })
+  const changed = catalog.tests.find(item => item.filename.endsWith('from-sync.js'))
+  assert.deepEqual(changed.modules, ['node:stream/iter', 'node:zlib/iter'])
+  assert.equal(changed.runnable, false)
+  assert.equal(catalog.tests.find(item => item.filename.endsWith('disabled.js')).category, 'permission')
+  assert.equal(catalog.tests.find(item => item.filename.endsWith('cleanup.js')).category, 'v8-specific')
+  assert.deepEqual(await officialCases(root, catalog), [])
+})
+
 // 扫描不执行脚本。解构和重命名保留原 API，局部同名对象不能成为覆盖证据。
 test('officialDiscovery', async t => {
   const { catalog } = await tree(t, {
@@ -272,6 +289,26 @@ test('officialAssertionLifecycle', async t => {
   assert.equal(row('test-path-normalize.js').error.code, 'ERR_ASSERTION')
   await writeFile(join(root, 'test/parallel/test-path.js'), 'throw Error()')
   await assert.rejects(officialCases(root, catalog), /changed after discovery/)
+})
+
+// 同步压缩保留真实模块入口，子用例仍由两端共用的登记器收集，不能让原生与设备默认报告器各自写标准输出。
+test('codecCallsKeepSubtestAccounting', async t => {
+  const { root, catalog } = await tree(t, {
+    'parallel/test-zlib-brotli-reset.js': `
+      require('../common')
+      const test = require('node:test')
+      const zlib = require('node:zlib')
+      test('codec', () => {
+        const source = Buffer.from('fixture')
+        require('assert').deepStrictEqual(zlib.brotliDecompressSync(zlib.brotliCompressSync(source)), source)
+      })
+    `,
+  })
+  const cases = await officialCases(root, catalog)
+  const [record] = await executeSuite(new NodeReferenceAdapter(), cases)
+  assert.equal(record.status, 'pass')
+  assert.equal(record.stdout, '')
+  assert.deepEqual(JSON.parse(record.value), { passed: 1, skipped: 0 })
 })
 
 // 原生压缩请求使用线程池。必须等到事件循环自然空闲，既能接收压缩结果，也能发现少调用的回调。

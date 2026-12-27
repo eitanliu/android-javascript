@@ -213,6 +213,10 @@ const checks = {
 
 // 共享契约含断言。额外的差分样本直接传回实际值，避免只比较脚本有没有抛异常。
 const contracts = {
+  'parity-http-keep-alive': ['http.createServer', 'http.Server.prototype.close', 'stream.duplexPair'],
+  'parity-memory-http-keep-alive': ['http.createServer', 'http.Server.prototype.close', 'net.connect'],
+  'parity-http-instance-fields': ['http.ServerResponse', 'http.ClientRequest', 'http.OutgoingMessage', 'http.Server'],
+  'parity-histogram-analysis': ['perf_hooks.createHistogram', 'perf_hooks.importHistogram', 'perf_hooks.monitorEventLoopDelay'],
   'parity-webcrypto-supports': ['global.SubtleCrypto', 'crypto.webcrypto'],
   'parity-buffer-official': ['buffer.Buffer.from', 'buffer.Buffer.prototype.indexOf', 'string_decoder.StringDecoder.prototype.write'],
   'parity-core-official': ['assert.deepStrictEqual', 'events.EventEmitter.prototype.on', 'util.isDeepStrictEqual'],

@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { NodeReferenceAdapter } from '../node.mjs'
+import { executeSuite } from '../protocol.mjs'
+import { returnedObjectCases, returnObjectManifest, writeReturnedObjects } from '../return-objects.mjs'
+
+// 通过工厂实际取得对象。默认模式不启用实验性文件迭代接口，设备缺席时不能产生双端通过。
+test('returnedObjectsSeparateFactoryResultsAndSingleSidedEvidence', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'returned-objects-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const tests = returnedObjectCases()
+  const rows = await executeSuite(new NodeReferenceAdapter(), tests)
+  for (const row of rows) assert.equal(row.status, 'pass', row.id + ' ' + (row.error?.message ?? row.stderr))
+  assert.equal(new Set(returnObjectManifest.map(item => item.id)).size, returnObjectManifest.length)
+  assert.equal(returnObjectManifest.some(item => /FileHandle\.prototype\.(pull|pullSync|writer)$/.test(item.id)), false)
+  const report = await writeReturnedObjects(directory, { tests, referenceResults: rows, metadata: {} })
+  assert.equal(report.summary.TARGET_UNAVAILABLE, returnObjectManifest.length)
+  assert.equal(report.summary.PASS, 0)
+  assert.equal(report.summary.operations, 0)
+  const handle = report.rows.find(row => row.id === 'node:fs/promises.FileHandle')
+  assert.equal(handle.reference.exported, false)
+  assert.equal(handle.reference.className, 'FileHandle')
+  assert.equal(handle.reference.operation, 'factory')
+  assert.equal(handle.target, null)
+  const data = JSON.parse(await readFile(join(directory, 'returned-objects.json'), 'utf8'))
+  assert.deepEqual(data.summary, report.summary)
+  assert.match(await readFile(join(directory, 'returned-objects.md'), 'utf8'), /fs\.promises\.open/)
+})
+
+// 区分有效描述符、两端都没有成员、单侧失败、损坏记录与真正的调用。次序不影响按 ID 对齐。
+test('returnedObjectsDoNotPromoteMissingOrMalformedDescriptors', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'returned-objects-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const tests = returnedObjectCases().filter(test => test.id.endsWith('timers') || test.id.endsWith('files'))
+  const [files, timers] = tests
+  const names = timers.apis.filter(key => key.includes('.prototype'))
+  const method = { kind: 'method', placement: 'prototype', enumerable: false, writable: true, configurable: true }
+  const absent = { kind: 'missing', placement: 'missing' }
+  function result(id, data) {
+    return { id, status: 'pass', returnType: 'object', exitCode: 0, value: JSON.stringify(data) }
+  }
+  const valid = { [names[0]]: { ...method, operation: 'call' }, [names[1]]: absent, [names[2]]: method,
+    [names[3]]: method, [names[4]]: method, [names[5]]: method }
+  const malformed = { ...valid, [names[2]]: {}, [names[3]]: { ...method, operation: 'getter' },
+    [names[4]]: { ...method, placement: 'inherited' } }
+  const report = await writeReturnedObjects(directory, {
+    tests, referenceResults: [result(files.id, {}), result(timers.id, valid)],
+    targetResults: [result(timers.id, malformed), { ...result(files.id, valid), status: 'fail' }],
+  })
+  const get = i => report.rows.find(row => row.id === names[i])
+  assert.equal(get(0).operation, 'call')
+  assert.equal(get(1).status, 'UNOBSERVED')
+  assert.equal(get(2).status, 'TARGET_UNAVAILABLE')
+  assert.equal(get(3).status, 'TARGET_UNAVAILABLE')
+  assert.deepEqual(get(4).differences, ['placement'])
+  assert.equal(get(5).status, 'PASS')
+  assert.equal(get(5).operation, null)
+  assert.equal(report.summary.operations, 1)
+  assert.equal(report.summary.PASS, 2)
+})

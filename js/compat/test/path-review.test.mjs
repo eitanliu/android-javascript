@@ -28,6 +28,35 @@ async function output(t, input) {
   return { report: JSON.parse(await read('json')), csv: await read('csv'), markdown: await read('md') }
 }
 
+// 人工分支和普通路径采用相同的条件归属，未通过的场景不能提供权限或数据来源说明。
+test('pathReviewPreservesAuthorizedModesAndMeasurements', async t => {
+  const fork = 'node:child_process.fork'
+  const run = 'node:child_process.execFile'
+  const usage = 'node:process.cpuUsage'
+  const testCases = [
+    script('fork-ipc', { [fork]: 'call' }, { mode: 'fork', verifiedBranches: { [fork]: 'fork-ipc' } }),
+    script('fork-denied', { [fork]: 'error' }),
+    script('command', { [run]: 'call' }, { mode: 'script-command', flags: ['--explicit'] }),
+    script('denied', { [run]: 'error' }, { mode: 'memory' }),
+    script('count', { [usage]: 'call' }, {
+      mode: 'app-process-cpu', measurement: { node: '参考进程时间', android: '宿主进程时间', unit: '微秒' },
+    }),
+    script('failed', { [fork]: 'call' }, {
+      mode: 'app-current-identity', flags: ['--failed'], target: { status: 'fail' },
+    }),
+  ]
+  const { report, csv } = await output(t, { report: plan(testCases, [fork, run, usage]) })
+  const notes = id => report.rows.find(row => row.id === id).notes.join(' ')
+  assert.match(notes(fork), /正向样本.*仅允许指定脚本建立父子会话 IPC/)
+  assert.doesNotMatch(notes(fork), /--failed|原值匹配/)
+  assert.match(notes(run), /正向样本.*仅授权指定的本地脚本命令/)
+  assert.match(notes(run), /预期错误.*内存卷/)
+  assert.equal(notes(run).split('--explicit').length, 2)
+  assert.match(notes(usage), /计数归属宿主应用进程.*参考进程时间.*宿主进程时间.*微秒/)
+  assert.equal(notes(usage).split('宿主进程时间').length, 2)
+  assert.match(csv, /node:child_process.fork.*仅允许指定脚本建立父子会话 IPC/)
+})
+
 // 默认状态样本与真实握手观察分开计数。没有历史复核行时也保留经过核实的关联场景差异。
 test('pathReviewKeepsObservedLimitationsWithoutChangingOutcomes', async t => {
   const local = 'node:tls.TLSSocket.prototype.getFinished'

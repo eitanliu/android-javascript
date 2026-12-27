@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { parse } from 'acorn'
 import { analyze } from 'eslint-scope'
 import officialHarness from './common.cjs'
+import { streamIteratorFlag } from './protocol.mjs'
 
 // 只调度已审阅的公开接口测试。发现新文件时先收录，不能仅凭文件名或静态导入执行未知程序。
 const portable = new Set(`
@@ -174,7 +175,13 @@ const watchFiles = new Map([
 ])
 
 // 只读自有文件或在本例新建的目录中读写。两端都使用独占工作目录。
+const handleIteration = new Map([
+  ['test/parallel/test-fs-promises-file-handle-pull.js', 'c6c7b136032f75e52f578475ffb66917e726604eaf08e475a5bf24aff4abe0f4'],
+  ['test/parallel/test-fs-promises-file-handle-pullsync.js', 'b31eceb61899e5974089e493894724bdca1d23aade5b12995893712c39308431'],
+  ['test/parallel/test-fs-promises-file-handle-writer.js', 'cfc2f1e0dc983b49a24a87f246234ec721ab63563c25b37a1996ca9ff15febbf'],
+])
 const localReadFiles = new Map([
+  ...handleIteration,
   ['test/parallel/test-readline-input-onerror.js', 'd2b1f54abbd292544a0d0f48a1bc023f82a3a7f441674690af5ea6641d9cbb9e'],
   ['test/parallel/test-readline-async-iterators-destroy.js', '71d8969912c30119c35edf2aa37d4d96cf3997f9aa56f9cb3bd3b0255a5996e0'],
   ['test/parallel/test-fs-promises-readfile-with-fd.js', '0f0e019a9c6bfb37f0dd30e004a59431e6187bc8faa20f2228c02296541947cc'],
@@ -185,11 +192,67 @@ const localReadFiles = new Map([
 // 只对这份锁定的拒绝测试接受其四个 data: 字面量，不给其它动态导入或协议增加例外。
 const invalidDataUrls = 'test/es-module/test-esm-invalid-data-urls.js'
 
+// 只为锁定原文启用流迭代开关。需要启动其它 Node 进程或手动 GC 的文件不在其中。
+const streamIterFiles = new Map([
+  ...handleIteration,
+  ['test/parallel/test-stream-iter-broadcast-backpressure.js', '8225bcc31e2535477b829e415463aaaacd63526d72cbfc11dbc6f28215c11220'],
+  ['test/parallel/test-stream-iter-broadcast-basic.js', 'ae735d3c3ae0615fe2efee54e1a2ceecd6d1e7aba23f8dd1efaa352c432d7448'],
+  ['test/parallel/test-stream-iter-broadcast-coverage.js', 'b38a45f2443b5892378074e0e9d9e4eaaf8ae8b168a2aa4ed6a8f1f8f731a184'],
+  ['test/parallel/test-stream-iter-broadcast-from.js', '171bf5cd206506bffebc032aa0f16f2767c256b645a6c44ced0167dff39210d9'],
+  ['test/parallel/test-stream-iter-consumers-bytes.js', 'f832cc6344143d08f2d19b99860211dbe962d062f6fc42b69443dc7fef083b5d'],
+  ['test/parallel/test-stream-iter-consumers-merge.js', '3af244f12fa148db0abf955078d50614f6beced7abd1eb8249a4c49fb55026bc'],
+  ['test/parallel/test-stream-iter-consumers-tap.js', '64057eeded69b3ecb3913465b483710e4d03083ecca2ec0a42e01fc661262c01'],
+  ['test/parallel/test-stream-iter-consumers-text.js', '7872135d7d8f712a271353ae51f1f1d904ca9c409f6fe7aaebdfe5777a592773'],
+  ['test/parallel/test-stream-iter-cross-realm.js', '39d8573e0f5c7e0f96197c7808fc1b6d608a316089622508e0361990d7c36136'],
+  ['test/parallel/test-stream-iter-duplex.js', '513ffbb922731623d4849ea1d83272a7597563d621a624e1eeec55c9251e49b1'],
+  ['test/parallel/test-stream-iter-factory-signal.js', 'af1bbc2d5247dec7ae78c764d011ee1814cb2a38190097769510ee084824e2d0'],
+  ['test/parallel/test-stream-iter-from-async.js', 'b547de8e9beed2c8a3f00dcfd8bb703783519d48210abaf715255ac6a56f2a1c'],
+  ['test/parallel/test-stream-iter-from-coverage.js', 'a7c0d5d4d321b52b7896b823711c388d4c02c1297ad2514f679ce482b6ea1d92'],
+  ['test/parallel/test-stream-iter-from-sync.js', '834d46de07a97588b7ca96c57491c5eb50a095042147c785a5a5f247c2e54c8e'],
+  ['test/parallel/test-stream-iter-from-writable-cache-options.js', '63e11c3c8d69bef922b11ee5fcb4dd7c74d85305b4fba7b2b8026f121c53f4a7'],
+  ['test/parallel/test-stream-iter-namespace.js', '2a3d33484ce2ba41257b79e9f1ec06f7f7c18890bc8406daa0a878c7bd53bafb'],
+  ['test/parallel/test-stream-iter-pipeto-edge.js', '2a6a2a344c9ea54cda12f2bc872fce2bc7a3b5e96f0fa1d6f78c2e679d49a885'],
+  ['test/parallel/test-stream-iter-pipeto-signal.js', '5567684cd7193c2ea620c604158979cdcb88f44c05e23cafeb2caf700db5b600'],
+  ['test/parallel/test-stream-iter-pipeto-writev.js', 'd21ea436daad81f6c451be2b93a97036539f119c16ec1dafcbd6092e93aeb7df'],
+  ['test/parallel/test-stream-iter-pipeto.js', '838817a3e7045c97025bba6b2ea2acea1047295d1b6432de1bcda084c10d114a'],
+  ['test/parallel/test-stream-iter-pull-async.js', '02c39cc4850f47d6828760bf9bbe323fbe2d217357201b050f777bb3c1d4f279'],
+  ['test/parallel/test-stream-iter-pull-sync.js', '1c840215c7b413c555fbcdb13484d4bd5972646115a79e2b8b9cba1d2b1a53a1'],
+  ['test/parallel/test-stream-iter-push-backpressure.js', '67098c53919c31af63dffc8a9ea1a75a66e8ad644b92b116e011437de4381973'],
+  ['test/parallel/test-stream-iter-push-basic.js', 'bcbef31879a80a5214a10466479349c9beaf7c931b4d88a4d22f66a86a334f3f'],
+  ['test/parallel/test-stream-iter-push-writer.js', '78c46bdbed0bead04ce876cf00c9148ea4b4cc31966decfa660b749ac53d593e'],
+  ['test/parallel/test-stream-iter-readable-interop.js', '625de0a10936f7737ba11f8b501bd3dd3057f306412f27e8b9530060aecb41ca'],
+  ['test/parallel/test-stream-iter-resizable-buffers.js', '33670174a22bdd55f2f6d29632395af7ea56d691e3ddee603cc1cb24ec5b4c54'],
+  ['test/parallel/test-stream-iter-share-async.js', '16ae05dcbe609accf93ba751fc4e9c6e9be9733e24944d22a82cd94280c17d42'],
+  ['test/parallel/test-stream-iter-share-coverage.js', '8fb7f9a59bd8de29dadfc9673dc3a990671d85a2081ab8ddc2ac5ea2b5d2048d'],
+  ['test/parallel/test-stream-iter-share-from.js', '2625c6af2400a4ba1e50e263a6e91312a9f428ee85bc9fdb59bf44596ddc8041'],
+  ['test/parallel/test-stream-iter-share-sync.js', 'd821c6cfa2d24df22c8b34aa6ee72a03d06713a8d73bd7058066c1c353a11a68'],
+  ['test/parallel/test-stream-iter-sharedarraybuffer.js', 'cf908660efe414b062df5b72f354e9b2f69ec0d543709ecd835e8848f5564cb0'],
+  ['test/parallel/test-stream-iter-to-readable.js', '8c36d713b57b8f3c51d7b5d9261642380365a78b9c678b76538ba418819b86a6'],
+  ['test/parallel/test-stream-iter-transform-compat.js', '469a205a25955d8bbaf19bf1f109760d02c5676f2c1bad2b5d0870a14d293d5f'],
+  ['test/parallel/test-stream-iter-transform-coverage.js', '4a5498772c38c945b38bda9f0f3d95fee6f44c2955165ee905af251ea8af42d4'],
+  ['test/parallel/test-stream-iter-transform-errors.js', 'f4654fed67776bfa824c2c890cb2f2dd4fd621a77175d6f322c09ef8e550c154'],
+  ['test/parallel/test-stream-iter-transform-output.js', '1afb9b850468f41e28c95747da2794d9c55c346af97b127b3bd11ed44f3e243b'],
+  ['test/parallel/test-stream-iter-transform-params.js', '42beeaa94329c7b8446dbc36bfa6d83f3d3a59f660a9fa7a1a1c79d36bd63168'],
+  ['test/parallel/test-stream-iter-transform-roundtrip.js', '5eab12625c3d238338ba319165fedee206626e31f731354330ad09841dc9fea8'],
+  ['test/parallel/test-stream-iter-transform-sync.js', '3657e72d0e34c6d47aeb07c596f5714d809bfc069209a08606046eb6fbe07570'],
+  ['test/parallel/test-stream-iter-validation.js', '7cc7b0d3c2fbb9cd52576898d5a665eab908c974ff9ba9a56d4d09b90aabe2bc'],
+  ['test/parallel/test-stream-iter-writable-from.js', '135fec0841a0b4e5dc97015c4da95550f3ee85efa23ccdd7a3ac8070cd9566fd'],
+  ['test/parallel/test-stream-iter-writable-interop.js', 'e379c35de4517db0fe0a9f5f35eb8d48b8ea3d99f2ba6fa65bad61c092d51a31'],
+  ['test/parallel/test-stream-iter-writer-reentrancy.js', '99f1a8c633c0e801198935eddaf78b8e59ca54ba575d94cd30ccc7cf8b88b33a'],
+])
+const iterImport = name => /^(?:node:)?(?:stream|zlib)\/iter$/.test(name)
+
 // 受限模块只运行已审阅的本地操作。HTTP/2 握手使用自带的双工流，Inspector 仅连接当前会话，均不监听端口。
 // 文件名和内容摘要必须同时匹配，上游更改需重新审阅。
 const localOnly = new Map([
+  ...streamIterFiles,
   ...watchFiles,
   ...localReadFiles,
+  ['test/parallel/test-zlib-brotli-dictionary.js', '4ed378c2cf2f416665e129f5024b03415b0d1244b9352a49ddf7833d78973dc4'],
+  ['test/parallel/test-perf-hooks-histogram-qrde.js', '117bb67bfd1ca75f9350b29792af1ea6182625b806aa1ae92c3c1c312ad672c8'],
+  ['test/parallel/test-perf-hooks-histogram-qrde-oracle.js', '17e478e59a4637a520ec8372794f4d72d140de5f88f59c69bb439579a87e4a56'],
+  ['test/parallel/test-perf-hooks-histogram-qrde-worker.js', '5785f372e881c5659e4a196613181fcebbe232f725841d415ebbde8c6fa6c6fd'],
+  ['test/parallel/test-perf-hooks-histogram-snapshot.js', 'd0adfb6d96c22d50746d8db45be9baa0e480883fb93d8b8a42b973f3af2926c4'],
   // 只查询公开支持范围和重载参数，不生成密钥或执行被查询的算法。
   ['test/parallel/test-webcrypto-supports-receiver.js', 'fb381e7ed5d1108c3cdcbd2fa3700b3eddc330a204fa10b6c9ec834fe6e27328'],
   ['test/parallel/test-webcrypto-supports-overloads.js', '5ed503553cb0d6eb3347fd65de35f03e77e9ccd068fb04ba06a34864aa81739a'],
@@ -225,6 +288,7 @@ const localOnly = new Map([
   ['test/parallel/test-zlib-object-write.js', '7dfb30438f855b4e35d8ce083d14093da7030fe3129921727ce1c863580f9791'],
   ['test/parallel/test-zlib-reset-before-write.js', '0b3df7b300700cb19f7099e10813440ad8a98e6c425c9fa5dbe54061158bb978'],
   ['test/parallel/test-zlib-zero-windowBits.js', 'be02791fcc7288eaa6dbdf2386e4eaf89a7eb1f5e5a749f52d24238372b6ec4b'],
+  ['test/parallel/test-zlib-zstd-dictionary.js', 'ca7424613e812af07eb25585556ec60b12616d744b549f33c0b0f50102ffa68c'],
   [invalidDataUrls, '0f286267403b28d4ad8aba8fda31a50fba18592709ddf9480e6ca9ed886a6554'],
   ['test/es-module/test-vm-compile-function-lineoffset.js', '7710e74914890da09aa1f9fcd6a22dd064b82d2362e7bb7335e9032c40b98c69'],
   ['test/parallel/test-runner-aliases.js', '91f19b133af9743b885dbbdf1adc5c3dc9e9dd8b9acdac0ab2aa7cfb75ea22d7'],
@@ -305,6 +369,7 @@ const compatibleImports = new Set([
   'timers', 'timers/promises', 'stream/promises', 'readline', 'module', 'perf_hooks', 'sea', 'punycode',
 ])
 const fixtureFiles = new Map([
+  ['test/parallel/test-perf-hooks-histogram-qrde-oracle.js', ['qrde-r-oracle.json']],
   ['test/parallel/test-mime-whatwg.js', ['mime-whatwg.js', 'mime-whatwg-generated.js']],
   ['test/parallel/test-whatwg-url-custom-parsing.js', ['wpt/url/resources/urltestdata.json', 'url-tests-additional.js']],
   ['test/parallel/test-whatwg-url-custom-searchparams.js', ['url-searchparams.js']],
@@ -371,7 +436,7 @@ function inspectProgram(program) {
       return
     }
     imports.add(name)
-    if (isBuiltin(name)) {
+    if (isBuiltin(name) || iterImport(name)) {
       const id = canonical(name)
       modules.add(id)
       return id
@@ -440,6 +505,14 @@ function classify(filename, source, entry) {
     return ['native-addon', '需要原生扩展或嵌入接口']
   }
   const verifiedLocal = localOnly.get(filename) === entry.sha256
+  const iter = verifiedLocal && streamIterFiles.has(filename)
+  if (filename === 'test/parallel/test-stream-iter-broadcast-waiter-cleanup.js') {
+    return ['v8-specific', '需要 --expose-gc 强制垃圾回收并读取 V8 堆占用']
+  }
+  if (filename === 'test/parallel/test-stream-iter-disabled.js' ||
+      filename === 'test/parallel/test-stream-iter-readable-interop-disabled.js') {
+    return ['permission', '需要用 spawnPromisified 启动不同选项的 Node.js CLI 子进程']
+  }
   if (/^test\/internet\//.test(filename) || has(/^(?:net|https|tls|dgram|dns)(?:\/|$)/) ||
       (!verifiedLocal && has(/^(?:http|http2)(?:\/|$)/))) {
     return ['network', '需要单独控制网络、端口或证书']
@@ -458,12 +531,14 @@ function classify(filename, source, entry) {
       (!verifiedLocal && has(/^(?:worker_threads|cluster|fs)(?:\/|$)/))) {
     return ['permission', '需要授权目录、进程或专用隔离配置']
   }
-  if (entry.flags.some(flag => !['--no-warnings', '--pending-deprecation'].includes(flag))) {
+  if (entry.flags.some(flag => !['--no-warnings', '--pending-deprecation'].includes(flag) &&
+      !(iter && flag === streamIteratorFlag))) {
     return ['unsupported', '需要 Node 启动参数']
   }
   if (entry.dynamic && !fixtureFiles.has(filename)) return ['unsupported', '存在动态模块路径']
   if (!portable.has(filename) && !verifiedLocal) return ['untested', '尚未审阅执行条件']
   if (entry.imports.some(name => !compatibleImports.has(name.replace(/^node:/, '')) &&
+      !(iter && iterImport(name)) &&
       !(verifiedLocal && localReadFiles.has(filename) && name === '../common/tmpdir') &&
       !(verifiedLocal && filename === invalidDataUrls && name.startsWith('data:')) &&
       !['../common', '../common/index.mjs', '../common/fixtures', '../common/wpt', '../common/arraystream', '../common/hijackstdio'].includes(name))) {
@@ -545,6 +620,7 @@ function readFixture(run) {
     let directory
     const temporary = {
       refresh() { directory = load('node:fs').mkdtempSync('read-test-') },
+      get path() { return path.resolve(directory) },
       resolve(...parts) { return path.resolve(directory, ...parts) },
     }
     const fixtures = { path: (...parts) => path.resolve(dirname, '../fixtures', ...parts) }
@@ -595,6 +671,7 @@ export async function officialCases(sourceDir, catalog) {
     }
     for (const [target, key] of resources) {
       const data = await readFile(join(sourceDir, target), 'utf8')
+      if (target.endsWith('.json')) setup.push('fixtureData.set(' + key + ', ' + JSON.stringify(data) + ')')
       const code = target.endsWith('.json') ? 'module.exports = JSON.parse(' + JSON.stringify(data) + ')' : data
       setup.push('{ const module = {exports:{}}; (function(module,require){\n' + code +
         '\n})(module,load); fixtures.set(' + key + ',module.exports) }')
@@ -607,10 +684,12 @@ export async function officialCases(sourceDir, catalog) {
     const insertions = []
     const program = syntax(original, filename)
     const bindings = lexicalBindings(program)
-    // 独立上下文需要运行库的直接 require('vm')，同名形参会遮蔽宿主调用分析。
+    // 独立上下文和首次使用同步 WASM 编解码器都依赖直接 require，同名形参会遮蔽宿主调用分析。
     // 仅重定向测试辅助模块，保留业务模块加载、执行顺序与断言原文。
     const testsRunner = filename === 'test/parallel/test-runner-aliases.js'
-    const directRequire = testsRunner || apis.some(name => /^node:vm\.(?:Script\.prototype\.)?runIn(?:New)?Context$/.test(name))
+    const directRequire = testsRunner || modules.includes('node:zlib/iter') ||
+      apis.some(name => /^node:zlib\.(?:brotliCompress|brotliDecompress|zstdCompress|zstdDecompress)Sync$/.test(name)) ||
+      apis.some(name => /^node:vm\.(?:Script\.prototype\.)?runIn(?:New)?Context$/.test(name))
     let loader = 'require'
     if (directRequire) {
       loader = '__testRequire'
@@ -626,8 +705,10 @@ export async function officialCases(sourceDir, catalog) {
       }
     }
     visit(program, statement => {
+      const dependency = statement.arguments?.[0]?.value
       if (directRequire && statement.type === 'CallExpression' && statement.callee.name === 'require' &&
-          !bindings.has(statement.callee) && statement.arguments[0]?.value === '../common') {
+          !bindings.has(statement.callee) && (/^\.\.\/common(?:\/|$)/.test(dependency) ||
+            !testsRunner && dependency === 'node:test')) {
         insertions.push([statement.callee.start, loader, statement.callee.end])
       }
       if (statement.type !== 'ExpressionStatement' || statement.expression.type !== 'CallExpression') return
@@ -644,6 +725,11 @@ export async function officialCases(sourceDir, catalog) {
     }
     if (prelude.length) body = prelude.join('\n') + '\n' + body
     let execute = 'async function(' + loader + ',__filename,__dirname,' + observe + '){\n' + body + '\n}'
+    // 原始脚本从同步顶层启动。若从 Promise 回调启动，微任务会先于 nextTick 排空，
+    // 从而改变流的预读和分块顺序。两端都从独立的事件循环回合调用原测试。
+    if (streamIterFiles.has(filename)) {
+      execute = '(...args) => new Promise((resolve, reject) => setImmediate(() => (' + execute + ')(...args).then(resolve, reject)))'
+    }
     if (filename === 'test/parallel/test-repl-colors.js') execute = '(' + waitForContext.toString() + ')(' + execute + ')'
     const files = {}
     if (watchFiles.has(filename) || localReadFiles.has(filename)) {

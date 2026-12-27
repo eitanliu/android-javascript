@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { AndroidAdapter } from './android.mjs'
 import { writeAudit } from './audit.mjs'
+import { writeDeclarations } from './declarations.mjs'
 import { directoryCases } from './directory-cases.mjs'
 import { linkCases } from './link-cases.mjs'
 import { watchCases } from './watch-cases.mjs'
@@ -13,7 +14,10 @@ import { fileEvidenceCases } from './file-evidence.mjs'
 import { writeGlobalMembers } from './global-members.mjs'
 import { httpLifecycleCases } from './http-lifecycle.mjs'
 import { httpUpgradeCases } from './http-upgrade-modes.mjs'
+import { http2FileCases } from './http2-files.mjs'
 import { inspectorModeCases } from './inspector-modes.mjs'
+import { iterCases } from './iter-cases.mjs'
+import { writeIterReport } from './iter-report.mjs'
 import { platformBoundaryCases } from './platform-boundaries.mjs'
 import { processModeCases } from './process-modes.mjs'
 import { promiseBoundaryCases } from './promise-boundaries.mjs'
@@ -28,6 +32,7 @@ import { selectionPlan, selectTests } from './selection.mjs'
 import { extractSources, syncSources } from './sources.mjs'
 import { differentialCases } from './differential.mjs'
 import { reviewCases } from './review-cases.mjs'
+import { returnedObjectCases, writeReturnedObjects } from './return-objects.mjs'
 import { sourceCallCases } from './review-source-calls.mjs'
 import { attachWorkerEvidence } from './review-workers.mjs'
 import { surfaceCases } from './surface.mjs'
@@ -67,15 +72,17 @@ const official = await officialCases(sourceDir, catalog)
 const selected = selectTests([
   ...official, ...ecosystem, ...attachWorkerEvidence(differential), ...fileEvidenceCases(), ...directoryCases(), ...isolatedTestCases(),
   ...linkCases(), ...watchCases(), ...processModeCases(),
-  ...httpLifecycleCases(), ...httpUpgradeCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
-  ...reviewCases(sourceDir), ...sourceCallCases(), ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
+  ...httpLifecycleCases(), ...httpUpgradeCases(), ...http2FileCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
+  ...reviewCases(sourceDir), ...sourceCallCases(), ...iterCases(), ...returnedObjectCases(),
+  ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
 ], filters)
 if (!selected.length) throw Error('No tests selected')
-const tests = selected.filter(test => test.category !== 'boundary')
+const tests = selected.filter(test => test.category !== 'boundary' && !test.returnedObjects)
+const returned = selected.filter(test => test.returnedObjects)
 const boundaries = selected.filter(test => test.category === 'boundary')
 const probes = reflectionCases()
 const structure = await surfaceCases()
-const plan = [...probes, ...structure, ...tests, ...boundaries]
+const plan = [...probes, ...structure, ...returned, ...tests, ...boundaries]
 const metadata = {
   referenceVersion: runtimeVersion, upstream,
   official: {
@@ -87,7 +94,8 @@ const metadata = {
   selection: filters ?? null,
 }
 console.log('Node.js', process.version, '官方文件', metadata.official.discovered, '纳入', metadata.official.selected,
-  '结构探测', probes.length, '结构操作组', structure.length, '行为用例', tests.length, '边界观察', boundaries.length)
+  '结构探测', probes.length, '结构操作组', structure.length, '返回对象组', returned.length,
+  '行为用例', tests.length, '边界观察', boundaries.length)
 if (resources.latest) console.log('同系列 LTS', resources.latest)
 
 async function save(name, data) {
@@ -109,20 +117,23 @@ async function run(adapter) {
   }
   const snapshot = mergeReflection(records)
   const structureResults = records.slice(probes.length, probes.length + structure.length)
-  const offset = probes.length + structure.length
+  const objectOffset = probes.length + structure.length
+  const offset = objectOffset + returned.length
+  const objects = records.slice(objectOffset, offset)
   const results = records.slice(offset, offset + tests.length)
   const boundaryResults = records.slice(offset + tests.length)
   const folder = adapter.name === 'node' ? 'reference' : adapter.name
   await Promise.all([
     save(folder + '/runtime.json', snapshot),
     save(folder + '/structure.json', structureResults),
+    save(folder + '/returned-objects.json', objects),
     save(folder + '/results.json', results),
     save(folder + '/boundaries.json', boundaryResults),
   ])
   const completed = items => items.filter(row => row.status === 'pass').length + '/' + items.length
   console.log(adapter.name, '公开路径', Object.keys(snapshot.apis).length, '行为脚本执行成功', completed(results),
     '边界脚本执行成功', completed(boundaryResults))
-  return { snapshot, results, structureResults, boundaryResults, metadata: adapter.metadata }
+  return { snapshot, results, structureResults, objects, boundaryResults, metadata: adapter.metadata }
 }
 
 const [reference, target] = await Promise.all([
@@ -130,6 +141,7 @@ const [reference, target] = await Promise.all([
   values.device ? run(new AndroidAdapter(values.device)) : undefined,
   save('manifest/upstream.json', upstream),
   save('manifest/sources.json', sources),
+  save('manifest/returned-objects.json', returned.map(({ source, fixtures, ...test }) => test)),
   save('manifest/boundary-plan.json', boundaries.map(({ source, ...entry }) => entry)),
   save('manifest/test-mapping.json', catalog),
   save('manifest/plan.json', tests.map(({ source, fixtures, ...test }) => ({
@@ -149,10 +161,16 @@ const apis = Object.fromEntries(Object.entries(reference.snapshot.apis).map(([id
   id, { ...sources.apis[id], shape, tests: links.get(id) ?? [] },
 ]))
 await save('manifest/api.json', { referenceVersion: runtimeVersion, modules: reference.snapshot.modules, apis })
-await writeGlobalMembers(directory, reference.snapshot, target?.snapshot, {
-  referenceVersion: runtimeVersion, targetVersion: target?.metadata.runtimeVersion,
-  platform: target?.metadata.platform, arch: target?.metadata.arch, sdk: target?.metadata.sdk,
-})
+async function writeSupplements(metadata) {
+  await writeGlobalMembers(directory, reference.snapshot, target?.snapshot, metadata)
+  const objects = await writeReturnedObjects(directory, {
+    tests: returned, referenceResults: reference.objects, targetResults: target?.objects, metadata,
+  })
+  // 探针执行失败与真实描述符不同分开记录。缺少任一端的有效观察值时，整批结果不能视作完整。
+  if (objects.probes.some(item => item.reference.status !== 'pass' || target && item.target.status !== 'pass')) {
+    process.exitCode = 1
+  }
+}
 
 if (target) {
   const details = { ...metadata, ...target.metadata, targetVersion: target.metadata.runtimeVersion }
@@ -166,6 +184,9 @@ if (target) {
     boundaries, referenceBoundaries: reference.boundaryResults, targetBoundaries: target.boundaryResults,
     structureSummary: surface.summary, structureEvidence: surface.evidence, metadata: details,
   })
+  await writeSupplements(report.metadata)
+  await writeIterReport(directory, report)
+  await writeDeclarations(directory, report, sources)
   await writeAudit(directory, {
     report, baseline, gapBaseline, auditBaseline, boundaries: report.boundaries,
   })
@@ -176,7 +197,10 @@ if (target) {
   if (boundaryFailure || surface.summary.errors || report.regressions.length || behavior.referenceFailed || behavior.errors || behavior.timeout ||
       behavior.crash || behavior.unknown || behavior.untested || reference.snapshot.errors.length ||
       target.snapshot.errors.length || (values.strict && (behavior.failed || behavior.partial))) process.exitCode = 1
-} else if (reference.snapshot.errors.length || reference.structureResults.some(r => r.status !== 'pass') ||
-    reference.results.some(r => !['pass', 'skip'].includes(r.status)) || reference.boundaryResults.some(r => r.status !== 'pass')) {
-  process.exitCode = 1
+} else {
+  await writeSupplements(metadata)
+  if (reference.snapshot.errors.length || reference.structureResults.some(r => r.status !== 'pass') ||
+      reference.results.some(r => !['pass', 'skip'].includes(r.status)) || reference.boundaryResults.some(r => r.status !== 'pass')) {
+    process.exitCode = 1
+  }
 }

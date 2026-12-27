@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { errorBranches, renderErrorBranches } from './error-branches.mjs'
-import { reviewCsv, reviewMarkdown, reviewPaths } from './path-review.mjs'
+import { reviewCsv, reviewMarkdown, reviewPaths, sampleCondition } from './path-review.mjs'
 import { renderReviewPage } from './review-page.mjs'
 import { compareGaps } from './gaps.mjs'
 import { selectionPlan } from './selection.mjs'
@@ -182,6 +182,12 @@ function boundaryReason(test, observed) {
   } catch {
     return reason
   }
+  if (test.apis?.includes('node:process.mainModule')) {
+    return 'Android 默认直接求值时该属性存在，值为 undefined。CommonJS 文件入口另行验证。'
+  }
+  if (test.apis?.some(path => path.startsWith('node:process.release.') || path === 'node:process.noProcessWarnings')) {
+    return '默认会话未设置该字段。' + reason
+  }
   const scope = 'Android 端未导出该入口，只核对了它是否存在。'
   if (reason?.startsWith('仅')) return scope + 'Node.js 端' + reason
   return scope + (reason ?? '')
@@ -223,15 +229,8 @@ function index(report, boundaryIds) {
 // 只有双端通过的显式样本才能说明适用条件。相同 API 的不同运行模式并列展示，不从名称反推能力。
 function scopeOf(id, item) {
   if (!item.verified || (!actions.has(item.type) && item.type !== 'value')) return []
-  const notes = []
-  if (item.mode !== 'default') {
-    notes.push(Object.hasOwn(modes, item.mode) ? modes[item.mode] : '测试模式 ' + item.mode)
-  }
-  if (item.flags?.length) notes.push('启动参数 ' + item.flags.join(' '))
-  const source = item.measurement
-  if (source?.node && source?.android) {
-    notes.push('两端数据来源分别为 ' + source.node + ' 和 ' + source.android + (source.unit ? '（' + source.unit + '）' : ''))
-  }
+  const condition = sampleCondition(item, modes)
+  const notes = condition ? [condition] : []
   // 这些限定来自具体契约断言。未提供同名契约或契约未通过时不引用。
   if (['behavior/parity-tls-finished-state', 'behavior/review-tls-before-handshake'].includes(item.id) &&
       ['node:tls.TLSSocket.prototype.getFinished', 'node:tls.TLSSocket.prototype.getPeerFinished'].includes(id)) {
@@ -282,7 +281,7 @@ function describeScope(id, current, gap, boundaries) {
   const observed = boundaries.filter(item => item.observed && item.reason)
   const parts = []
   if (structural && gap?.reason) parts.push(gap.reason)
-  if (notes.size) parts.push('样本条件包括 ' + [...notes].join('，') + '。')
+  if (notes.size) parts.push([...notes].join('。') + '。')
   const restriction = restrictedReason(id, current)
   if (restriction) parts.push(restriction)
   for (const reason of new Set(current.tests.map(item => rejectionScope(id, item)).filter(Boolean))) parts.push(reason)
@@ -366,8 +365,10 @@ function collectAudit({ report, baseline, gapBaseline, auditBaseline = baseline,
     // 人工发现的缺口既不扩充历史复核分母，也不覆盖原有错误、借用和其他模式的证据。
     const check = manualChecks.get(id)
     if (check) {
+      const scope = describeScope(id, current, gaps.get(id), boundaryCases)
       manual.push({
         id, ...check,
+        ...(scope.notes.length ? scope : {}),
         previous: branchResult(previous, check, auditBaseline?.apis[id]),
         current: branchResult(current, check, report.apis[id]),
         boundaries: boundaryCases,
@@ -483,7 +484,8 @@ function render({ metadata, baseline, auditBaseline, gapBaseline, summary, rows,
       })
       for (const id of row.current.linkedOnly) samples.push(text(id) + ' · 仅关联')
       const transition = branch(row.previous) + ' → ' + branch(row.current)
-      lines.push('| ' + [text(row.id), text(row.finding + ' ' + row.source), text(row.requirement), transition,
+      const requirement = [row.requirement, row.condition].filter(Boolean).join(' ')
+      lines.push('| ' + [text(row.id), text(row.finding + ' ' + row.source), text(requirement), transition,
         samples.join('<br>') || '未登记'].join(' | ') + ' |')
     }
   }
