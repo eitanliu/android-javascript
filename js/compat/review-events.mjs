@@ -1,3 +1,5 @@
+import { verifyHybridDispatch } from './hybrid-dispatch.mjs'
+
 // 同一组公开操作分别通过模块本身、构造器、异步资源和域实例执行。
 async function eventReceivers(require) {
   const assert = require('node:assert/strict')
@@ -145,13 +147,14 @@ function receiverTypes() {
   return types
 }
 
-function review(label, run, verificationTypes) {
+function review(label, run, verificationTypes, helper) {
   const id = 'behavior/review-' + label
   const apis = Object.keys(verificationTypes)
   const modules = [...new Set(apis.map(api => api.split('.')[0]))]
   return {
     id, filename: id + '.cjs', category: 'behavior', mode: 'default', modules, apis,
-    verifiedApis: apis, verificationTypes, source: 'return await (' + run.toString() + ')(require)',
+    verifiedApis: apis, verificationTypes,
+    source: (helper ? helper.toString() + '\n' : '') + 'return await (' + run.toString() + ')(require)',
   }
 }
 
@@ -178,7 +181,7 @@ export function eventReviewCases() {
     review('trace-categories', traceCategories, paths('node:trace_events', 'call', 'getEnabledCategories createTracing')),
     review('timer-receivers', timerReceivers, timerTypes()),
     review('performance-entries', performanceEntries, entries),
-    review('resource-entries', resourceEntries, resources),
+    review('resource-entries', resourceEntries, resources, verifyHybridDispatch),
     review('performance-samples', performanceSamples, samples),
   ]
 }
@@ -488,14 +491,12 @@ async function performanceEntries(require) {
   return 'ok'
 }
 
-// 手工传入 Resource Timing 数据，不发起网络请求。混合派发符号只检查公开对象上的同一性。
+// 手工传入 Resource Timing 数据，不发起网络请求。通过公开事件观察原型和实例的混合派发。
 async function resourceEntries(require) {
   const assert = require('node:assert/strict')
   const { performance: perf, Performance, PerformanceResourceTiming } = require('node:perf_hooks')
   const custom = require('node:util').inspect.custom
-  const hybrid = Symbol.for('nodejs.internal.kHybridDispatch')
-  assert.equal(typeof perf[hybrid], 'function')
-  assert.equal(Performance.prototype[hybrid], perf[hybrid])
+  verifyHybridDispatch(assert, perf, Performance)
   const events = []
   const onFull = event => events.push(event.type)
   const onSample = event => events.push(event.type)
@@ -652,7 +653,7 @@ function performanceTypes() {
     entries[prefix + '[Symbol.toStringTag]'] = 'value'
     Object.assign(resources, paths(prefix, 'call', 'markResourceTiming clearResourceTimings setResourceTimingBufferSize addEventListener removeEventListener dispatchEvent'))
     resources[prefix + '.onresourcetimingbufferfull'] = 'event'
-    resources[prefix + '[Symbol.for("nodejs.internal.kHybridDispatch")]'] = 'value'
+    resources[prefix + '[Symbol.for("nodejs.internal.kHybridDispatch")]'] = 'event'
     Object.assign(samples, paths(prefix, 'call', 'timerify eventLoopUtilization'))
   }
   return { entries, resources, samples }

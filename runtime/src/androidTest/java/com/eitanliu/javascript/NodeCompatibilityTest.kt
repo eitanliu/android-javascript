@@ -1,11 +1,19 @@
 package com.eitanliu.javascript
 
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
 import android.os.Build
+import android.os.IBinder
+import android.os.Parcel
+import android.os.Process
 import android.os.SystemClock
 import android.util.Base64
 import androidx.javascriptengine.IsolateTerminatedException
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
@@ -115,11 +123,59 @@ class NodeCompatibilityTest {
         }
     }
 
+    // 只向独立测试服务发送空事务。宿主与服务分别核对自己的原值，主测试进程不取得调度写权限。
+    private suspend fun currentPriority(): JsonObject {
+        val host = Process.myPid()
+        val original = Process.getThreadPriority(host)
+        val service = CompletableDeferred<IBinder>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                service.complete(binder)
+            }
+
+            override fun onServiceDisconnected(name: ComponentName) {
+                service.completeExceptionally(IllegalStateException("Priority test service disconnected"))
+            }
+        }
+        val intent = Intent(context, ProcessControlService::class.java)
+        check(context.bindService(intent, connection, Context.BIND_AUTO_CREATE))
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            val binder = withTimeout(10000) { service.await() }
+            check(binder.transact(ProcessControlService.CHECK_CURRENT_PRIORITY, data, reply, 0))
+            val pid = reply.readInt()
+            val before = reply.readInt()
+            val after = reply.readInt()
+            val result = reply.readString()
+            check(pid > 0 && pid != host) { "Expected an independent test process" }
+            check(before == after) { "Test process priority changed" }
+            check(result == "ok") { "Priority verification failed: $result" }
+            return buildJsonObject {
+                put("status", "pass")
+                put("returnType", "string")
+                put("value", result)
+                put("exitCode", 0)
+                put("stdout", "")
+                put("stderr", "")
+            }
+        } finally {
+            reply.recycle()
+            data.recycle()
+            context.unbindService(connection)
+            check(Process.getThreadPriority(host) == original) { "Instrumentation process priority changed" }
+        }
+    }
+
     private suspend fun runCase(runtime: JavaScriptRuntime, test: JsonObject): JsonObject {
         val directory = Files.createTempDirectory(context.cacheDir.toPath(), "node-case").toFile()
         try {
             val fixtures = test["fixtures"]?.jsonArray.orEmpty()
             val mode = test.getValue("mode").jsonPrimitive.content
+            if (mode == "app-current-priority") {
+                check(test.keys == setOf("id", "mode") && test.getValue("id").jsonPrimitive.content == "behavior/process-current-priority")
+                return currentPriority()
+            }
             if (mode == "app-current-identity") {
                 check(test.getValue("id").jsonPrimitive.content == "behavior/process-current-identity" && fixtures.isEmpty())
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { currentIdentity(runtime) }
@@ -181,6 +237,9 @@ class NodeCompatibilityTest {
             }
             if (mode == "dgram-review-loopback") {
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runDatagramReview(runtime, test) }
+            }
+            if (mode == "http-lifecycle-loopback") {
+                return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runHttpLifecycle(runtime, test) }
             }
             if (mode == "http-upgrade-loopback") {
                 val id = test.getValue("id").jsonPrimitive.content

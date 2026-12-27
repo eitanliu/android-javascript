@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 
 // 使用显式发行信息、独立脚本命令或本应用资源授权。选项用例不修改默认会话的反射快照。
 const releaseMetadata = `
@@ -415,10 +416,31 @@ function usageCase(method) {
   return test
 }
 
+const priorityMode = 'app-current-priority'
+const priorityName = 'process-current-priority'
+
+function currentPriorityCase() {
+  const source = readFileSync(new URL('../../runtime/src/androidTest/assets/system-only/process-current-priority.js', import.meta.url), 'utf8')
+  return {
+    ...example(priorityName, priorityMode, { 'node:os.getPriority': 'call', 'node:os.setPriority': 'call' }, source),
+    verifiedBranches: { 'node:os.setPriority': 'same-priority' },
+    measurement: { node: '独立非特权进程的优先级原值', android: '独立测试服务主线程的优先级原值' },
+  }
+}
+
+// 两端只接受已登记的固定用例。复核调用方的声明后重新从可信资源构造，避免转发外来代码和参数。
+export function fixedPriorityCase(test) {
+  if (test.mode !== priorityMode && test.id !== 'behavior/' + priorityName) return
+  const fixed = currentPriorityCase()
+  if (!isDeepStrictEqual(test, fixed)) throw Error('Expected the fixed current-priority case')
+  return fixed
+}
+
 export function processModeCases() {
   const identity = ['setuid', 'seteuid', 'setgid', 'setegid'].map(name => 'node:process.' + name)
   const source = readFileSync(new URL('../../runtime/src/androidTest/assets/system-only/process-current-identity.js', import.meta.url), 'utf8')
   return [
+    currentPriorityCase(),
     {
       ...example('process-current-identity', 'app-current-identity',
         Object.fromEntries(identity.map(name => [name, 'call'])), source),

@@ -145,8 +145,69 @@ test('errorBranchesExplainWriteOnlyMethods', async t => {
   assert.equal(data.summary.current.classifications.errorOnly, 2)
   assert.ok(data.rows.every(row => row.condition.includes('只写')))
   const text = await readFile(join(dir, 'error-branches.md'), 'utf8')
-  assert.match(text, /尚无正常操作的分支/)
+  assert.match(text, /没有正向调用证据的错误分支/)
   for (const id of ids) assert.ok(text.includes(id))
+})
+
+// 真实对象身份和拒绝直接构造可同时成立。警告单列，三份报告使用同一项说明。
+test('reportsShareConstructorAndWarningReasons', async t => {
+  const constructors = [
+    'Navigator', 'Crypto', 'SubtleCrypto', 'AbortSignal', 'MessagePort', 'Performance', 'PerformanceEntry',
+    'PerformanceMeasure', 'PerformanceResourceTiming', 'PerformanceObserverEntryList', 'ReadableByteStreamController',
+    'ReadableStreamBYOBRequest', 'ReadableStreamDefaultController', 'TransformStreamDefaultController', 'WritableStreamDefaultController',
+  ].map(name => 'global.' + name)
+  const fail = 'node:assert/strict.strict.fail'
+  const warning = 'node:http2.Http2ServerResponse.prototype.statusMessage'
+  const sample = (id, apis, type) => ({
+    ...check(id, type), apis, verifiedApis: apis,
+    verificationTypes: Object.fromEntries(apis.map(path => [path, type])),
+  })
+  const source = input([
+    sample('instances', constructors, 'value'),
+    sample('rejected', [...constructors, fail], 'error'),
+    sample('behavior/http-review-frame-information', [warning], 'warning'),
+  ])
+  source.report.apis = Object.fromEntries([...constructors, fail, warning].map(id =>
+    [id, { module: id.split('.')[0], status: 'PASS' }]))
+  const { data, dir, audit } = await reports(t, source)
+  const paths = JSON.parse(await readFile(join(dir, 'api-review.json'), 'utf8'))
+  const md = await readFile(join(dir, 'error-branches.md'), 'utf8')
+  assert.equal(paths.summary.direct, 0)
+  assert.equal(paths.summary.restricted, 17)
+  assert.equal(data.summary.current.samples, 16)
+  assert.equal(data.summary.current.classifications.errorWithValue, 15)
+  assert.equal(data.warnings.length, 1)
+  assert.match(data.warnings[0].condition, /空串.*写入被忽略.*一次 UnsupportedWarning/)
+  assert.match(md, /fail 的预期行为就是抛出/)
+  assert.match(md, /警告不计入/)
+  for (const item of [...data.rows, ...data.warnings]) {
+    const record = paths.rows.find(row => row.id === item.id)
+    assert.ok(record.notes.includes(item.condition))
+    assert.equal(audit.rows.find(row => row.id === item.id).condition, item.condition)
+    assert.doesNotMatch(item.condition, /按本次用例/)
+    if (constructors.includes(item.id)) assert.match(item.condition, /不允许直接构造.*实例来源/)
+  }
+})
+
+// 只有探针记录明确表明原生可用、Android 端不可用，才把参数测试或方法调用归到原生端。
+test('boundaryNotesUseObservedAvailability', async t => {
+  const id = 'node:worker_threads.Worker.prototype.cpuUsage'
+  const source = input([])
+  source.report.apis = { [id]: { module: 'node:worker_threads', status: 'MISSING' } }
+  const observed = {
+    ...check('boundary/worker-cpu', 'call'), category: 'boundary', apis: [id], status: 'PLATFORM_LIMITED',
+    reference: { status: 'pass', value: '{"available":true}' }, target: { status: 'pass', value: '{"available":false}' },
+    platformReason: '仅验证已退出 Worker 的拒绝路径。',
+  }
+  source.report.boundaries = [
+    observed,
+    { ...observed, id: 'boundary/unverified', target: { status: 'fail', value: '{"available":false}' }, platformReason: '未核实描述' },
+  ]
+  const { audit } = await reports(t, source)
+  assert.match(audit.rows[0].condition, /Android 端未导出.*Node.js 端仅验证已退出 Worker/)
+  assert.doesNotMatch(audit.rows[0].condition, /未核实描述/)
+  source.report.boundaries = [{ ...observed, target: { status: 'pass', value: 'other' } }]
+  assert.doesNotMatch(auditApis(source).rows[0].condition, /Android 端未导出/)
 })
 
 // 离线重算与运行器复用同一次审计。保留三份独立基线、实际启动参数和原有模式统计。

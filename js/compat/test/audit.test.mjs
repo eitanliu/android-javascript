@@ -26,6 +26,42 @@ function check(id, verificationTypes, extra = {}) {
   }
 }
 
+// 具体错误只归属于已通过的用例和真实接收者，其他测试模式或单端失败不能套用这次结论。
+test('auditExplainsVerifiedTerminalAndTlsErrors', () => {
+  const input = 'node:tty.ReadStream.prototype.'
+  const output = 'node:tty.WriteStream.prototype.'
+  const renegotiate = 'node:tls.TLSSocket.prototype.renegotiate'
+  const identity = 'node:process.setuid'
+  const fields = ['connect', 'resetAndDestroy', 'compose']
+  const ids = [input, output].flatMap(prefix => fields.map(key => prefix + key))
+  const statuses = Object.fromEntries([...ids, renegotiate, identity, input + 'read'].map(id => [id, 'PASS']))
+  const terminal = (mode, name, prefix) => check('behavior/review-tty-' + name,
+    Object.fromEntries(fields.map(field => [prefix + field, 'error'])), { mode })
+  const samples = [
+    terminal('pty', 'input', input), terminal('pty', 'output', output),
+    check('behavior/review-tls-settings', { [renegotiate]: 'error' }),
+    check('borrow', { [input + 'read']: 'borrowed' }),
+    check('current', { [identity]: 'call' }, { mode: 'app-current-identity' }),
+  ]
+  const audit = auditApis({ report: report(statuses, samples) })
+  const reason = id => audit.rows.find(row => row.id === id).condition
+  for (const prefix of [input, output]) {
+    assert.match(reason(prefix + 'connect'), /伪终端.*ERR_MISSING_ARGS/)
+    assert.match(reason(prefix + 'resetAndDestroy'), /伪终端.*ERR_INVALID_HANDLE_TYPE/)
+    assert.match(reason(prefix + 'compose'), /伪终端.*EOF/)
+  }
+  assert.match(reason(input + 'read'), /仅借用/)
+  assert.match(reason(renegotiate), /ERR_INVALID_ARG_TYPE.*未发起/)
+  assert.doesNotMatch(reason(renegotiate), /未交付第二次握手/)
+  assert.match(audit.scoped.find(row => row.id === identity).condition, /原值匹配时不进入系统设置调用/)
+  const other = auditApis({ report: report(statuses, [
+    terminal('default', 'input', input), terminal('pty', 'input', output),
+    { ...samples[2], target: { status: 'fail' } },
+    check('unrelated', { [renegotiate]: 'error' }),
+  ]) })
+  for (const row of other.rows) assert.doesNotMatch(row.condition, /伪终端|未发起|ERR_INVALID_ARG_TYPE|借用/)
+})
+
 // 结构存在不证明行为。仅关联、静态结构和原生或目标失败均不能使错误路径升级为正向操作。
 test('auditCountsOnlyVerifiedOperations', () => {
   const statuses = {

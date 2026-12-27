@@ -1,3 +1,5 @@
+import { verifyHybridDispatch } from './hybrid-dispatch.mjs'
+
 // 原生参考端由 HTTP upgrade 事件接收连接。只处理本样本的三个短帧，逐帧检查掩码与发送顺序。
 async function serve(require, assert) {
   const { createServer } = require('node:http')
@@ -75,6 +77,7 @@ async function exchange(require, origin, startPeer, globalEntry) {
   try {
     const completed = new Promise((resolve, reject) => {
       const socket = globalEntry ? new globalThis.WebSocket(url, 'echo') : new (require('node:http').WebSocket)(url, 'echo')
+      if (!globalEntry) verifyHybridDispatch(assert, socket, require('node:http').WebSocket)
       assert.equal(socket.url, url)
       const { inspect } = require('node:util')
       assert.equal(socket[inspect.custom](-1, {}, inspect), 'WebSocket')
@@ -145,6 +148,7 @@ async function exchange(require, origin, startPeer, globalEntry) {
 export function webSocketModeCases() {
   const verificationTypes = {
     'node:http.WebSocket': 'constructor',
+    'node:http.WebSocket.prototype[Symbol.for("nodejs.internal.kHybridDispatch")]': 'event',
     'node:http.WebSocket.prototype[Symbol.for("nodejs.util.inspect.custom")]': 'call',
   }
   for (const name of ['readyState', 'bufferedAmount', 'url', 'extensions', 'protocol', 'binaryType']) {
@@ -162,7 +166,7 @@ export function webSocketModeCases() {
     return {
       id, filename: id + '.cjs', category: 'behavior', mode: 'websocket-loopback',
       modules: [globalEntry ? 'global' : 'node:http'], apis, verifiedApis: apis, verificationTypes: types,
-      source: 'return await (' + exchange.toString() + ')(require, ' +
+      source: verifyHybridDispatch.toString() + '\nreturn await (' + exchange.toString() + ')(require, ' +
         'typeof webSocketFixtureOrigin === "string" ? webSocketFixtureOrigin : undefined, ' +
         serve.toString() + ', ' + globalEntry + ')',
     }

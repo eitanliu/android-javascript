@@ -349,6 +349,8 @@ small { display:block; font-size:13px; color:var(--muted); margin-top:5px }
     <div><h1>Node.js 兼容性报告</h1><p id="versions"></p></div>
     <div class="line">
       ${report.structureSummary ? '<a href="structure-evidence.json">结构操作证据</a>' : ''}
+      <a href="api-review.html">全量复核</a><a href="api-review.csv">逐项表格</a>
+      <a href="global-members.md">全局静态与原型成员</a>
       <a href="api-audit.md">运行条件与人工复核</a><a href="error-branches.md">错误分支</a><a href="api-gaps.md">逐项说明</a>
       <a href="api-boundaries.json">边界记录</a><a href="api-gaps.json">缺口 JSON</a>
       <a href="compatibility.json">完整 JSON</a><a href="junit.xml">JUnit XML</a>

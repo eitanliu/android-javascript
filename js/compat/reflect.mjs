@@ -1,5 +1,6 @@
 import { builtinModules, isBuiltin } from 'node:module'
 import { runInNewContext } from 'node:vm'
+import { inspectGlobalMembers } from './global-members.mjs'
 
 // 只有控制端使用参考 Node 的内置清单。目标缺少整个模块时也必须收到对应的探测。
 export function referenceModules() {
@@ -9,7 +10,7 @@ export function referenceModules() {
 }
 
 // 函数源码直接交给两端的脚本执行器，不能引用控制端的闭包或依赖。
-async function inspectModule(id, bare, globals) {
+async function inspectModule(id, bare, globals, members) {
   const apis = Object.create(null)
   const errors = []
   const info = { available: null, cjs: null, esm: null, bare: null, kind: null }
@@ -112,6 +113,8 @@ async function inspectModule(id, bare, globals) {
       const descriptor = Object.getOwnPropertyDescriptor(globalThis, key)
       if (descriptor) apis['global.' + key] = shape(descriptor, 0)
     }
+    // 复用这次 global 探测，单独保存成员快照，原 apis 与模块统计保持不变。
+    runtime = { ...runtime, globalMembers: members(globals) }
   } else {
     let registered
     try {
@@ -210,10 +213,11 @@ export function reflectionCases(moduleIds = referenceModules()) {
   return [...new Set(['global', ...moduleIds])].map(id => {
     if (id !== 'global' && !/^node:[a-z][a-z0-9_/-]*$/.test(id)) throw new TypeError('Invalid module id ' + id)
     const args = [id, isBuiltin(id.slice(5)), id === 'global' ? globals : []]
+    const members = id === 'global' ? ', ' + inspectGlobalMembers.toString() : ''
     return {
       id: 'reflect/' + id,
       filename: 'reflect-' + id.replace(/[:/]/g, '-') + '.mjs',
-      source: 'return JSON.stringify(await (' + inspectModule.toString() + ')(...' + JSON.stringify(args) + '))',
+      source: 'return JSON.stringify(await (' + inspectModule.toString() + ')(...' + JSON.stringify(args) + members + '))',
     }
   })
 }

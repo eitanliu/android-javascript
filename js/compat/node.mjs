@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fixedPriorityCase } from './process-modes.mjs'
 import { eventFlags, runtimeVersion, streamIteratorEnabled, streamIteratorFlag, unavailable, validateCases } from './protocol.mjs'
 
 const entry = fileURLToPath(new URL('./node-entry.cjs', import.meta.url))
@@ -19,6 +20,7 @@ export class NodeReferenceAdapter {
   }
 
   async execute(test) {
+    test = fixedPriorityCase(test) ?? test
     validateCases([test])
     const folder = await realpath(await mkdtemp(join(tmpdir(), 'node-reference-')))
     const cwd = join(folder, 'work')

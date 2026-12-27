@@ -68,21 +68,24 @@ test('engineBoundaryUsesOnlyInvalidFlagsAndLocalCache', async () => {
     .map(id => cases.find(item => item.apis[0] === id))
   const execute = new AsyncFunction('require', selected[0].source)
   const attempts = []
-  function simulate(version) {
+  function simulate(version, platform = 'linux', name = 'node') {
     const flags = value => {
       attempts.push(value)
       throw Object.assign(new TypeError('Invalid flags'), { code: 'ERR_INVALID_ARG_TYPE' })
     }
-    return execute(name => {
-      if (name === 'node:process') return { version, release: { name: 'node' }, platform: 'linux' }
-      if (name === 'node:v8') return { setFlagsFromString: flags }
+    return execute(module => {
+      if (module === 'node:process') return { version, release: { name }, platform }
+      if (module === 'node:v8') return { setFlagsFromString: flags }
       return assert
     })
   }
   assert.equal((await simulate('unreviewed')).check, 'presence')
+  assert.equal((await simulate('v24.24.0', 'android')).check, 'presence')
+  assert.equal((await simulate('', 'android', 'unreviewed')).check, 'presence')
   assert.deepEqual(attempts, [])
   assert.equal((await simulate('v24.24.0')).check, 'invalidFlags')
-  assert.deepEqual(attempts, [null])
+  assert.equal((await simulate('', 'android', 'android-javascript')).check, 'invalidFlags')
+  assert.deepEqual(attempts, [null, null])
   const results = await executeSuite(new NodeReferenceAdapter(), selected)
   for (const result of results) {
     assert.equal(result.status, 'pass', result.error?.message)

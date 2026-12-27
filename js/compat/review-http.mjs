@@ -779,15 +779,73 @@ async function cancellation(require) {
         req.clearTimeout()
         req.off('timeout', callback)
       }
+      const events = []
+      req.on('socket', () => events.push('socket'))
+      req.on('abort', () => events.push('abort'))
       const cancelled = once(req, 'abort')
+      const released = once(req, 'close')
+      req.on('close', () => events.push('close'))
       req.abort()
       assert.equal(req.aborted, true)
+      assert.equal(req.destroyed, true)
+      assert.equal(req.closed, false)
       await cancelled
+      assert.equal(req.closed, false)
       const socket = new Socket()
-      const closed = once(socket, 'close')
+      socket.on('close', () => events.push('peer-close'))
       complete(null, socket)
-      await closed
+      assert.equal(req.socket, null)
+      await released
+      assert.equal(req.socket, null)
+      assert.equal(req.closed, true)
       assert.equal(socket.destroyed, true)
+      assert.deepEqual(events, ['abort', 'peer-close', 'close'])
+    }
+    // 普通 destroy、携带原因的 destroy 和已经安排交付的 abort 走不同的事件分支。
+    for (const mode of ['destroy', 'error', 'abort-in-tick', 'early-error', 'connected']) {
+      let deliver
+      const req = api.request({ createConnection(options, callback) { deliver = callback } })
+      const peer = new Socket()
+      const reason = new Error('test failure')
+      const events = []
+      const closed = new Promise(resolve => req.once('close', resolve))
+      req.on('socket', value => {
+        assert.equal(value, peer)
+        assert.equal(req.socket, peer)
+        events.push('socket')
+      })
+      req.on('abort', () => events.push('abort'))
+      req.on('error', error => {
+        assert.equal(req.closed, false)
+        if (mode === 'error' || mode === 'early-error') assert.equal(error, reason)
+        else assert.equal(error.code, 'ECONNRESET')
+        events.push('error')
+      })
+      peer.on('error', error => {
+        assert.equal(error, reason)
+        events.push('peer-error')
+      })
+      peer.on('close', () => events.push('peer-close'))
+      if (mode === 'destroy' || mode === 'error') req.destroy(mode === 'error' ? reason : undefined)
+      deliver(null, peer)
+      assert.equal(req.socket, null)
+      if (mode === 'abort-in-tick') req.abort()
+      if (mode === 'early-error') peer.emit('error', reason)
+      if (mode === 'connected') {
+        await once(req, 'socket')
+        req.abort()
+      }
+      await closed
+      assert.equal(req.closed, true)
+      assert.equal(req.destroyed, true)
+      assert.equal(req.socket, ['connected', 'early-error'].includes(mode) ? peer : null)
+      assert.deepEqual(events, {
+        destroy: ['peer-close', 'error'],
+        error: ['peer-error', 'error', 'peer-close'],
+        'abort-in-tick': ['abort', 'peer-close'],
+        'early-error': ['peer-error', 'error', 'socket', 'peer-close'],
+        connected: ['socket', 'abort', 'peer-close', 'error'],
+      }[mode])
     }
   }
   const socket = new Socket()
@@ -1231,7 +1289,8 @@ export function httpReviewCases() {
   evidence(agents, 'node:http.ClientRequest.prototype', 'call', 'onSocket')
   evidence(cancel, 'node:http', 'call', 'get request')
   evidence(cancel, 'node:https', 'call', 'get request')
-  evidence(cancel, 'node:http.ClientRequest.prototype', 'call', 'abort setTimeout clearTimeout addTrailers')
+  evidence(cancel, 'node:http.ClientRequest.prototype', 'call', 'abort destroy setTimeout clearTimeout addTrailers')
+  evidence(cancel, 'node:http.ClientRequest.prototype', 'getter', 'closed socket')
   for (const type of ['IncomingMessage', 'ServerResponse', 'OutgoingMessage']) {
     evidence(cancel, 'node:http.' + type + '.prototype', 'call', 'setTimeout')
   }

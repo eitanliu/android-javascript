@@ -2,6 +2,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { errorBranches, renderErrorBranches } from './error-branches.mjs'
+import { reviewCsv, reviewMarkdown, reviewPaths } from './path-review.mjs'
+import { renderReviewPage } from './review-page.mjs'
 import { compareGaps } from './gaps.mjs'
 import { selectionPlan } from './selection.mjs'
 
@@ -58,10 +60,16 @@ const modes = {
   loopback: '回环监听授权',
   'websocket-loopback': '仅限测试回环 WebSocket 端点',
   'http-upgrade-loopback': '仅限明确授权的同一回环 HTTP 与 TCP 端点',
+  'http-lifecycle-loopback': '仅授权本例的回环 HTTP 和 TCP 端点，读取响应头或首段正文后再验证取消与关闭顺序',
   'dns-review-loopback': '自建回环解析器与固定的测试域名',
   'dgram-review-loopback': '测试只使用 IPv4 回环接口和临时 UDP 端口，组播只在本机加入与退出',
   'dns-local-service': '本机 hosts 映射的回环地址，端口只用于查询服务名称',
   'app-usage': '仅验证当前应用身份和资源查询，不允许变更身份或调度',
+  'app-current-identity': '固定脚本仅提交当前应用的原值，Android 原值匹配时不进入系统设置调用，前后核对身份与组不变',
+  'app-current-priority': '独立非特权进程用自身刚读取的优先级调用设置接口并回读。Android 仅测试服务主线程，不验证调高或调低',
+  'bound-socket': '仅使用预留的四个本机 IPv4 端口，文件描述符编号仅在当前会话内有效',
+  'https-listener-loopback': '仅在本机回环地址的临时端口启停 HTTPS 监听，不含客户端握手',
+  'certificate-exchange': '两端分别在本地临时创建测试证书，独立验证公开接口的结果',
   'tls-loopback': '仅限测试回环 TLS 端点与测试证书',
   'node-release-metadata': '显式启用 useNodeReleaseMetadata',
   'no-warnings': '显式关闭默认警告输出，仍交付脚本事件',
@@ -94,10 +102,62 @@ const reasons = {
   'node:util.MIMEParams.prototype.set': '需设置合法键值并验证读取或序列化结果。',
 }
 
+// 工厂创建的实例可用于校验身份和方法，但不能用来证明直接调用构造器有效。
+const objectSources = new Map([
+  ['Navigator', '全局 navigator'],
+  ['Crypto', '全局 crypto'],
+  ['SubtleCrypto', 'crypto.subtle'],
+  ['CryptoKey', 'crypto.subtle 的密钥生成或导入方法'],
+  ['AbortSignal', 'AbortController 实例的 signal 属性或 AbortSignal 的静态工厂'],
+  ['MessagePort', 'MessageChannel 的 port1 或 port2'],
+  ['ReadableStreamDefaultController', '普通 ReadableStream 底层源的 start 或 pull 回调'],
+  ['ReadableByteStreamController', '字节型 ReadableStream 底层源的 start 或 pull 回调'],
+  ['ReadableStreamBYOBRequest', '字节流控制器有待填充缓冲区时的 byobRequest 属性'],
+  ['WritableStreamDefaultController', 'WritableStream 底层接收器的 start 或 write 回调'],
+  ['TransformStreamDefaultController', 'TransformStream 转换器的 start 或 transform 回调'],
+  ['Performance', '全局 performance 或 perf_hooks.performance'],
+  ['PerformanceEntry', '性能时间线的 getEntries() 等查询结果'],
+  ['PerformanceMeasure', 'performance.measure() 的返回值'],
+  ['PerformanceObserverEntryList', 'PerformanceObserver 的通知回调'],
+  ['PerformanceResourceTiming', 'performance.markResourceTiming() 的返回值'],
+])
+
+function restrictedReason(id, current) {
+  if (current.classification === 'warningOnly') {
+    if (id === 'node:http2.Http2ServerResponse.prototype.statusMessage' &&
+        current.tests.some(item => item.verified && item.type === 'warning' && item.id === 'behavior/http-review-frame-information')) {
+      return 'HTTP/2 不支持状态文本。两端读取均为空串，写入被忽略，重复访问只收到一次 UnsupportedWarning。'
+    }
+    return '当前只核对警告分支，未登记正向调用。'
+  }
+  if (!['errorOnly', 'errorWithValue'].includes(current.classification)) return
+  const [module, type, ...rest] = id.split('.')
+  if (!rest.length && ['global', 'node:stream/web', 'node:perf_hooks', 'node:worker_threads'].includes(module) &&
+      objectSources.has(type)) {
+    const code = type === 'MessagePort' ? 'ERR_CONSTRUCT_CALL_INVALID' : 'ERR_ILLEGAL_CONSTRUCTOR'
+    return '原生不允许直接构造，预期错误为 ' + code + '。实例来源为 ' + objectSources.get(type) + '。'
+  }
+  if (id === 'node:crypto.KeyObject') {
+    return '仅传入密钥类型不能直接构造 KeyObject。公开工厂包括 createSecretKey、createPublicKey 和 createPrivateKey。'
+  }
+  if (id.endsWith('.pipe') && ['node:crypto', 'node:fs', 'node:stream'].includes(module)) {
+    return '该流只能写入，不能作为管道的读取端。原生和目标均通过 error 事件报告 ERR_STREAM_CANNOT_PIPE。'
+  }
+  if (id.startsWith('node:assert') && id.endsWith('.fail')) {
+    return 'fail 的预期行为就是抛出断言错误或调用方传入的异常，没有正常返回分支。'
+  }
+  if (id.startsWith('node:fs') && id.endsWith('.prototype.throw')) {
+    return '异步迭代器的 throw() 用于注入异常。样本核对新建迭代器以传入的原异常拒绝，正常取值通过 next() 验证。'
+  }
+  if (id.startsWith('node:sea.')) {
+    return '两端均未以 Node.js 单文件可执行应用运行，访问内嵌资源时返回 ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION。'
+  }
+  if (id.includes('Stream.toAsyncStreamable')) return '批量读取需要显式启用实验启动参数并提供可读流。'
+}
+
 function condition(id) {
   if (legacy.has(id)) return legacy.get(id)[1]
   if (Object.hasOwn(reasons, id)) return reasons[id]
-  if (id.startsWith('node:tty.')) return '借用流方法不能说明在真实终端句柄上的操作已验证。'
   if (id.startsWith('node:inspector')) {
     if (id.endsWith('.waitForDebugger')) return '需先启用调试监听，未监听时只能核对 ERR_INSPECTOR_NOT_ACTIVE。'
     if (id.endsWith('.connectToMainThread')) return '需在 Worker 中连接主线程调试后端。主线程只验证 ERR_INSPECTOR_NOT_WORKER。'
@@ -113,19 +173,33 @@ function version(report) {
   return { generatedAt, referenceVersion, targetVersion, platform, arch, sdk, selection, tests: report.tests.length }
 }
 
+function boundaryReason(test, observed) {
+  const reason = test.platformReason ?? test.reason
+  if (!observed || test.category !== 'boundary' || test.status !== 'PLATFORM_LIMITED') return reason
+  // 只有独立探针明确给出两端的可用性时，才把具体检查归属于提供该 API 的一端。
+  try {
+    if (JSON.parse(test.reference.value)?.available !== true || JSON.parse(test.target.value)?.available !== false) return reason
+  } catch {
+    return reason
+  }
+  const scope = 'Android 端未导出该入口，只核对了它是否存在。'
+  if (reason?.startsWith('仅')) return scope + 'Node.js 端' + reason
+  return scope + (reason ?? '')
+}
+
 function compact(test, type) {
   const reference = test.reference?.status?.toUpperCase()
   const target = test.target?.status?.toUpperCase()
   const status = test.status
   const bothPassed = reference === 'PASS' && target === 'PASS'
+  const observed = bothPassed && (status === 'PASS' || status === 'PLATFORM_LIMITED')
   return {
     id: test.id, type, mode: test.mode ?? 'default', status, reference, target,
     ...(Array.isArray(test.flags) && test.flags.length ? { flags: test.flags } : {}),
     ...(test.measurement ? { measurement: test.measurement } : {}),
     verified: bothPassed && status === 'PASS' && type !== 'boundary',
     ...(type === 'boundary' ? {
-      observed: bothPassed && (status === 'PASS' || status === 'PLATFORM_LIMITED'),
-      reason: test.platformReason ?? test.reason,
+      observed, reason: boundaryReason(test, observed),
     } : {}),
   }
 }
@@ -147,7 +221,7 @@ function index(report, boundaryIds) {
 }
 
 // 只有双端通过的显式样本才能说明适用条件。相同 API 的不同运行模式并列展示，不从名称反推能力。
-function scopeOf(item) {
+function scopeOf(id, item) {
   if (!item.verified || (!actions.has(item.type) && item.type !== 'value')) return []
   const notes = []
   if (item.mode !== 'default') {
@@ -159,8 +233,9 @@ function scopeOf(item) {
     notes.push('两端数据来源分别为 ' + source.node + ' 和 ' + source.android + (source.unit ? '（' + source.unit + '）' : ''))
   }
   // 这些限定来自具体契约断言。未提供同名契约或契约未通过时不引用。
-  if (item.id === 'behavior/parity-tls-finished-state') {
-    notes.push('只核对握手前返回 undefined 和销毁后返回 null，未验证握手完成时可读 Finished 字节')
+  if (['behavior/parity-tls-finished-state', 'behavior/review-tls-before-handshake'].includes(item.id) &&
+      ['node:tls.TLSSocket.prototype.getFinished', 'node:tls.TLSSocket.prototype.getPeerFinished'].includes(id)) {
+    notes.push('握手前返回 undefined、销毁后返回 null。这两项结果不能证明握手完成后能读取 Finished 字节')
   }
   if (item.id === 'behavior/parity-v8-coverage-idle') {
     notes.push('未启用覆盖目录时的调用，不证明启用后能采集或停止计数')
@@ -171,14 +246,50 @@ function scopeOf(item) {
   return notes
 }
 
+// 错误归因只对应双端核实过的用例和接收者。不能据同名方法或另一个运行模式推断失败原因。
+function rejectionScope(id, item) {
+  if (!item.verified || item.type !== 'error') return
+  if (item.id === 'behavior/review-platform-invalid-identity') {
+    if (id === 'node:os.setPriority') return '仅核对越界和非整数优先级触发 ERR_OUT_OF_RANGE，未提交有效调度变更。'
+    if (id === 'node:process.initgroups' || id === 'node:process.setgroups') {
+      return '仅核对用户或组参数类型错误，未更改补充组列表。有效变更需宿主授权并受系统权限约束。'
+    }
+  }
+  if (item.id === 'behavior/review-platform-worker-restrictions') {
+    if (id === 'node:process.abort') return '只在 Worker 内验证 ERR_WORKER_UNSUPPORTED_OPERATION，未在主进程触发异常终止。'
+    if (['node:process.chdir', 'node:process.initgroups', 'node:process.setgroups'].includes(id)) {
+      return 'Worker 在操作前拒绝调用，返回 ERR_WORKER_UNSUPPORTED_OPERATION。'
+    }
+  }
+  if (id === 'node:tls.TLSSocket.prototype.resetAndDestroy' && item.id === 'behavior/review-tls-tlssocket-close') {
+    return '新建的 TLS 套接字没有可直接重置的 TCP 句柄。两端均抛出 ERR_INVALID_HANDLE_TYPE。'
+  }
+  if (id === 'node:tls.TLSSocket.prototype.renegotiate' && item.id === 'behavior/review-tls-settings') {
+    return '仅核对无效选项和无效回调触发 ERR_INVALID_ARG_TYPE，未发起 TLS 重新协商。'
+  }
+  const type = { 'behavior/review-tty-input': 'ReadStream', 'behavior/review-tty-output': 'WriteStream' }[item.id]
+  if (!type || item.mode !== 'pty' || !id.startsWith('node:tty.' + type + '.prototype.')) return
+  switch (id.split('.').at(-1)) {
+    case 'connect': return '在已打开的伪终端上无参数调用 connect，核对 ERR_MISSING_ARGS，未尝试建立网络连接。'
+    case 'resetAndDestroy': return '伪终端没有可重置的 TCP 句柄，resetAndDestroy 抛出 ERR_INVALID_HANDLE_TYPE。'
+    case 'compose': return '在伪终端的读取端已到达 EOF 后调用 compose，核对输入不再可读时的拒绝。'
+  }
+}
+
 function describeScope(id, current, gap, boundaries) {
   const structural = current.status === 'MISSING' || current.status === 'PARTIAL'
-  const notes = new Set(current.tests.flatMap(scopeOf))
+  const notes = new Set(current.tests.flatMap(item => scopeOf(id, item)))
   const observed = boundaries.filter(item => item.observed && item.reason)
   const parts = []
   if (structural && gap?.reason) parts.push(gap.reason)
   if (notes.size) parts.push('样本条件包括 ' + [...notes].join('，') + '。')
+  const restriction = restrictedReason(id, current)
+  if (restriction) parts.push(restriction)
+  for (const reason of new Set(current.tests.map(item => rejectionScope(id, item)).filter(Boolean))) parts.push(reason)
   for (const reason of new Set(observed.map(item => item.reason))) parts.push(reason)
+  if (!parts.length && ['borrowedOnly', 'borrowedWithValue', 'errorAndBorrowed'].includes(current.classification)) {
+    parts.push('仅借用其他接收者，未用该类型的真实对象直接验证。')
+  }
   if (!parts.length || legacy.has(id) || id === 'node:fs.Dir') parts.push(condition(id))
   return { notes: [...notes], condition: parts.join(' ') }
 }
@@ -299,7 +410,12 @@ function collectAudit({ report, baseline, gapBaseline, auditBaseline = baseline,
     gapBaseline: version(gapBaseline), auditBaseline: version(auditBaseline),
     summary, modes, inventory, rows, scoped, manualRevision, manual,
   }
-  return { audit, report, auditBaseline, before, now }
+  // 复核基线用来保留曾经只有错误的路径，逐项行为增减则始终与回归基线比较。
+  const previousSamples = baseline === auditBaseline ? before : index(baseline, boundaryIds)
+  const regression = baseline && new Map(Object.entries(baseline.apis).map(([id, api]) => [
+    id, { status: api.status, classification: describe(api, previousSamples.get(id)).classification },
+  ]))
+  return { audit, report, auditBaseline, before, now, observations, regression }
 }
 
 export function auditApis(input) {
@@ -320,6 +436,7 @@ function render({ metadata, baseline, auditBaseline, gapBaseline, summary, rows,
     '本次 ' + text(metadata.generatedAt ?? '时间未知') + '，参考端 ' + text(metadata.referenceVersion ?? '未记录版本') +
       '，共检查 ' + summary.scanned + ' 条公开路径。' +
       (auditBaseline ? '复核基线为 ' + text(auditBaseline.generatedAt ?? '时间未知') + ' 的 ' + auditBaseline.tests + ' 项用例。' : ''), '',
+    ...(metadata.selection?.length ? ['本次仅统计所选的 ' + metadata.tests + ' 个用例，证据分类不代表完整测试计划的结果。', ''] : []),
     ...(baseline ? ['回归基线为 ' + text(baseline.generatedAt ?? '时间未知') + ' 的 ' + baseline.tests + ' 项用例。', ''] : []),
     '逐项列出本次与复核基线中缺失、部分匹配、仅验证错误或借用方法的路径，以及旧文档中的拒绝分支和有运行条件的样本。' +
       (gapBaseline ? '本表不更改原始 ' + summary.gapBaseline + ' 条缺口的分母。' : ''), '',
@@ -380,8 +497,13 @@ export async function writeAudit(directory, input) {
   const collected = collectAudit(input)
   const { audit } = collected
   const branches = errorBranches(collected, actions)
+  const review = reviewPaths(collected)
   await mkdir(directory, { recursive: true })
   await Promise.all([
+    writeFile(join(directory, 'api-review.json'), JSON.stringify(review, null, 2) + '\n'),
+    writeFile(join(directory, 'api-review.html'), renderReviewPage(review)),
+    writeFile(join(directory, 'api-review.csv'), reviewCsv(review)),
+    writeFile(join(directory, 'api-review.md'), reviewMarkdown(review, text)),
     writeFile(join(directory, 'api-audit.json'), JSON.stringify(audit, null, 2) + '\n'),
     writeFile(join(directory, 'api-audit.md'), render(audit)),
     writeFile(join(directory, 'error-branches.json'), JSON.stringify(branches, null, 2) + '\n'),

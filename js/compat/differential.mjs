@@ -10,7 +10,143 @@ import { utilEvidence } from './util-behavior-evidence.mjs'
 
 const terminalCases = new Set(['parity-tty-loopback', 'parity-tty-cancel'])
 const hostFiles = new Set(['parity-fs-overloads', 'parity-stream-write', 'parity-path-component', ...terminalCases])
+
+// 每份契约保留自己的断言。只登记直接使用的入口，不能把全局构造器的使用记到同名模块上。
+const contractBranches = {
+  'parity-stream-web': {
+    'node:stream/web.ReadableStreamTee': 'clone-and-byob',
+    'global.TransformStream': 'cancel-during-write',
+  },
+  'parity-http-connections': {
+    'node:http.request': 'custom-connection-failure',
+    'node:https.request': 'custom-connection-failure',
+  },
+  'parity-local-urls': { 'global.fetch': 'data-and-blob-urls' },
+  'parity-fetch-types': { 'global.fetch': 'already-aborted-or-invalid-url' },
+  'parity-worker-ports': { 'node:worker_threads.Worker': 'invalid-options' },
+}
+
 const checks = {
+  'parity-stream-web': {
+    'node:stream/web.ReadableStreamTee': 'call',
+    'node:stream.Readable.fromWeb': 'call',
+    'node:stream.Readable.toWeb': 'call',
+    'node:stream.Writable.fromWeb': 'call',
+    'node:stream.Writable.toWeb': 'call',
+    'node:stream.Duplex.fromWeb': 'call',
+    'node:stream.Duplex.toWeb': 'call',
+    'node:stream/promises.finished': 'call',
+    'node:stream/promises.pipeline': 'call',
+    'global.TransformStream': 'constructor',
+    'global.TextDecoderStream': 'constructor',
+    'global.TextEncoderStream': 'constructor',
+  },
+  'parity-streams': {
+    'node:stream.getDefaultHighWaterMark': 'call',
+    'node:stream.setDefaultHighWaterMark': 'call',
+    'node:stream.duplexPair': 'call',
+    'node:stream.promises.finished': 'call',
+    'node:stream/consumers.bytes': 'call',
+    'node:stream/consumers.text': 'call',
+  },
+  // 连接完全由测试回调接管。请求对象收到预期错误，没有建立网络连接。
+  'parity-http-connections': {
+    'node:http.Agent': 'constructor',
+    'node:https.Agent': 'constructor',
+    'node:http.request': 'error',
+    'node:https.request': 'error',
+  },
+  'parity-buffer': {
+    'node:buffer.Buffer.stringLength': 'call',
+    'node:buffer.Buffer.byteLength': 'call',
+    'node:buffer.Buffer.copyBytesFrom': 'call',
+    'node:buffer.transcode': 'call',
+    'node:buffer.File.prototype.textStream': 'call',
+    'node:string_decoder.StringDecoder.prototype.write': 'call',
+    'node:string_decoder.StringDecoder.prototype.end': 'call',
+  },
+  'parity-buffer-pool': {
+    'node:worker_threads.markAsUntransferable': 'call',
+    'node:worker_threads.isMarkedAsUntransferable': 'call',
+    'global.structuredClone': 'call',
+  },
+  'parity-file-objects': {
+    'node:buffer.Blob': 'constructor',
+    'node:buffer.File': 'constructor',
+    'node:buffer.Blob.prototype.slice': 'call',
+    'node:buffer.File.prototype.bytes': 'call',
+    'global.structuredClone': 'call',
+  },
+  'parity-local-urls': {
+    'node:url.URL.createObjectURL': 'call',
+    'node:url.URL.revokeObjectURL': 'call',
+    'node:buffer.resolveObjectURL': 'call',
+    'global.fetch': 'call',
+  },
+  'parity-fetch': {
+    'global.FormData': 'constructor',
+    'global.Request': 'constructor',
+    'global.Response': 'constructor',
+    'node:stream.Readable.isDisturbed': 'call',
+  },
+  'parity-fetch-types': {
+    'global.DOMException': 'constructor',
+    'global.Request': 'constructor',
+    'global.fetch': 'error',
+  },
+  'parity-event-target': {
+    'node:events.addAbortListener': 'call',
+    'node:events.getEventListeners': 'call',
+    'node:events.on': 'call',
+    'node:util.aborted': 'call',
+  },
+  'parity-transfer': {
+    'node:util.transferableAbortController': 'call',
+    'node:util.transferableAbortSignal': 'call',
+    'global.structuredClone': 'call',
+  },
+  'parity-worker-ports': {
+    'node:worker_threads.MessageChannel': 'constructor',
+    'node:worker_threads.receiveMessageOnPort': 'call',
+    'node:worker_threads.getEnvironmentData': 'call',
+    'node:worker_threads.setEnvironmentData': 'call',
+    'node:worker_threads.Worker': 'error',
+  },
+  'parity-core': {
+    'node:assert.Assert': 'constructor',
+    'node:assert.Assert.prototype.partialDeepStrictEqual': 'call',
+    'node:assert.CallTracker.prototype.reset': 'call',
+    'node:assert.CallTracker.prototype.verify': 'call',
+    'node:url.fileURLToPathBuffer': 'call',
+    'node:path.win32.matchesGlob': 'call',
+  },
+  'parity-performance-entries': {
+    'node:perf_hooks.performance.nodeTiming': 'value',
+    'node:perf_hooks.performance.mark': 'call',
+    'node:perf_hooks.performance.measure': 'call',
+    'node:perf_hooks.PerformanceMark.prototype.detail': 'getter',
+    'node:perf_hooks.PerformanceMeasure.prototype.detail': 'getter',
+  },
+  'parity-compression': {
+    'node:zlib.crc32': 'call',
+    'node:zlib.brotliDecompressSync': 'call',
+    'node:zlib.zstdDecompressSync': 'call',
+    'node:stream/consumers.buffer': 'call',
+  },
+  'parity-compression-web': {
+    'node:stream/web.CompressionStream': 'constructor',
+    'node:stream/web.DecompressionStream': 'constructor',
+    'global.CompressionStream': 'constructor',
+    'global.DecompressionStream': 'constructor',
+  },
+  'parity-codec-flush': {
+    'node:zlib.BrotliCompress.prototype.flush': 'call',
+    'node:zlib.BrotliDecompress.prototype.flush': 'call',
+    'node:zlib.ZstdCompress.prototype.flush': 'call',
+    'node:zlib.ZstdDecompress.prototype.flush': 'call',
+    'node:zlib.BrotliCompress.prototype.params': 'call',
+    'node:zlib.BrotliDecompress.prototype.params': 'call',
+  },
   'parity-module-transform': {
     'node:module.stripTypeScriptTypes': 'call',
     'node:module.Module.stripTypeScriptTypes': 'call',
@@ -124,7 +260,7 @@ const contracts = {
   'parity-zlib-constructors': ['zlib.Deflate', 'zlib.Inflate', 'zlib.Gzip', 'zlib.Gunzip',
     'zlib.BrotliCompress', 'zlib.BrotliDecompress', 'zlib.ZstdCompress', 'zlib.ZstdDecompress'],
   'parity-hybrid-events': ['global.EventTarget', 'global.CustomEvent', 'global.MessageEvent',
-    'worker_threads.MessagePort', 'worker_threads.BroadcastChannel', 'http.WebSocket', 'perf_hooks.performance'],
+    'worker_threads.MessagePort', 'worker_threads.BroadcastChannel', 'perf_hooks.performance'],
   'parity-inspect-events': ['util.inspect', 'global.Event', 'global.AbortSignal', 'http.MessageEvent',
     'http.CloseEvent', 'http.WebSocket', 'assert.AssertionError', 'tty.ReadStream.prototype.setRawMode'],
   'parity-webcrypto-types': ['global.Crypto', 'global.SubtleCrypto', 'global.CryptoKey', 'crypto.webcrypto',
@@ -231,6 +367,7 @@ export async function differentialCases() {
     if (verification) {
       test.verifiedApis = Object.keys(verification)
       test.verificationTypes = verification
+      if (contractBranches[name]) test.verifiedBranches = contractBranches[name]
     }
     cases.push(test)
   }

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { posix } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { fixedPriorityCase } from './process-modes.mjs'
 import { eventFlags, statuses, streamIteratorEnabled, unavailable, validateCases } from './protocol.mjs'
 
 const application = 'com.eitanliu.javascript.test'
@@ -179,12 +180,16 @@ export class AndroidAdapter {
     const { metadata, results } = await runAndroidBatches(tests, async pending => {
       const ticket = randomUUID()
       const path = 'cache/node-compat-' + ticket
-      const input = pending.map(test => JSON.stringify({
-        id: test.id, source: deviceSource(test), timeoutMs: test.timeoutMs ?? 15000,
-        mode: test.mode ?? 'default', npm: !!test.npm, expectedExit: test.expectedExit,
-        experimentalStreamIter: streamIteratorEnabled(test) || undefined,
-        fixtures: test.mode === 'memory' ? undefined : test.fixtures,
-      })).join('\n') + '\n'
+      const input = pending.map(test => {
+        const fixed = fixedPriorityCase(test)
+        if (fixed) return JSON.stringify({ id: fixed.id, mode: fixed.mode })
+        return JSON.stringify({
+          id: test.id, source: deviceSource(test), timeoutMs: test.timeoutMs ?? 15000,
+          mode: test.mode ?? 'default', npm: !!test.npm, expectedExit: test.expectedExit,
+          experimentalStreamIter: streamIteratorEnabled(test) || undefined,
+          fixtures: test.mode === 'memory' ? undefined : test.fixtures,
+        })
+      }).join('\n') + '\n'
       const shell = (command, data) => this.#adb(this.serial, ['shell', '-T', "run-as " + application + " sh -c '" + command + "'"], data)
       const batch = {}
       async function attempt(action) {

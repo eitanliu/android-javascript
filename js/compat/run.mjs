@@ -10,6 +10,8 @@ import { isolatedTestCases } from './isolated-test-cases.mjs'
 import { ecosystemCases } from './ecosystem.mjs'
 import { engineBoundaryCases } from './engine-boundaries.mjs'
 import { fileEvidenceCases } from './file-evidence.mjs'
+import { writeGlobalMembers } from './global-members.mjs'
+import { httpLifecycleCases } from './http-lifecycle.mjs'
 import { httpUpgradeCases } from './http-upgrade-modes.mjs'
 import { inspectorModeCases } from './inspector-modes.mjs'
 import { platformBoundaryCases } from './platform-boundaries.mjs'
@@ -64,7 +66,7 @@ const official = await officialCases(sourceDir, catalog)
 const selected = selectTests([
   ...official, ...ecosystem, ...attachWorkerEvidence(differential), ...fileEvidenceCases(), ...directoryCases(), ...isolatedTestCases(),
   ...linkCases(), ...watchCases(), ...processModeCases(),
-  ...httpUpgradeCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
+  ...httpLifecycleCases(), ...httpUpgradeCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
   ...reviewCases(sourceDir), ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
 ], filters)
 if (!selected.length) throw Error('No tests selected')
@@ -146,6 +148,10 @@ const apis = Object.fromEntries(Object.entries(reference.snapshot.apis).map(([id
   id, { ...sources.apis[id], shape, tests: links.get(id) ?? [] },
 ]))
 await save('manifest/api.json', { referenceVersion: runtimeVersion, modules: reference.snapshot.modules, apis })
+await writeGlobalMembers(directory, reference.snapshot, target?.snapshot, {
+  referenceVersion: runtimeVersion, targetVersion: target?.metadata.runtimeVersion,
+  platform: target?.metadata.platform, arch: target?.metadata.arch, sdk: target?.metadata.sdk,
+})
 
 if (target) {
   const details = { ...metadata, ...target.metadata, targetVersion: target.metadata.runtimeVersion }

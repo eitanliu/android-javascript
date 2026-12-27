@@ -67,8 +67,11 @@ export function errorBranches({ report, audit, auditBaseline, before, now }, act
   const previous = auditBaseline ? classify(auditBaseline, before, actions) : []
   const conditions = new Map([...audit.rows, ...audit.scoped].map(row => [row.id, row.condition]))
   for (const row of rows) {
-    if (conditions.has(row.id)) row.condition = conditions.get(row.id)
+    if (row.classification !== 'unverified' && conditions.has(row.id)) row.condition = conditions.get(row.id)
   }
+  const warnings = audit.rows.filter(row => row.current.classification === 'warningOnly').map(row => ({
+    id: row.id, condition: row.condition, samples: row.current.tests.filter(test => test.type === 'warning' && test.verified),
+  }))
   const platformRejections = audit.rows.filter(row => row.legacy).map(row => ({
     id: row.id, legacy: row.legacy, condition: row.condition,
     samples: row.boundaries.filter(item => !item.scenario),
@@ -84,7 +87,7 @@ export function errorBranches({ report, audit, auditBaseline, before, now }, act
       current: counts(rows), previous: auditBaseline ? counts(previous) : null, baselineOnly: baselineOnly.length,
       platformRejections: platformRejections.length, observedRejections: observed,
     },
-    rows, previous, baselineOnly, platformRejections,
+    rows, previous, baselineOnly, platformRejections, warnings,
   }
 }
 
@@ -128,9 +131,18 @@ export function renderErrorBranches(data, auditText, sampleMode) {
   }
   const limited = rows.filter(row => !row.sameMode.length && !row.otherModes.length)
   if (limited.length) {
-    lines.push('', '## 尚无正常操作的分支', '', '| API | 模式 | 条件或原因 |', '| --- | --- | --- |')
+    lines.push('', '## 没有正向调用证据的错误分支', '',
+      '有些入口按设计抛错。通过工厂取得对象能验证实例身份，但不能证明构造器允许直接调用。', '',
+      '| API | 模式 | 条件或原因 |', '| --- | --- | --- |')
     for (const row of limited) {
       lines.push('| ' + [row.id, row.mode, row.condition ?? '当前样本不足以证明正常操作。'].map(auditText).join(' | ') + ' |')
+    }
+  }
+  if (data.warnings?.length) {
+    lines.push('', '## 单独核对的警告行为', '', '警告不计入上方错误样本或正向调用。', '',
+      '| API | 已核实样本 | 条件或原因 |', '| --- | --- | --- |')
+    for (const row of data.warnings) {
+      lines.push('| ' + auditText(row.id) + ' | ' + samples(row.samples) + ' | ' + auditText(row.condition) + ' |')
     }
   }
   const modes = new Set(rows.flatMap(row => [row.mode, ...row.otherModes.map(test => test.mode)]))

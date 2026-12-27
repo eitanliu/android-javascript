@@ -496,6 +496,9 @@ test('reportPreservesBranchDeclarations', async t => {
   const { read, parse } = await run(t, [item])
   assert.deepEqual((await parse('compatibility.json')).tests[0].verifiedBranches, item.verifiedBranches)
   assert.match(await read('dashboard.html'), /href="api-audit.md"/)
+  assert.match(await read('dashboard.html'), /href="api-review.html"/)
+  assert.match(await read('dashboard.html'), /href="api-review.csv"/)
+  assert.match(await read('dashboard.html'), /href="global-members.md"/)
   for (const value of [null, [], { [id]: '' }, { unknown: 'fork-ipc' }]) {
     await assert.rejects(run(t, [{ ...item, verifiedBranches: value }]), /verifiedBranches/)
   }

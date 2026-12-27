@@ -10,11 +10,10 @@ async function globalSession(require) {
   assert.ok(g.navigator instanceof g.Navigator)
   assert.equal(g.navigator.languages[0], g.navigator.language)
   assert.equal(typeof g.navigator.userAgent, 'string')
+  assert.equal(Reflect.get(g.Navigator.prototype, 'language', g.navigator), g.navigator.language)
   assert.ok(g.crypto instanceof g.Crypto)
   assert.ok(g.crypto.subtle instanceof g.SubtleCrypto)
-  for (const Type of [g.Navigator, g.Crypto, g.CryptoKey, g.SubtleCrypto]) {
-    assert.throws(() => new Type(), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
-  }
+  assert.equal(Reflect.get(g.Crypto.prototype, 'subtle', g.crypto), g.crypto.subtle)
   const data = g.Buffer.from('测试', 'utf8')
   assert.equal(g.Buffer.isBuffer(data), true)
   assert.equal(data.toString('hex'), 'e6b58be8af95')
@@ -45,6 +44,69 @@ async function globalSession(require) {
   return 'ok'
 }
 
+// 直接构造与工厂返回的实例分开记账。非法接收者应在解析消息内容或调用底层操作之前被拒绝。
+async function restrictedConstructors(require) {
+  const assert = require('node:assert/strict')
+  const g = globalThis
+  for (const Type of [
+    g.AbortSignal, g.Navigator, g.Crypto, g.CryptoKey, g.SubtleCrypto,
+    g.Performance, g.PerformanceEntry, g.PerformanceMeasure, g.PerformanceObserverEntryList, g.PerformanceResourceTiming,
+    g.ReadableStreamDefaultController, g.ReadableByteStreamController, g.ReadableStreamBYOBRequest,
+    g.WritableStreamDefaultController, g.TransformStreamDefaultController,
+  ]) {
+    assert.throws(() => new Type(), { name: 'TypeError', code: 'ERR_ILLEGAL_CONSTRUCTOR', message: 'Illegal constructor' })
+  }
+  assert.throws(() => new g.MessagePort(), { name: 'TypeError', code: 'ERR_CONSTRUCT_CALL_INVALID' })
+  const invalid = name => ({
+    name: 'TypeError', code: 'ERR_INVALID_THIS', message: 'Value of "this" must be of type ' + name,
+  })
+  for (const Type of [g.MessagePort, g.AbortSignal]) {
+    const names = Type === g.MessagePort ? ['onmessage', 'onmessageerror'] : ['onabort']
+    for (const name of names) {
+      const field = Object.getOwnPropertyDescriptor(Type.prototype, name)
+      assert.throws(() => field.get.call({}), invalid('EventTarget'))
+      assert.throws(() => field.set.call({}, null), invalid('EventTarget'))
+    }
+  }
+  const spoof = { aborted: false }
+  assert.throws(() => g.AbortSignal.prototype.throwIfAborted.call(spoof), invalid('AbortSignal'))
+  for (const method of ['start', 'ref', 'unref', 'hasRef', 'close', 'postMessage']) {
+    assert.throws(() => g.MessagePort.prototype[method].call({}), { name: 'TypeError', message: 'Illegal invocation' })
+  }
+  for (const key of ['language', 'languages', 'hardwareConcurrency', 'locks', 'userAgent', 'platform']) {
+    assert.throws(() => Reflect.get(g.Navigator.prototype, key, {}), TypeError)
+  }
+  for (const [Type, keys] of [
+    [g.AbortSignal, ['aborted', 'reason']],
+    [g.Crypto, ['subtle']],
+    [g.CryptoKey, ['type', 'algorithm', 'extractable', 'usages']],
+    [g.PerformanceEntry, ['name', 'entryType', 'startTime', 'duration']],
+    [g.PerformanceMeasure, ['detail']],
+    [g.PerformanceResourceTiming, ['initiatorType']],
+  ]) {
+    for (const key of keys) assert.throws(() => Reflect.get(Type.prototype, key, {}), invalid(Type.name))
+  }
+  await assert.rejects(g.SubtleCrypto.prototype.digest.call({}), invalid('SubtleCrypto'))
+  assert.throws(() => g.Performance.prototype.now.call({}), invalid('Performance'))
+  assert.throws(() => g.PerformanceObserverEntryList.prototype.getEntries.call({}), invalid('PerformanceObserverEntryList'))
+  for (const [Type, keys] of [
+    [g.ReadableStreamDefaultController, ['desiredSize', 'close', 'enqueue', 'error']],
+    [g.ReadableByteStreamController, ['byobRequest', 'desiredSize', 'close', 'enqueue', 'error']],
+    [g.ReadableStreamBYOBRequest, ['view', 'respond', 'respondWithNewView']],
+    [g.WritableStreamDefaultController, ['signal', 'error']],
+    [g.TransformStreamDefaultController, ['desiredSize', 'enqueue', 'error', 'terminate']],
+  ]) {
+    const expected = Type === g.ReadableStreamDefaultController ? TypeError : invalid(Type.name)
+    for (const key of keys) {
+      const field = Object.getOwnPropertyDescriptor(Type.prototype, key)
+      const method = field.get ?? field.value
+      assert.throws(() => method.call({}), expected)
+      assert.throws(() => method.call(Object.create(Type.prototype)), expected)
+    }
+  }
+  return 'ok'
+}
+
 // 只发送会话内的消息，WebSocket 的协议校验必须在建立连接前执行。
 async function globalEvents(require) {
   const assert = require('node:assert/strict')
@@ -52,6 +114,12 @@ async function globalEvents(require) {
   const controller = new g.AbortController()
   assert.ok(controller.signal instanceof g.AbortSignal)
   const reason = new g.DOMException('stop', 'AbortError')
+  const stopped = g.AbortSignal.abort(reason)
+  assert.equal(stopped.aborted, true)
+  assert.throws(() => stopped.throwIfAborted(), error => error === reason)
+  const both = g.AbortSignal.any([controller.signal, stopped])
+  assert.equal(both.reason, reason)
+  assert.equal(g.AbortSignal.any([]).aborted, false)
   const target = new g.EventTarget()
   const data = []
   target.addEventListener('custom', event => {
@@ -79,7 +147,7 @@ async function globalEvents(require) {
     const direct = new Promise(resolve => { port2.onmessage = event => resolve(event.data) })
     const copied = new Promise(resolve => { sink.onmessage = event => resolve(event.data) })
     const payload = { n: 7 }
-    port1.postMessage(payload)
+    g.MessagePort.prototype.postMessage.call(port1, payload)
     source.postMessage(payload)
     payload.n++
     assert.deepEqual(await direct, { n: 7 })
@@ -134,12 +202,13 @@ function paths(type, names, prefix = 'global') {
   return Object.fromEntries(names.trim().split(/\s+/).map(key => [prefix + '.' + key, type]))
 }
 
-function review(label, run, verificationTypes) {
+function review(label, run, verificationTypes, verifiedBranches) {
   const id = 'behavior/review-' + label
   const apis = Object.keys(verificationTypes)
   const modules = [...new Set(apis.map(api => api.split('.')[0]))]
   return {
     id, filename: id + '.cjs', category: 'behavior', mode: 'default', modules, apis,
+    ...(verifiedBranches ? { verifiedBranches } : {}),
     verifiedApis: apis, verificationTypes, source: 'return await (' + run.toString() + ')(require)',
   }
 }
@@ -148,13 +217,26 @@ export function globalReviewCases() {
   return [
     review('global-session', globalSession, {
       ...paths('value', 'global console process navigator Navigator crypto Crypto SubtleCrypto Buffer'),
-      ...paths('error', 'CryptoKey'),
       ...paths('call', 'atob btoa structuredClone queueMicrotask setTimeout clearTimeout setImmediate clearImmediate setInterval clearInterval'),
+    }, {
+      'global.Navigator': 'navigator.language',
+      'global.Crypto': 'crypto.subtle',
+      'global.SubtleCrypto': 'crypto.subtle',
     }),
+    review('global-constructor-rejections', restrictedConstructors, paths('error', `
+      AbortSignal Navigator MessagePort Crypto CryptoKey SubtleCrypto
+      Performance PerformanceEntry PerformanceMeasure PerformanceObserverEntryList PerformanceResourceTiming
+      ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest
+      WritableStreamDefaultController TransformStreamDefaultController
+    `)),
     review('global-events', globalEvents, {
       ...paths('constructor', 'AbortController DOMException EventTarget CustomEvent Event MessageEvent CloseEvent MessageChannel BroadcastChannel'),
-      ...paths('value', 'AbortSignal MessagePort'),
+      ...paths('call', 'AbortSignal'),
+      ...paths('value', 'MessagePort'),
       ...paths('error', 'WebSocket'),
+    }, {
+      'global.AbortSignal': 'AbortSignal.abort',
+      'global.MessagePort': 'MessageChannel.port1',
     }),
     review('global-fetch', globalFetch, {
       ...paths('constructor', 'URLSearchParams URL URLPattern Blob File FormData Headers Request Response'),
@@ -170,10 +252,22 @@ export function globalReviewCases() {
         ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest
         WritableStreamDefaultController TransformStreamDefaultController
       `),
+    }, {
+      'global.ReadableStreamDefaultController': 'ReadableStream.start',
+      'global.ReadableByteStreamController': 'ReadableStream.pull',
+      'global.ReadableStreamBYOBRequest': 'ReadableByteStreamController.byobRequest',
+      'global.WritableStreamDefaultController': 'WritableStream.write',
+      'global.TransformStreamDefaultController': 'TransformStream.transform',
     }),
     review('global-performance', globalPerformance, {
       ...paths('constructor', 'PerformanceMark PerformanceObserver'),
       ...paths('value', 'performance Performance PerformanceEntry PerformanceMeasure PerformanceObserverEntryList PerformanceResourceTiming'),
+    }, {
+      'global.Performance': 'performance.now',
+      'global.PerformanceEntry': 'PerformanceMark',
+      'global.PerformanceMeasure': 'performance.measure',
+      'global.PerformanceObserverEntryList': 'PerformanceObserver',
+      'global.PerformanceResourceTiming': 'performance.markResourceTiming',
     }),
     review('executable-assets', executableAssets, {
       ...paths('call', 'isSea', 'node:sea'),
@@ -201,7 +295,7 @@ async function globalStreams(require) {
   const stream = new g.ReadableStream({
     start(controller) {
       assert.ok(controller instanceof g.ReadableStreamDefaultController)
-      controller.enqueue(3)
+      g.ReadableStreamDefaultController.prototype.enqueue.call(controller, 3)
     },
     cancel(value) { reason = value },
   }, count)
@@ -215,10 +309,10 @@ async function globalStreams(require) {
     type: 'bytes',
     pull(controller) {
       assert.ok(controller instanceof g.ReadableByteStreamController)
-      const request = controller.byobRequest
+      const request = Reflect.get(g.ReadableByteStreamController.prototype, 'byobRequest', controller)
       assert.ok(request instanceof g.ReadableStreamBYOBRequest)
       request.view.set([4, 5])
-      request.respond(2)
+      g.ReadableStreamBYOBRequest.prototype.respond.call(request, 2)
       controller.close()
     },
   })
@@ -230,6 +324,8 @@ async function globalStreams(require) {
   const output = new g.WritableStream({
     write(value, controller) {
       assert.ok(controller instanceof g.WritableStreamDefaultController)
+      const signal = Reflect.get(g.WritableStreamDefaultController.prototype, 'signal', controller)
+      assert.equal(signal.aborted, false)
       writes.push(...value)
     },
     close() { writes.push('closed') },
@@ -246,7 +342,7 @@ async function globalStreams(require) {
   const transform = new g.TransformStream({
     transform(chunk, controller) {
       assert.ok(controller instanceof g.TransformStreamDefaultController)
-      controller.enqueue(chunk + '!')
+      g.TransformStreamDefaultController.prototype.enqueue.call(controller, chunk + '!')
     },
   })
   const source = new g.ReadableStream({
@@ -274,21 +370,27 @@ async function globalPerformance(require) {
   assert.ok(perf.now() >= 0)
   const first = new g.PerformanceMark('review-direct', { startTime: 1 })
   assert.ok(first instanceof g.PerformanceEntry)
+  assert.equal(g.PerformanceEntry.prototype.toJSON.call(first).name, first.name)
   let deliver
   const pending = new Promise(resolve => { deliver = resolve })
   const observer = new g.PerformanceObserver(list => deliver(list))
   observer.observe({ type: 'measure' })
   const url = 'https://example.invalid/global'
   try {
-    const measure = perf.measure('review-time', { start: first.name, duration: 6 })
+    const measure = g.Performance.prototype.measure.call(perf, 'review-time', { start: first.name, duration: 6, detail: { step: 2 } })
     assert.ok(measure instanceof g.PerformanceMeasure)
     assert.equal(measure.duration, 6)
+    assert.deepEqual(g.PerformanceMeasure.prototype.toJSON.call(measure).detail, { step: 2 })
+    // 测量序列化读取普通字段，detail 只取自真实计时对象。
+    const plain = { name: 'plain', entryType: 'measure', startTime: 1, duration: 2 }
+    assert.deepEqual(g.PerformanceMeasure.prototype.toJSON.call({ ...plain, detail: 99 }), { ...plain, detail: undefined })
     const list = await pending
     assert.ok(list instanceof g.PerformanceObserverEntryList)
-    assert.equal(list.getEntriesByName('review-time')[0], measure)
+    assert.equal(g.PerformanceObserverEntryList.prototype.getEntriesByName.call(list, 'review-time')[0], measure)
     const resource = perf.markResourceTiming({ startTime: 1, endTime: 3 }, url, 'fetch', g, '', {}, 200)
     assert.ok(resource instanceof g.PerformanceResourceTiming)
     assert.equal(resource.duration, 2)
+    assert.equal(g.PerformanceResourceTiming.prototype.toJSON.call(resource).name, url)
   } finally {
     observer.disconnect()
     perf.clearResourceTimings(url)
