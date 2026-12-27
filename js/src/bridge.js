@@ -69,6 +69,8 @@ export function connect(port) {
     }
     return { id, promise, cancel, unref }
   }
+  // 需要先等待文件提交的子进程预留逻辑编号，实际启动请求仍按发送顺序分配端口编号。
+  request.reserveId = () => ++nextId
   request.exit = (code, signal, trace) => {
     terminated = true
     port.postMessage(JSON.stringify({ id: ++nextId, method: 'exit', args: [code, signal, trace] }))

@@ -521,10 +521,15 @@ class ChildProcess extends EventEmitter {
       validateName('options.env', env[key])
     }
     if (ipc) streams.push('ipc')
-    if (port.flushMemory) port.flushMemory(true)
-    const launch = port('child', ['start', { file, args, cwd, env, detached, stdio: streams, ...ipc }])
+    const command = { file, args: [...args], cwd, env, detached, stdio: streams, ...ipc }
+    let launch
+    const begin = () => {
+      launch = port('child', ['start', command])
+      return launch.promise
+    }
+    const started = port.flushMemory ? port.flushMemory().then(begin) : begin()
     const call = this.#call = async (operation, ...params) => {
-      await launch.promise
+      await started
       const task = port('child', [operation, launch.id, ...params])
       if (ipc && (operation === 'ipcReceive' || operation === 'wait')) task.unref()
       return task.promise
@@ -532,7 +537,7 @@ class ChildProcess extends EventEmitter {
     this.spawnfile = file
     this.spawnargs = [options.argv0 ?? file, ...args]
     // 使用逻辑 PID，脚本只能向当前会话持有的直接子进程发送信号。
-    const pid = this.pid = process.pid + launch.id
+    const pid = this.pid = process.pid + (launch?.id ?? port.reserveId())
     children.set(pid, this)
     if (detached) children.set(-pid, this)
     this.#reference.start()
@@ -568,7 +573,7 @@ class ChildProcess extends EventEmitter {
     const complete = async () => {
       let alias
       try {
-        alias = await launch.promise
+        alias = await started
         if (alias > 0) systemChildren.set(alias, this)
         this.emit('spawn')
         // 子会话退出可能先于最后一个回包。必须等断开标记前的消息全部交付，才能发布退出并回收通道。
@@ -598,7 +603,7 @@ class ChildProcess extends EventEmitter {
         if (systemChildren.get(alias) === this) systemChildren.delete(alias)
         this.stdin?.destroy()
         this.#call = undefined
-        await port('child', ['release', launch.id]).promise
+        if (launch) await port('child', ['release', launch.id]).promise
         this.#reference.stop()
         this.emit('close', this.exitCode, this.signalCode)
       }

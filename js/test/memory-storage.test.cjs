@@ -117,3 +117,39 @@ test('reopenWithLazyResource', async t => {
   assert.equal(await (await open('last'))(read, true), 'saved')
   assert.equal(loads, 2)
 })
+
+// 第一次写入尚未回执时追加第二次写入，子进程必须读到最新值，spawn 仍立即返回逻辑 PID。
+test('openChildAfterPendingCommit', async t => {
+  const memory = store()
+  let observed
+  const run = await sandbox({}, {}, {
+    memoryFileSystem: true, memoryMounts: ['/data'], childProcesses: true,
+    async memoryTransport(...args) {
+      const result = memory(...args)
+      if (args[1] === 'commit') await new Promise(resolve => setImmediate(resolve))
+      return result
+    },
+    childTransport(id, method) {
+      if (method === 'start') {
+        const [[, , entry]] = memory('/data', 'open')
+        observed = Buffer.from(entry.data, 'base64').toString()
+        return null
+      }
+      if (method === 'wait') return 0
+      if (method === 'release') return null
+      throw Error('Unexpected child request ' + method)
+    },
+  })
+  t.after(run.close)
+  const result = await run(`
+    const fs = require('node:fs')
+    fs.writeFileSync('/data/item', 'one')
+    await Promise.resolve()
+    fs.writeFileSync('/data/item', 'two')
+    const child = require('node:child_process').spawn('node', [], { stdio: 'ignore' })
+    require('node:assert/strict').ok(child.pid > 0)
+    await require('node:events').once(child, 'close')
+  `, true)
+  assert.equal(result, '[0,null]')
+  assert.equal(observed, 'two')
+})
