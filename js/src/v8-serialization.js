@@ -218,7 +218,7 @@ class Serializer {
         return this.writeDouble(value)
       case 'symbol':
       case 'function':
-        throw new this._getDataCloneError(String(value) + ' could not be cloned.')
+        throw this._getDataCloneError(String(value) + ' could not be cloned.')
     }
     if (this.#objects.has(value)) {
       this.#tag('^')
@@ -230,23 +230,31 @@ class Serializer {
     this.#objects.set(value, this.#objects.size)
     if (view) {
       if (this.#hostViews) {
-        if (!this._writeHostObject) throw new this._getDataCloneError('Unsupported host object')
+        const write = this._writeHostObject
+        if (!write) throw new Error(Object.prototype.toString.call(value) + ' could not be cloned.')
         this.#tag('\\')
-        return this._writeHostObject(value)
+        return Reflect.apply(write, this, [value])
       }
       const index = viewIndex(value)
-      if (index < 0) throw new this._getDataCloneError('Unsupported view')
+      if (index < 0) throw this._getDataCloneError('Unsupported view')
       this.#tag('V')
       this.#tag(viewTags[index])
       this.writeUint32(value.byteOffset)
       this.writeUint32(value.byteLength)
       this.writeUint32(0)
+    } else if (isShared(value)) {
+      // 共享引用只写入调用方分配的编号，不把缓冲区内容复制进数据包。
+      const identify = this._getSharedArrayBufferId
+      if (!identify) throw new Error('#<SharedArrayBuffer> could not be cloned.')
+      const id = Reflect.apply(identify, this, [value])
+      this.#tag('u')
+      this.writeUint32(id)
     } else if (value instanceof ArrayBuffer) {
       if (this.#transfers.has(value)) {
         this.#tag('t')
         return this.writeUint32(this.#transfers.get(value))
       }
-      if (value.resizable || value.detached) throw new this._getDataCloneError('Unsupported ArrayBuffer')
+      if (value.resizable || value.detached) throw this._getDataCloneError('Unsupported ArrayBuffer')
       this.#tag('B')
       this.writeUint32(value.byteLength)
       this.writeRawBytes(new Uint8Array(value))
@@ -290,7 +298,7 @@ class Serializer {
       this.#tag('{')
       this.writeUint32(count)
     } else {
-      throw new this._getDataCloneError(Object.prototype.toString.call(value) + ' could not be cloned.')
+      throw this._getDataCloneError(Object.prototype.toString.call(value) + ' could not be cloned.')
     }
   }
 
@@ -308,7 +316,7 @@ class DefaultSerializer extends Serializer {
 
   _writeHostObject(value) {
     const index = viewIndex(value)
-    if (index < 0) throw new this._getDataCloneError('Unsupported view')
+    if (index < 0) throw this._getDataCloneError('Unsupported view')
     this.writeUint32(index)
     this.writeUint32(value.byteLength)
     this.writeRawBytes(value)
@@ -487,7 +495,7 @@ class Deserializer {
     const id = this.readUint32()
     let value
     if (tag === '^') {
-      if (id >= this.#objects.length) corrupt()
+      if (!Object.hasOwn(this.#objects, id)) corrupt()
       value = this.#objects[id]
     } else if (tag === 't') {
       if (!this.#transfers.has(id)) corrupt()
@@ -538,9 +546,15 @@ class Deserializer {
       case 'n': return this.#remember(Object(this.readDouble()))
       case 'z': return this.#remember(Object(this.#bigint()))
       case 'B': case 't': case '^': return this.#buffer(tag)
-      case '\\':
-        if (!this._readHostObject) corrupt()
-        return this.#remember(this._readHostObject())
+      case '\\': {
+        const read = this._readHostObject
+        if (!read) corrupt()
+        // 与写入端保持相同编号。回调内再次 readValue 时应从下一个对象编号开始。
+        const id = this.#objects.length++
+        const value = Reflect.apply(read, this, [])
+        this.#objects[id] = value
+        return value
+      }
       default: corrupt()
     }
   }

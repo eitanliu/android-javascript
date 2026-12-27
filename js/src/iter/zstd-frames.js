@@ -61,6 +61,13 @@ export function zstdDecoder(dictionary, strict = false) {
     else if (!complete) throw unknown()
     else ignoreTail()
   }
+  function partialPrefix() {
+    const regular = header[0] === 0x28 && (count < 2 || header[1] === 0xb5) && (count < 3 || header[2] === 0x2f)
+    const skip = (header[0] & 0xf0) === 0x50 && (count < 2 || header[1] === 0x2a) && (count < 3 || header[2] === 0x4d)
+    if (regular || skip) return
+    if (!complete) throw unknown()
+    ignoreTail()
+  }
   function advance() {
     switch (state) {
       case 'descriptor': {
@@ -110,12 +117,7 @@ export function zstdDecoder(dictionary, strict = false) {
     write(chunk, end, emit) {
       if (trailing) return
       if (end) {
-        if (state === 'magic' && count) {
-          const regular = header[0] === 0x28 && (count < 2 || header[1] === 0xb5) && (count < 3 || header[2] === 0x2f)
-          const skip = (header[0] & 0xf0) === 0x50 && (count < 2 || header[1] === 0x2a) && (count < 3 || header[2] === 0x4d)
-          if (!regular && !skip && !complete) throw unknown()
-          if (complete && (strict || !regular && !skip)) ignoreTail()
-        }
+        if (state === 'magic' && count && complete && strict) ignoreTail()
         if (state !== 'magic' || !complete) throw truncated()
         return
       }
@@ -132,7 +134,10 @@ export function zstdDecoder(dictionary, strict = false) {
         remaining -= size
         if (state === 'magic') {
           start = cursor
-          if (remaining) break
+          if (remaining) {
+            partialPrefix()
+            break
+          }
           prefix()
           if (trailing) return
           if (state === 'descriptor') {

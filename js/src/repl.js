@@ -209,6 +209,8 @@ class Server extends readline.Interface {
     if (options.eval !== undefined && typeof options.eval !== 'function') {
       invalidArgumentType('eval', 'of type function', options.eval)
     }
+    // REPL 模块加载时已经启用会话的域，每个新实例默认创建独立的求值域。
+    const domain = options.domain || sessionBuiltin('node:domain').create()
     // 终端模式只改变当前流的按键解析与回显，输入、输出和关闭仍由 readline 管理。
     super({
       input, output, prompt: options.prompt, terminal: options.terminal, [clearOnEOF]: true,
@@ -224,7 +226,8 @@ class Server extends readline.Interface {
     this.last = undefined
     this.lastError = undefined
     this.replMode = options.replMode || REPL_MODE_SLOPPY
-    this.eval = options.eval ?? evaluate
+    // 域绑定保留调用者的 this，独立上下文仍由原求值器管理。
+    this.eval = domain.bind(options.eval ?? evaluate)
     this.writer = options.writer || repl.writer
     if (this.writer === writer) writer.options.colors = this.useColors
     this.commands = Object.create(null)

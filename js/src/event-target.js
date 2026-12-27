@@ -16,6 +16,7 @@ const registrations = new WeakMap()
 const eventReceivers = new WeakSet()
 const abortedEvents = new WeakSet()
 export const targetListenerChanges = new WeakMap()
+export const workerMessageErrors = new WeakMap()
 export const listenerLimit = Symbol('events.maxEventTargetListeners')
 export const listenerWarned = Symbol('events.maxEventTargetListenersWarned')
 let defaultLimit
@@ -285,7 +286,7 @@ export class EventTarget extends Base {
       return
     }
     const raw = options === nodeListener || options === nodeOnceListener
-    const invoke = event => {
+    const deliver = event => {
       if (once) remove()
       if (raw && typeof listener === 'function' && nodeEventValues.has(event)) listener.call(this, nodeEventValues.get(event))
       else {
@@ -295,6 +296,15 @@ export class EventTarget extends Base {
         dispatched.add(event)
       }
     }
+    // 只接管 Worker 父端口的消息监听异常，普通事件仍交给原派发器处理。
+    const report = name === 'message' && workerMessageErrors.get(this)
+    const invoke = report ? event => {
+      try {
+        deliver(event)
+      } catch (error) {
+        report(error)
+      }
+    } : deliver
     const item = { listener, invoke, capture: useCapture, protected: !!options?.[protectedAbort] }
     if (signal) item.aborts = [addAbortListener(signal, remove)]
     list.push(item)

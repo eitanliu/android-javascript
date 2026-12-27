@@ -1,5 +1,6 @@
 import { Readable, Writable } from '@jspm/core/nodelibs/stream'
 import { constructorNames } from './properties'
+import { loopSnapshot } from './diagnostics'
 
 // 每次只传递当前视图的数据，不分离调用者的缓冲区，也不传递 Buffer 池里的其他内容。
 class WritableWorkerStdio extends Writable {
@@ -59,7 +60,7 @@ constructorNames({ ReadableWorkerStdio, WritableWorkerStdio })
 export function installWorkerStdio(request, enabled) {
   const stdin = new ReadableWorkerStdio(enabled ? request : undefined)
   if (!enabled) stdin.push(null)
-  const output = name => new WritableWorkerStdio(blocks => request('worker', [name], blocks).promise)
+  const output = name => new WritableWorkerStdio(blocks => request('worker', [name, loopSnapshot()], blocks).promise)
   const stdout = output('stdout')
   const stderr = output('stderr')
   // 显式退出会立即关闭宿主端口。先让已经进入 Writable 队列的数据发完，不等待标准输入。

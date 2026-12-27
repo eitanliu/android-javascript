@@ -178,6 +178,8 @@ class SessionWorkers(
         }
         val input = Channel<Packet>(Channel.UNLIMITED)
         val output = Channel<Packet>(Channel.UNLIMITED)
+        @Volatile
+        var startupLoop: JsonObject? = null
         // 仅在子会话请求读取后交付输入块，独立于 parentPort 消息。关闭会唤醒挂起的写入。
         val stdin = Channel<Packet>(Channel.RENDEZVOUS)
         lateinit var job: Job
@@ -191,10 +193,17 @@ class SessionWorkers(
             arguments = startup.getValue("argv").jsonArray.map { it.jsonPrimitive.content },
         )
 
-        fun emit(event: String, data: JsonElement = JsonNull, buffers: List<ByteArray> = emptyList()) {
+        fun emit(
+            event: String,
+            data: JsonElement = JsonNull,
+            buffers: List<ByteArray> = emptyList(),
+            loop: JsonObject? = null,
+        ) {
             val value = buildJsonObject {
                 put("event", event)
                 put("data", data)
+                // 子会话计时和用户消息分开交付，既不参与结构化克隆，也不改变二进制附件编号。
+                if (loop != null) put("loop", loop)
             }
             output.trySend(Packet(value, buffers))
         }
@@ -264,7 +273,7 @@ class SessionWorkers(
                     try {
                         val open = openSession ?: throw CancellationException("Session closed")
                         open(pipe).use { worker ->
-                            pipe.emit("online")
+                            pipe.emit("online", loop = pipe.startupLoop)
                             status = try {
                                 worker.evaluate("startWorker()").toInt()
                             } catch (exit: JavaScriptExitException) {
@@ -307,6 +316,7 @@ class SessionWorkers(
                 val pipe = checkNotNull(parent)
                 val initial = checkNotNull(pipe.initial)
                 pipe.initial = null
+                pipe.startupLoop = args.getOrNull(1) as? JsonObject
                 return deliverWithEnvironment(initial, deliver)
             }
             "receive" -> {
@@ -341,14 +351,20 @@ class SessionWorkers(
                 return deliver(packet)
             }
             "stdinClose" -> checkNotNull(parent).stdin.cancel()
-            "stdout", "stderr" -> checkNotNull(parent).emit(args.first().jsonPrimitive.content, buffers = buffers)
+            "stdout", "stderr" -> checkNotNull(parent).emit(
+                args.first().jsonPrimitive.content,
+                buffers = buffers,
+                loop = args.getOrNull(1) as? JsonObject,
+            )
             "send", "flush" -> {
                 val pipe = checkNotNull(parent)
                 val data = memory.deliver(args[1].jsonObject, pipe.links)
-                if (args.first().jsonPrimitive.content == "send") pipe.emit("message", data, buffers)
+                if (args.first().jsonPrimitive.content == "send") {
+                    pipe.emit("message", data, buffers, args.getOrNull(2) as? JsonObject)
+                }
                 return data["memory"] ?: JsonNull
             }
-            "failure" -> checkNotNull(parent).emit("error", args[1], buffers)
+            "failure" -> checkNotNull(parent).emit("error", args[1], buffers, args.getOrNull(2) as? JsonObject)
             else -> error("Unknown worker operation")
         }
         return JsonNull

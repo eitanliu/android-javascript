@@ -103,6 +103,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   milestone('environment')
   delete globalThis.installRuntime
   if (system === null) system = await namedJson('runtime-environment')
+  // Worker 的引导也在自身的事件循环中执行，第一次用户脚本求值不会重置这个起点。
+  if (system.worker) milestone('loopStart')
   if (sources === null) sources = await namedJson('project-sources')
   const request = connect(await android.getNamedPort('runtime'))
   mainThreadInspector(request, system, inspector.Session)

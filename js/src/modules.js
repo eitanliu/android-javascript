@@ -748,6 +748,13 @@ export function createLoader(sources, builtins, memory, resources = false, links
   function loadBuiltin(file) {
     const description = 'NativeModule ' + file.slice(5)
     if (!loadedModules.has(description)) {
+      // constants 首次导入时冻结快照。只有已加载 crypto 或其 TLS 入口才会带上动态字段。
+      if (file === 'node:constants' && ['crypto', 'tls', 'https', 'http2'].some(name => loadedModules.has('NativeModule ' + name))) {
+        const table = builtins.crypto.constants
+        if (Object.prototype.propertyIsEnumerable.call(table, 'defaultCipherList')) {
+          builtins.constants = Object.freeze({ ...builtins.constants, defaultCipherList: table.defaultCipherList })
+        }
+      }
       loadedModules.add(description)
       moduleLoadList.push(description)
       if (file === 'node:wasi') {

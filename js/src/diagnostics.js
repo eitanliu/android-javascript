@@ -60,11 +60,12 @@ const traceEvents = {
   },
 }
 
-const origin = Date.now()
+const wallTime = Date.now
+const origin = wallTime()
 let previous = 0
 const nativeNow = globalThis.performance?.now?.bind(globalThis.performance)
 function now() {
-  previous = Math.max(previous, nativeNow ? nativeNow() : Date.now() - origin)
+  previous = Math.max(previous, nativeNow ? nativeNow() : wallTime() - origin)
   return previous
 }
 
@@ -93,15 +94,25 @@ export function endTurn() {
   idleStart ??= now()
 }
 
-function eventLoopUtilization(first, second) {
-  if (milestones.loopStart < 0) return { idle: 0, active: 0, utilization: 0 }
+// 仅从当前实例的求值与端口回包边界取样。跨实例传输累计时间，利用率由调用方按所选区间计算。
+export function loopSnapshot() {
+  if (milestones.loopStart < 0) return
   const current = now()
   const total = idleTime + (idleStart == null ? 0 : current - idleStart)
-  const newer = second ? first : { idle: total, active: current - milestones.loopStart - total }
+  return { __proto__: null, idle: total, active: current - milestones.loopStart - total }
+}
+
+export function utilizationFrom(snapshot, first, second) {
+  if (!snapshot) return { idle: 0, active: 0, utilization: 0 }
+  const newer = second ? first : snapshot
   const prior = second || first || { idle: 0, active: 0 }
   const idle = newer.idle - prior.idle
   const active = newer.active - prior.active
   return { idle, active, utilization: active / (idle + active) }
+}
+
+function eventLoopUtilization(first, second) {
+  return utilizationFrom(loopSnapshot(), first, second)
 }
 
 const observers = new Map()

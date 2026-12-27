@@ -4,7 +4,6 @@ import crc from 'crc-32'
 import initBrotli, { compress as brotli, DecompressStream } from '../node_modules/brotli-wasm-custom-dictionary/pkg.web/brotli_wasm.js'
 import { initialize as initZstd } from '../node_modules/@bokuweb/zstd-wasm/dist/esm/module.js'
 import { compress as zstd } from '../node_modules/@bokuweb/zstd-wasm/dist/esm/simple/compress.js'
-import { Decompress } from 'fzstd'
 import { compressWithDictionary } from './iter/zstd-dictionary'
 import { zstdDecoder } from './iter/zstd-frames'
 import { alternateCall } from './host-sync'
@@ -207,18 +206,17 @@ function operation(format, input, options = {}, consumed) {
       store(options.dictionary?.length ? compressWithDictionary(data, options.dictionary, level) : zstd(data, level))
       break
     }
-    case 'zstdDecompress':
-      if (options.dictionary?.length) {
-        const decoder = zstdDecoder(options.dictionary, options.rejectGarbageAfterEnd)
-        try {
-          decoder.write(data, false, store)
-          decoder.write(Buffer.alloc(0), true, store)
-          consumed?.(decoder.consumed)
-        } finally {
-          decoder.close()
-        }
-      } else new Decompress(store).push(data, true)
+    case 'zstdDecompress': {
+      const decoder = zstdDecoder(options.dictionary, options.rejectGarbageAfterEnd)
+      try {
+        decoder.write(data, false, store)
+        decoder.write(Buffer.alloc(0), true, store)
+        consumed?.(decoder.consumed)
+      } finally {
+        decoder.close()
+      }
       break
+    }
   }
   return Buffer.concat(parts, length)
 }
@@ -249,7 +247,6 @@ function register(name, codec) {
     #complete = false
     #decoder
     #strict
-    #prefix = Buffer.alloc(0)
     #options
     #loader
     constructor(stream, options) {
@@ -272,7 +269,6 @@ function register(name, codec) {
       this.#parts = []
       this.#output = 0
       this.#flushed = this.#complete = false
-      this.#prefix = Buffer.alloc(0)
       this.#decoder?.free?.()
       this.#decoder?.close?.()
       this.#decoder = undefined
@@ -293,23 +289,11 @@ function register(name, codec) {
         return
       }
       if (!brotliMode) {
-        if (this.#options.dictionary?.length) {
-          this.#decoder ??= zstdDecoder(this.#options.dictionary, this.#options.rejectGarbageAfterEnd)
-          this.#decoder.write(chunk, final, bytes => this.#store(bytes))
-          this.#stream.bytesWritten = this.#decoder.consumed
-          if (final) this.#complete = true
-          return
-        }
-        if (this.#prefix.length) {
-          chunk = Buffer.concat([this.#prefix, chunk])
-          this.#prefix = Buffer.alloc(0)
-        }
-        if (!this.#decoder && !final && chunk.length < 18) {
-          this.#prefix = Buffer.from(chunk)
-          return
-        }
-        this.#decoder ??= new Decompress(data => this.#store(data))
-        this.#decoder.push(chunk, final)
+        // 字典与普通解码共用帧边界。仅成功消费的输入计入总数，reset 不清零累计字节。
+        this.#decoder ??= zstdDecoder(this.#options.dictionary, this.#options.rejectGarbageAfterEnd)
+        const previous = this.#decoder.consumed
+        this.#decoder.write(chunk, final, bytes => this.#store(bytes))
+        this.#stream.bytesWritten += this.#decoder.consumed - previous
         if (final) this.#complete = true
         return
       }
@@ -319,11 +303,11 @@ function register(name, codec) {
         const result = brotliStep(this.#decoder, chunk.subarray(offset), 65536)
         try {
           const data = result.buf
+          this.#stream.bytesWritten += result.input_offset
           this.#store(data)
           offset += result.input_offset
           if (result.code === 1) {
             this.#complete = true
-            this.#stream.bytesWritten -= chunk.length - offset
             if (this.#strict && offset < chunk.length) throw trailingData()
             break
           }
@@ -334,25 +318,13 @@ function register(name, codec) {
         }
       }
       if (final && !this.#complete && this.#options.finishFlush !== zlib.constants.BROTLI_OPERATION_FLUSH) {
-        throw Object.assign(new Error('Unexpected end of file'), { code: 'Z_BUF_ERROR' })
+        throw Object.assign(new Error('unexpected end of file'), { code: 'Z_BUF_ERROR', errno: -5 })
       }
     }
     #drain(final) {
       if (this.#complete) return
       if (!encode) {
         if (final) this.#decode(Buffer.alloc(0), true)
-        else if (this.#prefix.length) {
-          // 流式解码器等待完整的最大帧头，小于 18 字节的完整帧可在显式刷新时提前交付。
-          let output
-          try {
-            output = operation(name, this.#prefix, this.#options)
-          } catch (error) {
-            if (error.code === 5) return
-            throw error
-          }
-          this.#prefix = Buffer.alloc(0)
-          this.#store(output)
-        }
         return
       }
       const data = Buffer.concat(this.#parts)
@@ -382,9 +354,10 @@ function register(name, codec) {
           if (this.#complete && encode) {
             throw Object.assign(new Error('Compression failed'), { code: 'ERR_BROTLI_COMPRESSION_FAILED' })
           }
-          if (!this.#complete || encode) this.#stream.bytesWritten += chunk.length
-          if (encode) this.#parts.push(Buffer.from(chunk))
-          else this.#decode(chunk, false)
+          if (encode) {
+            this.#stream.bytesWritten += chunk.length
+            this.#parts.push(Buffer.from(chunk))
+          } else this.#decode(chunk, false)
         }
         done()
       } catch (error) {

@@ -1,12 +1,14 @@
 import path from 'path-browserify'
 import { sessionBuiltin } from './bindings'
 import EventEmitter from './events'
+import { workerMessageErrors } from './event-target'
 import { BroadcastChannel, MessageChannel, MessagePort, receiveMessageOnPort } from './message-channel'
 import { moveMessagePortToContext } from './vm-ports'
 import { pathModules } from './paths'
 import { invalidArgumentType } from './platform-operations'
 import { ResourceReference } from './resources'
 import { diagnostics } from './channels'
+import { loopSnapshot, utilizationFrom } from './diagnostics'
 import { uncaught } from './session-process'
 import { packWorkerData, unpackWorkerData } from './worker-data'
 import { SharedLink } from './worker-memory'
@@ -43,6 +45,8 @@ function workerClass(request, enabled, environment, owner, variables) {
     #shared = new SharedLink()
     #stdio
     #inspector
+    #loop
+    #online = false
 
     constructor(filename, options = {}, origin) {
       super()
@@ -76,6 +80,9 @@ function workerClass(request, enabled, environment, owner, variables) {
       }], data.buffers)
       if (shareEnv) variables.share()
       this.#id = start.id
+      const eventLoopUtilization = (first, second) => utilizationFrom(this.#loop, first, second)
+      Object.defineProperty(eventLoopUtilization, 'name', { value: 'bound eventLoopUtilization' })
+      this.performance = { eventLoopUtilization }
       this.#stdio = workerStdio(request, this.#id, options)
       this.#reference.start()
       this.#listen(start.promise).catch(uncaught)
@@ -99,7 +106,17 @@ function workerClass(request, enabled, environment, owner, variables) {
       try {
         await start
         while (true) {
-          const { event, data, memory, buffers, environment: snapshot } = await request('worker', ['read', this.#id]).promise
+          const packet = await request('worker', ['read', this.#id]).promise
+          const { event, data, memory, buffers, environment: snapshot } = packet
+          // 只接收宿主信封中的子会话计数。不从用户消息读取，也不根据父线程经过的时间推测忙闲。
+          if (event === 'online') this.#online = true
+          if (this.#online && Object.hasOwn(packet, 'loop')) {
+            const { idle, active } = packet.loop ?? {}
+            if (Number.isFinite(idle) && Number.isFinite(active) &&
+                idle >= (this.#loop?.idle ?? 0) && active >= (this.#loop?.active ?? 0)) {
+              this.#loop = { idle, active }
+            }
+          }
           variables.apply(snapshot)
           if (event === 'exit') {
             this.#shared.accept(memory)
@@ -139,6 +156,8 @@ function workerClass(request, enabled, environment, owner, variables) {
           this.#shared.close()
           this.#reference.stop()
           this.#id = -1
+          this.#online = false
+          this.#loop = undefined
           this.#done.resolve(status)
           try {
             this.emit('exit', status)
@@ -184,6 +203,9 @@ function workerClass(request, enabled, environment, owner, variables) {
 // 父端口复用本地消息队列和引用计数，宿主端口只承载序列化的数据。
 function parentChannel(request, shared, variables) {
   const { port1, port2 } = new MessageChannel()
+  // 等本轮其余监听器完成，再通过会话原有的未捕获异常流程决定是否终止 Worker。
+  const { nextTick } = process
+  workerMessageErrors.set(port1, error => nextTick(() => { throw error }))
   // 父端口绑定宿主读取循环，不能仅迁移会话内队列并留下失效的发送函数。
   portTransfers.set(port1, () => {
     throw new DOMException('Cannot transfer object of unsupported type.', 'DataCloneError')
@@ -195,7 +217,7 @@ function parentChannel(request, shared, variables) {
     }
     const [value, transfer] = args
     const data = packWorkerData(value, transfer, shared)
-    request('worker', ['send', data], data.buffers).promise.then(updates => shared.accept(updates)).catch(uncaught)
+    request('worker', ['send', data, loopSnapshot()], data.buffers).promise.then(updates => shared.accept(updates)).catch(uncaught)
     return true
   }
   function receive() {
@@ -267,7 +289,7 @@ function sender(request, current, enabled, variables) {
 
 export async function workerThreads(request, system) {
   const worker = system.worker
-  const initial = worker ? await request('worker', ['startup']).promise : null
+  const initial = worker ? await request('worker', ['startup', loopSnapshot()]).promise : null
   const [workerData, environment] = worker ? unpackWorkerData(initial, upstream) : [null, new Map()]
   const variables = workerEnvironment(request, worker?.env ?? process.env)
   if (worker) {
@@ -328,7 +350,7 @@ export async function startWorker(worker, request, loader) {
     if (final.addresses) {
       // 复用有序消息队列，在 exit 前合并最后一批规则，不触发父端的用户消息事件。
       final.addressFlush = true
-      await request('worker', ['send', final]).promise
+      await request('worker', ['send', final, loopSnapshot()]).promise
     } else if (final.memory) await request('worker', ['flush', final]).promise
     return process.exitCode ?? 0
   }
@@ -339,7 +361,7 @@ export async function startWorker(worker, request, loader) {
     // 未捕获的错误要保留公开错误码。普通 postMessage 继续使用结构化克隆的 Error 语义。
     const code = error instanceof Error && Object.getOwnPropertyDescriptor(error, 'code')?.value
     if (typeof code === 'string') failure.code = code
-    await request('worker', ['failure', failure], failure.buffers).promise
+    await request('worker', ['failure', failure, loopSnapshot()], failure.buffers).promise
     return 1
   }
 }
