@@ -125,6 +125,7 @@ class RoamLiveTest {
                     put("model", input.model)
                     put("proof", expected)
                     put("tools", tools)
+                    if (!tools && previous == null) put("paragraph", script("stream-passage.txt").trim())
                     if (previous != null) put("previous", previous.getValue("session"))
                 }
                 RoamServer.start(context, profile, state, store, home) { line ->

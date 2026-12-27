@@ -158,27 +158,42 @@ class PiExampleTest {
         if (InstrumentationRegistry.getArguments().getString("live") == "true") {
             val read = checkNotNull(piImporter)
             val connection = withTimeout(60000) { read(context) }
-            val durable = InstrumentationRegistry.getArguments().getString("ordinary") != "true"
-            withTimeout(180000) { verifyLive(connection, durable) }
+            val options = InstrumentationRegistry.getArguments()
+            val durable = options.getString("ordinary") != "true"
+            val passage = if (options.getString("long") == "true") {
+                val assets = InstrumentationRegistry.getInstrumentation().context.assets
+                assets.open("stream-passage.txt").bufferedReader().use { it.readText().trim() }
+            } else null
+            withTimeout(180000) { verifyLive(connection, durable, passage) }
         }
     }
 
-    private suspend fun verifyLive(connection: PiConnection, durable: Boolean) {
+    private suspend fun verifyLive(connection: PiConnection, durable: Boolean, passage: String?) {
         val client = PiClient(context)
         val records = PiRecords(directory, connection, durable)
         var history = JsonArray(emptyList())
-        for (tools in listOf(false, true)) {
+        val rounds = if (passage == null) listOf(false, true) else listOf(false)
+        for (tools in rounds) {
             val prompt = when {
+                passage != null -> "Do not use any tools. Copy this paragraph exactly, without quotation marks or comments: $passage"
                 tools -> context.getString(if (durable) R.string.pi_code_prompt else R.string.pi_tool_prompt)
                 durable -> "What is the capital of France? Reply with the city name only."
                 else -> "请仅回复以下文字，不加其他内容：Pi AI 流式对话验证成功。"
             }
             val text = StringBuilder()
             var products = 0
+            var partial = 0
             val reply = client.send(connection, history, prompt, tools, durable, records) { event ->
                 fun field(key: String) = event.getValue(key).jsonPrimitive.content
                 when (field("type")) {
-                    "text" -> text.append(field("text"))
+                    "text" -> {
+                        val chunk = field("text")
+                        text.append(chunk)
+                        if (passage != null && chunk.isNotEmpty()) {
+                            assertTrue(passage.startsWith(text))
+                            if (text.length < passage.length) partial++
+                        }
+                    }
                     "tool" -> if (field("name") == "multiply" && field("result") == "1702") products++
                 }
             }
@@ -187,17 +202,20 @@ class PiExampleTest {
             assertTrue(connection.apiKey.isEmpty() || !reply.history.toString().contains(connection.apiKey))
             history = reply.history
             val match = when {
+                passage != null -> text.toString() == passage
                 tools -> text.trim().toString() == "1702"
                 durable -> text.trim().startsWith("Paris", ignoreCase = true)
                 else -> text.trim().toString() == "Pi AI 流式对话验证成功。"
             }
             val mode = if (durable) "Durable" else "Pi AI"
             val summary = "$mode ${connection.protocol.api} tools=$tools stop=${reply.stop} match=$match " +
-                "events=${reply.deltas} code=${reply.codeCalls} nested=${reply.nested} products=$products tokens=${reply.tokens}"
+                "events=${reply.deltas} code=${reply.codeCalls} nested=${reply.nested} products=$products tokens=${reply.tokens}" +
+                if (passage == null) "" else " partial=$partial"
             InstrumentationRegistry.getInstrumentation().sendStatus(0, Bundle().apply {
                 putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\n$summary\n")
             })
             assertTrue(match && reply.deltas > 0 && reply.stop == "stop")
+            if (passage != null) assertTrue(partial > 0)
             assertEquals(if (tools) 1 else 0, products)
             assertEquals(products, reply.calls)
             assertEquals(if (durable) products else 0, reply.codeCalls)

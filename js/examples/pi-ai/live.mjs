@@ -42,10 +42,11 @@ async function main() {
       list: { type: 'boolean' },
       live: { type: 'boolean' },
       durable: { type: 'boolean' },
+      long: { type: 'boolean' },
     },
   })
   if ([values.device, values.list, values.live, values.describe].filter(Boolean).length !== 1 ||
-      (values.durable && !values.live)) {
+      ((values.durable || values.long) && !values.live)) {
     throw Error('INVALID_ACTION')
   }
   const config = configuration(await readFile(values.properties, 'utf8'), values)
@@ -64,6 +65,10 @@ async function main() {
     return
   }
   if (!config.model) throw Error('MISSING_MODEL')
+  if (values.long) {
+    const { verifyLongText } = await import('./test/live-durable.mjs')
+    return verifyLongText(config, values.durable)
+  }
   if (values.durable) {
     const { verifyDurable } = await import('./test/live-durable.mjs')
     return verifyDurable(config)

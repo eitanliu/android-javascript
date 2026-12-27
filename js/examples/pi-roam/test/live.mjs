@@ -47,7 +47,10 @@ async function run({ directory, api, previous, proof, home, mcp, sdk }) {
     process.send({ stage: 'started' })
     if (!await server.verifyConnection(config)) throw Error('INVALID_CONNECTION')
     process.send({ stage: 'verified' })
-    return await globalThis.verifyRoam(server, { home, model, proof, previous, tools: !!mcp }, progress)
+    const paragraph = !mcp && !previous
+      ? (await readFile(new URL('./assets/stream-passage.txt', import.meta.url), 'utf8')).trim()
+      : undefined
+    return await globalThis.verifyRoam(server, { home, model, proof, previous, tools: !!mcp, paragraph }, progress)
   } finally {
     await server.close()
   }

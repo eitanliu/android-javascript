@@ -211,9 +211,20 @@ Debug 和 Release 的 `assets/pi-ai/` 各有 744 个文件，运行库测试 APK
 
 协议字段和统计逻辑另用[固定回放](../js/examples/pi-ai/test/record.mjs)验证。原生 Node.js 记录两组各三次回环请求，设备运行相同的原始 npm 文件。两端逐项比对请求方法、路径、完整 JSON 正文、增量文字、工具参数、结果和用量。两种协议在固定响应下的首轮均为 8 个 Token，工具回合均为 16 个 Token，包含拆在数字中间的参数片段。
 
+### 长文流式结果
+
+2026-12-27 使用项目的 Node.js 24.24.0 和 Android API 35 arm64 系统 JavaScriptEngine，模型均为 `deepseek-flash`。每次只发送一个问题。下面统计完整答案交付之前的非空前缀数，八次回复都按顺序增长，最终 746 个字符与原文逐字一致，未调用工具。
+
+| 协议 | Pi AI 原生 | Pi AI Android | Durable 原生 | Durable Android |
+| --- | ---: | ---: | ---: | ---: |
+| Responses | 35 | 33 | 7 | 2 |
+| Anthropic Messages | 33 | 36 | 5 | 4 |
+
+Pi AI 逐次接收文本增量，Durable 由会话订阅者观察已经提交的更新。分段数量随生成速度和调度变化。Roam 使用同一份原文，见 [Roam 流式结果](PI_ROAM.md)。
+
 ### 工作目录、工具调用和多轮恢复
 
-2026-12-27 使用 Pi 1.12.0、Node.js 26.15.1、Android API 35 arm64 系统 JavaScriptEngine 和项目配置的 `deepseek-flash`。Responses、Anthropic Messages 在两个入口和两端都完成普通对话与乘法调用，每个工具回合只执行一次并回复 `1702`。Pi AI 的首轮各收到 3 次文本增量，Durable 的短回复各观察到 1 次文本更新。
+2026-12-27 使用 Pi 1.12.0、独立的 Node.js 26.15.1 对照进程、Android API 35 arm64 系统 JavaScriptEngine 和项目配置的 `deepseek-flash`。Responses、Anthropic Messages 在两个入口和两端都完成普通对话与乘法调用，每个工具回合只执行一次并回复 `1702`。Pi AI 的首轮各收到 3 次文本增量，Durable 的短回复各观察到 1 次文本更新。
 
 [工作目录测试](../js/examples/pi-roam/test/assets/sdk-workspace.mjs)使用与 [Roam](PI_ROAM.md) 相同的[七轮步骤和断言](../js/examples/pi-roam/test/assets/workspace-turns.mjs)，不启动 Roam 服务。前三轮分别读取随机编号、写入草稿、定点编辑状态。第四轮让 `bash` 工具在目录内执行命令并核对实际文件。第五轮通过 stdio MCP 读取命令输出文件，第六轮把结果交给 Streamable HTTP MCP，最后删除工作文件，重新打开历史，要求模型直接复述上一轮的数字。
 
@@ -298,6 +309,12 @@ node js/examples/pi-ai/live.mjs --device "$ANDROID_SERIAL" --model deepseek-flas
 两条结果都应有 `match=true` 和 `stop=stop`。工具回合还要求 `code=1 nested=1 products=1`，分别表示成功的 Code Mode 调用、已提交的嵌套乘法和本地工具实际执行次数。只想配置应用并手动测试时使用[设置脚本](AI本地代理配置.md)的 `--durable` 选项。
 
 验证普通 Pi AI 对话时，给同一仪器测试加 `-e ordinary true`，使用同一配置管道。工具回合应有 `code=0 nested=0 products=1`。两种模式都可将 `--api` 切换为 `anthropic-messages`。
+
+### 长文流式进度
+
+原生的 `--live` 命令追加 `--long`，设备的 `PiExampleTest#checkDurableChat` 追加 `-e long true`。使用同一配置管道选择协议。每次只发送一次长文请求，不发乘法问题。原生加 `--durable` 测 Durable，设备加 `-e ordinary true` 测 Pi AI。
+
+三种入口共用[同一段原文](../js/examples/pi-roam/test/assets/stream-passage.txt)。`partial` 只计完整答案之前逐步增长的非空前缀，要求至少出现一次，最终文本必须逐字匹配，工具调用数为零。
 
 ### 两个 SDK 的工作目录对照
 

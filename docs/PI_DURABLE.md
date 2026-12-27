@@ -1,8 +1,8 @@
 # Pi Durable 双端对照
 
-2026-12-26 使用原生 Node.js 24.24.0 和 Android API 35 arm64 系统 JavaScriptEngine，WebView 159.0.8154.107。使用项目锁定的 1.12.0 npm 模块，Android 使用主分支 SQLite WASM 方案。接入入口见 [Pi AI 与 Pi Durable](PI_AI.md)。
+2026-12-27 复测使用原生 Node.js 24.24.0 和 Android API 35 arm64 系统 JavaScriptEngine，WebView 159.0.8154.107。使用项目锁定的 1.12.0 npm 模块，Android 使用主分支 SQLite WASM 方案。接入入口见 [Pi AI 与 Pi Durable](PI_AI.md)。
 
-官方示例 54 组和存储、执行环境一致性检查 176 项均在双端通过。按用例名称合并 1.12.0 首轮和专项复测结果，2361 项中 2337 项双端通过。原生 SQLite 有 2 项断言差异，Android 有 20 项无法观测，两端均跳过 2 项 Windows 专用测试。之前单独验证的 1.11.0 用例保留版本标注。
+官方示例 54 组和存储、执行环境一致性检查 176 项均在双端通过。1.12.0 的 111 个上游测试文件全部运行完毕，2361 项中 2337 项双端通过。原生 SQLite 有 2 项断言差异，Android 有 20 项无法观测，两端均跳过 2 项 Windows 专用测试。之前单独验证的 1.11.0 用例保留版本标注。
 
 ## 官方示例
 
@@ -89,6 +89,8 @@
 
 [原生进程](../js/examples/pi-ai/test/interruption.test.mjs)和[Android 独立测试进程](../runtime/src/androidTest/java/com/eitanliu/javascript/DurableInterruptionTest.kt)各自对 SQLite 和 JSONL 执行同一份[中断脚本](../js/examples/pi-ai/test/interruption.mjs)。第一个进程在工具挂起后被终止，第二个进程提交下一次工具结果，在恢复脚本执行时被终止。两次都没有关闭 Harness。第三个进程只读取存储，三阶段实际执行的标签依次只有 one、two、three，最终结果包含三个标签。挂起时的重启计数为 0，重放中断后为 1。
 
+2026-12-27 双向复测 JSONL 和 SQLite。Android 读取原生端写出的任务，原生端也能接续 Android 挂起的任务。恢复时把 5 加到已有结果 42 上得到 47，后续任务得到 84，已完成的乘法没有重跑。
+
 Android 测试等待每阶段脚本结果交付，再由非导出的测试服务在解绑时终止自身。测试确认了进程退出和新进程接续。SQLite WASM 在脚本交付前写回文件，未写回的提交仍可能在进程异常退出时丢失，详见[存储边界](WORKER_SQLITE.md)。
 
 ## 文档章节与验证范围
@@ -122,7 +124,7 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 
 [双端入口](../js/examples/pi-ai/verification/run.mjs)校验测试及辅助脚本的摘要，在两端加载同版发布包。每个文件单独运行，核对用例名称和顺序。测试代码由 esbuild 转译，使用 Vitest 的匹配器和桩函数。[测试运行器](../js/examples/pi-ai/verification/runner.mjs)负责注册、计时、等待和清理。源码条件、子进程及 Worker 的入口改指发布文件。预加载和截断脚本在两端都先移除 TypeScript 类型。目录竞态和慢写入使用上游原始的同步清理回调。没有修改 SDK 包内代码或测试断言。
 
-首轮 111 个文件中原生通过 2357 项、Android 通过 2309 项，双端均通过 2307 项。随后复测 `env-node` 和 `harness-structured-output` 共 77 项，核对名称和顺序，Android 的 30 项失败转为通过，其余状态未变。下表以各项最近一次结果统计。
+首轮 111 个文件中原生通过 2357 项、Android 通过 2309 项，双端均通过 2307 项。随后复测 `env-node` 和 `harness-structured-output` 共 77 项，核对名称和顺序，Android 的 30 项失败转为通过，其余状态未变。2026-12-27 对全部文件重新执行双端测试，逐项核对名称、顺序和结果，与前两轮合并后的结果一致。下表为本次完整运行的统计。
 
 | 主题 | 文件 | 用例 | Node.js 通过 | Android 通过 | 双端通过 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -238,4 +240,4 @@ node js/examples/pi-ai/verification/run.mjs --source "$PI_DURABLE" --device "$AN
 
 省略设备参数只跑原生端。全量结果在 `build/pi-durable/1.12.0/verification.json` 和同名目录。加 `--only env-node,tools` 可按不带后缀的文件名复测，单独输出到 `verification-selected.json` 和同名目录。有失败或未跑完的文件时返回非零退出码。报告分别统计失败、能力不可用、按条件跳过和未跑完的文件。
 
-本次专项使用 `--only env-node,harness-structured-output`。
+前一轮执行环境专项使用 `--only env-node,harness-structured-output`。对照 SQLite 在两个原生 Node.js 版本上的行为时使用 `--only sqlite-storage,store-storage`。

@@ -8,13 +8,6 @@ import { AgentConversation, AgentKind, SessionWorkspace } from '@earendil-works/
 
 // 同一份测试在原生进程和系统引擎中运行，使用网页所持的 AgentConversation 及其实际视图。
 // 短回答可能在一次进度提交内完成，用较长的固定段落区分生成中的前缀和最后的完整答案。
-const paragraph = 'Morning light fell across the quiet river. Two small boats passed beneath the old stone bridge. ' +
-  'The baker opened her door and put a loaf on the counter. Outside, a blue bicycle rested against the garden wall. ' +
-  'By noon the square was full of voices. A painter carried three small boxes of colors up the hill. ' +
-  'Near the station a boy was reading a book about the stars. He had drawn a map in the margin of the last page. ' +
-  'Beyond the roofs a line of geese turned east. As the shadows grew longer the market closed and the boats returned. ' +
-  'The last ferry brought a family with a green suitcase and a bundle of yellow flowers. They stopped to buy bread. ' +
-  'When the lamps came on, their reflections reached almost to the steps on the other side of the water.'
 const messages = entries => entries.flatMap(entry => entry.model ?? [])
 
 async function turn(feed, ctx, phase, prompt, expected, verify) {
@@ -79,7 +72,7 @@ async function createSession(root, person, home, model) {
 }
 
 // 重启后由同一个会话编号找回实际主对话。问题不携带数字，第二次启动前工作文件已移除。
-globalThis.verifyRoam = async (server, { home, model, proof, previous, tools }, progress = () => {}) => {
+globalThis.verifyRoam = async (server, { home, model, proof, previous, tools, paragraph }, progress = () => {}) => {
   const context = withAbortSignal(AbortSignal.timeout(150000), BACKGROUND_CONTEXT)
   const { host } = server
   return host.root(async root => {

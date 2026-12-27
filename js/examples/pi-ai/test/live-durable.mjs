@@ -1,7 +1,32 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { chat } from '../chat.mjs'
 import { durableChat } from '../durable-chat.mjs'
+
+// 与 Roam 共享原文。只统计完整回答之前的非空前缀，不把最终文本交付算作中间进度。
+export async function verifyLongText(config, durable) {
+  const passage = new URL('../../pi-roam/test/assets/stream-passage.txt', import.meta.url)
+  const expected = (await readFile(passage, 'utf8')).trim()
+  const prompt = 'Do not use any tools. Copy this paragraph exactly, without quotation marks or comments: ' + expected
+  const directory = await mkdtemp(join(tmpdir(), 'pi-stream-'))
+  try {
+    const send = durable ? durableChat : chat
+    let text = ''
+    let partial = 0
+    const response = await send({ ...config, directory, prompt, useTool: false }, event => {
+      if (event.type !== 'text' || !event.text) return
+      text += event.text
+      if (!expected.startsWith(text)) throw Error('INCOMPLETE_TEXT')
+      if (text.length < expected.length) partial++
+    })
+    const { stop, deltas, calls } = response
+    console.log(config.api, durable ? 'Durable' : 'Pi AI', 'long', { stop, deltas, partial, calls, match: text === expected })
+    if (stop !== 'stop' || !partial || calls || text !== expected) throw Error('INCOMPLETE_TEXT')
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}
 
 // 只有显式使用 --live --durable 才会发送真实请求。仅报告统计信息，不输出连接参数和响应正文。
 export async function verifyDurable(config) {
