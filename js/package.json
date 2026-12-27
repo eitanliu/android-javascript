@@ -31,7 +31,7 @@
     "acorn": "8.19.2",
     "amaro": "1.1.11",
     "bigint-crypto-utils": "3.3.0",
-    "brotli-wasm": "3.0.1",
+    "brotli-wasm-custom-dictionary": "3.1.1",
     "cborg": "7.0.1",
     "crc-32": "1.2.2",
     "diff": "9.0.0",

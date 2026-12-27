@@ -76,6 +76,11 @@ const metafile = await buildScript({
         const edits = [
           [queue, 'new ReadableQueue()'],
           [getter, getter.slice(0, -1) + '.chunks;'],
+          // 不能让同步批次的预读微任务抢在上次异步迭代交付之前，否则会把相邻批次提前合并。
+          ['process$1.nextTick(maybeReadMore_, stream, state);', [
+            'if (syncBatchReaders.has(stream)) setImmediate(maybeReadMore_, stream, state);',
+            'else process$1.nextTick(maybeReadMore_, stream, state);',
+          ].join('\n')],
           ['? err : ERR_MULTIPLE_CALLBACK()', '? err : new ERR_MULTIPLE_CALLBACK()'],
           ['onfinishCallbacks[i]();', 'onfinishCallbacks[i](null);'],
           ['let j = 1; j < streamKeys.length;', 'let j = 0; j < streamKeys.length;'],
@@ -106,10 +111,37 @@ const metafile = await buildScript({
         }
         const module = JSON.stringify(join(process.cwd(), 'src/readable-queue.js'))
         return {
-          contents: 'import { ReadableQueue } from ' + module + '\n' +
+          contents: 'import { ReadableQueue, syncBatchReaders } from ' + module + '\n' +
             'const deferredEOF = new WeakSet()\n' +
             edits.reduce((text, [before, after]) => text.replace(before, () => after), contents) +
             '\nexport { process as streamScheduler }\n',
+        }
+      })
+    },
+  }, {
+    // fzstd 初始化的零填充窗口并非已解码数据。没有字典时不得把窗口前缀当成真实输入。
+    name: 'zstd-window-history',
+    setup(builder) {
+      builder.onLoad({ filter: /[\\/]fzstd[\\/]esm[\\/]index\.mjs$/ }, async ({ path }) => {
+        const pkg = JSON.parse(await readFile(join(path, '../../package.json'), 'utf8'))
+        const contents = await readFile(path, 'utf8')
+        const block = 'var blk = rzb(chunk, this.s);'
+        const offset = 'var stin = oubt - off;'
+        const copied = 'this.s.w.set(blk, this.s.w.length - blk.length);'
+        if (pkg.name !== 'fzstd' || pkg.version !== '0.1.1' ||
+            [block, offset, copied].some(anchor => contents.split(anchor).length !== 2)) {
+          throw Error('Unexpected fzstd implementation')
+        }
+        return {
+          contents: contents
+            .replace(block, [
+              'if (this.s.d) throw Object.assign(new Error("Dictionary mismatch"), { code: "ZSTD_error_dictionary_wrong", errno: 32 });',
+              'this.s.historyBytes ??= 0;',
+              block,
+            ].join('\n'))
+            .replace(offset, offset + '\nif (-stin > st.historyBytes) throw Object.assign(new Error("Data corruption detected"), ' +
+              '{ code: "ZSTD_error_corruption_detected", errno: 20 });')
+            .replace(copied, copied + '\nthis.s.historyBytes = Math.min(this.s.w.length, this.s.historyBytes + blk.length);'),
         }
       })
     },
@@ -261,6 +293,6 @@ if (!page) {
 }
 await writeFile(output + '/NOTICE.txt', notices.join('\n\n'))
 if (!page) {
-  await copyFile('node_modules/brotli-wasm/pkg.web/brotli_wasm_bg.wasm', output + '/brotli.wasm')
+  await copyFile('node_modules/brotli-wasm-custom-dictionary/pkg.web/brotli_wasm_bg.wasm', output + '/brotli.wasm')
   await copyFile('node_modules/@bokuweb/zstd-wasm/dist/esm/zstd.wasm', output + '/zstd.wasm')
 }

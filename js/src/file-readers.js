@@ -48,9 +48,15 @@ function byteStream(handle, autoClose) {
   })
 }
 
-export function attachFileReaders(FileHandle) {
+let attachIteration
+export function installFileIteration(attach) {
+  attachIteration = attach
+}
+
+export function attachFileReaders(FileHandle, fs) {
   const identifiers = new WeakMap()
   const streams = new WeakSet()
+  attachIteration?.(FileHandle, streams, fs)
   const methods = {
     getAsyncId() {
       if (!identifiers.has(this)) identifiers.set(this, nextResourceId())

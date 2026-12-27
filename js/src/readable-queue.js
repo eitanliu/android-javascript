@@ -1,3 +1,6 @@
+// 同步批次从调用方迭代器即时拉取，额外预读需要等当前微任务队列排空。
+export const syncBatchReaders = new WeakSet()
+
 // 读队列使用同一个公开数组。已消费的位置清空后可供 unshift 复用，取完全部内容时保留数组身份。
 export class ReadableQueue {
   chunks = []

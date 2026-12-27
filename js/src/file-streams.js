@@ -1,6 +1,7 @@
 import { Stream } from '@jspm/core/nodelibs/stream'
 import { attachFileReaders } from './file-readers'
-import { installReadFile } from './file-api'
+import { installReadFile, validateDescriptor } from './file-api'
+import { retainHandle } from './file-handle-state'
 import { attachFileWriters } from './file-writers'
 import { rawPath } from './files'
 import { invalidArgumentType } from './platform-operations'
@@ -73,7 +74,7 @@ async function writeCustom(stream, io, data, vector) {
 
 // 路径流异步打开一次，读取和写入使用同一会话句柄。显式关闭要等当前 I/O 完成。
 export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new FileHandle(fd)) {
-  attachFileReaders(FileHandle)
+  attachFileReaders(FileHandle, fs)
   installReadFile(fs, FileHandle, fromDescriptor)
   attachFileWriters(fs, FileHandle)
   const operation = Symbol('fileOperation')
@@ -82,6 +83,7 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
     class FileStream extends Base {
       #opening
       #handle
+      #releaseHandle
       #work
       #close = () => this.destroy()
 
@@ -102,7 +104,7 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
           invalidArgumentType('options.fd', 'of type number or an instance of FileHandle', fd)
         } else if (io) {
           throw Object.assign(new Error('The FileHandle with fs method is not implemented'), { code: 'ERR_METHOD_NOT_IMPLEMENTED' })
-        }
+        } else validateDescriptor(fd.fd)
         if (io) verifyOperations(io, writing, autoClose)
         if (writing && options.flush != null && typeof options.flush !== 'boolean') {
           invalidArgumentType('options.flush', 'of type boolean', options.flush)
@@ -130,7 +132,10 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
           this.flags = flags
           this.mode = mode
         } else if (io) this.fd = fd
-        else this.#attach(fd instanceof FileHandle ? fd : fromDescriptor(fd))
+        else if (fd instanceof FileHandle) {
+          this.#releaseHandle = retainHandle(fd)
+          this.#attach(fd)
+        } else this.#attach(fromDescriptor(fd))
         if (writing) this.flush = options.flush ?? false
         this.start = start
         this.pos = start
@@ -224,7 +229,7 @@ export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new Fil
           if (writing && this.flush && handle.fd !== -1) await handle.sync()
         } finally {
           this.fd = null
-          await handle.close()
+          await (this.#releaseHandle?.() ?? handle.close())
         }
       }
       _destroy(error, done) {

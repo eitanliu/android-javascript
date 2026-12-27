@@ -2,6 +2,12 @@ import { invalidArgumentType } from './platform-operations'
 
 const asynchronous = Symbol.for('Stream.toAsyncStreamable')
 const synchronous = Symbol.for('Stream.toStreamable')
+const iterators = new WeakSet()
+
+// 只有本模块创建的实例已经按 Readable 的规则分批，不能凭用户可写的 stream 属性判断。
+export function isBatchIterator(value) {
+  return iterators.has(value)
+}
 
 // 字节视图只暴露自己的范围。字符串按 UTF-8 编码，已有 Uint8Array（含 Buffer）保持原身份。
 async function append(batch, value) {
@@ -73,5 +79,6 @@ async function* iterate(source, normalize, finished, AbortError) {
 export function batchIterator(source, finished, AbortError) {
   const iterator = iterate(source, source.readableObjectMode || source.readableEncoding, finished, AbortError)
   iterator.stream = source
+  iterators.add(iterator)
   return iterator
 }

@@ -42,6 +42,18 @@ export function alternateCall(fn, implementation) {
   alternates.set(fn, implementation)
 }
 
+const fileConsumers = new WeakMap()
+export function fileConsumer(fn, consume) {
+  fileConsumers.set(fn, consume)
+}
+
+// 入口即使被调用方替换也只求值一次。非原生组合保留原接收者和原同步调用。
+operationTarget.fileConsumer = (fn, owner) => fileConsumers.get(fn) ??
+  (invoke => invoke((...args) => Reflect.apply(fn, owner, args), handle => handle))
+operationTarget.fileConsumers = owner => new Proxy(Object.create(null), {
+  get(_, key) { return operationTarget.fileConsumer(owner[key], owner) },
+})
+
 // 同一个回调可能既交给同步消费者，又由异步调度器稍后执行。保留原函数和闭包，
 // 只在消费方接收 Promise 时选用可等待的实现。不能先调用一次、遇错后重放副作用。
 const callbacks = new WeakMap()
@@ -51,6 +63,11 @@ operationTarget.callback = (name, fn, task) => {
   return fn
 }
 operationTarget.awaited = fn => callbacks.get(fn) ?? operationTarget(fn)
+
+// 异步消费者只选用已登记的回调副本，不将直接传入的宿主操作改成可执行入口。
+export function awaitableCallback(fn) {
+  return callbacks.get(fn) ?? fn
+}
 
 const reactions = new Set([Promise.prototype.then, Promise.prototype.catch, Promise.prototype.finally])
 // catch/finally 会再次分派给接收者的 then。自定义实现必须得到原始实参，判断时不能求值 getter。

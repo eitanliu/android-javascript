@@ -149,8 +149,15 @@ export function createLoader(sources, builtins, memory, resources = false, links
   if (lazyReads) aliases.set(builtins.fs.readFileSync, 'moduleRead')
   aliases.set(builtins.sqlite, 'sqlite')
   aliases.set(builtins.sqlite.DatabaseSync, 'sqliteClass')
-  for (const key of ['brotliCompressSync', 'brotliDecompressSync', 'zstdCompressSync']) {
+  for (const key of ['brotliCompressSync', 'brotliDecompressSync', 'zstdCompressSync', 'zstdDecompressSync']) {
     if (builtins.zlib[key]) aliases.set(builtins.zlib[key], 'codec')
+  }
+  if (builtins['zlib/iter']) {
+    const transforms = builtins['zlib/iter']
+    aliases.set(transforms, 'zlib')
+    for (const key of ['compressBrotliSync', 'decompressBrotliSync', 'compressZstdSync', 'decompressZstdSync']) {
+      aliases.set(transforms[key], 'codec')
+    }
   }
   for (const name of usageQueries) aliases.set(builtins.process[name], 'usage')
   for (const name of identityChanges) aliases.set(builtins.process[name], 'control')
@@ -721,6 +728,9 @@ export function createLoader(sources, builtins, memory, resources = false, links
         if (file === 'node:wasi') {
           process.emitWarning('WASI is an experimental feature and might change at any time', 'ExperimentalWarning')
         }
+        if (file === 'node:stream/iter' || file === 'node:zlib/iter') {
+          process.emitWarning(file.slice(5) + ' is an experimental feature and might change at any time', 'ExperimentalWarning')
+        }
         if (file === 'node:punycode') {
           const warning = Object.assign(new Error('The `punycode` module is deprecated. Please use a userland alternative instead.'), {
             name: 'DeprecationWarning', code: 'DEP0040',
@@ -812,8 +822,19 @@ export function createLoader(sources, builtins, memory, resources = false, links
       return parent ? parent.require(name) : load(locate(name), parent)
     }
     if (hasHostCalls) alternateCall(requireModule, name => load(locate(name), parent, false, true))
-    requireModule.resolve = name => locate(name, false)
-    requireModule.resolve.paths = name => Module.isBuiltin(name) ? null : modulePaths(dir)
+    requireModule.resolve = name => {
+      if (typeof name !== 'string') invalidArgumentType('request', 'of type string', name)
+      const file = locate(name, false)
+      if (!file.startsWith('node:') || file === name) return file
+      if (name !== builtinKey(name) && !name.startsWith('node:')) return file
+      const key = file.slice(5)
+      return prefixOnly.has(key) ? file : key
+    }
+    requireModule.resolve.paths = name => {
+      if (typeof name !== 'string') invalidArgumentType('request', 'of type string', name)
+      if (Module.isBuiltin(name)) return null
+      return /^\.{1,2}(?:\/|$)/.test(name) ? [dir] : modulePaths(dir)
+    }
     requireModule.cache = cache
     requireModule.extensions = extensions
     requireModule.main = builtins.process.mainModule

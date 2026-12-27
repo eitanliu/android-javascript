@@ -21,7 +21,33 @@ try {
   put('node_modules/@fixture/dep/sub/package.json', '{}')
   put('node_modules/@fixture/dep/sub/index.js')
   put('node_modules/plain/index.js')
+  put('node_modules/plain/sub.js', 'module.exports = 4')
+  put('node_modules/plain/lib/index.js', 'module.exports = 5')
+  put('src/resolve.mjs', 'export const resolve = name => import.meta.resolve(name); export const load = name => import(name)')
   const parent = pathToFileURL(file('src/entry.cjs'))
+  // CommonJS 目录入口与后缀搜索独立于 ES 导入。只解析 URL 不会加载模块或要求目标已经存在。
+  const local = require('node:module').createRequire(parent)
+  const { resolve, load } = await import(pathToFileURL(file('src/resolve.mjs')).href)
+  assert.equal(local.resolve('./child dir'), file('src/child dir/index.js'))
+  assert.equal(local.resolve('plain/sub'), file('node_modules/plain/sub.js'))
+  assert.equal(local.resolve('plain/lib'), file('node_modules/plain/lib/index.js'))
+  assert.deepEqual(local.resolve.paths('./entry.cjs'), [file('src')])
+  for (const name of ['./entry', './resolve', './entry.cjs/']) {
+    assert.throws(() => local.resolve(name), { code: 'MODULE_NOT_FOUND' })
+  }
+  assert.equal(resolve('path'), 'node:path')
+  assert.equal(resolve('node:no-such-builtin'), 'node:no-such-builtin')
+  for (const name of ['./child dir', './child dir/', './missing.js', './entry']) {
+    assert.equal(resolve(name), new URL(name, parent).href)
+  }
+  assert.equal(resolve('plain/sub'), pathToFileURL(file('node_modules/plain/sub')).href)
+  for (const name of ['./child dir', './child dir/', 'plain/lib', './entry.cjs/']) {
+    await assert.rejects(load(name), { code: 'ERR_UNSUPPORTED_DIR_IMPORT' })
+  }
+  for (const name of ['./missing.js', './child dir/index', 'plain/sub', 'absent-package']) {
+    await assert.rejects(load(name), { code: 'ERR_MODULE_NOT_FOUND' })
+  }
+  assert.equal((await load('plain/sub.js')).default, 4)
   assert.equal(find('fixture-self', parent), file('package.json'))
   assert.equal(find('@fixture/dep/sub/index.js', parent.href), file('node_modules/@fixture/dep/package.json'))
   assert.equal(find(pathToFileURL(file('node_modules/@fixture/dep/sub/index.js'))),

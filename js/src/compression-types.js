@@ -5,7 +5,7 @@ import { invalidArgumentType } from './platform-operations'
 const engines = new WeakMap()
 const bounds = [5, 3, 2]
 
-function range(value, name, minimum, maximum, fallback) {
+export function range(value, name, minimum, maximum, fallback) {
   if (value === undefined || Number.isNaN(value)) return fallback
   if (typeof value !== 'number') invalidArgumentType(name, 'of type number', value)
   if (value < minimum || value > maximum) {
@@ -16,7 +16,7 @@ function range(value, name, minimum, maximum, fallback) {
   return value
 }
 
-function parameters(params, prefix, constants) {
+export function parameters(params, prefix, constants) {
   if (!params) return
   const upper = Math.max(...Object.keys(constants).filter(key => key.startsWith(prefix)).map(key => constants[key]))
   const used = new Set()

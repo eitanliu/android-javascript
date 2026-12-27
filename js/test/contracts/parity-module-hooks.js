@@ -1,5 +1,19 @@
 const assert = require('node:assert/strict')
 const mod = require('node:module')
+// 解析内置名称时保留调用者给出的前缀。未注册的 node: 名称在解析和实际加载时有不同错误。
+for (const name of ['path', 'node:path', 'fs/promises', 'node:fs/promises', 'node:test']) {
+  assert.equal(require.resolve(name), name)
+  assert.equal(require.resolve.paths(name), null)
+}
+for (const name of ['node:no-such-builtin', 'node:']) {
+  assert.throws(() => require.resolve(name), { code: 'MODULE_NOT_FOUND' })
+  assert.throws(() => require(name), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' })
+  await assert.rejects(import(name), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' })
+}
+assert.throws(() => require.resolve(''), { code: 'MODULE_NOT_FOUND' })
+assert.throws(() => require.resolve(null), { code: 'ERR_INVALID_ARG_TYPE' })
+assert.throws(() => require.resolve.paths(null), { code: 'ERR_INVALID_ARG_TYPE' })
+await assert.rejects(import('absent-module-for-resolution'), { code: 'ERR_MODULE_NOT_FOUND' })
 assert.equal(mod.wrap('code'), '(function (exports, require, module, __filename, __dirname) { code\n});')
 assert.ok(Array.isArray(mod.globalPaths))
 assert.ok(Object.isFrozen(mod.constants.compileCacheStatus))
@@ -64,6 +78,7 @@ try {
   assert.equal((await import('custom:esm')).default, 'custom:esm')
   assert.equal(require('node:path').basename('/a/b'), 'b')
   assert.equal(require('redirect-builtin'), require('node:path'))
+  assert.equal(require.resolve('redirect-builtin'), 'path')
 } finally {
   upper.deregister()
   lower.deregister()

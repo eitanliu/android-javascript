@@ -49,6 +49,8 @@ try {
       }
       assert.throws(() => handle.readableWebStream(), { code: 'ERR_INVALID_STATE', message: 'Invalid state: The FileHandle is closed' })
       assert.throws(() => handle.readLines(), { code: 'ERR_OUT_OF_RANGE' })
+      assert.throws(() => handle.createReadStream(), { code: 'ERR_OUT_OF_RANGE' })
+      assert.throws(() => handle.createWriteStream(), { code: 'ERR_OUT_OF_RANGE' })
     } finally {
       await handle[Symbol.asyncDispose]()
     }
@@ -88,6 +90,16 @@ try {
     await Promise.allSettled([written, destination.close()])
   }
   await files.writeFile(file, '甲\r\n\n乙\u2028丙\u2029丁')
+  for (const method of ['createReadStream', 'createWriteStream']) {
+    const active = await files.open(file, 'r+')
+    const port = active[method]({ autoClose: false })
+    const closing = active.close()
+    assert.ok(active.fd >= 0)
+    assert.equal(active.close(), closing)
+    await closing
+    assert.equal(active.fd, -1)
+    assert.equal(port.destroyed, true)
+  }
   const source = await files.open(file)
   try {
     const lines = source.readLines({ highWaterMark: 1 })

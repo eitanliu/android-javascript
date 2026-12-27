@@ -125,7 +125,9 @@ test('packageExports', async () => {
   assert.equal(await run("require('@demo/pkg/lib/x')"), '42')
   assert.equal(await run("require('dep')"), '1')
   await assert.rejects(run("require('@demo/pkg/private')"), /not exported/)
-  await assert.rejects(run("require('node:unknown')"), /Unsupported builtin/)
+  await assert.rejects(run("require('node:unknown')"), {
+    code: 'ERR_UNKNOWN_BUILTIN_MODULE', message: 'No such built-in module: node:unknown',
+  })
 })
 
 // 循环依赖可读取部分导出，失败模块必须可重试。
@@ -146,7 +148,8 @@ test('bundleEsm', async () => {
   const out = '../build/javascript-test/module.cjs'
   execFileSync(process.execPath, ['bundle.mjs', 'test/entry.ts', out])
   const run = await sandbox({ 'entry.cjs': fs.readFileSync(out, 'utf8') })
-  assert.equal(await run("require('./entry').default"), '60000')
+  await assert.rejects(run("require('./entry')"), { code: 'MODULE_NOT_FOUND' })
+  assert.equal(await run("require('./entry.cjs').default"), '60000')
 })
 
 // 预打包只将许可注释移到旁边的文本文件，保留内容像注释的字符串。
@@ -251,7 +254,7 @@ test('esmErrors', async () => {
   })
   assert.equal(await run("import('./a.mjs')", true), '{}')
   await assert.rejects(run("import('./waiting.mjs')", true), /Cyclic ESM/)
-  await assert.rejects(run("import './missing.js'", true), { code: 'MODULE_NOT_FOUND' })
+  await assert.rejects(run("import './missing.js'", true), { code: 'ERR_MODULE_NOT_FOUND' })
   await assert.rejects(run("import { missing } from 'node:path'", true), /Missing export/)
   assert.equal(await run("const note = 'import(1)'\nnote", true), 'import(1)')
   assert.equal(await run("const note = 'import(1)'\nthis === globalThis", true), 'true')

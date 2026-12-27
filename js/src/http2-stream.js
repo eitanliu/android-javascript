@@ -2,8 +2,22 @@ import { FRAME, FLAGS } from './http2-frames'
 import { h2Error, outgoingFields } from './http2-fields'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
+import { sendFile } from './http2-files'
 
-export function makeHttp2Streams(Duplex, api) {
+export function makeHttp2Streams(Duplex, api, fs) {
+  const sent = new WeakMap()
+  function finishOutput(stream) {
+    if (stream._localEnd) return
+    if (stream._waitForTrailers) {
+      sent.get(stream).ready = true
+      process.nextTick(() => {
+        if (!stream.destroyed && !stream.emit('wantTrailers')) stream.sendTrailers({})
+      })
+    } else {
+      stream.session._writeFrame(FRAME.DATA, FLAGS.END_STREAM, stream.id)
+      stream._localEnd = true
+    }
+  }
   // Node 24 保留优先级接口并按 DEP0194 提示一次，不再发送优先级帧或改变权重。
   let warned = false
   function warnPriority(message) {
@@ -25,17 +39,17 @@ export function makeHttp2Streams(Duplex, api) {
     #timeout = 0
     #received = 0
     #expected
-    #trailersReady = false
     #closing = false
+    #writing = 0
 
-    constructor(session, id) {
+    constructor(session, id, headers) {
       super({ allowHalfOpen: true, autoDestroy: false })
       this.session = session
       this.id = id
       this.rstCode = 0
       this.aborted = false
       this.endAfterHeaders = false
-      this.sentInfoHeaders = []
+      sent.set(this, { headers })
       this._localEnd = false
       this._remoteEnd = false
       this._sendWindow = session._remote.initialWindowSize
@@ -47,6 +61,10 @@ export function makeHttp2Streams(Duplex, api) {
     get pending() { return this.id === undefined }
     get closed() { return this.#closing || this.destroyed || this._localEnd && this._remoteEnd }
     get headersSent() { return this.sentHeaders !== undefined }
+    get sentHeaders() { return sent.get(this).headers }
+    get sentTrailers() { return sent.get(this).trailers }
+    get sentInfoHeaders() { return sent.get(this).information }
+    get bufferSize() { return this.writableLength + this.#writing + (sent.get(this).file ? 1 : 0) }
     get state() {
       if (this.pending || this.destroyed) return {}
       const state = this._localEnd ? this._remoteEnd ? 7 : 5 : this._remoteEnd ? 6 : 2
@@ -129,8 +147,13 @@ export function makeHttp2Streams(Duplex, api) {
         if (!this.headersSent) this.respond()
         if (this._localEnd) throw h2Error('ERR_HTTP2_STREAM_CLOSED', 'The stream is already closed')
         this._touch()
-        this.session._scheduleData(this, chunk, done)
+        this.#writing = chunk.length
+        this.session._scheduleData(this, chunk, error => {
+          this.#writing = 0
+          done(error)
+        })
       } catch (error) {
+        this.#writing = 0
         done(error)
       }
     }
@@ -141,15 +164,7 @@ export function makeHttp2Streams(Duplex, api) {
       }
       try {
         if (!this.headersSent) this.respond({}, { endStream: true })
-        if (!this._localEnd && this._waitForTrailers) {
-          this.#trailersReady = true
-          process.nextTick(() => {
-            if (!this.destroyed && !this.emit('wantTrailers')) this.sendTrailers({})
-          })
-        } else if (!this._localEnd) {
-          this.session._writeFrame(FRAME.DATA, FLAGS.END_STREAM, this.id)
-          this._localEnd = true
-        }
+        if (!sent.get(this).file) finishOutput(this)
         done()
       } catch (error) {
         done(error)
@@ -158,11 +173,11 @@ export function makeHttp2Streams(Duplex, api) {
     sendTrailers(headers) {
       if (this.destroyed) throw h2Error('ERR_HTTP2_INVALID_STREAM', 'The stream has been destroyed')
       if (this.sentTrailers) throw h2Error('ERR_HTTP2_TRAILERS_ALREADY_SENT', 'Trailing headers have already been sent')
-      if (!this.#trailersReady) throw h2Error('ERR_HTTP2_TRAILERS_NOT_READY', 'Trailing headers are not ready')
+      if (!sent.get(this).ready) throw h2Error('ERR_HTTP2_TRAILERS_NOT_READY', 'Trailing headers are not ready')
       const fields = outgoingFields(headers, 'trailers', api.sensitiveHeaders, {}, this.session._strictFields)
       if (fields.pairs.length) this.session._headers(this.id, fields, true)
       else this.session._writeFrame(FRAME.DATA, FLAGS.END_STREAM, this.id)
-      this.sentTrailers = fields.headers
+      sent.get(this).trailers = fields.headers
       this._localEnd = true
       this._complete()
     }
@@ -194,6 +209,8 @@ export function makeHttp2Streams(Duplex, api) {
     }
     _destroy(error, done) {
       clearTimeout(this.#timer)
+      this.#writing = 0
+      sent.get(this).file = false
       if (!this.writableEnded && !this.aborted) {
         this.aborted = true
         this.emit('aborted')
@@ -217,6 +234,28 @@ export function makeHttp2Streams(Duplex, api) {
   class ClientHttp2Stream extends Http2Stream {}
 
   class ServerHttp2Stream extends Http2Stream {
+    respondWithFile(path, headers, options) {
+      this.#file(path, headers, options, true)
+    }
+    respondWithFD(fd, headers, options) {
+      this.#file(fd, headers, options, false)
+    }
+    #file(source, headers, options, owned) {
+      if (this.destroyed || this.closed) throw h2Error('ERR_HTTP2_INVALID_STREAM', 'The stream has been destroyed')
+      if (this.headersSent) throw h2Error('ERR_HTTP2_HEADERS_SENT', 'Response has already been initiated.')
+      const state = sent.get(this)
+      sendFile(fs, this, source, headers, options, owned, (fields, trailers) => {
+        this.respond(fields, { sendDate: false, waitForTrailers: trailers })
+        // 立即结束应用写端，文件数据仍由会话窗口驱动，读完后才发送 END_STREAM。
+        state.file = true
+        this.end()
+      }, () => {
+        state.file = false
+        finishOutput(this)
+        this._complete()
+      })
+    }
+
     get pushAllowed() {
       return !this.destroyed && !this.session.closed && this.session._remote.enablePush && this.id % 2 === 1
     }
@@ -242,7 +281,7 @@ export function makeHttp2Streams(Duplex, api) {
       const end = empty || !!options.endStream
       this._localEnd = end && !this._waitForTrailers
       this.session._headers(this.id, fields, this._localEnd)
-      this.sentHeaders = fields.headers
+      sent.get(this).headers = fields.headers
       if (end && !this.writableEnded) this.end()
     }
     additionalHeaders(headers) {
@@ -250,7 +289,9 @@ export function makeHttp2Streams(Duplex, api) {
       const fields = outgoingFields(headers, 'response', api.sensitiveHeaders, {}, this.session._strictFields)
       if (fields.headers[':status'] >= 200) throw h2Error('ERR_HTTP2_INVALID_INFO_STATUS', 'Invalid informational status', RangeError)
       this.session._headers(this.id, fields, false)
-      this.sentInfoHeaders.push(fields.headers)
+      const state = sent.get(this)
+      state.information ??= []
+      state.information.push(fields.headers)
     }
   }
 

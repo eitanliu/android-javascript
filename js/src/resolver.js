@@ -1,6 +1,6 @@
 import path from 'path-browserify'
 import { detectsModule } from './esm'
-import { typeScriptFile } from './module-types'
+import { invalidArgumentType } from './platform-operations'
 
 export function canonical(name) {
   if (typeof name !== 'string' || /[\0\\]/.test(name)) throw new TypeError('Invalid module path')
@@ -101,11 +101,11 @@ export function resolver(files, builtins) {
     }
   }
   function asFile(base) {
-    const file = ['', '.js', '.json', '.node', '.cjs', '.mjs'].map(ext => base + ext).find(file => files.has(file))
+    const file = ['', '.js', '.json', '.node'].map(ext => base + ext).find(file => files.has(file))
     if (file) return real(file)
   }
-  function lookup(base) {
-    const file = asFile(base)
+  function lookup(base, directory = false) {
+    const file = directory ? undefined : asFile(base)
     if (file || !isDirectory(base)) return file
     const { main } = metadata(base)
     if (typeof main === 'string' && main) {
@@ -116,35 +116,49 @@ export function resolver(files, builtins) {
     return asFile(path.join(base, 'index'))
   }
 
-  function packageTarget(root, target, name) {
+  // ESM 的相对路径和包子路径必须命中完整文件名。import.meta.resolve 只求地址，不加载文件。
+  function exactImport(target, directory, loading) {
+    if (!directory && files.has(target)) return real(target)
+    if (!loading) return directory && target !== '/' ? target + '/' : target
+    if (directory || target === '/' || isDirectory(target)) {
+      throw failure('ERR_UNSUPPORTED_DIR_IMPORT', 'Directory import is not supported: ' + target)
+    }
+    throw failure('ERR_MODULE_NOT_FOUND', 'Cannot find module ' + target)
+  }
+
+  function packageTarget(root, target, name, mode, loading) {
     if (typeof target !== 'string' || !target.startsWith('./') ||
         target.split('/').some(part => part === '..' || part === 'node_modules')) {
       throw failure('ERR_PACKAGE_PATH_NOT_EXPORTED', 'Package path not exported: ' + name)
     }
     const entry = path.join(root, target)
+    if (mode === 'import') return exactImport(entry, target.endsWith('/'), loading)
     if (files.has(entry)) return real(entry)
     throw failure('MODULE_NOT_FOUND', 'Missing package export: ' + name)
   }
 
-  function resolve(name, dir, mode = 'require', parent) {
-    if (typeof name !== 'string' || !name) {
-      throw Object.assign(new TypeError('Expected a module name'), {
-        code: typeof name === 'string' ? 'ERR_INVALID_ARG_VALUE' : 'ERR_INVALID_ARG_TYPE',
-      })
+  function resolve(name, dir, mode = 'require', parent, loading = true) {
+    if (typeof name !== 'string') invalidArgumentType(loading ? 'id' : 'request', 'of type string', name)
+    if (name === '') {
+      if (mode === 'import') throw failure('ERR_MODULE_NOT_FOUND', "Cannot find package ''")
+      if (!loading) throw failure('MODULE_NOT_FOUND', "Cannot find module ''")
+      throw Object.assign(new TypeError("The argument 'id' must be a non-empty string. Received ''"), { code: 'ERR_INVALID_ARG_VALUE' })
     }
     const key = builtinKey(name)
     // 仅带 node: 前缀的内置模块不能遮蔽同名 npm 包。
     if (!prefixOnly.has(name) && Object.hasOwn(builtins, key)) return 'node:' + key
-    if (key !== name) throw failure('ERR_UNKNOWN_BUILTIN_MODULE', 'Unsupported builtin ' + name)
+    if (key !== name) {
+      if (!loading && name.startsWith('node:')) {
+        if (mode === 'import') return name
+        throw failure('MODULE_NOT_FOUND', "Cannot find module '" + name + "'")
+      }
+      throw failure('ERR_UNKNOWN_BUILTIN_MODULE', 'No such built-in module: ' + name)
+    }
+    const directory = /(?:^|\/)(?:\.{1,2})?$/.test(name)
     if (name.startsWith('/') || /^\.{1,2}(\/|$)/.test(name)) {
       const target = canonical(name.startsWith('/') ? name : dir + '/' + name)
-      // TypeScript 的 ES 导入必须写精确文件名，不能把 .js 替换成 .ts 或自动补后缀。
-      if (mode === 'import' && (typeScriptFile(parent) || typeScriptFile(name))) {
-        if (files.has(target)) return real(target)
-        if (isDirectory(target)) throw failure('ERR_UNSUPPORTED_DIR_IMPORT', 'Directory import is not supported: ' + target)
-        throw failure('ERR_MODULE_NOT_FOUND', 'Cannot find module ' + target)
-      }
-      const file = lookup(target)
+      if (mode === 'import') return exactImport(target, directory, loading)
+      const file = lookup(target, directory)
       if (file) return file
     } else {
       const owner = scope(dir)
@@ -153,31 +167,33 @@ export function resolver(files, builtins) {
         if (typeof target !== 'string' || target.startsWith('#')) {
           throw failure('ERR_PACKAGE_IMPORT_NOT_DEFINED', 'Package import not defined: ' + name)
         }
-        if (target.startsWith('./')) return packageTarget(owner, target, name)
+        if (target.startsWith('./')) return packageTarget(owner, target, name, mode, loading)
         if (target.startsWith('../') || target.startsWith('/')) {
           throw failure('ERR_INVALID_PACKAGE_TARGET', 'Invalid package import: ' + name)
         }
-        return resolve(target, owner, mode, parent)
+        return resolve(target, owner, mode, parent, loading)
       }
       const parts = name.split('/')
+      if (parts.at(-1) === '') parts.pop()
       if (parts.some(part => !part || part === '.' || part === '..')) throw new Error('Invalid package path')
       const pkg = parts.splice(0, name.startsWith('@') ? 2 : 1).join('/')
-      const subpath = parts.length ? './' + parts.join('/') : '.'
+      const subpath = (parts.length ? './' + parts.join('/') : '.') + (directory ? '/' : '')
       if (owner && metadata(owner).name === pkg && metadata(owner).exports != null) {
-        return packageTarget(owner, mapped(metadata(owner).exports, subpath, mode), name)
+        return packageTarget(owner, mapped(metadata(owner).exports, subpath, mode), name, mode, loading)
       }
       for (const base of modulePaths(dir)) {
         const root = path.join(base, pkg)
         if (isDirectory(root)) {
           const { exports } = metadata(root)
-          if (exports != null) return packageTarget(root, mapped(exports, subpath, mode), name)
+          if (exports != null) return packageTarget(root, mapped(exports, subpath, mode), name, mode, loading)
+          if (mode === 'import' && subpath !== '.') return exactImport(path.join(root, ...parts), directory, loading)
         }
-        const found = lookup(path.join(root, ...parts))
+        const found = lookup(path.join(root, ...parts), directory)
         if (found) return found
       }
     }
-    const missing = mode === 'import' && typeScriptFile(parent) ? 'ERR_MODULE_NOT_FOUND' : 'MODULE_NOT_FOUND'
-    throw failure(missing, 'Cannot find module ' + name)
+    const missing = mode === 'import' ? 'ERR_MODULE_NOT_FOUND' : 'MODULE_NOT_FOUND'
+    throw failure(missing, "Cannot find module '" + name + "'")
   }
   resolve.clearManifests = () => {
     manifests.clear()

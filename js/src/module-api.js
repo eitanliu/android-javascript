@@ -236,7 +236,7 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
         invalid('ERR_UNSUPPORTED_RESOLVE_REQUEST', 'Failed to resolve module specifier "' + name + '" from "' +
           origin + '": Invalid relative URL or base scheme is not hierarchical.')
       }
-      const file = resolve(mode === 'import' ? toFile(name) : name, dir, mode, parent)
+      const file = resolve(mode === 'import' ? toFile(name) : name, dir, mode, parent, loading)
       if (loading && !cached(file) && sources.delete(file)) invalidate(file)
       return file
     }
@@ -250,20 +250,21 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
         return defaultResolve(specifier, options)
       }
       const directory = options.parentURL.startsWith('file:') ? path.dirname(toFile(options.parentURL)) : dir
-      const target = resolve(toFile(specifier), directory, mode, parent)
+      const target = resolve(toFile(specifier), directory, mode, parent, loading)
       return { url: toURL(target), format: format(target) }
     })
     if (typeof resolved.url !== 'string') invalid('ERR_INVALID_RETURN_PROPERTY_VALUE', 'Expected a URL')
     const builtin = resolved.url.startsWith('node:')
     const importAttributes = resolved.importAttributes ?? context.importAttributes
     // 实际项目路径均已规范化，不会含连续分隔符。保留虚拟模块的独立缓存键。
-    const file = builtin ? resolve(resolved.url, dir, mode) : resolved.url.startsWith('file:')
+    const file = builtin ? resolve(resolved.url, dir, mode, parent, loading) : resolved.url.startsWith('file:')
       ? canonical(toFile(resolved.url)) : virtualFile(resolved.url, importAttributes)
     if (!builtin && !resolved.url.startsWith('file:')) virtual.set(file, resolved.url)
     if (!loading || cached(file) || visited?.has(file)) return file
     if (!hooks.some(hook => hook.load) && !virtual.has(file) && !sources.has(file) && resolved.format === format(file)) {
       if (!builtin && !files.has(file)) {
-        throw Object.assign(new Error('Cannot find module ' + file), { code: 'MODULE_NOT_FOUND' })
+        const code = mode === 'import' ? 'ERR_MODULE_NOT_FOUND' : 'MODULE_NOT_FOUND'
+        throw Object.assign(new Error('Cannot find module ' + file), { code })
       }
       return file
     }

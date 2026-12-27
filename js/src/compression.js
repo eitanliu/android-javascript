@@ -1,10 +1,12 @@
 import { Transform } from '@jspm/core/nodelibs/stream'
 import zlib from '@jspm/core/nodelibs/zlib'
 import crc from 'crc-32'
-import initBrotli, { compress as brotli, DecompressStream } from '../node_modules/brotli-wasm/pkg.web/brotli_wasm.js'
+import initBrotli, { compress as brotli, DecompressStream } from '../node_modules/brotli-wasm-custom-dictionary/pkg.web/brotli_wasm.js'
 import { initialize as initZstd } from '../node_modules/@bokuweb/zstd-wasm/dist/esm/module.js'
 import { compress as zstd } from '../node_modules/@bokuweb/zstd-wasm/dist/esm/simple/compress.js'
 import { Decompress } from 'fzstd'
+import { compressWithDictionary } from './iter/zstd-dictionary'
+import { zstdDecoder } from './iter/zstd-frames'
 import { alternateCall } from './host-sync'
 import { bindTransform, compressionType } from './compression-types'
 import { invalidArgumentType } from './platform-operations'
@@ -69,6 +71,12 @@ function bytes(value) {
 }
 
 const processSync = Symbol('processSync')
+const codecLoaders = new WeakMap()
+
+// 批量转换和单次调用共用同一会话的编解码器。查询支持范围及加载模块都不会读取 WASM。
+export function codecLoader(operation) {
+  return codecLoaders.get(operation)
+}
 
 // 一次性调用与流式入口共用编解码器，info 返回实际使用的实例和它消耗的字节数。
 function installCodec(name, Engine, codec) {
@@ -83,7 +91,7 @@ function installCodec(name, Engine, codec) {
     const data = bytes(input)
     const limit = outputLimit(options ?? {})
     const engine = new Type(options ?? {}, processSync)
-    if (codec && !codec.ready) {
+    if (codec && !codec.ready && (name !== 'ZstdDecompress' || options?.dictionary?.byteLength)) {
       throw Object.assign(new Error(name + ' requires a supported initial call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
     }
     const buffer = engine._processChunk(data, engine._finishFlushFlag)
@@ -92,8 +100,11 @@ function installCodec(name, Engine, codec) {
   }
   if (codec) {
     const sync = zlib[key + 'Sync']
+    // Zstd 的普通解压路径不使用 WASM，迭代接口仅在存在字典时选取压缩侧的同一个加载器。
+    if (name !== 'ZstdDecompress') codecLoaders.set(sync, codec)
     alternateCall(sync, async (input, options) => {
-      if (!codec.ready) await codec.ensure()
+      if (name === 'ZstdDecompress' && options && typeof options === 'object') options = { ...options }
+      if (!codec.ready && (name !== 'ZstdDecompress' || options?.dictionary?.byteLength)) await codec.ensure()
       return sync(input, options)
     })
   }
@@ -131,12 +142,24 @@ function installCodec(name, Engine, codec) {
   Object.defineProperty(zlib[key + 'Sync'], 'name', { value: 'syncBufferWrapper' })
 }
 
-function decode(input, store, strict) {
-  const stream = new DecompressStream()
+// 以解码器的原生错误编号对应公开常量，保留 Node.js 使用的错误名和 errno。
+export function brotliStep(stream, input, size) {
+  try {
+    return stream.decompress(input, size)
+  } catch (error) {
+    const errno = Number(/Error code (-?\d+)/.exec(error.message)?.[1])
+    const name = Object.keys(zlib.constants).find(key => key.startsWith('BROTLI_DECODER_ERROR_') && zlib.constants[key] === errno)
+    if (!name) throw error
+    throw Object.assign(new Error('Decompression failed'), { errno, code: 'ERR_' + name.slice('BROTLI_DECODER'.length) })
+  }
+}
+
+function decode(input, store, strict, dictionary) {
+  const stream = new DecompressStream(dictionary)
   try {
     let offset = 0
     while (true) {
-      const part = stream.decompress(input.subarray(offset), 65536)
+      const part = brotliStep(stream, input.subarray(offset), 65536)
       try {
         const chunk = part.buf
         store(chunk)
@@ -145,7 +168,9 @@ function decode(input, store, strict) {
           if (strict && offset < input.length) throw trailingData()
           return offset
         }
-        if (part.code !== 3 || (!chunk.length && !part.input_offset)) throw new Error('Invalid Brotli stream')
+        if (part.code !== 3 || (!chunk.length && !part.input_offset)) {
+          throw Object.assign(new Error('unexpected end of file'), { code: 'Z_BUF_ERROR', errno: -5 })
+        }
       } finally {
         part.free()
       }
@@ -169,19 +194,30 @@ function operation(format, input, options = {}, consumed) {
     case 'brotliCompress': {
       const quality = options.params?.[zlib.constants.BROTLI_PARAM_QUALITY] ?? 6
       if (!Number.isInteger(quality) || quality < 0 || quality > 11) throw new RangeError('Invalid Brotli quality')
-      store(brotli(data, { quality }))
+      store(brotli(data, { quality, customDictionary: options.dictionary }))
       break
     }
     case 'brotliDecompress': {
-      const size = decode(data, store, rejectTrailing(options))
+      const size = decode(data, store, rejectTrailing(options), options.dictionary)
       consumed?.(size)
       break
     }
-    case 'zstdCompress':
-      store(zstd(data, options.params?.[zlib.constants.ZSTD_c_compressionLevel]))
+    case 'zstdCompress': {
+      const level = options.params?.[zlib.constants.ZSTD_c_compressionLevel]
+      store(options.dictionary?.length ? compressWithDictionary(data, options.dictionary, level) : zstd(data, level))
       break
+    }
     case 'zstdDecompress':
-      new Decompress(store).push(data, true)
+      if (options.dictionary?.length) {
+        const decoder = zstdDecoder(options.dictionary, options.rejectGarbageAfterEnd)
+        try {
+          decoder.write(data, false, store)
+          decoder.write(Buffer.alloc(0), true, store)
+          consumed?.(decoder.consumed)
+        } finally {
+          decoder.close()
+        }
+      } else new Decompress(store).push(data, true)
       break
   }
   return Buffer.concat(parts, length)
@@ -215,9 +251,12 @@ function register(name, codec) {
     #strict
     #prefix = Buffer.alloc(0)
     #options
+    #loader
     constructor(stream, options) {
       this.#stream = stream
       this.#options = options
+      this.#loader = name === 'zstdDecompress' && !options.dictionary?.length ? undefined : codec
+      if (!brotliMode && options.dictionary?.length) options.dictionary = Buffer.from(options.dictionary)
       this.#strict = rejectTrailing(options) && brotliMode && !encode
     }
     processSync(input) {
@@ -235,6 +274,7 @@ function register(name, codec) {
       this.#flushed = this.#complete = false
       this.#prefix = Buffer.alloc(0)
       this.#decoder?.free?.()
+      this.#decoder?.close?.()
       this.#decoder = undefined
     }
     flush(kind, callback) {
@@ -253,6 +293,13 @@ function register(name, codec) {
         return
       }
       if (!brotliMode) {
+        if (this.#options.dictionary?.length) {
+          this.#decoder ??= zstdDecoder(this.#options.dictionary, this.#options.rejectGarbageAfterEnd)
+          this.#decoder.write(chunk, final, bytes => this.#store(bytes))
+          this.#stream.bytesWritten = this.#decoder.consumed
+          if (final) this.#complete = true
+          return
+        }
         if (this.#prefix.length) {
           chunk = Buffer.concat([this.#prefix, chunk])
           this.#prefix = Buffer.alloc(0)
@@ -266,10 +313,10 @@ function register(name, codec) {
         if (final) this.#complete = true
         return
       }
-      this.#decoder ??= new DecompressStream()
+      this.#decoder ??= new DecompressStream(this.#options.dictionary)
       let offset = 0
       while (true) {
-        const result = this.#decoder.decompress(chunk.subarray(offset), 65536)
+        const result = brotliStep(this.#decoder, chunk.subarray(offset), 65536)
         try {
           const data = result.buf
           this.#store(data)
@@ -320,8 +367,8 @@ function register(name, codec) {
       if (final) this.#complete = true
     }
     _transform(chunk, encoding, done) {
-      if (codec && !codec.ready) {
-        codec.ensure().then(() => {
+      if (this.#loader && !this.#loader.ready) {
+        this.#loader.ensure().then(() => {
           if (this.#stream.destroyed) done()
           else this._transform(chunk, encoding, done)
         }, done)
@@ -345,8 +392,8 @@ function register(name, codec) {
       }
     }
     _flush(done) {
-      if (codec && !codec.ready) {
-        codec.ensure().then(() => {
+      if (this.#loader && !this.#loader.ready) {
+        this.#loader.ensure().then(() => {
           if (this.#stream.destroyed) done()
           else this._flush(done)
         }, done)
@@ -361,6 +408,7 @@ function register(name, codec) {
     }
     _destroy(error, done) {
       this.#decoder?.free?.()
+      this.#decoder?.close?.()
       this.#decoder = undefined
       this.#parts.length = 0
       done(error)
@@ -492,12 +540,13 @@ export function compression(wasmCodecs, request) {
   for (const name of ['Deflate', 'Inflate', 'DeflateRaw', 'InflateRaw', 'Gzip', 'Gunzip', 'Unzip']) {
     legacyStream(name)
   }
-  register('zstdDecompress')
+  const zstdCodec = wasmCodecs && typeof WebAssembly === 'object' ? lazyCodec(request, 'zstd', initZstd) : undefined
+  register('zstdDecompress', zstdCodec)
   if (wasmCodecs && typeof WebAssembly === 'object') {
-    const brotliCodec = lazyCodec(request, 'brotli', load => load().then(initBrotli))
+    const brotliCodec = lazyCodec(request, 'brotli', async load => initBrotli({ module_or_path: await load() }))
     register('brotliCompress', brotliCodec)
     register('brotliDecompress', brotliCodec)
-    register('zstdCompress', lazyCodec(request, 'zstd', initZstd))
+    register('zstdCompress', zstdCodec)
   }
   const codes = {}
   for (const name of ['Z_OK', 'Z_STREAM_END', 'Z_NEED_DICT', 'Z_ERRNO', 'Z_STREAM_ERROR', 'Z_DATA_ERROR',

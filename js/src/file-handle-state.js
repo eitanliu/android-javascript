@@ -12,6 +12,26 @@ export function handleClosing(handle) {
   return !!handles.get(handle)?.closing
 }
 
+// 只接受当前会话登记的真实 FileHandle，不能从任意对象的同名属性取得描述符。
+export function handleDescriptor(handle) {
+  return handles.get(handle)?.fd
+}
+
+function finished(state) {
+  if (--state.pending === 0 && state.closing) state.release(state)
+}
+
+// 调用者交付的句柄在流存续期间也算一次占用，即使当下没有正在读取的块。
+export function retainHandle(handle) {
+  const state = handles.get(handle)
+  if (!state) return
+  state.pending++
+  return () => {
+    finished(state)
+    return state.closing?.promise
+  }
+}
+
 // close 事件同步发出。有在途操作时保留描述符，最后一个操作结束后再交还给所属卷或宿主。
 export function installHandleState(FileHandle, closeDescriptor) {
   constructorNames({ FileHandle })
@@ -37,7 +57,7 @@ export function installHandleState(FileHandle, closeDescriptor) {
     try {
       return await Reflect.apply(method, handle, args)
     } finally {
-      if (--state.pending === 0 && state.closing) release(state)
+      finished(state)
     }
   }
   for (const [name, [syscall, length]] of Object.entries(operations)) {
@@ -51,7 +71,7 @@ export function installHandleState(FileHandle, closeDescriptor) {
     Object.defineProperty(FileHandle.prototype, name, { value: wrapped, configurable: true, writable: true })
   }
   return (handle, fd) => {
-    const state = { fd, pending: 0 }
+    const state = { fd, pending: 0, release }
     handles.set(handle, state)
     handle.close = {
       close() {

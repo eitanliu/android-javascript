@@ -10,6 +10,7 @@ import { cryptoModule } from './crypto'
 import { coreModules } from './core'
 import { stringDecoder } from './string-decoder'
 import { streamModules } from './streams'
+import { iteratorModules } from './iter'
 import { timerPromises } from './timers'
 import { beginTurn, endTurn, diagnosticModules, milestone, performance } from './diagnostics'
 import { environment } from './environment'
@@ -141,8 +142,9 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     host: Object.freeze(host),
   })
   // 全局对象就绪后安装公开的流构造器，签名流和套接字继承相同的 Writable 与 Duplex。
-  const streams = streamModules(buffer, zlib, system.experimentalStreamIter === true &&
-    process.execArgv.includes('--experimental-stream-iter'))
+  const streamIteration = system.experimentalStreamIter === true && process.execArgv.includes('--experimental-stream-iter')
+  const streams = streamModules(buffer, zlib, streamIteration)
+  if (streamIteration) Object.assign(streams, iteratorModules(streams.stream, zlib))
   const crypto = await cryptoModule(request)
   accessors(crypto.webcrypto, ['subtle'])
   accessors(crypto, ['webcrypto', 'subtle', 'getRandomValues'], { configurable: false })
@@ -200,7 +202,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const sockets = socketModules(request, system, 'socket', pipes)
   const diagnosticNet = system.inspectorLoopback ? socketModules(request, {}, 'inspectorSocket').net : sockets.net
   installInspectorLoopback(diagnosticNet, inspector, inspectorPromises, system.inspectorLoopback)
-  Object.assign(http2, createHttp2Transport(sockets.net, sockets.tls, http2))
+  Object.assign(http2, createHttp2Transport(sockets.net, sockets.tls, http2, fs))
   Object.assign(v8, v8Runtime, recorder.api)
   accessors(sockets.net, ['BlockList', 'SocketAddress'])
   constants.defaultCoreCipherList = sockets.tls.DEFAULT_CIPHERS

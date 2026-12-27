@@ -60,8 +60,8 @@ function sessionSocket(socket) {
 }
 
 // 每条物理连接只绑定一个会话。网络访问、证书策略和监听权限沿用现有 net / tls 实现。
-export function createHttp2Transport(net, tls, api) {
-  const { ClientHttp2Stream, ServerHttp2Stream, warnPriority } = makeHttp2Streams(Stream.Duplex, api)
+export function createHttp2Transport(net, tls, api, fs) {
+  const { ClientHttp2Stream, ServerHttp2Stream, warnPriority } = makeHttp2Streams(Stream.Duplex, api, fs)
   const defaults = {
     ...api.getDefaultSettings(), maxHeaderSize: 0xffffffff, maxHeaderListSize: 0xffffffff,
   }
@@ -501,13 +501,12 @@ export function createHttp2Transport(net, tls, api) {
       const { headers, raw } = fields
       let stream = current
       if (opening) {
-        stream = push ? new ClientHttp2Stream(this, id) : new ServerHttp2Stream(this, id)
+        stream = push ? new ClientHttp2Stream(this, id, headers) : new ServerHttp2Stream(this, id)
         this.#streams.set(id, stream)
         stream._inboundHeaders = headers
         stream.headRequest = headers[':method'] === 'HEAD'
         stream.endAfterHeaders = end
         if (push) {
-          stream.sentHeaders = headers
           stream._localEnd = true
           stream.end()
         } else stream._expect(headers)
@@ -664,8 +663,7 @@ export function createHttp2Transport(net, tls, api) {
         invalidArgumentType('options.signal', 'an instance of AbortSignal', signal)
       }
       const fields = outgoingFields(headers, 'request', api.sensitiveHeaders, this._target, this._strictFields)
-      const stream = new ClientHttp2Stream(this)
-      stream.sentHeaders = fields.headers
+      const stream = new ClientHttp2Stream(this, undefined, fields.headers)
       stream._waitForTrailers = !!waitForTrailers
       stream.headRequest = fields.headers[':method'] === 'HEAD'
       if (signal) {
@@ -687,6 +685,12 @@ export function createHttp2Transport(net, tls, api) {
   }
 
   class ServerHttp2Session extends Http2Session {
+    #server
+    constructor(socket, options, server) {
+      super(0, socket, options)
+      this.#server = server
+    }
+    get server() { return this.#server }
     altsvc(alt, originOrStream) {
       if (this.destroyed) throw invalidSession()
       const { id, payload } = altService(alt, originOrStream)
@@ -701,7 +705,7 @@ export function createHttp2Transport(net, tls, api) {
   function performServerHandshake(socket, options = {}) {
     sessionOptions(options)
     api.getPackedSettings(options.settings)
-    return new ServerHttp2Session(0, socket, options)
+    return new ServerHttp2Session(socket, options)
   }
 
   function connect(authority, options, listener) {
@@ -766,7 +770,7 @@ export function createHttp2Transport(net, tls, api) {
             if (!this.emit('unknownProtocol', socket)) socket.destroy()
             return
           }
-          const session = performServerHandshake(socket, settings)
+          const session = new ServerHttp2Session(socket, settings, this)
           session.on('error', error => this.emit('sessionError', error, session))
           session.on('stream', (stream, headers, flags, raw) => {
             const handled = this.emit('stream', stream, headers, flags, raw)

@@ -34,17 +34,24 @@ function moduleName(name) {
   if (name === 'child_process' || name === 'node:child_process') return 'child_process'
   if (name === 'fs' || name === 'node:fs') return 'fs'
   if (name === 'fs/promises' || name === 'node:fs/promises') return 'promises'
+  if (name === 'stream/iter' || name === 'node:stream/iter') return 'streamIterator'
   if (name === 'dgram' || name === 'node:dgram') return 'dgram'
   if (name === 'tls' || name === 'node:tls') return 'tls'
   if (name === 'https' || name === 'node:https') return 'https'
   if (name === 'process' || name === 'node:process') return 'process'
   if (name === 'os' || name === 'node:os') return 'os'
   if (name === 'crypto' || name === 'node:crypto') return 'crypto'
-  if (name === 'zlib' || name === 'node:zlib') return 'zlib'
+  if (name === 'zlib' || name === 'node:zlib' || name === 'zlib/iter' || name === 'node:zlib/iter') return 'zlib'
   if (typeof name === 'string' && /^(?:node:)?assert(?:\/strict)?$/.test(name)) return 'assert'
 }
 
 function builtinMember(kind, key) {
+  if (kind === 'streamIterator') {
+    if (key === 'default' || key === 'Stream') return kind
+    if (['arraySync', 'arrayBufferSync', 'bytesSync', 'textSync'].includes(key)) return 'byteConsumer'
+  }
+  if (kind === 'promises' && key === 'open') return 'openFile'
+  if (kind === 'fileHandle' && key === 'pullSync') return 'filePull'
   if (kind === 'moduleApi') {
     if (key === 'default' || key === 'Module') return kind
     if (key === 'stripTypeScriptTypes') return 'stripTypes'
@@ -74,7 +81,8 @@ function builtinMember(kind, key) {
   }
   if (kind === 'zlib') {
     if (key === 'default') return kind
-    if (key === undefined || ['brotliCompressSync', 'brotliDecompressSync', 'zstdCompressSync'].includes(key)) return 'codec'
+    if (key === undefined || ['brotliCompressSync', 'brotliDecompressSync', 'zstdCompressSync', 'zstdDecompressSync',
+      'compressBrotliSync', 'decompressBrotliSync', 'compressZstdSync', 'decompressZstdSync'].includes(key)) return 'codec'
   }
   if (kind?.exposed?.has(key)) return 'published'
   if (kind === 'assert' && key === 'strict') return 'assert'
@@ -281,7 +289,12 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
         bind(item.local, scope, kind, field)
       }
     }
-    if (node.type === 'CallExpression' || node.type === 'NewExpression') calls.push({ node, owner })
+    if (node.type === 'TryStatement' || node.type === 'ForOfStatement' ||
+        node.type === 'VariableDeclaration' && node.kind === 'using') owner.cleanup = true
+    if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+      const returns = parent?.type === 'ReturnStatement' || parent?.type === 'ArrowFunctionExpression' && parent.body === node
+      calls.push({ node, owner, returns })
+    }
     if (node.type === 'CallExpression' && parent?.type === 'AwaitExpression') awaited.add(node.callee)
     if (node.type === 'AwaitExpression') scheduled.add(node.argument.type === 'ChainExpression' ? node.argument.expression : node.argument)
     if (node.type === 'Identifier') identifiers.push({ node, parent })
@@ -460,6 +473,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       if (callee === 'inspectorOpen') return 'inspectorHandle'
       if (callee === 'tlsFactory') return 'tlsSocket'
       if (callee === 'openDir' || callee === 'openDirSync') return 'dir'
+      if (callee === 'openFile') return 'fileHandle'
       if (callee === 'require') return dependency(staticText(node.arguments[0]))
       if (callee === 'temporary') return 'directory'
     }
@@ -568,6 +582,18 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (callee?.node) {
       callee.calls.push(call)
       continue
+    }
+    // 只处理直接消费已知 FileHandle 来源的四个入口。迭代器一旦逸出，仍要求真实同步读能力。
+    if (!memory && callee === 'byteConsumer' && !optionalReceiver(node) && node.start === node.callee.start) {
+      const input = node.arguments[0]
+      if (input?.type === 'CallExpression' && !optionalReceiver(input) && input.callee.type === 'MemberExpression' &&
+          kind(input.callee) === 'filePull' && input.arguments.length <= 1 &&
+          input.arguments[0]?.type !== 'SpreadElement') {
+        call.fileSource = input.callee.object
+        call.operation = true
+        owner.active = true
+        continue
+      }
     }
     if (node.callee.type === 'MemberExpression') {
       const fn = node.callee.object
@@ -717,7 +743,14 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     }
     return false
   }
-  for (const { node, owner, operation, wait, receiver, adapter, binding, target, derived, deferredCall } of calls) {
+  // 只在需要等待中间值或异常清理时生成 async 副本。直接返回的 Promise 交给消费者等待，
+  // 让未进入宿主调用的早退分支继续同步交付，不推迟下游回调。
+  for (const { owner, operation, wait, receiver, deferredCall, returns } of calls) {
+    if (owner.deferred && (operation || wait || receiver || deferredCall) && (!returns || owner.cleanup)) {
+      owner.awaitResult = true
+    }
+  }
+  for (const { node, owner, operation, wait, receiver, adapter, binding, target, derived, deferredCall, fileSource } of calls) {
     if (binding) {
       insert(binding.start, name + '.binding(')
       insert(binding.end, ')')
@@ -749,12 +782,22 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       const lookup = name + '.defaults'
       add(owner.node.body.start + 1, 'if(' + lookup + '.has(' + parameter + '))' +
         parameter + '=await ' + lookup + '.get(' + parameter + ');')
-    } else add(node.start, '(await ')
+    } else add(node.start, owner.deferred && !owner.awaitResult ? '(' : '(await ')
     if (receiver) {
       add(receiver.start, name + '.' + (adapter ?? 'receiver') + '(')
       add(receiver.end, ')')
     }
-    if (deferredCall) {
+    if (fileSource) {
+      // 同一表达式内保留原函数、接收者及参数的求值次序。只把已确认的一对调用交给文件适配器。
+      const member = node.callee.type === 'MemberExpression'
+      const consumer = member ? node.callee.object : node.callee
+      add(consumer.start, name + (member ? '.fileConsumers(' : '.fileConsumer('))
+      add(consumer.end, ')')
+      add(node.callee.end, '(async (' + name + 'Use,' + name + 'Read)=>' + name + 'Use')
+      add(fileSource.start, name + 'Read(')
+      add(fileSource.end, ')')
+      add(node.end, ')', true)
+    } else if (deferredCall) {
       add(node.callee.start, name + '.awaited(')
       add(node.callee.end, ')')
     } else if (operation) {
@@ -786,7 +829,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   }
   // 嵌套回调只在最近的可等待副本中登记，避免内层副本同时复制进外层的两条路径。
   // 原函数仍保留本来就能等待的嵌套函数。声明与原函数一起提升，放在指令序言之后。
-  for (const { node, parent, deferred, enclosing } of [...frames.values()].reverse()) {
+  for (const { node, parent, deferred, enclosing, awaitResult } of [...frames.values()].reverse()) {
     if (!deferred?.size) continue
     let outer = enclosing
     while (outer && !outer.deferred) outer = outer.enclosing
@@ -795,18 +838,21 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       if (index > node.start && index < node.end) insert(index, text, false, deferred)
     }
     const body = render(node.start, node.end, deferred)
+    const prefix = awaitResult ? 'async ' : ''
     if (node.type === 'FunctionDeclaration') {
       const first = (parent.body ?? program.body).find(statement => !statement.directive)
-      register(first.start, ';' + name + '.callback("",' + node.id.name + ',async ' + body + ');', true)
+      // 声明的名称来自外层绑定。副本若改成同名函数表达式，自引用就会指向副本本身。
+      const copy = body.slice(0, node.id.start - node.start) + body.slice(node.id.end - node.start)
+      register(first.start, ';' + name + '.callback("",' + node.id.name + ',' + prefix + copy + ');', true)
     } else if (parent.type === 'Property' && parent.method) {
       const key = JSON.stringify(String(property(parent)))
       register(node.start, ':' + name + '.callback(' + key + ',{' + key)
-      register(node.end, '}[' + key + '],async function' + body + ')')
+      register(node.end, '}[' + key + '],' + prefix + 'function' + body + ')')
     } else {
       const inferred = parent.type === 'VariableDeclarator' ? parent.id.name :
         parent.type === 'Property' ? property(parent) : parent.type === 'AssignmentExpression' ? parent.left.name : ''
       register(node.start, name + '.callback(' + JSON.stringify(inferred ?? '') + ',')
-      register(node.end, ',async ' + body + ')')
+      register(node.end, ',' + prefix + body + ')')
     }
   }
   const exposed = new Set()
