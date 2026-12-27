@@ -1,6 +1,7 @@
 import { inspect } from 'node-inspect-extracted'
 import { Readable, Writable } from '@jspm/core/nodelibs/stream'
 import EventEmitter from './events'
+import { sessionBuiltin } from './bindings'
 import { invalidArgumentType } from './platform-operations'
 import { pathModules } from './paths'
 import { alternateCall } from './host-sync'
@@ -94,7 +95,7 @@ function validateTimeout(timeout) {
 }
 
 function checkSignal(signal) {
-  const available = signals ?? globalThis.require('node:os').constants.signals
+  const available = signals ?? sessionBuiltin('node:os').constants.signals
   const known = typeof signal === 'string'
     ? signal.toUpperCase().startsWith('SIG') && Object.hasOwn(available, signal.toUpperCase())
     : Object.keys(available).some(key => key.startsWith('SIG') && available[key] === signal)

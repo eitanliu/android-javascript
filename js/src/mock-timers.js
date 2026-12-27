@@ -1,4 +1,5 @@
 import { inspect } from 'node-inspect-extracted'
+import { sessionBuiltin } from './bindings'
 import { addAbortListener } from './event-target'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
@@ -186,7 +187,7 @@ export class MockTimers {
       : (fn, delay, ...args) => this.#schedule(fn, delay, args, repeat)
     const clear = 'clear' + name.slice(3)
     const cancel = timer => this.#clear(timer)
-    const timers = globalThis.require('node:timers')
+    const timers = sessionBuiltin('node:timers')
     // 替身仍不可构造。模拟时钟下模块与全局的 setImmediate 绑定不同，但公开名称相同。
     const moduleStart = immediate ? start.bind(this) : start
     const label = immediate ? 'bound #setImmediate' : 'bound #createTimer'

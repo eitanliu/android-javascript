@@ -63,6 +63,21 @@ const metafile = await buildScript({
       }))
     },
   }, {
+    // Node 从原型读取 isTrusted。运行库使用的 shim 将实例固定为 false，会遮蔽中止事件的实际来源。
+    name: 'runtime-event-origin',
+    setup(builder) {
+      if (page) return
+      builder.onLoad({ filter: /[\\/]event-target-shim[\\/]index\.mjs$/ }, async ({ path }) => {
+        const contents = await readFile(path, 'utf8')
+        const pkg = JSON.parse(await readFile(join(path, '../package.json'), 'utf8'))
+        const fixed = /Object\.defineProperty\(this, "isTrusted", \{\s*value: false,\s*enumerable: true,\s*\}\);/
+        if (pkg.name !== 'event-target-shim' || pkg.version !== '6.0.2' || contents.split(fixed).length !== 2) {
+          throw Error('Unexpected Event trust descriptor')
+        }
+        return { contents: contents.replace(fixed, '') }
+      })
+    },
+  }, {
     // 流库内建的浏览器 nextTick 依赖定时器。导出它实际导入的调度对象，交给会话安装统一的微任务顺序。
     name: 'stream-scheduler',
     setup(builder) {
@@ -158,6 +173,14 @@ const metafile = await buildScript({
           'Object.assign(TypeError(' + JSON.stringify('Invalid state: ' + reason) + '), { code: "ERR_INVALID_STATE" })'
         const edits = [
           [start, 'if (e._transformAlgorithm === undefined) return completedTransform;' + start],
+          // 直接沿用流库的接收者判断及同步抛错或 Promise 拒绝时机。普通可读控制器和队列策略在 Node 上没有错误码。
+          ...[
+            'ReadableStream', 'ReadableStreamDefaultReader', 'ReadableStreamBYOBReader',
+            'WritableStream', 'WritableStreamDefaultWriter', 'TransformStream',
+          ].map(name => [
+            'TypeError(`' + name + '.prototype.${e} can only be used on a ' + name + '`)',
+            'Object.assign(TypeError(\'Value of "this" must be of type ' + name + '\'), { code: "ERR_INVALID_THIS" })',
+          ]),
           // 写端中止遇到并发转换失败时，取消算法可能已清空。同步抛错也必须进入完成 Promise，
           // 否则 abort() 与 writer.closed 都不会结算。成功路径不额外排入微任务。
           ['let i=n._cancelAlgorithm(t);', 'let i;try{i=n._cancelAlgorithm(t)}catch(error){i=rejectTransform(error)}', 2],

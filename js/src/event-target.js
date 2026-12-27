@@ -14,6 +14,7 @@ setWarningHandler(({ code, message, args }) => {
 
 const registrations = new WeakMap()
 const eventReceivers = new WeakSet()
+const abortedEvents = new WeakSet()
 export const targetListenerChanges = new WeakMap()
 export const listenerLimit = Symbol('events.maxEventTargetListeners')
 export const listenerWarned = Symbol('events.maxEventTargetListenersWarned')
@@ -125,6 +126,7 @@ function validateListener(listener) {
 export class Event extends BaseEvent {
   #timeStamp = globalThis.performance?.now() ?? super.timeStamp
   #cancelBubble = false
+  #prevented = false
 
   constructor(type, options = undefined) {
     if (!arguments.length) missing('type')
@@ -136,7 +138,14 @@ export class Event extends BaseEvent {
   }
   initEvent(type, bubbles = false, cancelable = false) {
     if (!arguments.length) missing('type')
-    if (!this.currentTarget) super.initEvent('' + type, bubbles, cancelable)
+    if (this.currentTarget) return
+    // Node 切换 cancelable 时只是暂时隐藏已取消状态，再次允许取消时仍可观察。
+    this.#prevented ||= super.defaultPrevented
+    super.initEvent('' + type, bubbles, cancelable)
+    if (this.#prevented && super.cancelable) super.preventDefault()
+  }
+  get isTrusted() {
+    return abortedEvents.has(this)
   }
   get timeStamp() {
     return this.#timeStamp
@@ -371,10 +380,11 @@ for (const name of ['NONE', 'CAPTURING_PHASE', 'AT_TARGET', 'BUBBLING_PHASE']) {
 }
 
 // 暴露事件自身的标准成员，同时复用底层派发器对被动监听器和可取消状态的处理。
-for (const key of ['preventDefault', 'cancelable', 'defaultPrevented', 'bubbles', 'composed', 'isTrusted']) {
+for (const key of ['preventDefault', 'cancelable', 'defaultPrevented', 'bubbles', 'composed']) {
   const descriptor = Object.getOwnPropertyDescriptor(BaseEvent.prototype, key)
-  Object.defineProperty(Event.prototype, key, { ...descriptor, enumerable: true, configurable: key !== 'isTrusted' })
+  Object.defineProperty(Event.prototype, key, { ...descriptor, enumerable: true })
 }
+Object.defineProperty(Event.prototype, 'isTrusted', { enumerable: true, configurable: false })
 for (const Type of [Event, EventTarget]) {
   for (const name of Object.getOwnPropertyNames(Type.prototype)) {
     if (name !== 'constructor') Object.defineProperty(Type.prototype, name, { enumerable: true })
@@ -418,7 +428,11 @@ function abort(signal, reason = failure('This operation was aborted', 'AbortErro
     state.dependents.clear()
     state.observed.clear()
   }
-  for (const target of changed) target.dispatchEvent(new Event('abort'))
+  for (const target of changed) {
+    const event = new Event('abort')
+    abortedEvents.add(event)
+    target.dispatchEvent(event)
+  }
 }
 
 function signalState(signal) {

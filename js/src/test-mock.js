@@ -216,10 +216,57 @@ function accessor(tracker, key, object, name, implementation, options) {
   return tracker.method(object, name, implementation, { ...options, [key]: enabled })
 }
 
+class MockModuleContext {
+  #restore
+  constructor(restore) {
+    checkFunction('restore', restore)
+    this.#restore = restore
+  }
+  restore() {
+    this.#restore()
+  }
+}
+
+export let installModuleTracker
+
 // 每一组测试持有独立追踪器。restoreAll 保留已注册替身，reset 才释放引用。
 export class MockTracker {
   #restores = []
   #timers
+
+  static {
+    // 仅在会话创建时安装。未启用的环境中，原型不应出现 module 属性。
+    installModuleTracker = register => {
+      const api = {
+        module(specifier, options = {}) {
+          const restores = this.#restores
+          if (typeof specifier !== 'string' && !(specifier instanceof URL)) {
+            invalidArgumentType('specifier', 'of type string or an instance of URL', specifier)
+          }
+          checkObject('options', options)
+          const { cache = false } = options
+          if (typeof cache !== 'boolean') invalidArgumentType('options.cache', 'of type boolean', cache)
+          let values
+          if ('exports' in options) {
+            for (const key of ['defaultExport', 'namedExports']) {
+              if (key in options) invalidValue('options.exports', "cannot be used with 'options." + key + "'", options.exports)
+            }
+            const exports = options.exports
+            checkObject('options.exports', exports)
+            values = Object.fromEntries(Object.entries(exports))
+          } else {
+            if (options.namedExports !== undefined) checkObject('options.namedExports', options.namedExports)
+            values = Object.fromEntries(Object.entries(options.namedExports ?? {}))
+            if ('defaultExport' in options) values.default = options.defaultExport
+          }
+          const restore = register(String(specifier), values, cache)
+          restores.push(restore)
+          return new MockModuleContext(restore)
+        },
+      }
+      Object.defineProperty(MockTracker.prototype, 'module', { configurable: true, writable: true, value: api.module })
+    }
+  }
 
   get timers() {
     return this.#timers ??= new MockTimers()
@@ -306,4 +353,4 @@ export class MockTracker {
   }
 }
 
-constructorNames({ MockTracker, MockFunctionContext, MockPropertyContext })
+constructorNames({ MockTracker, MockFunctionContext, MockPropertyContext, MockModuleContext })

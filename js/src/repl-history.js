@@ -1,8 +1,9 @@
 import path from 'path-browserify'
+import { sessionBuiltin } from './bindings'
 
 // 文件访问始终走会话自己的 fs，只有显式授权的目录或内存卷可用。
 export function historyFile(server, filename, ready, prior) {
-  const fs = globalThis.require('node:fs/promises')
+  const fs = sessionBuiltin('node:fs/promises')
   let handle
   let timer
   let closed = false
@@ -64,7 +65,7 @@ export function historyFile(server, filename, ready, prior) {
   async function initialize() {
     if (closed) return
     try {
-      const file = filename || path.join(globalThis.require('node:os').homedir(), '.node_repl_history')
+      const file = filename || path.join(sessionBuiltin('node:os').homedir(), '.node_repl_history')
       const created = await fs.open(file, 'a+', 0o600)
       await created.close()
       if (closed) return

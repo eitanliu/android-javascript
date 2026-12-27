@@ -1,4 +1,5 @@
 import path from 'path-browserify'
+import { sessionBuiltin } from './bindings'
 import { Readable, Writable } from '@jspm/core/nodelibs/stream'
 import { Console } from './console'
 import { hasExited, uncaught } from './session-process'
@@ -113,7 +114,7 @@ export async function startCommand(request, loader, host) {
     process.argv = [process.execPath, ...argv]
     for (const specifier of imports) await loader.preload(specifier)
     if (source !== undefined) await globalThis.evaluateScript(source, true)
-    else await loader.require('node:module').runMain(argv[0])
+    else await sessionBuiltin('node:module').runMain(argv[0])
     await waitForIdle(request)
     return process.exitCode ?? 0
   }

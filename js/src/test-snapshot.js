@@ -1,4 +1,5 @@
 import { parse } from 'acorn'
+import { sessionBuiltin } from './bindings'
 import path from 'path-browserify'
 import { assert } from './assertions'
 import { isHostOperation } from './host-sync'
@@ -82,7 +83,7 @@ function fileError(cause, filename, write) {
 }
 
 function fileOperation(filename, write, task) {
-  const fs = globalThis.require('node:fs')
+  const fs = sessionBuiltin('node:fs')
   try {
     const value = task(fs, isHostOperation(fs.readFileSync))
     return value instanceof Promise ? value.catch(error => fileError(error, filename, write)) : value

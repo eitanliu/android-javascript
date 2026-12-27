@@ -20,6 +20,52 @@ import org.junit.Test
 class VmContextTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 仅当前会话能恢复自己的解析记录。无法保持隔离或单模块中断时，必须在执行模块正文前拒绝。
+    @Test
+    fun moduleGraphUsesOnlyItsOwnSession() = runBlocking {
+        JavaScriptRuntime.connect(context).use { runtime ->
+            val options = SessionOptions(experimentalVmModules = true)
+            val token = runtime.openSession(options).use { session ->
+                session.execute(
+                    """
+                    const assert = require('node:assert/strict')
+                    const vm = require('node:vm')
+                    const context = vm.createContext({})
+                    const code = 'globalThis.executed = true; export const value = 42'
+                    const unsupported = { code: 'ERR_METHOD_NOT_IMPLEMENTED' }
+                    assert.throws(() => new vm.SourceTextModule(code, { context }), unsupported)
+                    assert.throws(() => new vm.SyntheticModule([], () => {}, { context }), unsupported)
+                    const entry = new vm.SourceTextModule(code)
+                    const bytes = entry.createCachedData()
+                    await entry.link(() => assert.fail('unexpected import'))
+                    await assert.rejects(entry.evaluate({ timeout: 1 }), unsupported)
+                    await assert.rejects(entry.evaluate({ breakOnSigint: true }), unsupported)
+                    assert.equal(globalThis.executed, undefined)
+                    assert.equal(entry.status, 'linked')
+                    await entry.evaluate()
+                    assert.equal(entry.namespace.value, 42)
+                    assert.equal(globalThis.executed, true)
+                    return bytes.toString('hex')
+                    """.trimIndent(),
+                )
+            }
+            runtime.openSession(options).use { session ->
+                val result = session.execute(
+                    """
+                    const assert = require('node:assert/strict')
+                    const { SourceTextModule } = require('node:vm')
+                    const code = 'globalThis.executed = true; export const value = 42'
+                    const cachedData = Buffer.from('$token', 'hex')
+                    assert.throws(() => new SourceTextModule(code, { cachedData }), { code: 'ERR_VM_MODULE_CACHED_DATA_REJECTED' })
+                    assert.equal(globalThis.executed, undefined)
+                    return 'ok'
+                    """.trimIndent(),
+                )
+                assertEquals("ok", result)
+            }
+        }
+    }
+
     // 缓存按源码和会话匹配，不记录求值结果。改动字节、替换源码或换会话都应回退到重新解析。
     @Test
     fun cachedScriptScope() = runBlocking {

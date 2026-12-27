@@ -102,19 +102,16 @@ function messageAttributes(prototype) {
       set(value) {
         checkEventTarget(this)
         let entry = handlers.get(this)
-        if (typeof value !== 'function') {
-          if (entry) this.removeEventListener(name, entry)
-          handlers.delete(this)
-        } else {
-          if (!entry) {
-            entry = function eventHandler(event) {
-              return entry.handler.call(this, event)
-            }
-            handlers.set(this, entry)
-            this.addEventListener(name, entry)
+        if (!entry) {
+          entry = function eventHandler(event) {
+            if (typeof entry.handler === 'function') return entry.handler.call(this, event)
           }
-          entry.handler = value
+          handlers.set(this, entry)
         }
+        // 批量移除监听器不清空属性。重新赋值时补回缺失的注册，不重复添加仍在队列内的回调。
+        entry.handler = value
+        if (typeof value !== 'function') this.removeEventListener(name, entry)
+        else if (!targetListeners(this, name).includes(entry)) this.addEventListener(name, entry)
       },
     })
   }

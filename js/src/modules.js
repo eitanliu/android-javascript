@@ -15,6 +15,7 @@ import { typeScriptFile } from './module-types'
 import { markNamespace } from './util-types'
 import { isContextFunction } from './vm'
 import { installTestDiscovery } from './test-run'
+import { installModuleTracker } from './test-mock'
 
 function moduleFiles(sources, fs, links = {}, nativeAddons = [], moduleData) {
   const resolveLink = projectPaths(links)
@@ -94,6 +95,12 @@ export function createLoader(sources, builtins, memory, resources = false, links
   const cache = Object.create(null)
   const namespaces = new Map()
   const completed = new Map()
+  const mocks = new Map()
+  let originals
+
+  function replacement(file) {
+    if (mocks.size) return mocks.get(lookup.url(file))
+  }
   const builtinBindings = new Map()
   const evaluating = new Map()
   const instantiated = new Map()
@@ -231,7 +238,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     const pending = new Set([file])
     const result = { asynchronous: false, suspends: false }
     function visit(next) {
-      if (next.startsWith('node:')) return
+      if (next.startsWith('node:') || replacement(next)) return
       if (wasmPaths.has(next)) {
         result.asynchronous = true
         return
@@ -284,6 +291,17 @@ export function createLoader(sources, builtins, memory, resources = false, links
     const dir = path.dirname(file)
     const address = lookup.url(file)
     const resolveImport = (name, attributes) => importPath(name, dir, file, true, attributes)
+    // 同一份静态依赖在预链接和执行阶段要共享命名空间，动态导入则按替身的 cache 选项处理。
+    let linked
+    function staticMock(target) {
+      if (linked?.has(target)) return linked.get(target)
+      const record = replacement(target)
+      if (!record) return
+      const view = record.imported()
+      linked ??= new Map()
+      linked.set(target, view)
+      return view
+    }
     function link(target) {
       const origin = evaluating.get(file)
       if (!origin) return
@@ -345,6 +363,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
       },
       early(name, attributes) {
         const target = links?.get(file)?.get(JSON.stringify([name, attributes])) ?? resolveImport(name, attributes)
+        const selected = staticMock(target)
+        if (selected) return selected
         if (completed.has(target)) return completed.get(target)
         const active = evaluating.get(target) ?? instantiated.get(target)
         if (active) {
@@ -374,6 +394,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
         const target = links?.get(file)?.get(JSON.stringify([name, attributes])) ??
           (lookup.async ? await lookup.async(name, dir, file, attributes) : resolveImport(name, attributes))
         if (!lookup.isData(target)) validateAttributes(target, attributes)
+        const selected = staticMock(target)
+        if (selected) return selected
         const partial = link(target)
         if (partial) return partial
         const origin = evaluating.get(file)
@@ -387,6 +409,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
       loadSync(name, attributes) {
         const target = links?.get(file)?.get(JSON.stringify([name, attributes])) ?? resolveImport(name, attributes)
         if (!lookup.isData(target)) validateAttributes(target, attributes)
+        const selected = staticMock(target)
+        if (selected) return selected
         if (chain.includes(target) && evaluating.has(target)) {
           const partial = evaluating.get(target).namespace
           linking.add(partial)
@@ -506,6 +530,8 @@ export function createLoader(sources, builtins, memory, resources = false, links
   }
 
   function importFile(file, chain, links, entry = false) {
+    const selected = replacement(file)
+    if (selected) return Promise.resolve(selected.imported())
     if (completed.has(file)) return Promise.resolve(completed.get(file))
     if (chain.includes(file)) throw new Error('Cyclic ESM import requires prebundling: ' + file)
     if (namespaces.has(file)) return namespaces.get(file)
@@ -719,28 +745,34 @@ export function createLoader(sources, builtins, memory, resources = false, links
   const loadAddon = (module, file) => builtins.process.dlopen(module, file)
   extensions['.node'] = loadAddon
 
-  function load(file, parent, entry = false, allowHost = false) {
-    if (wasmPaths.has(file)) throw new SyntaxError('Invalid or unexpected token')
-    if (file.startsWith('node:')) {
-      const description = 'NativeModule ' + file.slice(5)
-      if (!loadedModules.has(description)) {
-        loadedModules.add(description)
-        moduleLoadList.push(description)
-        if (file === 'node:wasi') {
-          process.emitWarning('WASI is an experimental feature and might change at any time', 'ExperimentalWarning')
-        }
-        if (file === 'node:stream/iter' || file === 'node:zlib/iter') {
-          process.emitWarning(file.slice(5) + ' is an experimental feature and might change at any time', 'ExperimentalWarning')
-        }
-        if (file === 'node:punycode') {
-          const warning = Object.assign(new Error('The `punycode` module is deprecated. Please use a userland alternative instead.'), {
-            name: 'DeprecationWarning', code: 'DEP0040',
-          })
-          process.emitWarning(warning)
-        }
+  function loadBuiltin(file) {
+    const description = 'NativeModule ' + file.slice(5)
+    if (!loadedModules.has(description)) {
+      loadedModules.add(description)
+      moduleLoadList.push(description)
+      if (file === 'node:wasi') {
+        process.emitWarning('WASI is an experimental feature and might change at any time', 'ExperimentalWarning')
       }
-      return builtins[file.slice(5)]
+      if (file === 'node:stream/iter' || file === 'node:zlib/iter') {
+        process.emitWarning(file.slice(5) + ' is an experimental feature and might change at any time', 'ExperimentalWarning')
+      }
+      if (file === 'node:punycode') {
+        const warning = Object.assign(new Error('The `punycode` module is deprecated. Please use a userland alternative instead.'), {
+          name: 'DeprecationWarning', code: 'DEP0040',
+        })
+        process.emitWarning(warning)
+      }
     }
+    const value = builtins[file.slice(5)]
+    if (originals && value && typeof value === 'object') originals.add(value)
+    return value
+  }
+
+  function load(file, parent, entry = false, allowHost = false) {
+    const selected = replacement(file)
+    if (selected) return selected.required()
+    if (wasmPaths.has(file)) throw new SyntaxError('Invalid or unexpected token')
+    if (file.startsWith('node:')) return loadBuiltin(file)
     // 命中缓存时无需重新读取源码判断 .ts 的格式。删除缓存后才解析卷上的新内容。
     if (cache[file]) {
       const existing = cache[file]
@@ -748,7 +780,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
       return existing.exports
     }
     if (resolve.isModule(file)) {
-      const links = lookup.hasHooks() ? new Map() : undefined
+      const links = lookup.hasHooks() || mocks.size ? new Map() : undefined
       const graph = requiredGraph(file, links)
       if (graph.asynchronous) {
         throw Object.assign(new Error('Use import() for a module with top-level await: ' + file), {
@@ -862,12 +894,12 @@ export function createLoader(sources, builtins, memory, resources = false, links
   }
 
   builtins.module = Module
-  builtins.process.binding = bindings(builtins)
+  builtins.process.binding = bindings(builtins, loadBuiltin)
   const loadedModules = new Set()
   const moduleLoadList = []
   builtins.process.getBuiltinModule = name => {
     if (typeof name !== 'string') invalidArgumentType('id', 'of type string', name)
-    return Module.isBuiltin(name) ? load('node:' + builtinKey(name), null) : undefined
+    return Module.isBuiltin(name) ? loadBuiltin('node:' + builtinKey(name)) : undefined
   }
   // 直接求值沿用宿主会话的公开属性。Worker 在真正加载 CommonJS 文件时才登记主模块。
   if (builtins.worker_threads.isMainThread) builtins.process.mainModule = undefined
@@ -915,6 +947,107 @@ export function createLoader(sources, builtins, memory, resources = false, links
   const preload = specifier => importFile(importPath(specifier, process.cwd()), [])
   installTestDiscovery(files, builtins.fs, memory, testFileAccess, preload, lookup)
   return {
+    installModuleMocks() {
+      let warned = false
+      // 登记已有对象时不触发 getter，惰性模块只在真正读取后由 loadBuiltin 补登记。
+      originals = new WeakSet()
+      for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(builtins))) {
+        const value = descriptor.value
+        if (value && typeof value === 'object') originals.add(value)
+      }
+      const { getCallSites } = builtins.util
+      // 延迟回调仍按发起注册的项目模块解析。栈信息不可用时沿用测试文件的基址。
+      function caller() {
+        let sites
+        try {
+          sites = getCallSites({ sourceMap: false })
+        } catch (error) {
+          if (error.code !== 'ERR_NOT_SUPPORTED') throw error
+        }
+        for (const { scriptName } of sites ?? []) {
+          if (scriptName.startsWith('/') && files.has(scriptName)) return scriptName
+        }
+        return builtins.test.getTestContext()?.filePath
+      }
+      installModuleTracker((specifier, values, reuse) => {
+        const parent = caller()
+        const directory = parent ? path.dirname(parent) : builtins.process.cwd()
+        const file = lookup(specifier, directory, 'import', parent, false)
+        const address = lookup.url(file)
+        const embedded = /^data:(?:text|application)\/javascript(?:;|,)/i.test(address)
+        const builtin = file.startsWith('node:')
+        if (builtin && !Object.hasOwn(builtins, file.slice(5))) {
+          throw Object.assign(new Error('Cannot find module ' + file), { code: 'ERR_MODULE_NOT_FOUND' })
+        }
+        if (!embedded && !builtin) {
+          if (!address.startsWith('file:') || /\.(?:node|wasm)$/.test(file)) {
+            throw Object.assign(new Error('Expected a project JavaScript or JSON module'), { code: 'ERR_ACCESS_DENIED' })
+          }
+          if (!files.has(file)) {
+            throw Object.assign(new Error('Cannot find module ' + file), { code: 'ERR_MODULE_NOT_FOUND' })
+          }
+        }
+        if (mocks.has(address)) {
+          throw Object.assign(new Error("Invalid state: Cannot mock '" + specifier + "'. The module is already mocked."),
+            { code: 'ERR_INVALID_STATE' })
+        }
+        if (!warned) {
+          warned = true
+          builtins.process.emitWarning('Module mocking is an experimental feature and might change at any time', 'ExperimentalWarning')
+        }
+        // JSON 仍校验导入属性，替换后的命名空间与 ESM 一样仅包含指定导出。
+        const esm = embedded || file.endsWith('.json') || (!builtin && resolve.isModule(file))
+        const previous = cache[file]
+        const named = Object.keys(values).filter(key => key !== 'default')
+        let namespace
+        const record = {
+          required(fromImport = false) {
+            if (reuse && cache[file]) return cache[file].exports
+            let result = Object.hasOwn(values, 'default') ? values.default : {}
+            if (named.length && (result === null || typeof result !== 'object')) {
+              throw new Error('Cannot create mock because named exports cannot be applied to the provided default export.')
+            }
+            // 显式传回内置原对象时，在副本定义具名导出，不写回原件或读取其访问器。
+            if (named.length && originals.has(result)) {
+              const descriptors = Object.getOwnPropertyDescriptors(result)
+              for (const key of named) delete descriptors[key]
+              result = Object.create(Object.getPrototypeOf(result), descriptors)
+            }
+            for (const key of named) {
+              Object.defineProperty(result, key, { value: values[key], enumerable: true, writable: true, configurable: true })
+            }
+            // Node 的 CJS 翻译器在 import 时也发布 CommonJS 缓存项，未启用复用的 require 不读取它。
+            if (reuse || (fromImport && !builtin)) {
+              const module = new Module(file)
+              module.filename = file
+              module.exports = result
+              module.loaded = true
+              cache[file] = module
+            }
+            return result
+          },
+          imported() {
+            if (reuse && namespace) return namespace
+            const target = newNamespace()
+            if (!esm) target.default = target['module.exports'] = record.required(true)
+            for (const key of Object.keys(values)) {
+              if (esm || key !== 'default') target[key] = values[key]
+            }
+            const view = freezeNamespace(target)
+            if (reuse) namespace = view
+            return view
+          },
+        }
+        delete cache[file]
+        mocks.set(address, record)
+        return () => {
+          if (mocks.get(address) !== record) return
+          mocks.delete(address)
+          if (previous) cache[file] = previous
+          else delete cache[file]
+        }
+      })
+    },
     require: rootRequire,
     preload,
     runData: address => importFile(importPath(address, '/'), [], undefined, true),

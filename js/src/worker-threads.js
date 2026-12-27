@@ -1,4 +1,5 @@
 import path from 'path-browserify'
+import { sessionBuiltin } from './bindings'
 import EventEmitter from './events'
 import { BroadcastChannel, MessageChannel, MessagePort, receiveMessageOnPort } from './message-channel'
 import { moveMessagePortToContext } from './vm-ports'
@@ -318,7 +319,7 @@ export async function startWorker(worker, request, loader) {
   async function run() {
     if (worker.evaluate) await globalThis.evaluateScript(worker.entry, true)
     else if (worker.entry.startsWith('data:')) await loader.runData(worker.entry)
-    else await loader.require('node:module').runMain(worker.entry)
+    else await sessionBuiltin('node:module').runMain(worker.entry)
     await waitForIdle(request)
     const final = packWorkerData(null, [], upstream)
     if (final.memory) await request('worker', ['flush', final]).promise

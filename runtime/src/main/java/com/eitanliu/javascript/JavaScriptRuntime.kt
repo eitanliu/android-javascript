@@ -68,6 +68,8 @@ data class WorkerInspectorRequest(
  * experimentalStreamIter 默认关闭。开启后提供 stream/iter、zlib/iter 和文件句柄的批量流接口，文件权限与当前会话相同。
  * experimentalVmModules 默认关闭。开启后可用显式链接器在当前会话求值内存模块，不授予文件或网络访问。
  * 不能跨独立上下文传递模块。跨上下文和单模块中断请求会被拒绝，取消整个会话仍按普通脚本处理。
+ * experimentalTestModuleMocks 默认关闭。开启后测试可以为当前会话中的模块注册替身，测试结束时恢复加载状态。
+ * 替身只接管后续加载，已有引用不变。关闭会话会释放替身及模块缓存，不增加宿主访问权限。
  * pseudoTerminal 仅在显式开启时为当前会话创建一对伪终端。node:tty 使用逻辑编号 65536（主端）和 65537（从端）。
  * 不接入宿主标准流，不启动命令，Worker 不继承授权。创建失败时打开会话失败，关闭会话取消读写并释放两端。
  * inspectorLoopbackPort 默认不授权。非空时只允许当前脚本的 Inspector 在 127.0.0.1 上监听该端口，0 由系统分配。
@@ -111,6 +113,7 @@ data class SessionOptions(
     val synchronousDatabases: Set<String> = emptySet(),
     val experimentalStreamIter: Boolean = false,
     val experimentalVmModules: Boolean = false,
+    val experimentalTestModuleMocks: Boolean = false,
 ) {
     val usesMemoryFiles get() = memoryFileSystem || fileAccess is NodeStorage.MemoryDirectory ||
         fileMount != null || fileMounts.isNotEmpty()
@@ -263,6 +266,7 @@ class JavaScriptRuntime private constructor(
                 noProcessWarnings = options.noProcessWarnings,
                 experimentalStreamIter = options.experimentalStreamIter,
                 experimentalVmModules = options.experimentalVmModules,
+                experimentalTestModuleMocks = options.experimentalTestModuleMocks,
             )
             openSession(child, pipe, snapshot, testFileIsolation = testFileIsolation)
         }
@@ -418,6 +422,7 @@ private class Session(
                 put("noProcessWarnings", options.noProcessWarnings)
                 if (options.experimentalStreamIter) put("experimentalStreamIter", true)
                 if (options.experimentalVmModules) put("experimentalVmModules", true)
+                if (options.experimentalTestModuleMocks) put("experimentalTestModuleMocks", true)
                 options.coverageDirectory?.let { put("coverageDirectory", it) }
                 put("release", Build.VERSION.RELEASE)
                 put("parallelism", Runtime.getRuntime().availableProcessors())

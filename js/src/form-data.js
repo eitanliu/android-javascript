@@ -31,17 +31,14 @@ function string(value) {
   return text.toWellFormed?.() ?? new TextDecoder().decode(new TextEncoder().encode(text))
 }
 
-function requireName(args) {
-  if (!args.length) throw new TypeError('A form field name is required')
-  return string(args[0])
-}
-
-function entry(args) {
-  const name = requireName(args)
-  if (args.length < 2) throw new TypeError('A form field value is required')
+function entry(method, args) {
+  const name = string(args[0])
   const value = args[1]
   if (!(value instanceof Blob)) {
-    if (args.length > 2) throw new TypeError('A filename requires a Blob')
+    if (args.length > 2) {
+      const label = typeof value === 'string' ? '"' + value + '"' : formatWithOptions({}, value)
+      throw new TypeError('FormData.' + method + ': Expected value ("' + label + '") to be an instance of Blob.')
+    }
     return [name, string(value)]
   }
   if (value instanceof File && args[2] === undefined) return [name, value]
@@ -49,19 +46,58 @@ function entry(args) {
   return [name, new File([value], filename, { type: value.type, lastModified: value.lastModified })]
 }
 
+// 即使 next() 已返回 done，随后追加的字段仍可从原游标读到。
+const cursors = new WeakMap()
+const formIterator = Object.create(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())), {
+  [Symbol.toStringTag]: { value: 'FormData Iterator', configurable: true },
+  next: {
+    configurable: true, enumerable: true, writable: true,
+    value: function next() {
+      const cursor = cursors.get(this)
+      if (!cursor) throw new TypeError("'next' called on an object that does not implement interface FormData Iterator.")
+      const fields = cursor.fields()
+      if (cursor.index >= fields.length) return { value: undefined, done: true }
+      const row = fields[cursor.index++]
+      return { value: cursor.field == null ? row.slice() : row[cursor.field], done: false }
+    },
+  },
+})
+
 export class FormData {
   #fields = []
 
   constructor() {
-    if (arguments[0] !== undefined) throw new TypeError('Expected no FormData argument')
+    if (arguments[0] !== undefined) {
+      throw new TypeError('FormData constructor: Argument 1 could not be converted to: undefined.')
+    }
+  }
+
+  static #validate(receiver, method, count, required) {
+    if (!(#fields in Object(receiver))) {
+      throw Object.assign(new TypeError('Illegal invocation'), { code: 'ERR_INVALID_THIS' })
+    }
+    if (count < required) {
+      throw new TypeError('FormData.' + method + ': ' + required + ' argument' + (required === 1 ? '' : 's') +
+        ' required, but ' + (count ? 'only ' : '') + count + ' found.')
+    }
+  }
+
+  static #iterate(receiver, field) {
+    FormData.#validate(receiver)
+    const iterator = Object.create(formIterator)
+    cursors.set(iterator, { fields: () => receiver.#fields, field, index: 0 })
+    return iterator
   }
 
   append(name, value) {
-    this.#fields.push(entry(arguments))
+    FormData.#validate(this, 'append', arguments.length, 2)
+    const pair = entry('append', arguments)
+    this.#fields.push(pair)
   }
 
   set(name, value) {
-    const pair = entry(arguments)
+    FormData.#validate(this, 'set', arguments.length, 2)
+    const pair = entry('set', arguments)
     const index = this.#fields.findIndex(([key]) => key === pair[0])
     if (index === -1) this.#fields.push(pair)
     else {
@@ -71,40 +107,47 @@ export class FormData {
   }
 
   delete(name) {
-    const key = requireName(arguments)
+    FormData.#validate(this, 'delete', arguments.length, 1)
+    const key = string(name)
     this.#fields = this.#fields.filter(([field]) => field !== key)
   }
 
   get(name) {
-    const key = requireName(arguments)
+    FormData.#validate(this, 'get', arguments.length, 1)
+    const key = string(name)
     return this.#fields.find(([field]) => field === key)?.[1] ?? null
   }
 
   getAll(name) {
-    const key = requireName(arguments)
+    FormData.#validate(this, 'getAll', arguments.length, 1)
+    const key = string(name)
     return this.#fields.filter(([field]) => field === key).map(([, value]) => value)
   }
 
   has(name) {
-    const key = requireName(arguments)
+    FormData.#validate(this, 'has', arguments.length, 1)
+    const key = string(name)
     return this.#fields.some(([field]) => field === key)
   }
 
-  *keys() {
-    for (const [key] of this) yield key
+  keys() {
+    return FormData.#iterate(this, 0)
   }
 
-  *values() {
-    for (const [, value] of this) yield value
+  values() {
+    return FormData.#iterate(this, 1)
   }
 
-  *entries() {
-    for (let i = 0; i < this.#fields.length; i++) yield this.#fields[i].slice()
+  entries() {
+    return FormData.#iterate(this)
   }
 
-  forEach(callback) {
-    if (typeof callback !== 'function') throw new TypeError('Expected a callback')
-    for (const [key, value] of this) callback.call(arguments[1], value, key, this)
+  forEach(callback, receiver = globalThis) {
+    FormData.#validate(this, 'forEach', arguments.length, 1)
+    if (typeof callback !== 'function') {
+      throw new TypeError("Failed to execute 'forEach' on 'FormData': parameter 1 is not of type 'Function'.")
+    }
+    for (const [key, value] of FormData.#iterate(this)) callback.call(receiver, value, key, this)
   }
 
   [Symbol.for('nodejs.util.inspect.custom')](depth, options) {
@@ -188,7 +231,10 @@ export function parseForm(type, bytes) {
     return form
   }
   const boundary = mime?.parameters.get('boundary')
-  if (mime?.essence !== 'multipart/form-data' || !boundary) invalid()
+  if (mime?.essence !== 'multipart/form-data') {
+    throw new TypeError('Content-Type was not one of "multipart/form-data" or "application/x-www-form-urlencoded".')
+  }
+  if (!boundary) invalid()
   // 只把字段头和文本值解码为字符串，文件保留原始字节。
   const marker = Buffer.from('--' + boundary)
   const separator = Buffer.from('\r\n--' + boundary)

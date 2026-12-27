@@ -56,6 +56,10 @@ const readInto = ReadableStreamBYOBReader.prototype.read
 Object.assign(ReadableStreamBYOBReader.prototype, {
   read(view, options = undefined) {
     try {
+      // 与锁定流库的读取器校验保持一致。只继承原型的对象也须先被拒绝，不读取其 options.min。
+      if (!(this instanceof ReadableStreamBYOBReader) || !Object.hasOwn(this, '_readIntoRequests')) {
+        return readInto.call(this, view, options)
+      }
       if (!ArrayBuffer.isView(view)) invalidArgumentType('view', 'an instance of Buffer, TypedArray, or DataView', view)
       if (view.buffer.detached || !view.byteLength) invalidState('View or Viewed ArrayBuffer is zero-length or detached')
       const min = options?.min ?? 1

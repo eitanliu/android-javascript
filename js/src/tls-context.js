@@ -1,4 +1,5 @@
 import { X509Certificate } from './certificates'
+import { sessionBuiltin } from './bindings'
 import { importKey, KeyObject } from './keys'
 import { invalidArgumentType } from './platform-operations'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -118,7 +119,7 @@ function identity(options) {
   let key
   let chain
   if (options.pfx != null) {
-    const data = globalThis.require('node:crypto').parsePKCS12(options.pfx, { passphrase: options.passphrase })
+    const data = sessionBuiltin('node:crypto').parsePKCS12(options.pfx, { passphrase: options.passphrase })
     key = data.privateKey
     chain = [data.certificate, ...data.additionalCertificates]
   } else {

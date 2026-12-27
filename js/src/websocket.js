@@ -2,19 +2,39 @@ import { getEventAttributeValue, setEventAttributeValue } from 'event-target-shi
 import { Event, EventTarget } from './event-target'
 import { constructorNames } from './properties'
 
+function eventString(value, prefix, field) {
+  if (typeof value === 'symbol') {
+    throw new TypeError(prefix + ': ' + field + ' is a symbol, which cannot be converted to a DOMString.')
+  }
+  return String(value)
+}
+
+function eventOptions(value, prefix) {
+  if (value == null) return {}
+  if (typeof value !== 'object' && typeof value !== 'function') {
+    throw new TypeError(prefix + ': Expected ' + value + ' to be one of: Null, Undefined, Object.')
+  }
+  return value
+}
+
 class CloseEvent extends Event {
   #code
   #reason
   #clean
   constructor(type, options = {}) {
     if (!arguments.length) throw new TypeError('CloseEvent constructor: 1 argument required, but 0 found.')
-    options ??= {}
-    super(type, options)
-    const { code = 0, reason = '' } = options
-    const number = +code
-    this.#code = Number.isFinite(number) ? Math.trunc(number) % 65536 : 0
-    this.#reason = '' + reason
-    this.#clean = !!options.wasClean
+    // Web IDL 字典按名称顺序逐项读取和转换，避免父类再次访问调用方的 getter。
+    const name = eventString(type, 'CloseEvent constructor', 'type')
+    options = eventOptions(options, 'undefined')
+    const { bubbles, cancelable, code = 0 } = options
+    const number = Number(code)
+    const { composed, reason = '' } = options
+    const message = text(reason)
+    const clean = !!options.wasClean
+    super(name, { bubbles, cancelable, composed })
+    this.#code = Number.isFinite(number) && number !== 0 ? Math.trunc(number) % 65536 : 0
+    this.#reason = message
+    this.#clean = clean
   }
   get code() {
     return this.#code
@@ -31,18 +51,25 @@ class MessageEvent extends Event {
   #options
   constructor(type, options = {}) {
     if (!arguments.length) throw new TypeError('MessageEvent constructor: 1 argument required, but 0 found.')
-    options ??= {}
-    super(type, options)
-    const { data = null, origin = '', lastEventId = '', source = null, ports = [] } = options
-    if (source !== null && !(source instanceof MessagePort)) throw new TypeError('Expected a MessagePort source')
-    if (typeof ports?.[Symbol.iterator] !== 'function') throw new TypeError('Expected iterable ports')
+    const prefix = 'MessageEvent constructor'
+    const name = eventString(type, prefix, 'type')
+    options = eventOptions(options, prefix)
+    const { bubbles, cancelable, composed, data = null, lastEventId = '' } = options
+    const id = eventString(lastEventId, prefix, 'eventInitDict.lastEventId')
+    const { origin = '' } = options
+    const address = text(origin)
+    const { ports = [] } = options
+    if (!iterable(ports)) throw new TypeError('Expected iterable ports')
     const list = []
     for (const port of ports) {
       if (!(port instanceof MessagePort)) throw new TypeError('Expected a MessagePort')
       list.push(port)
     }
+    const { source = null } = options
+    if (source !== null && !(source instanceof MessagePort)) throw new TypeError('Expected a MessagePort source')
+    super(name, { bubbles, cancelable, composed })
     // 构造时复制并冻结端口列表。消息内容本身保留原始引用。
-    this.#options = { data, origin: '' + origin, lastEventId: '' + lastEventId, source, ports: Object.freeze(list) }
+    this.#options = { data, origin: address, lastEventId: id, source, ports: Object.freeze(list) }
   }
   get data() {
     return this.#options.data
@@ -60,7 +87,7 @@ class MessageEvent extends Event {
     return this.#options.ports
   }
   initMessageEvent(type, bubbles = false, cancelable = false, data = null, origin = '', lastEventId = '', source = null, ports = []) {
-    if (!arguments.length) throw new TypeError('Expected an event type')
+    if (!arguments.length) throw new TypeError('MessageEvent.initMessageEvent: 1 argument required, but 0 found.')
     return new MessageEvent(type, { bubbles, cancelable, data, origin, lastEventId, source, ports })
   }
 }

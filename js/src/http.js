@@ -1,5 +1,6 @@
 import EventEmitter from './events'
 import { inspect } from 'node-inspect-extracted'
+import { sessionBuiltin } from './bindings'
 import { addAbortListener } from './event-target'
 import { enumerableMethods } from './server'
 import { constructorNames } from './properties'
@@ -154,7 +155,7 @@ class Agent extends EventEmitter {
 
   createConnection(...args) {
     const protocol = this.protocol === 'https:' ? 'tls' : 'net'
-    return globalThis.require('node:' + protocol).connect(...args)
+    return sessionBuiltin('node:' + protocol).connect(...args)
   }
 
   createSocket(request, options, callback) {

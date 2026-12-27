@@ -11,6 +11,10 @@ export function markNamespace(value) {
   return value
 }
 
+export function isNamespace(value) {
+  return namespaces.has(value)
+}
+
 function trackProxies() {
   const NativeProxy = globalThis.Proxy
   const revocable = new NativeProxy(NativeProxy.revocable, {
@@ -123,7 +127,7 @@ export function utilityTypes() {
     isGeneratorObject: inherited(Object.getPrototypeOf(function* () {}.prototype), Object.getPrototypeOf(async function* () {}.prototype)),
     isMap: getter(Map, 'size'),
     isMapIterator: inherited(Object.getPrototypeOf(new Map().entries())),
-    isModuleNamespaceObject: value => namespaces.has(value),
+    isModuleNamespaceObject: isNamespace,
     isNativeError: Error.isError ? value => Error.isError(value) : value => ordinaryTag(value, '[object Error]'),
     isPromise: inherited(Promise.prototype),
     isProxy: value => proxies.has(value),

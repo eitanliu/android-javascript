@@ -1,4 +1,5 @@
 import path from 'path-browserify'
+import { sessionBuiltin } from './bindings'
 
 export const fileContext = Symbol('test file context')
 let transport
@@ -51,7 +52,7 @@ async function startTestFile(spec) {
     }
   }
   const context = { worker, events }
-  const results = globalThis.require('node:test').run({
+  const results = sessionBuiltin('node:test').run({
     ...options, [fileContext]: context, files: [file], isolation: 'none',
   })
   // 文件事件由报告器在发出时捕获，避免 stdout 和测试通知在异步迭代时交换顺序。
@@ -158,7 +159,7 @@ function fileResult(report, entry, result) {
 export async function runIsolatedFiles(report, entries, options, sources) {
   const { concurrency, signal } = options
   const limit = typeof concurrency === 'number' ? concurrency : concurrency === false ? 1
-    : concurrency ? Infinity : Math.max(1, globalThis.require('node:os').availableParallelism() - 1)
+    : concurrency ? Infinity : Math.max(1, sessionBuiltin('node:os').availableParallelism() - 1)
   const pending = new Set()
   let queued = 0
   let next = 0

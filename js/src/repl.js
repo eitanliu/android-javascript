@@ -1,4 +1,5 @@
 import { parse } from 'acorn'
+import { sessionBuiltin } from './bindings'
 import { bindingNames } from './esm'
 import { execute } from './execute'
 import { createInspect, inspect } from 'node-inspect-extracted'
@@ -420,7 +421,7 @@ let names
 for (const key of ['builtinModules', '_builtinLibs']) {
   Object.defineProperty(repl, key, {
     configurable: true,
-    get: () => names ??= globalThis.require('node:module').builtinModules.filter(name => !name.startsWith('_') && !name.startsWith('node:')),
+    get: () => names ??= sessionBuiltin('node:module').builtinModules.filter(name => !name.startsWith('_') && !name.startsWith('node:')),
     set: value => {
       names = value
     },

@@ -3,7 +3,7 @@ import { inspect } from 'node-inspect-extracted'
 import { bindingNames, executeModule, moduleRequirements } from './esm'
 import { failure, invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
-import { markNamespace } from './util-types'
+import { isNamespace, markNamespace } from './util-types'
 
 function invalidState(expected) {
   throw failure(Error, 'ERR_VM_MODULE_STATUS', 'Module status must be ' + expected)
@@ -193,6 +193,20 @@ function namespace(cells) {
   }))
 }
 
+// import() 先读取所有可枚举的自有字符串属性，再检查属性值。符号和继承属性不参与本次导入。
+function importOptions(options) {
+  const isObject = value => value !== null && (typeof value === 'object' || typeof value === 'function')
+  if (options !== undefined && !isObject(options)) throw new TypeError('The second argument to import() must be an object')
+  const values = options?.with
+  if (values !== undefined && !isObject(values)) throw new TypeError("The 'with' option must be an object")
+  const attributes = Object.create(null)
+  for (const [key, value] of Object.entries(values ?? {})) {
+    if (typeof value !== 'string') throw new TypeError('Import attribute value must be a string')
+    attributes[key] = value
+  }
+  return Object.freeze(attributes)
+}
+
 // 同步生成器与异步函数都先在导出声明后暂停。函数声明已提升，词法声明仍在暂时性死区。
 function prepare(record, lookup) {
   const parsed = record.parsed
@@ -210,12 +224,15 @@ function prepare(record, lookup) {
       return meta
     },
     async load(specifier, options) {
+      const name = ''.concat(specifier)
+      const attributes = importOptions(options)
       const loader = record.loader
       if (!loader) {
         throw failure(TypeError, 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING', 'A dynamic import callback was not specified.')
       }
-      const attributes = Object.assign(Object.create(null), options?.with)
-      const target = lookup(await loader(String(specifier), record.owner, attributes, 'evaluation'))
+      const result = await loader(name, record.owner, attributes, 'evaluation')
+      if (isNamespace(result)) return result
+      const target = lookup(result)
       if (target.status === 'errored') throw target.error
       return target.owner.namespace
     },

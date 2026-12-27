@@ -27,26 +27,35 @@ function decoderOptions(value) {
 
 class TextEncoder {
   #encoder = new Encoder()
+  static #get(receiver) {
+    if (!(#encoder in Object(receiver))) invalidReceiver('TextEncoder')
+    return receiver.#encoder
+  }
   get encoding() {
-    return this.#encoder.encoding
+    return TextEncoder.#get(this).encoding
   }
   [inspect.custom](depth, options) {
-    if (this == null || typeof this !== 'object' || !(#encoder in this)) invalidReceiver('TextEncoder')
+    TextEncoder.#get(this)
     if (depth < 0) return options?.stylize?.('[' + this.constructor.name + ']', 'special') ?? this
     return inspect({ encoding: this.encoding }, options)
   }
   encode(value = '') {
-    return this.#encoder.encode(value)
+    return TextEncoder.#get(this).encode(value)
   }
   encodeInto(value, target) {
+    const encoder = TextEncoder.#get(this)
     if (typeof value !== 'string') invalid('src')
     if (!(target instanceof Uint8Array)) invalid('dest')
-    return this.#encoder.encodeInto(value, target)
+    return encoder.encodeInto(value, target)
   }
 }
 
 class TextDecoder {
   #decoder
+  static #get(receiver) {
+    if (!(#decoder in Object(receiver))) invalidReceiver('TextDecoder')
+    return receiver.#decoder
+  }
   constructor(encoding = 'utf-8', options) {
     const label = '' + encoding
     try {
@@ -59,16 +68,16 @@ class TextDecoder {
     }
   }
   get encoding() {
-    return this.#decoder.encoding
+    return TextDecoder.#get(this).encoding
   }
   get fatal() {
-    return this.#decoder.fatal
+    return TextDecoder.#get(this).fatal
   }
   get ignoreBOM() {
-    return this.#decoder.ignoreBOM
+    return TextDecoder.#get(this).ignoreBOM
   }
   [inspect.custom](depth, options) {
-    if (this == null || typeof this !== 'object' || !(#decoder in this)) invalidReceiver('TextDecoder')
+    TextDecoder.#get(this)
     if (depth < 0) return options?.stylize?.('[' + this.constructor.name + ']', 'special') ?? this
     const { encoding, fatal, ignoreBOM } = this
     const fields = { encoding, fatal, ignoreBOM }
@@ -80,11 +89,12 @@ class TextDecoder {
     return this.constructor.name + ' ' + inspect(fields)
   }
   decode(value = undefined, options) {
+    const decoder = TextDecoder.#get(this)
     const settings = decoderOptions(options)
     if (value !== undefined && !ArrayBuffer.isView(value) && !(value instanceof ArrayBuffer) &&
         !(typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer)) invalid('list')
     try {
-      return this.#decoder.decode(value, settings)
+      return decoder.decode(value, settings)
     } catch (error) {
       if (!this.fatal || !(error instanceof TypeError)) throw error
       throw Object.assign(new TypeError('The encoded data was not valid for encoding ' + this.encoding), {

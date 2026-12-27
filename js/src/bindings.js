@@ -30,8 +30,12 @@ function constantGroups({ constants, fs, os, zlib, crypto, buffer }) {
   })
 }
 
+// 运行库依赖会话原件，不经脚本的 require、模块替身或用户改写后的全局对象。
+export let sessionBuiltin
+
 // 仅复用公开 JS 能力，不解析宿主对象、不返回原生句柄或内部模块源码。
-export function bindings(builtins) {
+export function bindings(builtins, readBuiltin) {
+  sessionBuiltin = readBuiltin
   const { buffer, util } = builtins
   const groups = constantGroups(builtins)
   const predicates = [

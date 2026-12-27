@@ -180,7 +180,7 @@ export class Headers {
 
   [Symbol.for('nodejs.util.inspect.custom')](depth, options) {
     const entries = {}
-    for (const { name, values } of headerList(this).fields.values()) entries[name] = values.join(', ')
+    for (const { name, values } of headerLists.get(this).fields.values()) entries[name] = values.join(', ')
     return 'Headers ' + formatWithOptions({ ...options, depth: options?.depth ?? depth }, entries)
   }
 }

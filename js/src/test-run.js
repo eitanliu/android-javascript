@@ -1,6 +1,7 @@
 import { Readable } from '@jspm/core/nodelibs/stream'
 import path from 'path-browserify'
 import { inspect } from 'node-inspect-extracted'
+import { sessionBuiltin } from './bindings'
 import { canonical } from './resolver'
 import { operationTarget } from './host-sync'
 import { invalidArgumentType } from './platform-operations'
@@ -371,7 +372,7 @@ export function runFiles(options, execute) {
   const root = canonical(cwd.startsWith('/') ? cwd : process.cwd() + '/' + cwd)
   const plan = files == null ? discover(root, isolated) : {
     entries: files.map(name => ({ name, file: path.resolve(root, name) })),
-    load: options[fileContext] ? globalThis.require('node:module').runMain : operationTarget(globalThis.require),
+    load: options[fileContext] ? sessionBuiltin('node:module').runMain : operationTarget(globalThis.require),
   }
   Promise.resolve().then(async () => {
     const { entries, load, release } = files == null ? await plan : plan
