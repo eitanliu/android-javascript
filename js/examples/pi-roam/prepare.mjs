@@ -43,7 +43,8 @@ const hooks = registerHooks({
 const { openServer } = await import('./server.mjs').finally(() => hooks.deregister())
 const { buildFacet } = await import('@earendil-works/chord/plugins')
 const manifest = JSON.parse(await readFile(installed + 'package.json'))
-assert.equal(manifest.version, '1.12.0')
+const lock = JSON.parse(await readFile('package-lock.json', 'utf8'))
+assert.equal(manifest.version, lock.packages[installed.slice(0, -1)].version)
 const version = manifest.version
 
 for (const name of await readdir(installed + 'plugins', { recursive: true })) {
@@ -176,3 +177,7 @@ notices.push(await readFile(prefix + 'pi-schema/THIRD_PARTY_NOTICES/typebox-LICE
 notices.push(await readFile('../pi-ai/LICENSE.quickjs', 'utf8'))
 await writeFile(join(output, 'NOTICE.txt'), notices.join('\n\n'))
 await writeFile(join(output, 'resources.json'), JSON.stringify([...resources].sort()))
+await writeFile(join(output, 'package-lock.json'), JSON.stringify(lock))
+for (const file of ['LICENSE.pi', 'LICENSE.quickjs']) {
+  await copyFile('../pi-ai/' + file, join(output, file))
+}
