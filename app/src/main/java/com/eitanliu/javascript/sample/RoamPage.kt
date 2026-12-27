@@ -50,7 +50,7 @@ class RoamViewModel(private val app: Application) : AndroidViewModel(app) {
         private set
     private var task: Job? = null
 
-    fun start(connection: PiConnection = PiConnection(), files: NodeStorage = NodeStorage.Disk) {
+    fun start(files: NodeStorage = NodeStorage.Disk) {
         val previous = task
         close()
         visible = true
@@ -58,7 +58,7 @@ class RoamViewModel(private val app: Application) : AndroidViewModel(app) {
         task = viewModelScope.launch {
             try {
                 previous?.join()
-                server = RoamServer.start(app, connection, files = files)
+                server = RoamServer.start(app, files = files)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SandboxConnectionException) {
@@ -82,7 +82,6 @@ class RoamViewModel(private val app: Application) : AndroidViewModel(app) {
 @Composable
 fun RoamPage(
     model: RoamViewModel,
-    connection: PiConnection,
     files: NodeStorage,
     enabled: Boolean,
     onStorage: (PiStorage) -> Unit,
@@ -109,7 +108,7 @@ fun RoamPage(
     val message = model.failure ?: failure?.let { stringResource(R.string.failure, it) }
     RoamContent(
         web, service != null, message, model::close,
-        { model.start(connection, files) }, onSettings, files.mode, enabled, onStorage,
+        { model.start(files) }, onSettings, files.mode, enabled, onStorage,
     )
 }
 

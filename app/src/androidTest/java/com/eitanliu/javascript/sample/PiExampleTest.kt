@@ -123,7 +123,7 @@ class PiExampleTest {
         assertEquals(first.durable.lines.toList(), restored.durable.lines.toList())
         assertTrue(restored.durable.useTool)
         assertTrue(restored.durable.history.isEmpty())
-        assertTrue(directory.walkTopDown().filter { it.isFile }.none { it.readText().contains(current.apiKey) })
+        assertTrue(directory.resolve(preferences).walkTopDown().filter { it.isFile }.none { it.readText().contains(current.apiKey) })
         restored.save(settings, PiConnection(current.baseUrl, "another-key", current.model, current.protocol))
         assertTrue(restored.state.lines.isEmpty() && restored.durable.lines.isEmpty())
         restored.save(settings, current)

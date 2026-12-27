@@ -73,10 +73,16 @@ class PiChatViewModel : ViewModel() {
     var switching by mutableStateOf(false)
         private set
 
-    suspend fun restore(settings: PiSettings) {
+    suspend fun restore(settings: PiSettings, onFailure: (PiFailure) -> Unit = {}) {
         if (ready) return
         files = NodeStorage(settings.storage())
-        configure(settings.read())
+        val saved = try {
+            settings.synchronize()
+        } catch (failure: PiFailure) {
+            onFailure(failure)
+            settings.read()
+        }
+        configure(saved)
         openChats(settings)
         ready = true
     }
@@ -94,8 +100,8 @@ class PiChatViewModel : ViewModel() {
     }
 
     suspend fun save(settings: PiSettings, next: PiConnection?) {
-        if (next != null && connection.sameAs(next)) return
         settings.save(next)
+        if (next != null && connection.sameAs(next)) return
         configure(next ?: PiConnection())
         openChats(settings)
     }

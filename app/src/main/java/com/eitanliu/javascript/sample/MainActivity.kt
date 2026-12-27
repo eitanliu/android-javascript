@@ -137,7 +137,11 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: R
     var chatting by rememberSaveable { mutableStateOf(false) }
     val piSettings = remember { PiSettings(context.applicationContext) }
     var editingPi by remember { mutableStateOf(false) }
-    LaunchedEffect(chat) { chat.restore(piSettings) }
+    LaunchedEffect(chat) {
+        chat.restore(piSettings) { failure ->
+            Toast.makeText(context.applicationContext, failure.messageId, Toast.LENGTH_LONG).show()
+        }
+    }
     val piDrafts = remember { File(context.noBackupFilesDir, "pi/drafts") }
     for (item in Example.piExamples) {
         val draft = drafts[item.ordinal]
@@ -251,7 +255,7 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: R
             try {
                 chat.select(piSettings, next)
                 if (chat.storage == next) {
-                    if (roam.visible) roam.start(chat.connection, chat.files)
+                    if (roam.visible) roam.start(chat.files)
                     if (example.tab == Example.PiAi) reset()
                 }
             } catch (failure: PiFailure) {
@@ -263,11 +267,11 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: R
         PiSettingsDialog(chat.connection, onDismiss = { editingPi = false }, roam = roam.visible) { next ->
             val previous = chat.connection
             chat.save(piSettings, next)
-            if (roam.visible && !previous.sameAs(chat.connection)) roam.start(chat.connection, chat.files)
+            if (roam.visible && !previous.sameAs(chat.connection)) roam.start(chat.files)
         }
     }
     if (roam.visible) {
-        RoamPage(roam, chat.connection, chat.files, piReady, ::selectStorage, onSettings = { editingPi = true })
+        RoamPage(roam, chat.files, piReady, ::selectStorage, onSettings = { editingPi = true })
         return
     }
     if (chatting) {
@@ -292,7 +296,7 @@ private fun Playground(chat: PiChatViewModel, console: ConsoleViewModel, roam: R
         piStorage = chat.storage,
         onStorage = ::selectStorage,
         onPiSettings = { editingPi = true },
-        onRoam = { roam.start(chat.connection, chat.files) },
+        onRoam = { roam.start(chat.files) },
         example = example,
         code = currentScript(),
         pageUrl = pageUrl,

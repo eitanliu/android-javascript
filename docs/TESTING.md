@@ -323,6 +323,15 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 | 全量回归 | 原生 114 项、隔离脚本 206 项、Pi AI 示例 38 项、设备运行库 306 项、应用 4 项和 WebView 5 项通过。另验双向 TLS 26 次握手，两份基线复核表不变 |
 | 构建产物 | `check` 和 `assembleRelease` 通过。Debug、Release 示例各有 743 个独立项目文件，运行库测试 APK 为 762 个，不计许可文件。SQLite 的脚本和 WASM 独立打包，发布 AAR 不含示例依赖。未在核对的 APK、AAR 中发现本机服务地址或密钥 |
 
+## 2026-12-27 Node 目录切换与 Roam 会话
+
+Android API 35 arm64 完整模拟器使用系统 WebView 159.0.8154.107。运行库相关测试 121 项、应用测试 22 项通过。项目 `check` 和 Debug、Release 构建通过，通用脚本 461 项、Pi 专项 220 项、设置脚本 10 项通过。Roam 离线服务另在 Node.js 24.24.0 和 26.15.1 通过。
+
+- [存储验证](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeStorageTest.kt)对照同一段脚本在两种存储中的文件、SQLite、工作目录和子进程授权。校验旧版本冲突、改名顺序、项目资源按需读取和子进程启动前完成写入。
+- [网络诊断](../js/test/audit/fetch-diagnostics.cjs)等待发送和首个响应块的回执，再发后续数据。另测流式上传、取消、尾字段，以及读取完整请求后对端提前断开时的 HTTP 响应关闭。未调整 16 MiB 的测试堆大小，已能在小堆上完成初始化和异常终止报告。
+- [真实 Roam 对照](PI_ROAM.md)两种协议均使用 `deepseek-flash`。两端经官方 Worker 接收中间文本，核对一次文件读取和回传。删除文件后用原编号续聊，磁盘模式跨进程，内存模式在同一进程重建服务。
+- [配置同步](../app/src/androidTest/java/com/eitanliu/javascript/sample/PiModelsFileTest.kt)覆盖旧偏好补写、协议切换、免密、清除、保留其他提供商和拒绝覆盖无效内容。真实续聊的第二个 Android 进程不再导入密钥。
+
 ## 2026-12-27 Pi 配置与磁盘恢复
 
 API 35 arm64 完整模拟器使用系统 WebView 159.0.8154.107。应用测试 16 项、运行库相关测试 76 项和选取的兼容契约 6 项通过。项目 `check`、Debug 和 Release 构建通过。通用脚本 450 项、Pi 专项 220 项和设置脚本 10 项通过，Roam 在 Node.js 24.24.0 与 26.15.1 分别通过对照。

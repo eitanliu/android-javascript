@@ -12,10 +12,16 @@ typealias PiStorage = NodeStorage.Mode
 class PiSettings(
     context: Context,
     name: String = "pi_connection",
-    private val chats: File = File(context.noBackupFilesDir, "pi/$name"),
+    root: File = File(context.noBackupFilesDir, "pi"),
 ) {
+    companion object {
+        private val connectionLock = Any()
+    }
+
     private val preferences = context.getSharedPreferences(name, Context.MODE_PRIVATE)
     private val app = context.applicationContext
+    private val chats = root.resolve(name)
+    val models = PiModelsFile(root.resolve("config"))
 
     fun records(connection: PiConnection, durable: Boolean, storage: NodeStorage = NodeStorage.Disk) =
         PiRecords(chats, connection, durable, storage)
@@ -32,10 +38,10 @@ class PiSettings(
         if (!editor.commit()) throw PiFailure(R.string.pi_store_error)
     }
 
-    suspend fun read() = withContext(Dispatchers.IO) {
+    private fun current(): PiConnection? {
         val values = preferences.all
-        val protocol = PiProtocol.entries.find { it.api == values["api"] } ?: return@withContext PiConnection()
-        PiConnection(
+        val protocol = PiProtocol.entries.find { it.api == values["api"] } ?: return null
+        return PiConnection(
             baseUrl = values["baseUrl"] as? String ?: "",
             apiKey = values["apiKey"] as? String ?: "",
             model = values["model"] as? String ?: "",
@@ -43,7 +49,40 @@ class PiSettings(
         )
     }
 
+    suspend fun read() = withContext(Dispatchers.IO) {
+        synchronized(connectionLock) { current() ?: PiConnection() }
+    }
+
+    /** 从旧版私有偏好补齐配置。已同步时不改文件，手工添加的其它提供商继续保留。 */
+    suspend fun synchronize() = withContext(Dispatchers.IO) {
+        synchronized(connectionLock) {
+            val saved = current()
+            updateModels(saved, saved)
+            saved ?: PiConnection()
+        }
+    }
+
+    private fun updateModels(previous: PiConnection?, next: PiConnection?) = try {
+        models.update(previous, next)
+    } catch (failure: PiFailure) {
+        throw failure
+    } catch (_: Exception) {
+        throw PiFailure(R.string.pi_models_store_error)
+    }
+
     suspend fun save(connection: PiConnection?) = withContext(Dispatchers.IO) {
+        synchronized(connectionLock) {
+            val previous = current()
+            val rollback = updateModels(previous, connection)
+            if (!commit(connection)) {
+                commit(previous)
+                rollback()
+                throw PiFailure(R.string.pi_store_error)
+            }
+        }
+    }
+
+    private fun commit(connection: PiConnection?): Boolean {
         val editor = preferences.edit()
         if (connection != null) {
             editor.putString("api", connection.protocol.api)
@@ -53,6 +92,6 @@ class PiSettings(
         } else {
             editor.remove("api").remove("baseUrl").remove("apiKey").remove("model")
         }
-        if (!editor.commit()) throw PiFailure(R.string.pi_store_error)
+        return editor.commit()
     }
 }

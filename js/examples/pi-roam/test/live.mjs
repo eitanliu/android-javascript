@@ -102,10 +102,10 @@ async function verifyDevice(serial, api, memory) {
   try {
     for (const phase of memory ? ['memory'] : ['start', 'resume']) {
       let ended = false
-      let delivered = false
+      let delivered = phase === 'resume'
       const result = instrument(phase).catch(() => null).finally(() => { ended = true })
       const deadline = Date.now() + 60000
-      while (!ended && Date.now() < deadline) {
+      while (!delivered && !ended && Date.now() < deadline) {
         const open = await adb(['run-as', app, 'test', '-p', 'cache/pi-ai-import']).then(() => true, () => false)
         if (open) {
           await run(process.execPath, [

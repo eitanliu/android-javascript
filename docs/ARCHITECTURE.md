@@ -92,9 +92,9 @@ TLS 客户端使用不透明引用选择本脚本会话、目标、服务名和�
 
 宿主可显式启用 `NetworkAccess(retryDefaultTlsSite = true)`。直连 TLS 握手被中断且 HTTP 请求头尚未发送时，用原有系统 TLS 配置访问同一地址的默认站点，仍按原域名校验证书。不会因证书错误、收到 HTTP 错误或已发送的 POST 中断而重放请求。
 
-Pi AI、Durable 和 Roam 共用应用私有的 `SharedPreferences`，连接参数和密钥不额外加密。偏好文件排除在应用备份和设备迁移之外。调试版可通过临时私有管道导入配置，发布版没有该入口。在线对话只运行随包提供的固定模块，按用户选择的来源授权。离线编辑器不接收连接参数和网络授权。
+Pi AI、Durable 和 Roam 共用应用私有的 `SharedPreferences`，连接参数和密钥不额外加密。[PiSettings](../app/src/main/java/com/eitanliu/javascript/sample/PiSettings.kt) 在保存或清除时同步更新 `no_backup/pi/config/models.json` 的对应提供商。Roam 服务只读挂载 `/pi`，不向 Worker 和网页挂载配置目录。偏好与配置文件排除在应用备份和设备迁移之外。调试版可通过临时私有管道导入配置，发布版没有该入口。在线对话只运行随包提供的固定模块，按用户选择的来源授权。离线编辑器不接收连接参数和网络授权。
 
-普通对话将模型消息和显示内容一同写入磁盘。Durable 直接打开私有目录中的官方 JSONL 日志，单独保存界面记录。两者按连接和对话类型隔离。离线示例分别使用自己的持久目录，挂起任务以提交和任务标识接续。可编辑 Code Mode 和在线工具使用官方默认 Worker 沙箱，QuickJS 只接收注册工具和脚本数据。
+三个入口将同一个 NodeStorage 实例用于会话和数据库。普通对话保存模型消息和显示内容。Durable 直接打开选定存储中的官方 JSONL 日志，单独保存界面记录。两者按连接和对话类型隔离。离线示例分别在所选存储中使用独立目录，挂起任务以提交和任务标识接续。可编辑 Code Mode 和在线工具使用官方默认 Worker 沙箱，QuickJS 只接收注册工具和脚本数据。
 
 [Pi Roam](PI_ROAM.md) 由系统 JavaScriptEngine 启动服务端。WebView 通过本机回环端口和一次性链接登录。工作目录与服务数据分别挂载，供官方服务和插件读写真实文件。默认会话启动器经 `fork` 进入另一个系统 isolate，单独核准包内 Worker 入口、IPC、工作目录、Worker 数据目录和模型服务来源。
 

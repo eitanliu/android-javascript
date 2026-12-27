@@ -17,17 +17,19 @@ import java.util.concurrent.atomic.AtomicBoolean
 class RoamTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val directory = Files.createTempDirectory(context.cacheDir.toPath(), "roam-test-").toFile()
+    private val settings = PiSettings(context, "test_pi_connection", directory)
+    private val data = directory.resolve("state")
 
     // 仅移除本用例创建的服务数据。
     @After
     fun releaseStorage() {
+        context.deleteSharedPreferences("test_pi_connection")
         directory.deleteRecursively()
     }
 
     // 从同一份 Android 配置恢复三个入口，通过官方模型账户取得鉴权结果，只回报匹配状态。
     @Test
     fun inheritSavedModel() = runBlocking {
-        val settings = PiSettings(context, "test_pi_connection")
         try {
             for (protocol in PiProtocol.entries) {
                 val profile = PiConnection("https://api.example.com/v1", "!sample\$KEY", "example-model", protocol)
@@ -38,11 +40,11 @@ class RoamTest {
                 assertTrue(restored.state.connection.sameAs(profile))
                 assertTrue(restored.durable.connection === restored.state.connection)
                 withTimeout(30000) {
-                    RoamServer.start(context, restored.connection, directory).use { server ->
+                    RoamServer.start(context, settings, data).use { server ->
                         val check = server.session.execute(
                             """
                             import { endpoint } from './endpoint.mjs'
-                            const cfg = await host.profile()
+                            const cfg = ${profile.fields()}
                             await server.verifyConnection({ ...cfg, baseUrl: endpoint(cfg.baseUrl, cfg.api) })
                             """.trimIndent(),
                         )
@@ -62,7 +64,7 @@ class RoamTest {
     fun publishedServer() = runBlocking {
         withTimeout(120000) {
             val failures = StringBuffer()
-            RoamServer.start(context, storage = directory) { line ->
+            RoamServer.start(context, settings, data) { line ->
                 if (line.startsWith("Roam:")) failures.appendLine(line.take(160))
             }.use { server ->
                 val origin = "http://127.0.0.1:${server.port}"
@@ -81,7 +83,7 @@ class RoamTest {
                 verifyFiles(server)
                 assertTrue(failures.toString(), failures.isEmpty())
                 server.session.evaluate("server.close()")
-                assertTrue(directory.resolve("roam/server/search.sqlite").length() > 0)
+                assertTrue(data.resolve("roam/server/search.sqlite").length() > 0)
             }
         }
         Unit
@@ -130,7 +132,7 @@ class RoamTest {
     fun temporarySessionWorker() = runBlocking {
         val files = NodeStorage(PiStorage.Memory)
         checkWorkerStorage(files)
-        assertTrue(directory.list().orEmpty().isEmpty())
+        assertTrue(!data.exists())
     }
 
     // 新建和重开同一会话都必须收到官方 Worker 就绪回执，并能重载和退出。
@@ -142,7 +144,7 @@ class RoamTest {
     private suspend fun checkWorkerStorage(files: NodeStorage) {
         withTimeout(90000) {
             val failed = AtomicBoolean()
-            suspend fun checkWorker(id: String? = null) = RoamServer.start(context, storage = directory, files = files) { line ->
+            suspend fun checkWorker(id: String? = null) = RoamServer.start(context, settings, data, files) { line ->
                 if (line.contains("plugins failed") || line.contains("its close did not finish")) failed.set(true)
             }.use { server ->
                 val result = server.session.execute(
@@ -167,7 +169,7 @@ class RoamTest {
                 result
             }
             val sessionId = checkWorker()
-            assertTrue(files.read(directory.resolve("roam/workers/$sessionId/store.sqlite"))?.isNotEmpty() == true)
+            assertTrue(files.read(data.resolve("roam/workers/$sessionId/store.sqlite"))?.isNotEmpty() == true)
             assertEquals(sessionId, checkWorker(sessionId))
         }
     }

@@ -1,8 +1,7 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { WORKER } from './node_modules/@earendil-works/pi-roam/dist/src/install.js'
 import { openServer } from './server.mjs'
-import { endpoint } from './endpoint.mjs'
 
 // 保留独立插件及浏览器资源。只在请求相应类型的构建结果时载入。
 async function cached(file) {
@@ -10,24 +9,8 @@ async function cached(file) {
   return JSON.parse(data, (key, value) => value?.$bytes ? Buffer.from(value.$bytes, 'base64') : value)
 }
 
-async function configure(settings) {
-  if (!settings?.model) return
-  const { api, model: id, apiKey } = settings
-  // models.json 使用 $ 表示变量、! 表示命令。连接设置里的输入始终是字面量。
-  const key = apiKey.replaceAll('$', () => '$$').replace(/^!/, () => '$!')
-  const provider = {
-    name: 'Pi AI', api, baseUrl: endpoint(settings.baseUrl, api),
-    models: [{ id, name: id, input: ['text'], reasoning: false }],
-  }
-  if (key) provider.apiKey = key
-  if (api === 'openai-completions') provider.compat = { supportsStore: false }
-  await mkdir('/pi', { recursive: true, mode: 0o700 })
-  await writeFile('/pi/models.json', JSON.stringify({ providers: { android: provider } }), { mode: 0o600 })
-}
-
-export async function start(settings) {
+export async function start() {
   process.env.HOME = '/home'
-  await configure(settings)
   const manifest = await cached('manifest')
   // 服务会列举插件和字体目录。先读取 TSX 入口与字体，插件由构建接口生成的脚本执行。
   await Promise.all(manifest.preload.map(file => readFile('/' + file)))

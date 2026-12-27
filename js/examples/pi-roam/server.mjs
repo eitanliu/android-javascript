@@ -63,7 +63,7 @@ export async function openServer(directory, home, options = {}, configuration = 
         if (!bound || bound.definition.baseUrl !== baseUrl || bound.definition.api !== api) return false
         const store = await ctx.get(ModelProviderStore, {})
         const result = await store.request({ provider, model, modelRevision: bound.revision }, ctx)
-        return result.auth.apiKey === apiKey
+        return apiKey === undefined ? !!result.auth.apiKey : result.auth.apiKey === apiKey
       }, context)
     },
     async withFiles(action) {

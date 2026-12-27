@@ -43,8 +43,13 @@ class RoamLiveTest {
         val id = UUID.fromString(args.getString("case"))
         val phase = args.getString("phase")
         val directory = context.cacheDir.resolve("roam-live-$id")
-        if (phase == "clean") {
+        val preferences = "test_roam_$id"
+        fun clean() {
+            context.deleteSharedPreferences(preferences)
             directory.deleteRecursively()
+        }
+        if (phase == "clean") {
+            clean()
             return@runBlocking
         }
         val memory = phase == "memory"
@@ -59,7 +64,12 @@ class RoamLiveTest {
         if (prior == null) check(directory.mkdir() && home.mkdir())
         var retain = false
         try {
-            val input = withTimeout(60000) { checkNotNull(piImporter)(context) }
+            val profile = PiSettings(context, preferences, directory)
+            if (!restart) {
+                val supplied = withTimeout(60000) { checkNotNull(piImporter)(context) }
+                profile.save(supplied)
+            }
+            val input = profile.read()
             assertEquals("deepseek-flash", input.model)
             val api = input.protocol.api
             require(api == "openai-responses" || api == "anthropic-messages")
@@ -78,15 +88,15 @@ class RoamLiveTest {
                     if (previous != null) put("previous", previous.getValue("session"))
                 }
                 val workspace = FileAccess(home, writable = true, exposeRealPaths = true)
-                RoamServer.start(context, input, state, store, workspace) { line ->
+                RoamServer.start(context, profile, state, store, workspace) { line ->
                     if (line.startsWith("step ")) report(line)
                 }.use { server ->
                     val ready = withTimeout(30000) {
                         server.session.execute(
                             """
-                            import { endpoint } from './endpoint.mjs'
-                            const cfg = await host.profile()
-                            await server.verifyConnection({ ...cfg, baseUrl: endpoint(cfg.baseUrl, cfg.api) })
+                            const content = await require('node:fs/promises').readFile('/pi/models.json', 'utf8')
+                            const { api, models, baseUrl } = JSON.parse(content).providers.android
+                            await server.verifyConnection({ api, model: models[0].id, baseUrl })
                             """.trimIndent(),
                         )
                     }
@@ -126,7 +136,7 @@ class RoamLiveTest {
                 }
             }
         } finally {
-            if (!retain) directory.deleteRecursively()
+            if (!retain) clean()
         }
     }
 

@@ -14,7 +14,6 @@ import com.eitanliu.javascript.SocketAccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
@@ -30,13 +29,13 @@ class RoamServer private constructor(
 
         suspend fun start(
             context: Context,
-            connection: PiConnection = PiConnection(),
+            settings: PiSettings = PiSettings(context),
             storage: File = File(context.noBackupFilesDir, "pi/roam"),
             files: NodeStorage = NodeStorage.Disk,
             workspace: FileAccess? = null,
             onConsole: (String) -> Unit = {},
         ): RoamServer {
-            val profile = connection.takeIf { it.model.isNotBlank() }
+            val profile = settings.synchronize().takeIf { it.model.isNotBlank() }
             val network = profile?.network()
             val assets = context.assets
             val modules = NodeProject.load(assets, "pi-roam/modules") as NodeProject.Sources
@@ -49,9 +48,12 @@ class RoamServer private constructor(
             }
             val worker = NodeProject.load(assets, "pi-roam/worker")
             val directory = workspace ?: Workspace.access(context)
-            val (state, workers) = withContext(Dispatchers.IO) {
-                files.writableDirectory(storage, links = true, changeMode = true) to
-                    files.writableDirectory(storage.resolve("roam/workers"), changeMode = true)
+            val (state, workers, configuration) = withContext(Dispatchers.IO) {
+                Triple(
+                    files.writableDirectory(storage, links = true, changeMode = true),
+                    files.writableDirectory(storage.resolve("roam/workers"), changeMode = true),
+                    settings.models.readOnly(),
+                )
             }
             val runtime = JavaScriptRuntime.connect(context)
             try {
@@ -65,7 +67,6 @@ class RoamServer private constructor(
                         modules = worker,
                         environment = mapOf("HOME" to "/home"),
                         ipc = true,
-                        memoryFileSystem = true,
                         fileAccess = directory,
                         fileMount = "/home",
                         fileMounts = mapOf("/state/roam/workers" to workers),
@@ -74,13 +75,11 @@ class RoamServer private constructor(
                 }
                 val options = SessionOptions(
                     modules = modules,
-                    memoryFileSystem = true,
                     fileAccess = directory,
                     fileMount = "/home",
-                    fileMounts = mapOf("/state" to state),
+                    fileMounts = mapOf("/state" to state, "/pi" to configuration),
                     synchronousDatabases = setOf("/state/roam/server/search.sqlite"),
                     networkAccess = network,
-                    functions = mapOf("profile" to { profile?.fields() ?: JsonNull }),
                     processAccess = ProcessAccess(identity = true),
                     useProcessFileOwner = true,
                     useNodeReleaseMetadata = true,
@@ -92,7 +91,7 @@ class RoamServer private constructor(
                 val port = session.execute(
                     """
                     import { start } from './android.mjs'
-                    globalThis.server = await start(await host.profile())
+                    globalThis.server = await start()
                     server.port
                     """.trimIndent(),
                 ).toInt()
