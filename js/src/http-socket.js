@@ -1,7 +1,7 @@
 import { HTTPParser } from 'http-parser-js'
 import events from './events'
 import {
-  IncomingMessage, addHttpFields, chunkFrame, maxHeaders, trailerFrame, validateHeaderName, validateHeaderValue,
+  IncomingMessage, addHttpFields, checkHeaderCount, chunkFrame, maxHeaders, trailerFrame, validateHeaderName, validateHeaderValue,
 } from './http-server'
 import { matchesDestination } from './sockets'
 import { proxyFor, proxyOption } from './proxy'
@@ -23,6 +23,7 @@ export async function exchangeHttp(request, outgoing, target, body, policy, acti
     throw Object.assign(new Error('An explicit socket cannot replace an HTTP proxy'), { code: 'EACCES' })
   }
   const headers = outgoing.getHeaders()
+  if (outgoing.sendDate && !outgoing.hasHeader('date')) headers.date = new Date().toUTCString()
   await request('authorizeHttp', [url.href, method, headers]).promise
   // 请求在连接建立前取消时不会再有 connect 事件。中止等待并一起移除错误监听器。
   if (socket.connecting) await events.once(socket, tls ? 'secureConnect' : 'connect', { signal })
@@ -47,6 +48,7 @@ export async function exchangeHttp(request, outgoing, target, body, policy, acti
   const trailers = outgoing._trailers
   const streaming = body instanceof ReadableStream
   const chunked = trailers.length || outgoing.hasHeader('transfer-encoding') || (streaming && !outgoing.hasHeader('content-length'))
+  outgoing.chunkedEncoding = !!chunked
   if (outgoing.hasHeader('content-length')) {
     if (chunked || !/^\d+$/.test(headers['content-length']) || (!streaming && Number(headers['content-length']) !== (body?.length ?? 0))) {
       throw Object.assign(new Error('Invalid Content-Length'), { code: 'ERR_HTTP_CONTENT_LENGTH_MISMATCH' })
@@ -134,6 +136,7 @@ export async function exchangeHttp(request, outgoing, target, body, policy, acti
       }
     }
     parser[HTTPParser.kOnHeadersComplete] = info => {
+      checkHeaderCount(info.headers, outgoing.maxHeadersCount)
       if (info.versionMajor !== 1) throw new Error('Unsupported HTTP response')
       if (parser.headerSize + parser.offset > parser.maxHeaderSize) {
         throw Object.assign(new Error('Response headers too large'), { code: 'HPE_HEADER_OVERFLOW' })
@@ -170,6 +173,7 @@ export async function exchangeHttp(request, outgoing, target, body, policy, acti
       return method === 'HEAD' || info.statusCode < 200
     }
     parser[HTTPParser.kOnHeaders] = fields => {
+      checkHeaderCount(fields, outgoing.maxHeadersCount)
       response.rawTrailers = fields.slice()
       addHttpFields(response.rawTrailers, response.trailers, outgoing.joinDuplicateHeaders)
     }

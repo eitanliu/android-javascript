@@ -16,6 +16,14 @@ export const maxHeaders = 16 * 1024
 const idle = []
 let maxIdle = 1000
 
+// Node 24 按原始名称和值的成对数量验收。主报头、信息响应和尾部字段分别计数。
+export function checkHeaderCount(fields, maximum) {
+  const limit = typeof maximum === 'number' ? maximum << 1 : 2000
+  if (limit > 0 && fields.length > limit) {
+    throw Object.assign(new Error('Parse Error: Header overflow'), { code: 'HPE_HEADER_OVERFLOW', reason: 'Header overflow' })
+  }
+}
+
 export function httpInteger(name, value) {
   if (value === undefined) return
   if (typeof value !== 'number') throw Object.assign(new TypeError('Invalid ' + name), { code: 'ERR_INVALID_ARG_TYPE' })
@@ -87,6 +95,7 @@ const InvalidChar = httpError(TypeError, 'ERR_INVALID_CHAR')
 const NullChunk = httpError(TypeError, 'ERR_STREAM_NULL_VALUES')
 const CannotPipe = httpError(Error, 'ERR_STREAM_CANNOT_PIPE')
 const MethodNotImplemented = httpError(Error, 'ERR_METHOD_NOT_IMPLEMENTED')
+const ContentLengthMismatch = httpError(Error, 'ERR_HTTP_CONTENT_LENGTH_MISMATCH')
 
 // 公开包装器从调用处捕获堆栈；withoutStackTrace 共享同一份参数校验而不创建多余的堆栈帧。
 function headerValidator(name, check) {
@@ -169,9 +178,14 @@ export class IncomingMessage extends Readable {
     this.method = null
     this.httpVersion = this.httpVersionMajor = this.httpVersionMinor = null
     this.statusCode = this.statusMessage = null
-    socket?.once('close', () => {
-      if (!this.complete) this.#controller.abort()
-    })
+    // 服务端连接统一管理未完成的请求。不能让每条流水线请求都保留一个 close 监听器。
+    if (socket && !info) {
+      const disconnected = () => {
+        if (!this.complete) this.#controller.abort()
+      }
+      socket.once('close', disconnected)
+      this.once('end', () => socket.off('close', disconnected))
+    }
     if (!info) return
     this.method = HTTPParser.methods[info.method]
     this.url = info.url
@@ -266,6 +280,11 @@ function checkChunk(value) {
 // Node 的 HTTP 输出消息本身是 Stream。实际写入沿用会话的 Writable 队列，统一处理背压、回调和收尾。
 const pendingInformation = new WeakMap()
 
+function bodyless(message) {
+  const status = message.statusCode
+  return message.req?.method === 'HEAD' || status < 200 || status === 204 || status === 304
+}
+
 export class OutgoingMessage extends Stream {
   _fields = new Map()
   _trailers = []
@@ -274,12 +293,20 @@ export class OutgoingMessage extends Stream {
   #socket = null
   #queue
   #release
+  #checkedBytes = 0
+  #declaredLength
+  #transferEncoding
 
   constructor(options) {
     super(options)
     this.writable = true
     this.destroyed = false
     this.finished = false
+    this.strictContentLength = false
+    this.chunkedEncoding = false
+    this.shouldKeepAlive = true
+    this.useChunkedEncodingByDefault = true
+    this.sendDate = false
     this.#queue = new Stream.Writable({
       autoDestroy: options?.autoDestroy,
       highWaterMark: options?.highWaterMark,
@@ -338,14 +365,33 @@ export class OutgoingMessage extends Stream {
       if (!this.destroyed) socket.write(data, done)
     })
   }
+  // 在放入 Writable 队列前同步核对。失败的分块不占用已提交字节数，调用方仍可补齐响应。
+  #checkLength(data, encoding, ending) {
+    if (!this.strictContentLength || this.finished || this.destroyed || bodyless(this)) return
+    const size = typeof data === 'string' ? Buffer.byteLength(data, typeof encoding === 'string' ? encoding : undefined)
+      : data?.byteLength ?? 0
+    const total = this.#checkedBytes + size
+    const length = this.#declaredLength ?? this.getHeader('content-length')
+    if (length !== undefined && !this.chunkedEncoding && !this.#transferEncoding && !this.hasHeader('transfer-encoding')) {
+      const expected = Number(length)
+      if (ending ? total !== expected : this.headersSent && total > expected) {
+        if (!this.headersSent) this._markHeadersSent()
+        throw new ContentLengthMismatch("Response body's content-length of " + total +
+          ' byte(s) does not match the content-length of ' + expected + ' byte(s) set in header')
+      }
+    }
+    this.#checkedBytes = total
+  }
   write(data, encoding, callback) {
     checkChunk(data)
     if (!this._write && !this.destroyed && !this.finished) this._implicitHeader()
+    this.#checkLength(data, encoding, false)
     return this.#queue.write(data, encoding, callback)
   }
   end(data, encoding, callback) {
     if (data && typeof data !== 'function') checkChunk(data)
     if (!this._final && !this.finished) this._implicitHeader()
+    this.#checkLength(data, encoding, true)
     this.finished = true
     this.#queue.end(data || undefined, encoding, callback)
     return this
@@ -382,7 +428,15 @@ export class OutgoingMessage extends Stream {
   get headersSent() {
     return this.#sent
   }
-  _markHeadersSent() {
+  _markHeadersSent(length, transfer) {
+    if (this.#sent) return
+    this.#declaredLength = length ?? this.getHeader('content-length')
+    this.#transferEncoding = transfer ?? this.getHeader('transfer-encoding')
+    if (!bodyless(this)) {
+      this.chunkedEncoding = this.#transferEncoding !== undefined
+        ? /\bchunked\b/i.test(this.#transferEncoding)
+        : !this.finished && this.#declaredLength === undefined && this.useChunkedEncodingByDefault
+    }
     this.#sent = true
   }
   get socket() {
@@ -512,20 +566,28 @@ export function trailerFrame(fields) {
   return Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1')
 }
 
+const responseOwners = new WeakMap()
+const closingServers = new WeakSet()
+
 class ServerResponse extends OutgoingMessage {
   #chunks = []
   #information = []
   #size = 0
   #flushed = false
-  #chunked = false
   #noBody = false
   #expected
   #directHeaders
+  #persistent = false
 
   constructor(request, options) {
     super(options)
     this.req = request
     this.sendDate = true
+    this.maxRequestsOnConnectionReached = false
+    if (request?.httpVersionMajor < 1 || request?.httpVersionMinor < 1) {
+      this.useChunkedEncodingByDefault = /\bchunked\b/i.test(request.headers?.te)
+      this.shouldKeepAlive = false
+    }
   }
 
   assignSocket(socket) {
@@ -637,7 +699,9 @@ class ServerResponse extends OutgoingMessage {
     } else {
       for (const [name, value] of Object.entries(headers ?? {})) this.setHeader(name, value)
     }
-    this._markHeadersSent()
+    const length = this.#directHeaders?.find(([name]) => name.toLowerCase() === 'content-length')
+    const transfer = this.#directHeaders?.find(([name]) => name.toLowerCase() === 'transfer-encoding')
+    this._markHeadersSent(length?.[1], transfer?.[1])
     return this
   }
 
@@ -649,7 +713,7 @@ class ServerResponse extends OutgoingMessage {
     if (this.#flushed) {
       if (this.#size > this.#expected) return done(new Error('Response exceeds Content-Length'))
       if (!chunk.length || this.#noBody) return done()
-      this.socket.write(this.#chunked ? chunkFrame(chunk) : chunk, done)
+      this.socket.write(this.chunkedEncoding ? chunkFrame(chunk) : chunk, done)
       return
     }
     this.#chunks.push(Buffer.from(chunk))
@@ -665,7 +729,7 @@ class ServerResponse extends OutgoingMessage {
     this.#writeHeaders(true)
     if (!this.#noBody) {
       for (const part of this.#chunks) {
-        if (part.length) this.socket.write(this.#chunked ? chunkFrame(part) : part)
+        if (part.length) this.socket.write(this.chunkedEncoding ? chunkFrame(part) : part)
       }
     }
     this.#chunks = []
@@ -685,28 +749,45 @@ class ServerResponse extends OutgoingMessage {
     let date = fields.has('date')
     for (const [name, value] of this.#directHeaders ?? []) {
       const key = name.toLowerCase()
-      if (key === 'connection' || key === 'transfer-encoding') continue
+      if (key === 'connection') {
+        fields.set(key, value)
+        continue
+      }
+      if (key === 'transfer-encoding') continue
       if (key === 'content-length') fields.set(key, value)
       else {
         if (key === 'date') date = true
         lines.push(name + ': ' + value)
       }
     }
-    fields.set('connection', 'close')
     fields.delete('transfer-encoding')
-    if (empty) fields.delete('content-length')
-    else if (early && !head) {
+    // 只写报头的响应保留应用明确给出的长度，不用已丢弃的正文推断长度。
+    if ((early || this.chunkedEncoding) && !this.#noBody) {
       if (fields.has('content-length')) {
         const header = String(fields.get('content-length'))
         if (!/^\d+$/.test(header) || this.#size > Number(header)) {
           throw new RangeError('Invalid response length')
         }
         this.#expected = Number(header)
-      } else {
-        this.#chunked = true
+        this.chunkedEncoding = false
+      } else if (this.chunkedEncoding || this.useChunkedEncodingByDefault) {
+        this.chunkedEncoding = true
         fields.set('transfer-encoding', 'chunked')
+      } else this.shouldKeepAlive = false
+    } else if (!this.#noBody) fields.set('content-length', this.#size)
+    const server = responseOwners.get(this)
+    if (/\bclose\b/i.test(fields.get('connection')) || this.socket.readableEnded || closingServers.has(server)) {
+      this.shouldKeepAlive = false
+    }
+    this.#persistent = !!server && this.shouldKeepAlive
+    if (this.#persistent && !this.maxRequestsOnConnectionReached) {
+      fields.set('connection', 'keep-alive')
+      if (server.keepAliveTimeout > 0 && !fields.has('keep-alive')) {
+        const maximum = server.maxRequestsPerSocket
+        fields.set('keep-alive', 'timeout=' + Math.floor(server.keepAliveTimeout / 1000) +
+          (maximum > 0 ? ', max=' + maximum : ''))
       }
-    } else if (!head || !fields.has('content-length')) fields.set('content-length', this.#size)
+    } else fields.set('connection', 'close')
     if (this.sendDate && !date) fields.set('date', new Date().toUTCString())
     for (const [name, value] of fields) {
       for (const part of Array.isArray(value) ? value : [value]) {
@@ -728,18 +809,22 @@ class ServerResponse extends OutgoingMessage {
       return
     }
     try {
-      if (this._trailers.length) this._implicitHeader()
+      if (this.chunkedEncoding || this._trailers.length) this._implicitHeader()
       const buffered = !this.#flushed
       if (buffered) this.#writeHeaders(false)
       if (this.#expected !== undefined && this.#expected !== this.#size) {
         throw Object.assign(new Error('Response length mismatch'), { code: 'ERR_HTTP_CONTENT_LENGTH_MISMATCH' })
       }
-      if (this._trailers.length && !this.#chunked) {
+      if (this._trailers.length && !this.chunkedEncoding) {
         throw Object.assign(new Error('Trailers require chunked encoding'), { code: 'ERR_HTTP_TRAILER_INVALID' })
       }
-      const body = this.#chunked ? trailerFrame(this._trailers)
+      const body = this.chunkedEncoding ? trailerFrame(this._trailers)
         : buffered && !this.#noBody ? Buffer.concat(this.#chunks) : undefined
       const socket = this.socket
+      if (this.#persistent) {
+        socket.write(body ?? Buffer.alloc(0), done)
+        return
+      }
       socket.end(body, error => {
         done(error)
         socket.destroy()
@@ -773,20 +858,72 @@ const upgraded = new WeakSet()
 
 function handleConnection(server, socket) {
   const parser = idle.pop() ?? new HTTPParser(HTTPParser.REQUEST)
-  const timeout = server.requestTimeout ? setTimeout(() => socket.destroy(), server.requestTimeout) : undefined
-  const headerTimeout = server.headersTimeout ? setTimeout(() => socket.destroy(), server.headersTimeout) : undefined
-  if (server.timeout) socket.setTimeout(server.timeout, () => {
+  const maximum = server.maxHeadersCount
+  const pending = []
+  const outstanding = new Set()
+  let requests = 0
+  let timeout
+  let headerTimeout
+  let current
+  let idleTimeout = false
+  let handoff
+  let rest
+  let request
+  let upgrade
+  let lastRequest = false
+  let received
+  let previousBytes
+  let done = false
+  function begin() {
+    done = false
+    received = 0
+    request = undefined
+    parser.headerSize = 0
+    parser.maxHeaderSize = server.maxHeaderSize || maxHeaders
+    if (idleTimeout) {
+      idleTimeout = false
+      socket.setTimeout?.(server.timeout)
+    }
+    if (server.requestTimeout) timeout = setTimeout(() => socket.destroy(), server.requestTimeout)
+    if (server.headersTimeout) headerTimeout = setTimeout(() => socket.destroy(), server.headersTimeout)
+  }
+  function waitForNext() {
+    if (!done || current || upgrade || socket.destroyed || socket.writableEnded) return
+    processing.delete(socket)
+    if (closingServers.has(server) || socket.readableEnded) {
+      socket.end()
+      return
+    }
+    if (server.keepAliveTimeout > 0 && socket.setTimeout) {
+      idleTimeout = true
+      socket.setTimeout(server.keepAliveTimeout + server.keepAliveTimeoutBuffer)
+    }
+  }
+  function onTimeout() {
     if (!server.emit('timeout', socket)) socket.destroy()
-  })
+  }
+  begin()
+  if (server.timeout) socket.setTimeout?.(server.timeout)
+  socket.on('timeout', onTimeout)
   socket.once('close', () => {
     clearTimeout(timeout)
     clearTimeout(headerTimeout)
+    socket.off('timeout', onTimeout)
+    // 同一连接上的较早请求也可能仍在等待响应或消费正文，不能只取消最后解析的一条。
+    if (request && !request.complete) outstanding.add(request)
+    for (const incoming of outstanding) {
+      if (!incoming.destroyed) incoming.destroy(Object.assign(new Error('aborted'), { code: 'ECONNRESET' }))
+    }
+    outstanding.clear()
     const response = socket._httpMessage
     if (response && !response.finished) response.destroy()
+    for (const queued of pending) queued.destroy()
+    pending.length = 0
     done = true
     if (idle.length >= maxIdle || parser.hadError) return
     // 不在池中保留上个请求的对象、缓冲区或回调。
     delete parser.consumeLine
+    delete parser.reinitialize
     delete parser[HTTPParser.kOnHeaders]
     delete parser[HTTPParser.kOnHeadersComplete]
     delete parser[HTTPParser.kOnBody]
@@ -799,18 +936,24 @@ function handleConnection(server, socket) {
   const onEnd = () => {
     // 请求体读完后客户端仍可能中止流式响应。默认结束写端，显式允许半关闭时留给应用继续写。
     if (!done) {
-      request?.destroy()
-      socket.destroy()
-    } else if (!server.httpAllowHalfOpen && !socket.writableEnded) socket.end()
+      if (!received) return socket.destroy()
+      const error = Object.assign(new Error('Parse Error'), {
+        code: 'HPE_INVALID_EOF_STATE', reason: 'Invalid EOF state', bytesParsed: 0,
+      })
+      if (server.emit('clientError', error, socket)) return
+      if (socket.writable && !current?.headersSent) {
+        socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n', () => socket.destroy())
+      } else socket.destroy()
+    } else if ((!current || !server.httpAllowHalfOpen) && !socket.writableEnded) socket.end()
   }
   socket.on('error', onError)
   socket.once('end', onEnd)
-  let request
-  let upgrade
-  let received = 0
-  let previousBytes = 0
-  let done = false
-  parser.maxHeaderSize = server.maxHeaderSize || maxHeaders
+  // http-parser-js 在本条消息完成时先重置，再把本次 execute 的总长度计入下一条报头。
+  // 抵消已消费的正文与待重投的后续帧。每条请求的报头仍由 begin 和完整报头回调独立校验。
+  parser.reinitialize = function (type) {
+    this.initialize(type)
+    this.headerSize = -this.offset
+  }
   const readLine = parser.consumeLine
   parser.consumeLine = function () {
     const line = readLine.call(this)
@@ -825,6 +968,7 @@ function handleConnection(server, socket) {
     if (previousBytes + parser.offset > parser.maxHeaderSize) {
       throw Object.assign(new Error('Request headers too large'), { code: 'HPE_HEADER_OVERFLOW' })
     }
+    checkHeaderCount(info.headers, maximum)
     request = new IncomingMessage(socket, info, server.joinDuplicateHeaders)
     processing.add(socket)
     const tunnel = request.method === 'CONNECT'
@@ -836,8 +980,40 @@ function handleConnection(server, socket) {
       return 2
     }
     const response = new ServerResponse(request)
-    response.assignSocket(socket)
+    const incoming = request
+    outstanding.add(incoming)
+    responseOwners.set(response, server)
+    response.shouldKeepAlive = !!info.shouldKeepAlive
+    lastRequest = !info.shouldKeepAlive
+    // 先让业务处理后续完整请求，写端严格串行交付，同一连接不能交错不同响应的字节。
+    if (current) pending.push(response)
+    else {
+      current = response
+      response.assignSocket(socket)
+    }
+    response.once('finish', () => {
+      outstanding.delete(incoming)
+      if (current !== response || socket.destroyed) return
+      response.detachSocket(socket)
+      if (!incoming.readableEnded && !incoming.readableDidRead) incoming.resume()
+      current = pending.shift()
+      if (socket.writableEnded) return
+      if (current) current.assignSocket(socket)
+      else if (handoff) handoff()
+      else waitForNext()
+    })
     response.on('error', () => socket.destroy())
+    const limit = server.maxRequestsPerSocket
+    if (request.httpVersion === '1.1' && typeof limit === 'number' && limit > 0) {
+      requests++
+      response.maxRequestsOnConnectionReached = requests >= limit
+      if (requests > limit) {
+        server.emit('dropRequest', request, socket)
+        response.writeHead(503)
+        response.end()
+        return
+      }
+    }
     if (request.headers.expect?.toLowerCase() === '100-continue') {
       if (server.emit('checkContinue', request, response)) return
       response.writeContinue()
@@ -845,6 +1021,7 @@ function handleConnection(server, socket) {
     server.emit('request', request, response)
   }
   parser[HTTPParser.kOnHeaders] = headers => {
+    checkHeaderCount(headers, maximum)
     request.rawTrailers = [...headers]
     addHttpFields(request.rawTrailers, request.trailers, server.joinDuplicateHeaders)
   }
@@ -857,30 +1034,63 @@ function handleConnection(server, socket) {
     request.complete = true
     request.push(null)
     if (upgrade) return
-    // 不把同一数据块内剩余的字节解析成第二个请求。
+    // 只在完整报文结束后交回剩余字节；下一段重新计算报头大小和请求超时。
+    if (parser.offset < parser.end) rest = parser.chunk.subarray(parser.offset, parser.end)
     parser.offset = parser.end
+    waitForNext()
   }
   function onData(chunk) {
-    if (done) return
+    if (socket.destroyed) return
+    const size = chunk.length
     try {
-      previousBytes = received
-      received += chunk.length
-      const result = parser.execute(chunk)
-      if (result instanceof Error) throw result
-      if (upgrade) {
-        // 剩余字节可能已包含第一帧。交由协议使用者读取，不能再送入 HTTP 解析器。
-        socket.off('data', onData)
-        socket.off('error', onError)
-        socket.off('end', onEnd)
-        socket.readableFlowing = null
-        upgraded.add(socket)
-        if (!server.emit(upgrade, request, socket, chunk.subarray(result))) socket.destroy()
-      }
+      do {
+        // 连接关闭意图在完整请求结束后生效，不等待响应写完。允许尾部空行。
+        if (done && lastRequest) {
+          const next = chunk.findIndex(byte => byte !== 13 && byte !== 10)
+          if (next < 0) return
+          const reason = 'Data after `Connection: close`'
+          throw Object.assign(new Error('Parse Error: ' + reason), {
+            code: 'HPE_CLOSED_CONNECTION', reason, bytesParsed: size - chunk.length + next + 1,
+          })
+        }
+        if (socket.writableEnded) return
+        if (done) begin()
+        processing.add(socket)
+        previousBytes = received
+        received += chunk.length
+        const result = parser.execute(chunk)
+        if (result instanceof Error) throw result
+        if (upgrade) {
+          // 获得首帧后立即停止 HTTP 解析。若前一条响应尚未写完，等写端释放再移交套接字。
+          const head = chunk.subarray(result)
+          socket.off('data', onData)
+          socket.pause()
+          handoff = () => {
+            socket.off('error', onError)
+            socket.off('end', onEnd)
+            socket.off('timeout', onTimeout)
+            socket.readableFlowing = null
+            upgraded.add(socket)
+            if (!server.emit(upgrade, request, socket, head)) socket.destroy()
+          }
+          if (!current) handoff()
+          return
+        }
+        chunk = rest
+        rest = undefined
+      } while (chunk && !socket.destroyed)
     } catch (error) {
       done = true
-      if (request) request.destroy()
+      socket.off('data', onData)
+      if (request && !request.complete) request.destroy()
       if (error.message === 'max header size exceeded') error.code = 'HPE_HEADER_OVERFLOW'
+      // 已经提交最后一条响应时，宿主写入仍可能在途。先交付正文，再允许错误处理器关闭连接。
+      if (error.code === 'HPE_CLOSED_CONNECTION' && socket.writableEnded && !socket.writableFinished) {
+        socket.once('finish', () => server.emit('clientError', error, socket))
+        return
+      }
       if (server.emit('clientError', error, socket)) return
+      if (!socket.writable || current?.headersSent) return socket.destroy()
       const status = error.code === 'HPE_HEADER_OVERFLOW' ? 431 : 400
       socket.end('HTTP/1.1 ' + status + ' ' + STATUS_CODES[status] + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
         () => socket.destroy())
@@ -903,18 +1113,23 @@ export function httpServer(base, secure) {
         this.shouldUpgradeCallback = settings.shouldUpgradeCallback
       }
       this.maxHeaderSize = httpInteger('maxHeaderSize', settings.maxHeaderSize)
+      this.maxHeadersCount = null
       this.requestTimeout = httpInteger('requestTimeout', settings.requestTimeout) ?? 300000
       this.headersTimeout = httpInteger('headersTimeout', settings.headersTimeout) ?? Math.min(60000, this.requestTimeout)
       if (this.requestTimeout > 0 && this.headersTimeout > this.requestTimeout) {
         throw Object.assign(new RangeError('headersTimeout exceeds requestTimeout'), { code: 'ERR_OUT_OF_RANGE' })
       }
       this.keepAliveTimeout = httpInteger('keepAliveTimeout', settings.keepAliveTimeout) ?? 5000
+      this.keepAliveTimeoutBuffer = httpInteger('keepAliveTimeoutBuffer', settings.keepAliveTimeoutBuffer) ?? 1000
+      this.maxRequestsPerSocket = 0
       this.timeout = 0
+      this.on('listening', () => closingServers.delete(this))
       if (handler) this.on('request', handler)
       this.on(secure ? 'secureConnection' : 'connection', socket => handleConnection(this, socket))
     }
 
     close(...args) {
+      closingServers.add(this)
       this.closeIdleConnections()
       return super.close(...args)
     }

@@ -2,7 +2,9 @@ import EventEmitter from './events'
 import { addAbortListener } from './event-target'
 import { enumerableMethods } from './server'
 import { constructorNames } from './properties'
-import { IncomingMessage, OutgoingMessage, addHttpFields, httpInteger, maxHeaders, validateHeaderName } from './http-server'
+import {
+  IncomingMessage, OutgoingMessage, addHttpFields, checkHeaderCount, httpInteger, maxHeaders, validateHeaderName,
+} from './http-server'
 import { proxyOption } from './proxy'
 import { createFetch, httpFields, socketOptions, transportOptions } from './fetch'
 import { tlsPolicy } from './tls-context'
@@ -423,6 +425,8 @@ export function httpClients(hostRequest, secureServer) {
       }
       validateHeaderName(options.method || 'GET', 'Method')
       this.method = (options.method || 'GET').toUpperCase()
+      this.useChunkedEncodingByDefault = !['GET', 'HEAD', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT'].includes(this.method)
+      this.maxHeadersCount = null
       if (options.joinDuplicateHeaders !== undefined && typeof options.joinDuplicateHeaders !== 'boolean') {
         throw Object.assign(new TypeError('Expected joinDuplicateHeaders to be a boolean'), { code: 'ERR_INVALID_ARG_TYPE' })
       }
@@ -647,7 +651,8 @@ export function httpClients(hostRequest, secureServer) {
 
     _write(chunk, encoding, done) {
       this._markHeadersSent()
-      if (this.#writer || (!this.finished && this.method !== 'GET' && this.method !== 'HEAD')) {
+      if (this.#writer || (!this.finished && (this.useChunkedEncodingByDefault ||
+          this.hasHeader('content-length') || this.hasHeader('transfer-encoding')))) {
         this.#startUpload()
         this.#writer.write(Buffer.from(chunk)).then(() => {
           this.#activity()
@@ -688,9 +693,11 @@ export function httpClients(hostRequest, secureServer) {
       }
       const agent = sessionIds.get(this.agent)
       const policy = agent ? { ...this.#tls, agent, maxCachedSessions: this.agent.maxCachedSessions } : this.#tls
+      const headers = this.getHeaders()
+      if (this.sendDate && !this.hasHeader('date')) headers.date = new Date().toUTCString()
       const result = await fetch(this.#url, {
         method: this.method,
-        headers: this.getHeaders(),
+        headers,
         body,
         duplex: 'half',
         signal: this.#controller.signal,
@@ -700,6 +707,12 @@ export function httpClients(hostRequest, secureServer) {
       })
       const response = new IncomingMessage(null)
       const fields = result[httpFields]
+      try {
+        checkHeaderCount(fields.headers, this.maxHeadersCount)
+      } catch (error) {
+        await result.body?.cancel(error).catch(() => {})
+        throw error
+      }
       response.rawHeaders = fields.headers
       addHttpFields(response.rawHeaders, response.headers, this.joinDuplicateHeaders)
       response.httpVersion = fields.version
@@ -720,6 +733,7 @@ export function httpClients(hostRequest, secureServer) {
             response.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
             return
           }
+          checkHeaderCount(fields.trailers, this.maxHeadersCount)
           response.rawTrailers = fields.trailers
           addHttpFields(response.rawTrailers, response.trailers, this.joinDuplicateHeaders)
           response.complete = true

@@ -220,6 +220,8 @@ class Server extends readline.Interface {
     this.allowBlockingCompletions = !!options.allowBlockingCompletions
     this.breakEvalOnSigint = false
     this.editorMode = false
+    this.last = undefined
+    this.lastError = undefined
     this.replMode = options.replMode || REPL_MODE_SLOPPY
     this.eval = options.eval ?? evaluate
     this.writer = options.writer || repl.writer

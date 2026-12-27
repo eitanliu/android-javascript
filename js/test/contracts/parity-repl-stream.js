@@ -41,6 +41,10 @@ try {
     writer: value => '<' + value + '>',
   })
   const { server, input, output } = custom
+  for (const field of ['last', 'lastError']) {
+    assert.equal(Object.hasOwn(server, field), true)
+    assert.equal(server[field], undefined)
+  }
   assert.ok(server instanceof Interface)
   assert.ok(server instanceof repl.REPLServer)
   assert.equal(server.context, globalThis)
