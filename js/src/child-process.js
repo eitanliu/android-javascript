@@ -410,15 +410,33 @@ export function forkScript(modulePath, args, options, clusterId, enabled = true)
   return child
 }
 
+// 子进程及其标准管道各自占用一个事件循环引用。unref 不关闭管道，重新 ref 后仍能读写。
+function pipeReference(stream) {
+  const reference = new ResourceReference('PipeWrap')
+  reference.start()
+  stream.once('close', () => reference.stop())
+  Object.defineProperties(stream, {
+    ref: { configurable: true, writable: true, value: function ref() {
+      reference.ref()
+      return this
+    } },
+    unref: { configurable: true, writable: true, value: function unref() {
+      reference.unref()
+      return this
+    } },
+  })
+  return stream
+}
+
 function inputStream(call) {
-  return new Writable({
+  return pipeReference(new Writable({
     write(chunk, encoding, done) {
       call('stdin', chunk.toString('base64')).then(() => done(), done)
     },
     final(done) {
       call('stdin', null).then(() => done(), done)
     },
-  })
+  }))
 }
 
 // 标准流恢复后要在下一轮定时器之前读出已缓冲的数据。浏览器流的默认 nextTick 使用定时器，
@@ -446,7 +464,7 @@ class ChildOutput extends Readable {
 
 function outputStream(child, call, channel) {
   // 每次 _read 只取一块。消费方暂停时让系统管道施加背压。
-  return new ChildOutput({
+  return pipeReference(new ChildOutput({
     read() {
       call(channel).then(data => {
         if (this.destroyed) return
@@ -457,7 +475,7 @@ function outputStream(child, call, channel) {
         else this.destroy(error)
       })
     },
-  })
+  }))
 }
 
 function finished(stream) {
@@ -531,7 +549,8 @@ class ChildProcess extends EventEmitter {
     const call = this.#call = async (operation, ...params) => {
       await started
       const task = port('child', [operation, launch.id, ...params])
-      if (ipc && (operation === 'ipcReceive' || operation === 'wait')) task.unref()
+      // 等待退出和阻塞读取由进程与管道本身保活，端口调用不再额外持有引用。
+      if (['ipcReceive', 'wait', 'stdout', 'stderr'].includes(operation)) task.unref()
       return task.promise
     }
     this.spawnfile = file

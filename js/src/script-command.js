@@ -32,7 +32,7 @@ export async function startCommand(request, loader, host) {
   Object.assign(console, new Console(stdout, stderr))
   process.env = Object.assign(Object.create(null), env)
   const directory = path.resolve('/', cwd)
-  process.cwd = () => directory
+  request.commandDirectory(directory)
   const failure = Promise.withResolvers()
   uncaught.onFatal = failure.reject
   let channel

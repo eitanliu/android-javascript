@@ -113,10 +113,11 @@ function directoryEntries(fs) {
   fs.Dirent.prototype.constructor = fs.Dirent
 }
 
-export function memoryVolume(heapBytes = 0, owner, mounted) {
+export function memoryVolume(heapBytes = 0, owner, request) {
   const { Volume, createFsFromVolume } = require('memfs')
   let cwd = '/'
   process.cwd = () => cwd
+  request.commandDirectory = value => { cwd = value }
   // 默认卷独立于宿主。显式选择应用身份时，目录遍历和节点自身的权限检查使用同一组有效 ID。
   const ids = owner && { getuid: () => owner.euid, getgid: () => owner.egid }
   const checks = {}
@@ -149,7 +150,7 @@ export function memoryVolume(heapBytes = 0, owner, mounted) {
     if (mkdirp(filename, mode) !== undefined) return first
   }
   const volume = new Volume(store)
-  volume.mounted = mounted
+  volume.mounted = request.volume
   bindWasiVolume(store)
   const fs = createFsFromVolume(volume)
   stores.set(fs, store)

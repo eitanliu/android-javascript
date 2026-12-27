@@ -159,7 +159,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const volumes = diskVolumes(request, system)
   const fs = system.memoryFileSystem
     ? memoryFiles(sources, system.heapBytes, system.moduleLinks, system.wasmFiles,
-      system.useProcessFileOwner && system.identity, request.volume)
+      system.useProcessFileOwner && system.identity, request)
     : fileSystem(request, system.fileRoot)
   if (process.chdir.length !== 1) Object.defineProperty(process.chdir, 'length', { value: 1 })
   const moduleData = installModuleData(fs, request, system)

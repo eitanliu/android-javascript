@@ -56,9 +56,9 @@ export function rawPath(value) {
   return value
 }
 
-export function memoryFiles(sources, heapBytes, links = {}, wasmFiles = [], owner, mounted) {
+export function memoryFiles(sources, heapBytes, links = {}, wasmFiles = [], owner, request) {
   // 仅选择内存模式时创建虚拟卷，不调用宿主文件端口。
-  const fs = memoryVolume(heapBytes, owner, mounted)
+  const fs = memoryVolume(heapBytes, owner, request)
   installFileBlobs(fs, value => {
     const file = rawPath(value)
     if (!file) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT', path: file })
@@ -132,6 +132,7 @@ export function fileSystem(request, root, mounted = false) {
   const views = request.fileViews = fileViews()
   let cwd = '/'
   process.cwd = () => cwd
+  if (!mounted) request.commandDirectory = value => { cwd = value }
   // 只剥离完整的授权根前缀，余下的路径仍由宿主解析与授权。模块和逻辑工作目录保持原来的命名。
   function virtual(name) {
     if (!root) return name
@@ -394,7 +395,7 @@ export function fileSystem(request, root, mounted = false) {
       const target = filename(folder)
       const stat = await promises.stat(target)
       if (!stat.isDirectory()) throw Object.assign(new Error('Not a directory'), { code: 'ENOTDIR' })
-      await promises.access(target, fs.X_OK)
+      await promises.access(target, fs.constants.X_OK)
       cwd = path.resolve('/', target)
     } catch (error) {
       throw Object.assign(error, { syscall: 'chdir', path: cwd, dest: folder })

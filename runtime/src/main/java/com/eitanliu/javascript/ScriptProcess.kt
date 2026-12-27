@@ -21,6 +21,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -29,6 +30,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * 子会话不继承真实目录、网络或再启动命令的授权。标准流的管道与忽略模式沿用原请求。
  * memoryFileSystem 为子会话创建独立内存卷，命令结束后释放。宿主可用 fileAccess 和 fileMount 或 fileMounts 另行授权目录。
  * networkAccess 单独指定子会话可请求的 HTTP 来源，请求随子会话结束释放。
+ * projectDirectory 在启动时从实盘装入项目，取代 modules，导入失败以非零状态退出。
+ * childProcessAccess 只授权本次脚本再启动命令，默认关闭。取消脚本会回收它启动的命令。
  * ipc 默认禁用。仅当宿主逐条批准含 ipc 的请求并显式设为 true，才开放本次父子会话间的消息通道。
  * 通道只承载编码后的字符串，不能移交系统句柄。断开时保留已入队消息，取消父会话时丢弃积压消息。
  */
@@ -43,6 +46,8 @@ data class ScriptCommand(
     val fileMount: String? = null,
     val fileMounts: Map<String, NodeDirectory> = emptyMap(),
     val networkAccess: NetworkAccess? = null,
+    val projectDirectory: File? = null,
+    val childProcessAccess: ChildProcessAccess? = null,
 )
 
 /** 由 JavaScriptRuntime.scriptProcesses 绑定到当前运行库，系统命令仍需分别授权。 */
@@ -144,12 +149,13 @@ class ScriptProcess(
                 }
             }
             val options = SessionOptions(
-                modules = command.modules,
+                modules = command.projectDirectory?.let { NodeProject.load(it) } ?: command.modules,
                 memoryFileSystem = command.memoryFileSystem,
                 fileAccess = command.fileAccess,
                 fileMount = command.fileMount,
                 fileMounts = command.fileMounts,
                 networkAccess = command.networkAccess,
+                childProcessAccess = command.childProcessAccess,
                 heapBytes = heapBytes(args),
                 functions = mapOf<String, HostFunction>(
                     "command" to { spec },

@@ -28,7 +28,11 @@
 
 `child.pid` 是当前会话的逻辑编号。Android 14 起可通过 `allowSystemPid(request)` 为某条已批准的命令额外接受其直接子进程自报的正 PID。[process.kill](https://nodejs.org/docs/latest-v24.x/api/process.html#processkillpid-signal) 根据本会话的存活句柄发信号，编号冲突时拒绝，进程退出后撤销系统 PID 别名。使用 `detached: true` 时，如果组长已退出而后代仍持有管道，`process.kill(-child.pid, signal)` 仍可终止该组，直至 `close` 释放逻辑编号。此时 `child.kill()` 返回 false，组长原退出码不变。系统进程组与信号退出状态均需要 Android 14。较早系统的 ProcessBuilder 只能请求终止直接子进程，不能保证实际信号或进程组行为。
 
-使用 `runtime.scriptProcesses` 可由宿主检查请求并返回 [ScriptCommand](../runtime/src/main/java/com/eitanliu/javascript/ScriptProcess.kt)，在独立的系统 JavaScriptEngine 会话运行项目入口或 `-e` 脚本。仅注入核准的模块、参数、逻辑目录和环境，支持 `--import`、`--max-heap-size` 和标准流。父会话的目录、网络、宿主函数与命令授权不会传给子脚本。可单独为 `ScriptCommand` 设置 `memoryFileSystem` 创建临时卷，用 `fileAccess` 和 `fileMount` 或 `fileMounts` 挂载另行授权的目录。出站 HTTP 需要另外指定 `networkAccess`。普通脚本命令被拒绝后才检查可选的系统命令授权。
+使用 `runtime.scriptProcesses` 可由宿主检查请求并返回 [ScriptCommand](../runtime/src/main/java/com/eitanliu/javascript/ScriptProcess.kt)，在独立的系统 JavaScriptEngine 会话运行项目入口或 `-e` 脚本。仅注入核准的模块、参数、逻辑目录和环境，支持 `--import`、`--max-heap-size` 和标准流。父会话的目录、网络、宿主函数与命令授权不会传给子脚本。可单独为 `ScriptCommand` 设置 `memoryFileSystem` 创建临时卷，用 `fileAccess` 和 `fileMount` 或 `fileMounts` 挂载另行授权的目录。出站 HTTP 需要另外指定 `networkAccess`。`childProcessAccess` 可单独授权子脚本继续启动命令。普通脚本命令被拒绝后才检查可选的系统命令授权。
+
+[NodeCommands](../runtime/src/main/java/com/eitanliu/javascript/NodeCommands.kt) 将挂载路径和子进程的初始工作目录对应到实际文件夹。可信宿主可用 `val commands = NodeCommands(directory, "/work")`，再显式传入 `childProcessAccess = runtime.scriptProcesses(commands, commands::script)`。普通命令交给 Android 系统执行，`node`、`nodejs` 和 `process.execPath` 的脚本入口在启动时从授权项目加载。脚本相对文件操作与 `process.cwd()` 和 `process.chdir()` 使用同一个逻辑目录。三条标准管道可分别调用 `ref()` 和 `unref()`，引用状态不影响读写。
+
+系统命令拥有应用的文件和网络权限，指定工作目录只决定初始位置。此授权不会给设备安装桌面 Node、npm、GNU Bash 或其他外部程序。系统 Shell 内部查找的命令仍以设备实际安装为准。子脚本只获准执行宿主选定的代码，不能直接取得父进程的 IPC 或额外命令权限。
 
 `child_process.fork` 和 `cluster.fork` 需要第四个标准流为 `ipc`，且宿主逐条核准入口、参数、环境、`serialization` 和 `clusterId`，明确返回 `ScriptCommand(ipc = true, ...)`。未获准的 IPC 不会回退为系统命令。父子会话支持 JSON 和 `advanced` 数据传递、双向消息、主动断开和退出清理。高级序列化受当前 V8 序列化子集限制。集群编号只在当前父会话内有效，不共享监听句柄。
 
