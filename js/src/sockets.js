@@ -253,7 +253,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       if (options.noDelay !== undefined) this.setNoDelay(options.noDelay)
       if (options.keepAlive !== undefined) this.setKeepAlive(options.keepAlive)
       const timeout = Math.max(10, options.autoSelectFamilyAttemptTimeout ?? familyDefaults.getDefaultAutoSelectFamilyAttemptTimeout())
-      const connect = addresses => {
+      const connect = candidates => {
         if (this.destroyed) throw Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_CLOSED' })
         if (options.path != null) return call('pipeConnect', options.path)
         const { family, all } = resolver
@@ -261,17 +261,18 @@ export function socketModules(request, system, channel = 'socket', pipes) {
           policy.session = offered.get(this)
           offered.delete(this)
         }
-        const attempts = connectionAttempts(this, host, Number(port), !addresses && !isIP(host))
+        const attempts = connectionAttempts(this, host, Number(port), !candidates && !isIP(host))
         const parameters = this.#bound ? ['connectBound', this.#bound.id, host, Number(port), family]
           : ['connect', host, Number(port), this.encrypted ? 'TLS' : 'TCP', family, all ? timeout : 0, policy, servername]
-        if (addresses) parameters.push(addresses)
+        if (candidates) parameters.push(candidates.addresses)
+        if (candidates?.families) parameters.push(candidates.families)
         this.#opening = request(channel, parameters, undefined, attempts.progress)
         return this.#opening.promise.catch(attempts.reject)
       }
       // 原生连接发起后到实际握手前仍能同步调用 setSession。
       const endConnect = options.path == null && !this.encrypted ? beginTiming('net', 'connect') : undefined
-      const addresses = resolver && resolver.resolve?.(this)
-      this.pendingConnection = addresses ? addresses.then(connect) : this.encrypted ? Promise.resolve().then(connect) : connect()
+      const candidates = resolver && resolver.resolve?.(this)
+      this.pendingConnection = candidates ? candidates.then(connect) : this.encrypted ? Promise.resolve().then(connect) : connect()
       this.pendingConnection.then(peer => {
         this.#opening = undefined
         this.connecting = false

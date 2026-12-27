@@ -113,7 +113,10 @@ function workerClass(request, enabled, environment, owner, variables) {
               this.#inspector.processCommand(data)
             }
             else if (event === 'stdout' || event === 'stderr') this.#stdio.accept(event, buffers)
-            else if (event === 'message') this.emit('message', unpackWorkerData(data, this.#shared, buffers))
+            else if (event === 'message') {
+              if (data.addressFlush) this.#shared.addresses.read(data)
+              else this.emit('message', unpackWorkerData(data, this.#shared, buffers))
+            }
             else if (event === 'error') {
               const error = typeof data === 'string' ? new Error(data) : unpackWorkerData(data, undefined, buffers)
               if (typeof data?.code === 'string' && error instanceof Error) error.code = data.code
@@ -322,7 +325,11 @@ export async function startWorker(worker, request, loader) {
     else await sessionBuiltin('node:module').runMain(worker.entry)
     await waitForIdle(request)
     const final = packWorkerData(null, [], upstream)
-    if (final.memory) await request('worker', ['flush', final]).promise
+    if (final.addresses) {
+      // 复用有序消息队列，在 exit 前合并最后一批规则，不触发父端的用户消息事件。
+      final.addressFlush = true
+      await request('worker', ['send', final]).promise
+    } else if (final.memory) await request('worker', ['flush', final]).promise
     return process.exitCode ?? 0
   }
   try {

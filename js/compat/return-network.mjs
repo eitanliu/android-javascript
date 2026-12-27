@@ -311,6 +311,24 @@ async function tcpFamily(require, capture, endpoint) {
       if (success) {
         const mark = capture('node:net.Socket', socket)
         mark('timeout', 'connecting', 'server', 'autoSelectFamilyAttemptedAddresses')
+      } else {
+        // 错误声明的地址族在实际拨号前失败。同一个数字地址配合正确地址族时仍要尝试。
+        const mixed = new Socket()
+        const rejected = []
+        mixed.on('connectionAttemptFailed', (ip, port, family, failure) => rejected.push([family, failure.code]))
+        const failed = require('node:events').once(mixed, 'error')
+        mixed.connect({
+          host: 'localhost', port, autoSelectFamily: true,
+          lookup(name, options, done) {
+            const incorrect = { address: '127.0.0.1', family: 6 }
+            process.nextTick(done, null, [incorrect, incorrect, candidates[1]])
+          },
+        })
+        const [error] = await failed
+        assert.ok(error instanceof AggregateError)
+        assert.deepEqual(rejected, [[6, 'EINVAL'], [4, 'ECONNREFUSED']])
+        assert.deepEqual(error.errors.map(item => item.code), ['EINVAL', 'ECONNREFUSED'])
+        assert.deepEqual(mixed.autoSelectFamilyAttemptedAddresses, Array(2).fill('127.0.0.1:' + port))
       }
     } finally {
       socket.destroy()

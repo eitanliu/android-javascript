@@ -560,6 +560,7 @@ class SessionSockets(
         val multiple: Boolean = false,
         val failure: Exception? = null,
         val timeout: Boolean = false,
+        val family: Int = if (address is Inet4Address) 4 else 6,
     ) {
         var skipped = false
             private set
@@ -571,6 +572,7 @@ class SessionSockets(
     }
 
     private class ConnectFailure(val error: IOException) : IOException(error)
+    private data class Candidate(val address: InetAddress, val family: Int)
 
     private fun destinations(
         endpoint: SocketEndpoint,
@@ -595,6 +597,7 @@ class SessionSockets(
         settings: JsonObject?,
         serverName: String?,
         candidates: JsonArray?,
+        declaredFamilies: JsonArray?,
         attempt: (suspend (ConnectionAttempt) -> Unit)?,
     ): JsonElement {
         if (!access.allows(endpoint)) throw SecurityException("Socket endpoint denied")
@@ -607,23 +610,37 @@ class SessionSockets(
         if (transport == Transport.UDP) {
             return connectAddress(id, endpoint, resolved.first(), 0, settings, tlsHost)
         }
+        if (declaredFamilies != null) require(candidates != null && declaredFamilies.size == resolved.size)
+        val entries = resolved.mapIndexed { index, address ->
+            val declared = declaredFamilies?.get(index)?.jsonPrimitive?.int ?: address.family
+            require(declared == 4 || declared == 6)
+            Candidate(address, declared)
+        }
         // 以解析器首条结果的地址族为先，去重后交替尝试，不改变已授权主机、端口和证书名称。
         val addresses = if (timeout > 0 && family == 0) {
-            val first = resolved.first().family
-            val (preferred, alternate) = resolved.distinct().partition { it.family == first }
+            val first = entries.first().family
+            val (preferred, alternate) = entries.distinct().partition { it.family == first }
             buildList {
                 for (index in 0 until maxOf(preferred.size, alternate.size)) {
                     preferred.getOrNull(index)?.let(::add)
                     alternate.getOrNull(index)?.let(::add)
                 }
             }
-        } else listOf(resolved.first())
+        } else listOf(entries.first())
         val multiple = addresses.size > 1
-        for ((index, address) in addresses.withIndex()) {
+        for ((index, entry) in addresses.withIndex()) {
+            val address = entry.address
             val last = index == addresses.lastIndex
-            val candidate = ConnectionAttempt(address, multiple)
+            val candidate = ConnectionAttempt(address, multiple, family = entry.family)
             attempt?.invoke(candidate)
             if (candidate.skipped) continue
+            // 自定义解析器报告了合法族号，但和数字地址不符。保留本轮顺序及参数，不能改用另一个地址族拨号。
+            if (entry.family != address.family) {
+                val failure = ErrnoException("connect", OsConstants.EINVAL)
+                attempt?.invoke(ConnectionAttempt(address, multiple, failure, family = entry.family))
+                if (last) throw failure
+                continue
+            }
             try {
                 return connectAddress(id, endpoint, address, if (last) 0 else timeout.coerceAtLeast(10), settings, tlsHost)
             } catch (failure: ConnectFailure) {
@@ -781,6 +798,7 @@ class SessionSockets(
                     args.getOrNull(6) as? JsonObject,
                     args.getOrNull(7)?.jsonPrimitive?.contentOrNull,
                     args.getOrNull(8) as? JsonArray,
+                    args.getOrNull(9) as? JsonArray,
                     attempt,
                 )
             }

@@ -1,4 +1,5 @@
 import { alternateCall } from './host-sync'
+import { WorkerAddresses, setAddressOwner } from './worker-addresses'
 
 // 每个 isolate 内使用原生 SharedArrayBuffer。只有通过 Worker 发送的缓冲区才登记宿主共享区。
 const records = new WeakMap()
@@ -59,6 +60,7 @@ function refresh([id, version, encoded]) {
 }
 
 export class SharedLink {
+  addresses = new WorkerAddresses()
   #members = new Map()
 
   #join(state) {
@@ -99,6 +101,7 @@ export class SharedLink {
     return this.#members.get(id).buffer
   }
   close(updates) {
+    this.addresses.clear()
     this.accept(updates)
     for (const state of this.#members.values()) {
       if (--state.references === 0) {
@@ -114,6 +117,7 @@ const atomicNames = ['load', 'store', 'exchange', 'compareExchange', 'add', 'sub
 const integerTypes = [Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array, BigInt64Array, BigUint64Array]
 
 export function installWorkerMemory(request, system) {
+  setAddressOwner(system.sessionId ?? system.worker?.threadId ?? 0)
   if (!system.workerThreads || typeof Atomics !== 'object') return
   owner = system.sessionId
   const native = Object.fromEntries(atomicNames.map(key => [key, Atomics[key]]))

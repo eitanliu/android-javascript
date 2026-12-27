@@ -2,6 +2,8 @@ import { checkCloneable, messageTransfers, structuredClone } from './transfer'
 import { isModule, moduleSource, restoreModule } from './wasm-modules'
 import { identify, isShared } from './worker-memory'
 import { MemoryBlob, MemoryFile, workerBlob } from './blob'
+import { blockListRules, socketAddressData, SocketAddress } from './addresses'
+import { addressId, WorkerAddresses } from './worker-addresses'
 
 const views = new Map([
   Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
@@ -22,6 +24,7 @@ export function packWorkerData(value, transfer = [], link) {
   const nodes = []
   const seen = new Map()
   const shared = []
+  const lists = new Map()
   const buffers = []
   function pack(item) {
     if (item === null || typeof item === 'string' || typeof item === 'boolean') return item
@@ -37,7 +40,15 @@ export function packWorkerData(value, transfer = [], link) {
     const id = nodes.length
     nodes.push(null)
     seen.set(item, id)
-    if (isShared(item)) {
+    const address = socketAddressData(item)
+    const rules = blockListRules(item)
+    if (address) {
+      nodes[id] = ['socketAddress', address]
+    } else if (rules) {
+      const key = addressId(rules)
+      lists.set(key, item)
+      nodes[id] = ['blockList', key]
+    } else if (isShared(item)) {
       if (!link) reject()
       const state = identify(item)
       shared.push(state)
@@ -73,6 +84,7 @@ export function packWorkerData(value, transfer = [], link) {
   // 全部内容可序列化后才分离发送方的缓冲区。不可克隆的其他成员不能使发送方丢失数据。
   if (list.length) structuredClone(null, { transfer: list })
   const packet = { root, nodes }
+  if (link || lists.size) (link?.addresses ?? new WorkerAddresses()).write(packet, lists)
   Object.defineProperty(packet, 'buffers', { value: buffers })
   return link ? link.write(packet, shared) : packet
 }
@@ -80,6 +92,8 @@ export function packWorkerData(value, transfer = [], link) {
 export function unpackWorkerData(packet, link, buffers = packet.buffers) {
   const { root, nodes } = packet
   link?.read(packet)
+  const addresses = link?.addresses ?? (packet.addresses && new WorkerAddresses())
+  addresses?.read(packet)
   const seen = new Map()
   function unpack(value) {
     if (!Array.isArray(value)) return value
@@ -91,6 +105,12 @@ export function unpackWorkerData(packet, link, buffers = packet.buffers) {
     const [kind, a, b, c, d] = nodes[id]
     let item
     switch (kind) {
+      case 'socketAddress':
+        item = new SocketAddress(a)
+        break
+      case 'blockList':
+        item = addresses.clone(a)
+        break
       case 'shared':
         item = link.buffer(a)
         break

@@ -49,6 +49,8 @@ function nested(value, options) {
 
 let cloneSocketAddress
 let cloneBlockList
+export let socketAddressData
+export let blockListRules
 
 // libuv 只在带区域标识时使用 39 字符的 IPv6 地址部分。纯 isIPv6 仍按输入字符串独立校验。
 function socketHost(address, family) {
@@ -67,12 +69,14 @@ export class SocketAddress {
   #flowlabel
 
   static {
-    cloneSocketAddress = value => {
+    socketAddressData = value => {
       if (#address in value) {
-        return new SocketAddress({
-          address: value.#address, family: value.#family, port: value.#port, flowlabel: value.#flowlabel,
-        })
+        return { address: value.#address, family: value.#family, port: value.#port, flowlabel: value.#flowlabel }
       }
+    }
+    cloneSocketAddress = value => {
+      const data = socketAddressData(value)
+      if (data) return new SocketAddress(data)
     }
   }
 
@@ -146,6 +150,7 @@ function asAddress(value, family, name = 'address') {
 export class BlockList {
   #rules = []
   static {
+    blockListRules = value => #rules in value ? value.#rules : undefined
     cloneBlockList = value => {
       if (!(#rules in value)) return
       const target = new BlockList()

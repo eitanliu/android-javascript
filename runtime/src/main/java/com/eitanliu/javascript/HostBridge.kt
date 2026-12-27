@@ -39,7 +39,6 @@ import java.io.EOFException
 import java.io.IOException
 import java.net.BindException
 import java.net.ConnectException
-import java.net.Inet4Address
 import java.net.NoRouteToHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -345,7 +344,7 @@ class HostBridge(
             put("id", id)
             put("progress", buildJsonObject {
                 put("address", attempt.address.socketAddressText)
-                put("family", if (attempt.address is Inet4Address) 4 else 6)
+                put("family", attempt.family)
                 put("multiple", attempt.multiple)
                 if (attempt.timeout) put("timeout", true)
                 if (confirm != null) put("confirm", true)
