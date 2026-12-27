@@ -18,6 +18,8 @@ const local = file => relative(root, file).split(sep).join('/')
 
 function track(name) {
   if (!name.startsWith('node_modules/')) return
+  // Windows 构建机加载 windows.js，Android 上的 isexe 则按文件权限判断可执行性。
+  if (name.endsWith('/isexe/windows.js')) name = dirname(name) + '/mode.js'
   const dir = /^.*node_modules\/(?:@[^/]+\/)?[^/]+/.exec(name)[0]
   packages.add(dir)
   for (let parent = dirname(name); parent.length >= dir.length; parent = dirname(parent)) {
@@ -45,8 +47,9 @@ assert.equal(manifest.version, '1.12.0')
 const version = manifest.version
 
 for (const name of await readdir(installed + 'plugins', { recursive: true })) {
-  if (/(^|\/)(?:server|web|worker|plugin|package)\.(?:m?[tj]sx?|json)$/.test(name)) {
-    track(installed + 'plugins/' + name.split(sep).join('/'))
+  const entry = name.split(sep).join('/')
+  if (/(^|\/)(?:server|web|worker|plugin|package)\.(?:m?[tj]sx?|json)$/.test(entry)) {
+    track(installed + 'plugins/' + entry)
   }
 }
 for (const entry of await readdir(installed + 'src/web/public', { recursive: true, withFileTypes: true })) {
@@ -144,6 +147,8 @@ try {
     assert.match(await response.text(), /Pi Roam/)
     const { plugins } = await server.command('plugin-list')
     assert.ok(plugins.some(p => p.name === 'pi.sign-in'))
+    const manifests = [...files].filter(file => file.startsWith(installed + 'plugins/') && file.endsWith('/plugin.json'))
+    assert.equal(manifests.length, plugins.length, 'APK plugin manifests must match the installed Roam plugins')
     await server.owner()
     assert.ok(base?.files.length > 0 && scripts.length > 0)
     await save('cache/manifest.json', JSON.stringify({ base, version, preload }))
