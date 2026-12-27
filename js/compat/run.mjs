@@ -16,11 +16,18 @@ import { fileEvidenceCases } from './file-evidence.mjs'
 import { writeGlobalMembers } from './global-members.mjs'
 import { globalMemberCases } from './global-cases.mjs'
 import { httpLifecycleCases } from './http-lifecycle.mjs'
+import { httpErrorCases } from './http-error-cases.mjs'
+import { httpReceiverCases } from './http-receivers.mjs'
+import { attachHookReceiverEvidence, hookReceiverCases } from './hook-receivers.mjs'
 import { httpUpgradeCases } from './http-upgrade-modes.mjs'
 import { http2FileCases } from './http2-files.mjs'
 import { inspectorModeCases } from './inspector-modes.mjs'
 import { instanceCases } from './instance-cases.mjs'
 import { networkPerformanceCases } from './performance-network.mjs'
+import { miscReceiverCases } from './misc-receivers.mjs'
+import { nestedConstantCases } from './nested-constants.mjs'
+import { serializerReceiverCases } from './serializer-receivers.mjs'
+import { streamReceiverCases } from './stream-receivers.mjs'
 import { iterCases } from './iter-cases.mjs'
 import { iterInstanceCases } from './iter-instances.mjs'
 import { writeIterReport } from './iter-report.mjs'
@@ -33,6 +40,7 @@ import { webSocketModeCases } from './websocket-modes.mjs'
 import { webStorageCases } from './web-storage-cases.mjs'
 import { workerAddressCases } from './worker-address-cases.mjs'
 import { workerDirectoryCases } from './worker-directory-cases.mjs'
+import { workerPerformanceCases } from './worker-performance.mjs'
 import { vmModuleCases } from './vm-module-modes.mjs'
 import { NodeReferenceAdapter } from './node.mjs'
 import { mockModuleCases } from './mock-module-modes.mjs'
@@ -85,12 +93,16 @@ const [sources, catalog, ecosystem, differential] = await Promise.all([
 ])
 const official = await officialCases(sourceDir, catalog)
 const selected = selectTests([
-  ...official, ...ecosystem, ...attachWorkerEvidence(differential), ...fileEvidenceCases(), ...directoryCases(), ...isolatedTestCases(),
+  ...official, ...ecosystem, ...attachHookReceiverEvidence(attachWorkerEvidence(differential)),
+  ...hookReceiverCases(), ...fileEvidenceCases(), ...directoryCases(), ...isolatedTestCases(),
   ...linkCases(), ...watchCases(), ...processModeCases(), ...processOptionCases(),
-  ...httpLifecycleCases(), ...httpUpgradeCases(), ...http2FileCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
+  ...httpLifecycleCases(), ...httpErrorCases(), ...httpReceiverCases(), ...httpUpgradeCases(), ...http2FileCases(),
+  ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
   ...reviewCases(sourceDir), ...sourceCallCases(), ...sourceObjectCases(), ...secondaryMemberCases(),
   ...globalMemberCases(), ...instanceCases(), ...networkPerformanceCases(),
-  ...eventSourceCases(), ...webStorageCases(), ...localStorageCases(), ...workerAddressCases(), ...workerDirectoryCases(),
+  ...miscReceiverCases(), ...nestedConstantCases(), ...serializerReceiverCases(), ...streamReceiverCases(),
+  ...eventSourceCases(), ...webStorageCases(), ...localStorageCases(),
+  ...workerAddressCases(), ...workerDirectoryCases(), ...workerPerformanceCases(),
   ...iterCases(), ...iterInstanceCases(), ...vmModuleCases(), ...mockModuleCases(),
   ...returnedObjectCases(), ...streamEventCases(),
   ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),

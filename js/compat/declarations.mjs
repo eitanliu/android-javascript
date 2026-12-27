@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { globalOperation } from './global-members.mjs'
 import { secondaryDeclarations } from './secondary-members.mjs'
 import { cryptoDestination, declarationRole } from './declaration-roles.mjs'
+import { declarationCondition } from './declaration-conditions.mjs'
 import { memberCondition, memberDestination, promiseHookPaths } from './declaration-evidence.mjs'
 import { processOptionDeclarations } from './process-option-cases.mjs'
 import { testModuleMocksFlag, vmModulesFlag } from './protocol.mjs'
@@ -10,6 +11,7 @@ import { testModuleMocksFlag, vmModulesFlag } from './protocol.mjs'
 // 资料清单、运行时反射、单独的全局成员和条件入口分别计数。此模块不加载被测模块，也不执行用例。
 const inputs = { globals: 'global-members.json', returned: 'returned-objects.json', iterators: 'iter-report.json' }
 const categories = {
+  registrationOnly: '仅检查模块注册状态', factoryResult: '已独立断言的工厂返回实例',
   ambientModule: '类型文件中的模块名',
   sameName: '默认反射同名', globalMember: '全局成员附表', returned: '返回对象附表',
   conditional: '条件入口', otherPath: '其他公开路径', tested: '资料原路径已有独立断言',
@@ -18,6 +20,9 @@ const categories = {
   callback: '调用方提供的钩子', typeDeclaration: '仅类型资料', instance: '实例声明', unresolved: '待定位',
 }
 const outcomes = {
+  registrationOnly: '本轮未执行',
+  absent: '本次条件下两端均无该成员',
+  platform: '双端已取值，存在平台差异',
   ambientModule: '模块声明，非全局字段',
   dataShape: '数据结构声明',
   callback: '运行时已触发调用方的回调',
@@ -25,7 +30,7 @@ const outcomes = {
   factory: '取得实例', structure: '仅结构观察', linked: '仅关联用例', pending: '待验证',
 }
 const actions = new Set(['call', 'getter', 'setter', 'event', 'constructor'])
-const checks = new Set([...actions, 'value', 'error', 'warning', 'factory', 'callback'])
+const checks = new Set([...actions, 'value', 'error', 'warning', 'factory', 'callback', 'absent'])
 const moduleOf = id => id.split(/\.|\[/, 1)[0]
 const alphabetical = object => Object.keys(object).sort()
 const group = (values, key) => Object.fromEntries(Object.entries(Object.groupBy(values, key))
@@ -98,6 +103,8 @@ function testIndex(tests) {
         operation: operation ?? null, verified: checks.has(operation) && eligible(test) && passed(test),
       }
       if (test.verifiedBranches?.[path]) item.branch = test.verifiedBranches[path]
+      if (test.category === 'platform' && test.status === 'PLATFORM_LIMITED' && declared === 'value' &&
+          item.reference === 'pass' && item.target === 'pass') item.platformReason = test.platformReason
       if (child) item.receiver = { entry: child + '.cjs', role: 'ipc-child' }
       if (!index.has(path)) index.set(path, [])
       index.get(path).push(item)
@@ -209,9 +216,11 @@ function category(id, declaration, facts) {
   if (facts.global) return 'globalMember'
   if (facts.returned.length) return 'returned'
   if (facts.condition) return 'conditional'
+  if (facts.tests.some(item => item.verified && item.operation === 'callback')) return 'callback'
   if (/^node:stream\._(construct|destroy|final|flush|read|transform|write|writev)$/.test(id) ||
       /^node:v8\.(init|before|after|settled)$/.test(id)) return 'callback'
   if (facts.tests.some(item => item.verified && (actions.has(item.operation) || item.operation === 'value'))) return 'tested'
+  if (facts.tests.some(item => item.verified && item.operation === 'factory')) return 'factoryResult'
   if (facts.crossPath) return 'otherPath'
   if (facts.role) return facts.role.category
   if (id === 'node:module.initialize' || /^node:async_hooks\.AsyncHook\.prototype\.(init|before|after|destroy|promiseResolve)$/.test(id)) {
@@ -252,6 +261,7 @@ function classify(operations, observed, linked) {
   if (operations.includes('value')) return 'value'
   if (operations.includes('factory')) return 'factory'
   if (operations.some(type => type === 'error' || type === 'warning')) return 'restricted'
+  if (operations.includes('absent')) return 'absent'
   if (observed) return 'structure'
   return linked ? 'linked' : 'pending'
 }
@@ -327,12 +337,14 @@ export function declarationReport(report, sources, supplements = {}) {
     const global = globals.get(id)
     const alternate = destination(id, api)
     const tests = evidenceFor(id)
-    const role = declarationRole(id, declaration, sources.modules)
+    const role = (!reflection && declarationCondition(id, report, tests)) ||
+      declarationRole(id, declaration, sources.modules)
     const facts = {
       ...(role && { role }),
       reflection, global: describeShape(global), modulePaths: global?.modulePaths ?? [],
       sourceRecord: report.sources?.[id] ?? null,
-      condition: ipcScripts.has(id) ? 'fork (IPC child)' : condition(id) ?? null, iterator: iterators.get(id) ?? null,
+      condition: ipcScripts.has(id) ? 'fork (IPC child)' : condition(id) ?? role?.condition ?? null,
+      iterator: iterators.get(id) ?? null,
       returned: returned.get(id) ?? [], tests,
       crossPath: alternate ? {
         id: alternate, reflection: describeShape(api[alternate]), global: describeShape(globals.get(alternate)),
@@ -354,7 +366,8 @@ export function declarationReport(report, sources, supplements = {}) {
       facts.returned.some(item => ['PASS', 'DIFFERENCE'].includes(item.status))
     const kind = category(id, declaration, facts)
     const dictionary = kind === 'argumentDictionary' || kind === 'resultDictionary'
-    const outcome = kind === 'ambientModule' ? 'ambientModule' : dictionary ? 'dataShape' :
+    const outcome = kind === 'ambientModule' || kind === 'registrationOnly' ? kind : dictionary ? 'dataShape' :
+      !operations.length && tests.some(item => item.platformReason) ? 'platform' :
       classify(operations, observed, tests.length > 0)
     return {
       id, module: moduleOf(id), declaration, category: kind, ...facts,

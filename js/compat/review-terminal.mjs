@@ -482,7 +482,16 @@ async function ttyStream(require, { input }, events) {
     assert.equal(stream.pending, false)
     assert.equal(stream.bufferSize, 0)
     assert.equal(stream.readyState, 'open')
+    assert.equal(stream.allowHalfOpen, false)
+    assert.equal(stream.connecting, false)
+    assert.equal(Object.hasOwn(stream, 'timeout'), false)
+    for (const key of ['asIndexedPairs', 'autoSelectFamilyAttemptedAddresses', 'writableAborted']) {
+      assert.equal(key in stream, false, key)
+    }
+    assert.equal(stream.setTimeout(3000), stream)
+    assert.equal(stream.timeout, 3000)
     assert.equal(stream.setTimeout(0), stream)
+    assert.equal(stream.timeout, 0)
     assert.equal(stream.setNoDelay(), stream)
     assert.equal(stream.setKeepAlive(true), stream)
     assert.equal(stream.setTypeOfService(20), stream)
@@ -605,6 +614,11 @@ function terminalCases() {
       Object.assign(types, entries(proto, 'call', 'getColorDepth hasColors cursorTo moveCursor clearLine clearScreenDown getWindowSize'))
     }
     const item = sample(input ? 'tty-input' : 'tty-output', 'node:tty', types, ttyStream, { input }, emitters)
+    item.sourceVerificationTypes = {
+      ...entries(proto, 'value', 'allowHalfOpen connecting timeout'),
+      ...entries(proto, 'absent', 'asIndexedPairs autoSelectFamilyAttemptedAddresses writableAborted'),
+    }
+    item.apis = [...item.apis, ...Object.keys(item.sourceVerificationTypes)]
     item.mode = 'pty'
     return item
   })

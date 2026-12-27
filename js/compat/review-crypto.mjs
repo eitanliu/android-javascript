@@ -158,7 +158,14 @@ async function writable(require, { name, args, duplex }) {
   const { once } = require('node:events')
   const Type = api[name]
   const stream = new Type(...args, { highWaterMark: 2 })
+  if (duplex) assert.equal('allowHalfOpen' in stream, false)
   assert.equal(stream.writable, true)
+  if (duplex) {
+    // LazyTransform 首次初始化读写状态后才有半关闭字段。两个历史类型字段并不在该实例上。
+    assert.equal(stream.allowHalfOpen, true)
+    assert.equal('asIndexedPairs' in stream, false)
+    assert.equal('writableAborted' in stream, false)
+  } else assert.equal('compose' in stream, false)
   assert.equal(stream.writableObjectMode, false)
   assert.equal(stream.writableHighWaterMark, 2)
   assert.equal(stream.writableFinished, false)
@@ -270,7 +277,11 @@ function writableCase(name) {
     ],
     getter: getters.map(k => prefix + '.' + k),
     error: duplex ? [] : [prefix + '.pipe'],
-  })
+  }, duplex ? {
+    ['node:crypto.' + prefix + '.allowHalfOpen']: 'value',
+    ['node:crypto.' + prefix + '.asIndexedPairs']: 'absent',
+    ['node:crypto.' + prefix + '.writableAborted']: 'absent',
+  } : { ['node:crypto.' + prefix + '.compose']: 'absent' })
 }
 
 // 独立仪器测试与历史报告不计入本批。这里按原文交付已有契约，报告仍以两端实际执行结果为准。

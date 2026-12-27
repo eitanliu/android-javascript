@@ -90,7 +90,8 @@ function compareTest(test, reference, target, metadata, globalRecords) {
   const declared = test.sourceVerificationTypes
   if (declared !== undefined && (!declared || typeof declared !== 'object' || Array.isArray(declared) ||
       !Object.keys(declared).length || Object.entries(declared).some(([path, type]) =>
-        !test.apis?.includes(path) || !['call', 'getter', 'setter', 'factory', 'value', 'error', 'callback', 'constructor'].includes(type) ||
+        !test.apis?.includes(path) || !['call', 'getter', 'setter', 'factory', 'value', 'error', 'callback', 'constructor', 'absent'].includes(type) ||
+        (type === 'absent' && test.verifiedApis?.includes(path)) ||
         path.startsWith('node:test.Mock') && !test.flags?.includes(testModuleMocksFlag)))) {
     throw Error('声明样本须附完整路径、核验类型和对应启动选项 ' + id)
   }

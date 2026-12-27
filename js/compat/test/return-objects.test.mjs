@@ -40,7 +40,10 @@ test('returnedObjectsSeparateFactoryResultsAndSingleSidedEvidence', async t => {
   t.after(() => rm(directory, { recursive: true, force: true }))
   const tests = returnedObjectCases()
   const rows = await executeSuite(new NodeReferenceAdapter(), tests)
-  for (const row of rows) assert.equal(row.status, 'pass', row.id + ' ' + (row.error?.message ?? row.stderr))
+  for (const [index, row] of rows.entries()) {
+    assert.equal(row.status, 'pass', row.id + ' ' + (row.error?.message ?? row.stderr))
+    assert.deepEqual(Object.keys(JSON.parse(row.value)).sort(), [...tests[index].apis].sort(), row.id)
+  }
   assert.equal(new Set(returnObjectManifest.map(item => item.id)).size, returnObjectManifest.length)
   assert.equal(returnObjectManifest.some(item => /FileHandle\.prototype\.(pull|pullSync|writer)$/.test(item.id)), false)
   const report = await writeReturnedObjects(directory, { tests, referenceResults: rows, metadata: {} })
@@ -68,6 +71,24 @@ test('returnedObjectsSeparateFactoryResultsAndSingleSidedEvidence', async t => {
   const data = JSON.parse(await readFile(join(directory, 'returned-objects.json'), 'utf8'))
   assert.deepEqual(data.summary, report.summary)
   assert.match(await readFile(join(directory, 'returned-objects.md'), 'utf8'), /fs\.promises\.open/)
+})
+
+// 跨授权模式复用对象时，多出一条未计划的工厂记录也必须在归档前查出。
+test('secureLimitDoesNotRepeatTheFactory', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'returned-secure-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const sample = returnedObjectCases().find(item => item.id === 'behavior/returned-secure-limit')
+  const result = { id: sample.id, status: 'pass', returnType: 'object', exitCode: 0 }
+  const data = { [sample.apis[0]]: { kind: 'value', placement: 'own', enumerable: true, writable: true, configurable: true } }
+  const report = await writeReturnedObjects(directory, {
+    tests: [sample],
+    referenceResults: [{ ...result, value: JSON.stringify(data) }],
+    targetResults: [{ ...result, value: JSON.stringify({ ...data, 'node:http2.Http2SecureServer': { kind: 'instance' } }) }],
+  })
+  const [probe] = report.probes
+  assert.equal(probe.reference.status, 'pass')
+  assert.equal(probe.target.status, 'invalid')
+  assert.match(probe.target.reason, /路径/)
 })
 
 // 本地管道的拒绝和恢复必须全部通过，才能把连接上限登记为实际取值。历史 connections 字段始终不存在。

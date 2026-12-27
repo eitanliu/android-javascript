@@ -115,14 +115,17 @@ export const returnObjectManifest = Object.entries(families).flatMap(([family, i
 function recorder(require, members) {
   const rows = Object.create(null)
   function capture(owner, target) {
-    const [module, ...path] = owner.split('.')
-    const namespace = module === 'global' ? globalThis : require(module)
-    const parent = path.slice(0, -1).reduce((object, key) => object[key], namespace)
-    const exported = Object.hasOwn(parent, path.at(-1))
-    rows[owner] = { kind: 'instance', className: target.constructor?.name ?? null, exported, operation: 'factory' }
+    if (members[owner].includes(null)) {
+      const [module, ...path] = owner.split('.')
+      const namespace = module === 'global' ? globalThis : require(module)
+      const parent = path.slice(0, -1).reduce((object, key) => object[key], namespace)
+      const exported = Object.hasOwn(parent, path.at(-1))
+      rows[owner] = { kind: 'instance', className: target.constructor?.name ?? null, exported, operation: 'factory' }
+    }
     const prefix = owner.endsWith('.scheduler') ? owner : owner + '.prototype'
     const ids = new Map()
     for (const member of members[owner]) {
+      if (member === null) continue
       const id = prefix + (member.startsWith('[') ? '' : '.') + member
       ids.set(member, id)
       const field = member.startsWith('assert.') ? member.slice(7) : member
@@ -617,7 +620,9 @@ export function returnedObjectCases() {
   return Object.entries(collect).map(([family, execute]) => {
     const id = 'behavior/returned-' + family
     const returnedObjects = returnObjectManifest.filter(item => item.testId === id)
-    const members = Object.fromEntries(families[family].map(([owner, , list]) => [owner, list.split(' ').filter(Boolean)]))
+    // 拆分到专用授权模式的成员不得把同一工厂再登记一次。执行清单与离线复算使用同一组路径。
+    const members = Object.create(null)
+    for (const { owner, member } of returnedObjects) (members[owner] ??= []).push(member)
     return {
       id, filename: id + '.cjs', category: 'structure', mode: returnedObjects[0].mode,
       modules: [...new Set(returnedObjects.map(item => item.owner.split('.')[0]))],
@@ -748,6 +753,12 @@ export async function writeReturnedObjects(directory, { tests, referenceResults,
     const { id, mode, apis } = test
     const { objects: node, ...reference } = source.get(id) ?? unpack()
     const { objects: android, ...target } = device.get(id) ?? unpack()
+    for (const [result, objects] of [[reference, node], [target, android]]) {
+      if (objects && (Object.keys(objects).length !== apis.length || apis.some(path => !Object.hasOwn(objects, path)))) {
+        result.status = 'invalid'
+        result.reason = '返回对象实测路径与本次探针清单不一致'
+      }
+    }
     probes.push({ id, mode, apis, reference, target })
     for (const item of test.returnedObjects) {
       if (item.testId !== id || item.mode !== mode || !apis.includes(item.id)) throw Error('Invalid object probe ' + item.id)

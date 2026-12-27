@@ -74,6 +74,8 @@ function packageCases(lock) {
 }
 
 const binaryFixture = { path: 'input/样本.bin', base64: Buffer.from([0, 128, 255, 10]).toString('base64') }
+const componentFields = ['ares', 'modules', 'openssl', 'uv', 'v8', 'zlib']
+const componentVersions = Object.fromEntries(componentFields.map(key => ['node:process.versions.' + key, 'value']))
 
 /** 各例只使用该测试新建的目录、合成数据和脚本。系统信息用例与普通行为用例分开统计。 */
 export async function ecosystemCases() {
@@ -93,9 +95,16 @@ export async function ecosystemCases() {
       platformReason: '独立会话默认不披露宿主 CPU 清单或系统内存计数',
     }),
     caseOf('platform', 'process-release', `
-      return JSON.stringify([process.release.name, process.version, process.versions.node ?? null])
-    `, ['node:process.release', 'node:process.version', 'node:process.versions'], {
-      platformReason: '默认使用系统引擎身份，未启用 Node 发行信息覆盖',
+      const versions = {}
+      for (const name of ${JSON.stringify(componentFields)}) {
+        const version = process.versions[name]
+        if (version !== undefined) require('node:assert/strict').equal(typeof version, 'string')
+        versions[name] = version ?? null
+      }
+      return JSON.stringify([process.release.name, process.version, process.versions.node ?? null, versions])
+    `, ['node:process.release', 'node:process.version', 'node:process.versions', ...Object.keys(componentVersions)], {
+      sourceVerificationTypes: componentVersions,
+      platformReason: '默认保留系统引擎身份。Node 编译依赖和原生扩展 ABI 不代表 Android 会话的组件版本',
     }),
     caseOf('platform', 'repl-history-tail', `
       const fs = require('node:fs/promises')

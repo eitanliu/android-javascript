@@ -304,6 +304,16 @@ class NodeCompatibilityTest {
                 check(test.getValue("id").jsonPrimitive.content == "behavior/returned-secure-limit" && fixtures.isEmpty())
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runHttp2Limit(runtime, test) }
             }
+            if (mode == "secure-limit-loopback") {
+                check(test.getValue("id").jsonPrimitive.content in setOf(
+                    "behavior/http-receivers-https", "behavior/http-receivers-tls",
+                ) && fixtures.isEmpty())
+                return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runHttp2Limit(runtime, test) }
+            }
+            if (mode == "tls-family-loopback") {
+                check(test.getValue("id").jsonPrimitive.content == "behavior/http-receivers-tls-attempts" && fixtures.isEmpty())
+                return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runTlsFamily(runtime, test) }
+            }
             if (mode == "dns-review-loopback") {
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runDnsReview(runtime, test, directory) }
             }
