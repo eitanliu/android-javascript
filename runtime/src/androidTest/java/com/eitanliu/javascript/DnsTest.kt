@@ -193,11 +193,11 @@ class DnsTest {
                         const resolver = new dns.Resolver()
                         await check.rejects(resolver.resolveMx('unlisted.test'), /denied/)
                         check.deepEqual(await resolver.resolve4(name, {ttl: true}), [{address:'192.0.2.42', ttl:30}])
-                        check.deepEqual(await dns.resolveMx(name), [{priority:10, exchange:'mail.example.test'}])
+                        check.deepEqual(await dns.resolveMx(name), [{exchange:'mail.example.test', priority:10, type:'MX'}])
                         check.deepEqual(await dns.resolveTxt(name), [['one','two']])
                         check.deepEqual(await new Promise((resolve, reject) => {
                           require('node:dns').resolveSrv(name, (err, data) => err ? reject(err) : resolve(data))
-                        }), [{name:'app.example.test', port:443, priority:1, weight:2}])
+                        }), [{name:'app.example.test', port:443, priority:1, weight:2, type:'SRV'}])
                         check.equal((await dns.resolveSoa(name)).nsname, 'ns.example.test')
                         check.equal((await dns.resolveAny(name)).length, 5)
                         const task = resolver.resolveNs(name)

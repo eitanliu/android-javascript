@@ -304,6 +304,8 @@ function register(parent, suite, mode, name, options, fn) {
     options.signal ??= parent.options.signal
   }
   if (mode) options[mode] = true
+  // 父套件的待办状态会传递给子项，说明文字只属于声明它的那一项。
+  if (parent.options.todo && !options.todo) options.todo = true
   validate(options)
   const group = createScope(parent, name || fn?.name || '<anonymous>', options, fn, suite)
   group.context = createContext(group)

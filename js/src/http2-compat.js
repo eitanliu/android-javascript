@@ -140,6 +140,13 @@ function checkField(key, value) {
   }
 }
 
+let messageWarned = false
+function warnStatusMessage() {
+  if (messageWarned) return
+  messageWarned = true
+  process.emitWarning('Status message is not supported by HTTP/2 (RFC7540 8.1.2.4)', 'UnsupportedWarning')
+}
+
 function statusError(code) {
   return failure('ERR_HTTP2_STATUS_INVALID', 'Invalid status code: ' + code, RangeError)
 }
@@ -191,9 +198,12 @@ export class Http2ServerResponse extends Stream {
     }
     this.#status = code
   }
-  get statusMessage() { return '' }
+  get statusMessage() {
+    warnStatusMessage()
+    return ''
+  }
   set statusMessage(value) {
-    process.emitWarning('Status message is not supported by HTTP/2 (RFC7540 8.1.2.4)', 'UnsupportedWarning')
+    warnStatusMessage()
   }
 
   #checkHeaders() {

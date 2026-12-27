@@ -629,8 +629,15 @@ export function createLoader(sources, builtins, memory, resources = false, links
     }
 
     static createRequire(base) {
-      const filename = base instanceof URL || (typeof base === 'string' && base.startsWith('file:'))
-        ? builtins.url.fileURLToPath(base) : base
+      let filename = base
+      if (base instanceof URL || typeof base === 'string' && !base.startsWith('/')) {
+        // URL 的协议名不区分大小写。无效 URL 和非文件 URL 统一按入口参数错误处理。
+        try {
+          filename = builtins.url.fileURLToPath(new URL(base))
+        } catch {
+          filename = undefined
+        }
+      }
       if (typeof filename !== 'string' || !filename.startsWith('/')) {
         throw Object.assign(new TypeError('Expected an absolute path or file URL'), { code: 'ERR_INVALID_ARG_VALUE' })
       }

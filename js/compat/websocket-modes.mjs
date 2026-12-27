@@ -77,6 +77,25 @@ async function exchange(require, origin, startPeer) {
     const completed = new Promise((resolve, reject) => {
       const socket = new WebSocket(url, 'echo')
       assert.equal(socket.url, url)
+      assert.equal(socket.readyState, socket.CONNECTING)
+      assert.throws(() => socket.send('early'), { name: 'InvalidStateError', code: 11 })
+      assert.throws(() => socket.close(1001), { name: 'InvalidAccessError', code: 15 })
+      assert.throws(() => socket.close(1000, '界'.repeat(42)), { name: 'SyntaxError', code: 12 })
+      // 手工事件只检查当前对象的监听器与属性，不把它当作网络故障。
+      const local = []
+      function collect(event) {
+        local.push([event.type, event.target === socket, event.currentTarget === socket])
+      }
+      socket.addEventListener('probe', collect)
+      assert.equal(socket.dispatchEvent(new Event('probe')), true)
+      socket.removeEventListener('probe', collect)
+      socket.dispatchEvent(new Event('probe'))
+      socket.onerror = collect
+      assert.equal(socket.onerror, collect)
+      socket.dispatchEvent(new Event('error'))
+      assert.deepEqual(local, [['probe', true, true], ['error', true, true]])
+      socket.onerror = null
+      assert.equal(socket.onerror, null)
       assert.equal(socket.binaryType, 'blob')
       socket.binaryType = 'arraybuffer'
       assert.equal(socket.binaryType, 'arraybuffer')
@@ -106,6 +125,7 @@ async function exchange(require, origin, startPeer) {
           close: [event.code, event.reason, event.wasClean],
         })
       }
+      for (const name of ['onopen', 'onmessage', 'onclose']) assert.equal(typeof socket[name], 'function')
     })
     const [result] = await Promise.all([completed, peer?.verified])
     assert.deepEqual(result.states, [0, 1, 2, 3])
@@ -126,6 +146,9 @@ export function webSocketModeCases() {
     verificationTypes['node:http.WebSocket.prototype.' + name] = 'getter'
   }
   for (const name of ['send', 'close']) verificationTypes['node:http.WebSocket.prototype.' + name] = 'call'
+  for (const name of ['onopen', 'onmessage', 'onclose', 'onerror', 'addEventListener', 'dispatchEvent', 'removeEventListener']) {
+    verificationTypes['node:http.WebSocket.prototype.' + name] = 'event'
+  }
   const apis = Object.keys(verificationTypes)
   return [{
     id: 'behavior/websocket-loopback', filename: 'behavior/websocket-loopback.cjs',

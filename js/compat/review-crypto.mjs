@@ -1,4 +1,7 @@
 import crypto from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { request } from '../test/audit/rsa-fixture.cjs'
 import { streamAliasCases, streamStaticCase } from './review-streams.mjs'
 
 // 仅作本地互操作测试，认证加密的短输入、密文和标签复用已有 parity-cipher 的公开测试向量。
@@ -29,6 +32,10 @@ function capabilities(require, constants) {
   assert.ok(api.getHashes().includes('sha256'))
   assert.ok(api.getCiphers().includes('aes-128-gcm'))
   assert.ok(api.getCurves().includes('prime256v1'))
+  // 只读取标准命名组的公开参数，不生成交换密钥或执行共享秘密计算。
+  const group = api.createDiffieHellmanGroup('modp14')
+  assert.ok(group instanceof api.DiffieHellmanGroup)
+  assert.deepEqual(group.getGenerator(), api.getDiffieHellman('modp14').getGenerator())
   assert.ok(api.getMacs().includes('hmac'))
   assert.equal(api.getFips(), 0)
   assert.equal(api.fips, api.getFips())
@@ -49,7 +56,8 @@ function capabilityCase() {
   const platform = ['OPENSSL_VERSION_NUMBER', 'defaultCoreCipherList', 'defaultCipherList']
   const constants = Object.fromEntries(Object.entries(crypto.constants).filter(([key]) => !platform.includes(key)))
   return scenario('capabilities', capabilities, constants, {
-    call: ['getHashes', 'getCiphers', 'getCurves', 'getMacs', 'getFips', 'secureHeapUsed', 'createMac', 'createHmac'],
+    call: ['getHashes', 'getCiphers', 'getCurves', 'createDiffieHellmanGroup', 'getMacs', 'getFips',
+      'secureHeapUsed', 'createMac', 'createHmac'],
     getter: ['fips'],
     value: ['constants', ...Object.keys(constants).map(k => 'constants.' + k)],
   })
@@ -68,6 +76,10 @@ async function signing(require) {
   })
   const imported = api.createPublicKey({ key: publicKey.export({ format: 'jwk' }), format: 'jwk' })
   assert.equal(imported.equals(publicKey), true)
+  const local = api.createPrivateKey({ key: privateKey.export({ format: 'jwk' }), format: 'jwk' })
+  assert.ok(local.equals(privateKey))
+  const unrelated = new api.X509Certificate(require('node:tls').rootCertificates[0])
+  assert.equal(unrelated.checkPrivateKey(local), false)
   const signer = api.createSign('sha256')
   assert.ok(signer instanceof api.Sign)
   assert.equal(signer.update('first'), signer)
@@ -204,15 +216,304 @@ function writableCase(name) {
   })
 }
 
-export function cryptoReviewCases() {
+export function cryptoReviewCases(sourceDir) {
   return [
     ...streamAliasCases('node:crypto', names, constructors),
     streamStaticCase('node:crypto', names),
     ...names.map(writableCase),
+    ...['Hash', 'Hmac', 'Cipheriv', 'Decipheriv'].map(transformCase),
+    scenario('web-writers', webWriters, {}, {
+      call: ['Sign.fromWeb', 'Sign.toWeb', 'Verify.fromWeb', 'Verify.toWeb'],
+    }),
     capabilityCase(),
     scenario('signatures', signing, {}, {
-      call: ['generateKeyPair', 'createPublicKey', 'createSign', 'createVerify', 'Sign.prototype.update',
+      call: ['generateKeyPair', 'createPublicKey', 'createPrivateKey', 'X509Certificate.prototype.checkPrivateKey',
+        'createSign', 'createVerify', 'Sign.prototype.update',
         'Sign.prototype.sign', 'Verify.prototype.update', 'Verify.prototype.verify', 'KeyObject.prototype.equals'],
     }),
+    scenario('random-sources', randomSources, {}, {
+      call: ['randomBytes', 'pseudoRandomBytes', 'prng', 'rng', 'randomInt', 'randomUUID', 'generatePrime',
+        'webcrypto.getRandomValues', 'webcrypto.randomUUID'],
+      getter: ['webcrypto.subtle'],
+      value: ['webcrypto[Symbol.toStringTag]', 'subtle[Symbol.toStringTag]'],
+    }),
+    scenario('key-interop', keyInterop, {}, {
+      call: ['Hash.prototype.copy', 'createSecretKey', 'KeyObject.from', 'KeyObject.prototype.toCryptoKey',
+        'KeyObject.prototype.equals', 'generateKey', 'generateKeySync', 'subtle.encrypt', 'subtle.decrypt',
+        'subtle.sign', 'subtle.verify', 'subtle.digest', 'subtle.generateKey', 'subtle.getPublicKey',
+        'subtle.importKey', 'subtle.exportKey', 'subtle.wrapKey', 'subtle.unwrapKey'],
+      getter: ['KeyObject.prototype.type'],
+      value: ['KeyObject.prototype[Symbol.toStringTag]'],
+      error: ['KeyObject'],
+    }),
+    x509Case(),
+    ...(sourceDir ? [publicRequestCase(sourceDir)] : []),
   ]
+}
+
+// 逐一构造真实变换流，每个读取操作从新的实例开始。加解密使用同一个公开已知答案样本。
+async function transforms(require, { name, args }) {
+  const assert = require('node:assert/strict')
+  const api = require('node:crypto')
+  const { once } = require('node:events')
+  const Type = api[name]
+  const plain = Buffer.concat([Buffer.from('前缀'), Buffer.alloc(29, 37)])
+  const encrypted = Buffer.from('f814410f37b075e94ac9996462c8afa18b4c7e0cf36641355dbb73eba38d507e042b3e', 'hex')
+  const tag = Buffer.from('6664886ef84db9f61275792c435a2e46', 'hex')
+  const input = name === 'Decipheriv' ? encrypted : plain
+  const expected = name === 'Cipheriv' ? encrypted : name === 'Decipheriv' ? plain
+    : name === 'Hash' ? api.createHash(...args).update(input).digest() : api.createHmac(...args).update(input).digest()
+  function create() {
+    const stream = new Type(...args)
+    if (name === 'Cipheriv' || name === 'Decipheriv') stream.setAAD(Buffer.from('header*'))
+    if (name === 'Decipheriv') stream.setAuthTag(tag)
+    return stream
+  }
+  const source = () => create().end(input)
+  async function collect(values) {
+    const out = []
+    for await (const value of values) out.push(value)
+    return Buffer.concat(out)
+  }
+  assert.deepEqual(await collect(source()[Symbol.asyncIterator]()), expected)
+  assert.deepEqual(await collect(source().iterator()), expected)
+  assert.deepEqual(Buffer.concat(await source().toArray()), expected)
+  assert.deepEqual(await collect(source().filter(chunk => chunk.length > 0)), expected)
+  assert.deepEqual(await collect(source().map(bytes => Buffer.from(bytes))), expected)
+  assert.deepEqual(await collect(source().flatMap(bytes => [bytes.subarray(0, 1), bytes.subarray(1)])), expected)
+  const first = await collect(source().take(1))
+  assert.ok(first.length > 0)
+  assert.deepEqual(first, expected.subarray(0, first.length))
+  const rest = await collect(source().drop(1))
+  assert.ok(rest.length < expected.length)
+  assert.deepEqual(rest, expected.subarray(expected.length - rest.length))
+  assert.equal(await source().every(chunk => Buffer.isBuffer(chunk)), true)
+  assert.equal(await source().some(chunk => chunk.length > 0), true)
+  const found = await source().find(chunk => chunk.length > 0)
+  assert.deepEqual(found, expected.subarray(0, found.length))
+  const parts = []
+  await source().forEach(chunk => parts.push(chunk))
+  assert.deepEqual(Buffer.concat(parts), expected)
+  assert.equal(await source().reduce((total, chunk) => total + chunk.length, 0), expected.length)
+  const wrapped = Type.fromWeb(Type.toWeb(create()))
+  const received = wrapped.toArray()
+  wrapped.end(input)
+  assert.deepEqual(Buffer.concat(await received), expected)
+  assert.deepEqual(await Type.from([input]).toArray(), [input])
+
+  const stream = create()
+  const state = new Type.ReadableState({ highWaterMark: 21 }, stream, true)
+  assert.equal(state.highWaterMark, 21)
+  assert.throws(() => stream[Symbol.for('Stream.toAsyncStreamable')](), { code: 'ERR_STREAM_ITER_MISSING_FLAG' })
+  assert.equal(stream.pause(), stream)
+  assert.equal(stream.isPaused(), true)
+  assert.equal(stream.setEncoding('utf8'), stream)
+  assert.equal(stream.push(Buffer.from('bc')), true)
+  assert.equal(stream.unshift('a'), true)
+  assert.equal(stream.read(3), 'abc')
+  assert.equal(stream.resume(), stream)
+  assert.equal(stream.isPaused(), false)
+  stream.destroy()
+
+  const original = create()
+  const removed = new Type.PassThrough()
+  assert.equal(original.pipe(removed), removed)
+  assert.equal(original.unpipe(removed), original)
+  const sink = new Type.PassThrough()
+  const ready = sink.toArray()
+  original.pipe(sink)
+  original.end(input)
+  assert.deepEqual(Buffer.concat(await ready), expected)
+  assert.equal(removed.readableLength, 0)
+  removed.destroy()
+
+  for (const mode of ['static', 'instance']) {
+    const legacy = new Type.PassThrough()
+    const target = mode === 'static' ? Type.wrap(legacy) : create().wrap(legacy)
+    legacy.write('sample')
+    assert.equal(target.read().toString(), 'sample')
+    const closed = once(target, 'close')
+    legacy.end()
+    target.destroy()
+    await closed
+  }
+  return 'ok'
+}
+
+function transformCase(name) {
+  const prefix = name + '.prototype'
+  return scenario('read-' + name, transforms, { name, args: constructors[name] }, {
+    constructor: [name + '.ReadableState'],
+    call: [
+      ...['from', 'fromWeb', 'toWeb', 'wrap'].map(k => name + '.' + k),
+      ...['iterator', 'toArray', 'filter', 'map', 'flatMap', 'take', 'drop', 'every', 'some', 'find', 'forEach', 'reduce',
+        'pause', 'isPaused', 'setEncoding', 'push', 'unshift', 'read', 'resume', 'pipe', 'unpipe', 'wrap']
+        .map(k => prefix + '.' + k),
+      prefix + '[Symbol.asyncIterator]',
+    ],
+    error: [prefix + '[Symbol.for("Stream.toAsyncStreamable")]'],
+  })
+}
+
+async function webWriters(require) {
+  const assert = require('node:assert/strict')
+  const api = require('node:crypto')
+  const { finished } = require('node:stream/promises')
+  for (const name of ['Sign', 'Verify']) {
+    const Type = api[name]
+    const destination = new Type('sha256')
+    const bridge = Type.fromWeb(Type.toWeb(destination))
+    const done = Promise.all([finished(bridge), finished(destination)])
+    bridge.end(Buffer.from('payload'))
+    await done
+    assert.equal(destination.writableFinished, true)
+  }
+  return 'ok'
+}
+
+// 只检查随机接口的公开返回类型、边界和回调，不输出随机字节。
+async function randomSources(require) {
+  const api = require('node:crypto')
+  const assert = require('node:assert/strict')
+  for (const name of ['randomBytes', 'pseudoRandomBytes', 'prng', 'rng']) {
+    const bytes = api[name](9)
+    assert.equal(Buffer.isBuffer(bytes), true)
+    assert.equal(bytes.length, 9)
+  }
+  assert.equal(api.randomInt(7, 8), 7)
+  const value = await new Promise((resolve, reject) => {
+    api.randomInt(1, (error, number) => error ? reject(error) : resolve(number))
+  })
+  assert.equal(value, 0)
+  const candidate = await new Promise((resolve, reject) => {
+    api.generatePrime(32, (error, data) => error ? reject(error) : resolve(data))
+  })
+  assert.equal(candidate.byteLength, 4)
+  assert.equal(api.checkPrimeSync(candidate), true)
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  assert.match(api.randomUUID(), uuid)
+  const web = api.webcrypto
+  assert.equal(web.subtle, api.subtle)
+  assert.equal(web[Symbol.toStringTag], 'Crypto')
+  assert.equal(api.subtle[Symbol.toStringTag], 'SubtleCrypto')
+  assert.match(web.randomUUID(), uuid)
+  const view = new Uint16Array(3)
+  assert.equal(web.getRandomValues(view), view)
+  return 'ok'
+}
+
+async function keyInterop(require) {
+  const api = require('node:crypto')
+  const { KeyObject, subtle } = api
+  const assert = require('node:assert/strict')
+  const bytes = Buffer.from('interoperability')
+  const digest = await subtle.digest('SHA-256', bytes)
+  const prefix = api.createHash('sha256').update(bytes.subarray(0, 2))
+  assert.deepEqual(prefix.copy().update(bytes.subarray(2)).digest(), Buffer.from(digest))
+  const secret = api.createSecretKey(Buffer.from('test-key-fixture'))
+  assert.equal(secret.type, 'secret')
+  assert.equal(secret[Symbol.toStringTag], 'KeyObject')
+  const key = secret.toCryptoKey('AES-GCM', true, ['encrypt', 'decrypt'])
+  assert.ok(KeyObject.from(key).equals(secret))
+  const parameters = { name: 'AES-GCM', iv: api.randomBytes(12) }
+  const encrypted = await subtle.encrypt(parameters, key, bytes)
+  const exported = await subtle.exportKey('jwk', key)
+  const imported = await subtle.importKey('jwk', exported, 'AES-GCM', false, ['decrypt'])
+  assert.deepEqual(Buffer.from(await subtle.decrypt(parameters, imported, encrypted)), bytes)
+  const wrapping = await subtle.generateKey({ name: 'AES-KW', length: 128 }, false, ['wrapKey', 'unwrapKey'])
+  const wrapped = await subtle.wrapKey('raw', key, wrapping, 'AES-KW')
+  const restored = await subtle.unwrapKey('raw', wrapped, wrapping, 'AES-KW', 'AES-GCM', false, ['decrypt'])
+  assert.deepEqual(Buffer.from(await subtle.decrypt(parameters, restored, encrypted)), bytes)
+  const pair = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])
+  const algorithm = { name: 'ECDSA', hash: 'SHA-256' }
+  const signature = await subtle.sign(algorithm, pair.privateKey, bytes)
+  const publicKey = await subtle.getPublicKey(pair.privateKey, ['verify'])
+  assert.ok(await subtle.verify(algorithm, publicKey, signature, bytes))
+  const first = api.generateKeySync('aes', { length: 128 })
+  assert.equal(first.symmetricKeySize, 16)
+  const second = await new Promise((resolve, reject) => {
+    api.generateKey('hmac', { length: 256 }, (error, value) => error ? reject(error) : resolve(value))
+  })
+  assert.equal(second.symmetricKeySize, 32)
+  assert.throws(() => new KeyObject('secret'), { code: 'ERR_INVALID_ARG_TYPE' })
+  return 'ok'
+}
+
+function certificate(require) {
+  const assert = require('node:assert/strict')
+  const { inspect } = require('node:util')
+  const api = require('node:crypto')
+  const pem = require('node:tls').rootCertificates[0]
+  const cert = new api.X509Certificate(pem)
+  assert.ok(cert.subject.length > 0)
+  assert.equal(cert.issuer, cert.subject)
+  assert.equal(cert.issuerCertificate, undefined)
+  assert.equal(cert.subjectAltName, undefined)
+  assert.equal(cert.infoAccess, undefined)
+  assert.equal(cert.keyUsage, undefined)
+  assert.equal(cert.ca, true)
+  assert.equal(cert.publicKey.type, 'public')
+  assert.equal(cert.checkIssued(cert), true)
+  assert.equal(cert.verify(cert.publicKey), true)
+  assert.match(cert.signatureAlgorithm, /SHA384/i)
+  assert.equal(cert.signatureAlgorithmOid, '1.2.840.10045.4.3.3')
+  assert.equal(cert.validFromDate.getTime(), Date.parse(cert.validFrom))
+  assert.equal(cert.validToDate.getTime(), Date.parse(cert.validTo))
+  assert.ok(cert.validToDate > cert.validFromDate)
+  assert.ok(Buffer.isBuffer(cert.raw))
+  const encoded = new api.X509Certificate(cert.raw).toString()
+  assert.match(encoded, /^-----BEGIN CERTIFICATE-----\n/)
+  assert.deepEqual(new api.X509Certificate(encoded).raw, cert.raw)
+  assert.equal(cert.toJSON(), cert.toString())
+  assert.equal(cert.checkHost('fixture.invalid'), undefined)
+  assert.equal(cert.checkEmail('test@fixture.invalid'), undefined)
+  assert.equal(cert.checkIP('127.0.0.1'), undefined)
+  const legacy = cert.toLegacyObject()
+  assert.equal(legacy.serialNumber, cert.serialNumber)
+  assert.deepEqual(legacy.raw, cert.raw)
+  for (const [key, size] of [['fingerprint', 20], ['fingerprint256', 32], ['fingerprint512', 64]]) {
+    assert.equal(cert[key].split(':').length, size)
+    assert.equal(legacy[key], cert[key])
+  }
+  const summary = cert[inspect.custom](2, { depth: 2 }, inspect)
+  assert.ok(summary.includes(cert.fingerprint256))
+  return 'ok'
+}
+
+function x509Case() {
+  const p = 'X509Certificate.prototype.'
+  return scenario('certificate', certificate, {}, {
+    constructor: ['X509Certificate'],
+    getter: ['subject', 'issuer', 'issuerCertificate', 'subjectAltName', 'infoAccess', 'keyUsage', 'ca', 'publicKey',
+      'signatureAlgorithm', 'signatureAlgorithmOid', 'validFromDate', 'validToDate', 'validFrom', 'validTo', 'raw',
+      'serialNumber', 'fingerprint', 'fingerprint256', 'fingerprint512'].map(k => p + k),
+    call: [
+      ...['checkIssued', 'verify', 'toString', 'toJSON', 'checkHost', 'checkEmail', 'checkIP', 'toLegacyObject'].map(k => p + k),
+      'X509Certificate.prototype[Symbol.for("nodejs.util.inspect.custom")]',
+    ],
+  })
+}
+
+function publicRequests(require, { spkac, pem, publicRequest }) {
+  const { Certificate } = require('node:crypto')
+  const assert = require('node:assert/strict')
+  for (const owner of [Certificate, new Certificate()]) {
+    assert.equal(owner.exportChallenge(spkac).toString(), 'this-is-a-challenge')
+    assert.equal(owner.exportPublicKey(spkac).toString().trim(), pem.trim())
+    // 正向验签沿用工程测试夹具的 SHA-256 签名请求，只传输公钥、挑战和签名。
+    assert.equal(owner.verifySpkac(publicRequest), true)
+    assert.equal(owner.exportChallenge(publicRequest).toString(), 'android-fixture')
+  }
+  return 'ok'
+}
+
+function publicRequestCase(sourceDir) {
+  const read = name => readFileSync(join(sourceDir, 'test/fixtures/keys', name), 'utf8')
+  return scenario('certificate-requests', publicRequests, {
+    spkac: read('rsa_spkac.spkac'), pem: read('rsa_public.pem'), publicRequest: request().spkac,
+  }, {
+    constructor: ['Certificate'],
+    call: ['Certificate.', 'Certificate.prototype.'].flatMap(prefix =>
+      ['exportChallenge', 'exportPublicKey', 'verifySpkac'].map(name => prefix + name)),
+  })
 }

@@ -65,7 +65,7 @@ const selected = selectTests([
   ...official, ...ecosystem, ...attachWorkerEvidence(differential), ...fileEvidenceCases(), ...directoryCases(), ...isolatedTestCases(),
   ...linkCases(), ...watchCases(), ...processModeCases(),
   ...httpUpgradeCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
-  ...reviewCases(), ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
+  ...reviewCases(sourceDir), ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
 ], filters)
 if (!selected.length) throw Error('No tests selected')
 const tests = selected.filter(test => test.category !== 'boundary')

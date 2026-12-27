@@ -249,6 +249,8 @@ function checkChunk(value) {
 }
 
 // Node 的 HTTP 输出消息本身是 Stream。实际写入沿用会话的 Writable 队列，统一处理背压、回调和收尾。
+const pendingInformation = new WeakMap()
+
 export class OutgoingMessage extends Stream {
   _fields = new Map()
   _trailers = []
@@ -290,7 +292,7 @@ export class OutgoingMessage extends Stream {
     return this.#queue.writableObjectMode
   }
   get writableLength() {
-    return this.#queue.writableLength + (this.socket?.writableLength ?? 0)
+    return this.#queue.writableLength + (this.socket?.writableLength ?? 0) + (pendingInformation.get(this) ?? 0)
   }
   get writableHighWaterMark() {
     return this.socket?.writableHighWaterMark ?? this.#queue.writableHighWaterMark
@@ -476,6 +478,7 @@ export function trailerFrame(fields) {
 
 class ServerResponse extends OutgoingMessage {
   #chunks = []
+  #information = []
   #size = 0
   #flushed = false
   #chunked = false
@@ -495,6 +498,9 @@ class ServerResponse extends OutgoingMessage {
     }
     socket._httpMessage = this
     this.socket = socket
+    for (const [packet, callback] of this.#information) socket.write(packet, callback)
+    this.#information.length = 0
+    pendingInformation.delete(this)
     this.emit('socket', socket)
   }
   detachSocket(socket) {
@@ -504,14 +510,41 @@ class ServerResponse extends OutgoingMessage {
     }
   }
   writeInformation(status, headers, callback) {
-    headers ??= {}
-    if (this.headersSent || !Number.isInteger(status) || status < 100 || status >= 200) throw new RangeError('Expected an interim response')
+    if (this.headersSent) sent('write')
+    if (typeof status !== 'number') invalidArgumentType('statusCode', 'of type number', status)
+    if (!Number.isInteger(status) || status < 100 || status > 199) {
+      const expected = Number.isInteger(status) ? '>= 100 && <= 199' : 'an integer'
+      throw Object.assign(new RangeError('The value of "statusCode" is out of range. It must be ' +
+        expected + '. Received ' + status), { code: 'ERR_OUT_OF_RANGE' })
+    }
+    if (status === 101) {
+      throw Object.assign(new RangeError('Invalid status code: 101'), { code: 'ERR_HTTP_INVALID_STATUS_CODE' })
+    }
     const lines = ['HTTP/1.1 ' + status + ' ' + (STATUS_CODES[status] ?? 'unknown')]
-    for (const [name, value] of Object.entries(headers)) {
+    function add(name, value) {
       checkHeader(name, value)
       lines.push(name + ': ' + value)
     }
-    this.socket.write(lines.join('\r\n') + '\r\n\r\n', callback)
+    if (Array.isArray(headers)) {
+      if (Array.isArray(headers[0])) {
+        for (const pair of headers) add(pair[0], pair[1])
+      } else {
+        if (headers.length % 2) {
+          throw Object.assign(new TypeError("The argument 'headers' is invalid. Received " + formatWithOptions({}, headers)),
+            { code: 'ERR_INVALID_ARG_VALUE' })
+        }
+        for (let i = 0; i < headers.length; i += 2) add(headers[i], headers[i + 1])
+      }
+    } else if (headers != null) {
+      if (typeof headers !== 'object') invalidArgumentType('headers', 'of type object', headers)
+      for (const name of Object.keys(headers)) add(name, headers[name])
+    }
+    const packet = Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1')
+    if (this.socket) return this.socket.write(packet, callback)
+    // 尚未交付套接字时按调用顺序保存完整临时报文，回调随真正的写操作完成。
+    this.#information.push([packet, callback])
+    pendingInformation.set(this, (pendingInformation.get(this) ?? 0) + packet.length)
+    return this.writableLength < this.writableHighWaterMark
   }
   writeContinue(callback) {
     this.writeInformation(100, {}, callback)
@@ -520,7 +553,21 @@ class ServerResponse extends OutgoingMessage {
     this.writeInformation(102, {}, callback)
   }
   writeEarlyHints(headers, callback) {
-    this.writeInformation(103, headers, callback)
+    if (headers === null || typeof headers !== 'object' || Array.isArray(headers)) {
+      invalidArgumentType('hints', 'of type object', headers)
+    }
+    if (headers.link == null) return
+    const links = Array.isArray(headers.link) ? headers.link : [headers.link]
+    if (!links.length) return
+    for (const link of links) {
+      if (typeof link !== 'string' || !/^<[^>\r\n]*>(?:\s*;\s*[^;"\s]+(?:=(")?[^;"\s]*\1)?)*$/.test(link)) {
+        throw Object.assign(new TypeError("The argument 'hints' must be an array or string of format " +
+          '"</styles.css>; rel=preload; as=style". Received ' + formatWithOptions({}, link)), { code: 'ERR_INVALID_ARG_VALUE' })
+      }
+    }
+    const fields = { __proto__: null, Link: links.join(', ') }
+    for (const key of Object.keys(headers)) if (key !== 'link') fields[key] = headers[key]
+    this.writeInformation(103, fields, callback)
   }
 
   writeHead(status, message, headers) {

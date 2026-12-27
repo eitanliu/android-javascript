@@ -260,9 +260,139 @@ function replValues(require) {
   return 'ok'
 }
 
+// 在 run() 指定的临时 CommonJS 入口内注册，不对当前仓库做测试发现。
+function registerTests(require, route) {
+  const root = require('node:test')
+  const api = route ? root[route] : root
+  const log = globalThis.registration
+  api.before(() => log.push('before'))
+  api.after(() => log.push('after'))
+  api.beforeEach(t => log.push('before:' + t.name))
+  api.afterEach(t => log.push('after:' + t.name))
+  api.assert.register('checkAnswer', value => { if (value !== 42) throw Error('bad answer') })
+  api.snapshot.setDefaultSnapshotSerializers([String])
+  api.test('basic', t => {
+    t.assert.strictEqual(api.getTestContext(), t)
+    const invoke = api.mock.fn(() => 42)
+    t.assert.checkAnswer(invoke())
+    t.assert.equal(invoke.mock.callCount(), 1)
+  })
+  api.it('alias', () => log.push('alias'))
+  api.skip('skipped', () => { throw Error('unexpected callback') })
+  api.todo('pending', () => log.push('pending'))
+  api.expectFailure('expected', () => { throw Error('expected failure') })
+  for (const key of ['describe', 'suite']) {
+    api[key](key, () => api.it(key + '-nested', () => {}))
+    if (route) continue
+    api[key].skip(key + '-skip', () => {})
+    api[key].todo(key + '-todo', () => api.it(key + '-inherited', () => {}))
+    api[key].expectFailure(key + '-failure', () => { throw Error('expected suite failure') })
+  }
+}
+
+function registerOnly(require) {
+  const test = require('node:test')
+  test('outside', () => { throw Error('not selected') })
+  test.only('one', () => {})
+  test.test.only('two', () => {})
+  test.it.only('three', () => {})
+  test.describe.only('four', () => test('nested-four', () => {}))
+  test.suite.only('five', () => test('nested-five', () => {}))
+}
+
+async function runTests(require, { route, only }) {
+  const root = require('node:test')
+  const api = route ? root[route] : root
+  const assert = require('node:assert/strict')
+  const options = { files: ['review.cjs'], isolation: 'none', only }
+  assert.throws(() => api.run({ ...options, only: 'invalid' }), { code: 'ERR_INVALID_ARG_TYPE' })
+  const results = new Map()
+  const log = globalThis.registration = []
+  let summary
+  try {
+    for await (const { type, data } of api.run(options)) {
+      if (type === 'test:fail') throw data.details.error
+      if (type === 'test:pass') results.set(data.name, data)
+      if (type === 'test:summary') summary = data
+    }
+  } finally {
+    delete globalThis.registration
+  }
+  assert.equal(summary.success, true)
+  if (only) {
+    assert.deepEqual([...results.keys()], ['one', 'two', 'three', 'nested-four', 'four', 'nested-five', 'five'])
+  } else {
+    assert.equal(log[0], 'before')
+    assert.equal(log.at(-1), 'after')
+    assert.ok(log.includes('before:basic') && log.includes('after:basic'))
+    assert.ok(log.includes('alias') && log.includes('pending'))
+    assert.ok(results.get('skipped').skip)
+    assert.ok(results.get('expected').expectFailure)
+    assert.ok(results.get('pending').todo)
+    for (const key of ['describe', 'suite']) {
+      assert.ok(results.has(key + '-nested'))
+      if (route) continue
+      assert.ok(results.get(key + '-skip').skip)
+      assert.ok(results.get(key + '-failure').expectFailure)
+      assert.ok(results.get(key + '-inherited').todo)
+    }
+    assert.equal(summary.counts.todo, route ? 1 : 3)
+  }
+  return 'ok'
+}
+
+function testCases() {
+  return ['', 'it', 'test', 'only'].map(name => {
+    const only = name === 'only'
+    const route = only ? '' : name
+    const prefix = 'node:test' + (route ? '.' + route : '')
+    const types = only ? entries(prefix, 'call', 'only it.only test.only describe.only suite.only') : {
+      ...entries(prefix, 'call', 'test it getTestContext run skip todo expectFailure before after beforeEach afterEach describe suite'),
+      ...entries(prefix, 'getter', 'assert mock snapshot'),
+    }
+    if (!name) {
+      for (const key of ['describe', 'suite']) {
+        Object.assign(types, entries(prefix + '.' + key, 'call', 'skip todo expectFailure'))
+      }
+    }
+    const item = sample('test-' + (name || 'root'), 'node:test', types, runTests, { route, only })
+    const source = '(' + (only ? registerOnly : registerTests).toString() + ')(require, ' + JSON.stringify(route) + ')'
+    item.fixtures = [{ path: 'review.cjs', base64: Buffer.from(source).toString('base64') }]
+    item.mode = 'memory'
+    return item
+  })
+}
+
+async function reporters(require) {
+  const assert = require('node:assert/strict')
+  const api = require('node:test/reporters')
+  const data = { name: 'sample', nesting: 0, testNumber: 1, details: { duration_ms: 3, type: 'test' } }
+  const events = [{ type: 'test:start', data }, { type: 'test:pass', data }]
+  async function text(source) {
+    let result = ''
+    for await (const chunk of source) result += chunk
+    return result
+  }
+  assert.equal(await text(api.dot(events)), '.\n')
+  assert.ok((await text(api.tap(events))).includes('ok 1 - sample\n'))
+  assert.ok((await text(api.junit(events))).includes('<testcase name="sample" time="0.003000"'))
+  const stream = api.spec()
+  for (const event of events) stream.write(event)
+  stream.end()
+  assert.ok((await text(stream)).includes('sample (3ms)'))
+  const coverage = new api.lcov()
+  coverage.end({ type: 'test:coverage', data: { summary: { files: [], workingDirectory: '/test' } } })
+  assert.equal(await text(coverage), 'TN:\n')
+  return 'ok'
+}
+
 export function terminalReviewCases() {
   return [
-    ...lineCases(),
+    ...lineCases(), ...testCases(),
+    sample('test-reporters', 'node:test/reporters', {
+      ...entries('node:test/reporters', 'call', 'dot tap junit spec'),
+      'node:test/reporters.lcov': 'constructor',
+    }, reporters),
     sample('readline-keys', 'node:readline', {
       ...entries('node:readline', 'call', 'clearLine clearScreenDown cursorTo moveCursor emitKeypressEvents'),
     }, cursor),

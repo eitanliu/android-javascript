@@ -181,9 +181,8 @@ export function moduleAPI(Module, files, url, resolve, cached, invalidate, Worke
     }
   }
   Module.registerHooks = function registerHooks({ resolve, load }) {
-    for (const hook of [resolve, load]) {
-      if (hook !== undefined && typeof hook !== 'function') invalid('ERR_INVALID_ARG_TYPE', 'Expected a hook function')
-    }
+    if (resolve && typeof resolve !== 'function') invalidArgumentType('hooks.resolve', 'of type function', resolve)
+    if (load && typeof load !== 'function') invalidArgumentType('hooks.load', 'of type function', load)
     const entry = new ModuleHooks(resolve, load)
     hooks.push(entry)
     return entry

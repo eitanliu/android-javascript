@@ -244,6 +244,7 @@ function command(args, expected) {
 }
 
 const probe = fixture('process-probe.cjs', `
+  if (process.argv[2] === 'spawn') process.stdin.resume()
   process.stdout.write('stdout:' + process.argv[2] + ':完成')
   process.stderr.write('stderr:' + process.argv[2])
 `)
@@ -293,6 +294,36 @@ const spawnInstance = observeChild + `
   assert.equal(launched.spawnfile, process.execPath)
   assert.deepEqual(launched.spawnargs, argv)
   assert.deepEqual(await collect(launched), result)
+  const sync = cp.spawnSync(process.execPath, ['process-probe.cjs', 'spawn'], { env: {}, stdio: 'pipe' })
+  assert.equal(sync.status, 0)
+  assert.equal(sync.signal, null)
+  assert.ok(Buffer.isBuffer(sync.stdout) && Buffer.isBuffer(sync.stderr))
+  assert.equal(sync.stdout.toString(), result.stdout)
+  assert.equal(sync.stderr.toString(), result.stderr)
+
+  // 只给本例自建的子进程包装 Worker。收到输出后脚本仍在等待标准输入，避免把自然退出当作停止成功。
+  const cluster = require('node:cluster')
+  const { once } = require('node:events')
+  for (const operation of ['kill', 'destroy']) {
+    const probe = cp.spawn(process.execPath, ['process-probe.cjs', 'spawn'], { env: {}, stdio: 'pipe' })
+    const worker = new cluster.Worker({ process: probe, id: 1 })
+    const closed = once(probe, 'close')
+    const timer = setTimeout(() => probe.stdin.end(), 5000)
+    try {
+      const [first] = await once(probe.stdout, 'data')
+      assert.ok(first.length > 0)
+      assert.equal(probe.exitCode, null)
+      assert.equal(probe.killed, false)
+      assert.equal(worker[operation]('SIGTERM'), undefined)
+      assert.equal(probe.killed, true)
+      assert.deepEqual(await closed, [null, 'SIGTERM'])
+      assert.equal(worker.isDead(), true)
+      assert.equal(probe.signalCode, 'SIGTERM')
+    } finally {
+      clearTimeout(timer)
+      probe.stdin.end()
+    }
+  }
   return result
 `
 
@@ -302,10 +333,14 @@ function promisifiedCommand(method) {
   const args = shell
     ? "'node process-probe.cjs exec', { env: { PATH: require('node:path').dirname(process.execPath) } }"
     : "process.execPath, ['process-probe.cjs', 'execFile'], { encoding: 'buffer', env: {} }"
+  const syncArgs = shell
+    ? "'node process-probe.cjs exec', { env: { PATH: require('node:path').dirname(process.execPath) }, stdio: 'pipe', encoding: 'utf8' }"
+    : "process.execPath, ['process-probe.cjs', 'execFile'], { env: {}, stdio: 'pipe' }"
   const key = 'node:child_process.' + method + '[Symbol.for("nodejs.util.promisify.custom")]'
   return example(shell ? 'process-promisified-exec' : 'process-promisified-exec-file', 'script-command', {
     [key]: 'call',
     ['node:child_process.' + method]: 'call',
+    ['node:child_process.' + method + 'Sync']: 'call',
   }, observeChild + `
     const { promisify } = require('node:util')
     const run = cp.${method}[promisify.custom]
@@ -333,6 +368,10 @@ function promisifiedCommand(method) {
     assert.equal(Buffer.isBuffer(out), ${!shell})
     assert.equal(Buffer.isBuffer(err), ${!shell})
     assert.deepEqual(verify(direct, '${method}', out, err), result)
+    // 沿用同一条已授权的完整命令，管道收集诊断信息，避免写入控制器的标准错误。
+    const sync = cp.${method}Sync(${syncArgs})
+    assert.equal(Buffer.isBuffer(sync), ${!shell})
+    assert.equal(sync.toString(), result.stdout)
     return result
   `, [probe])
 }
@@ -430,6 +469,9 @@ export function processModeCases() {
     example('process-child-spawn', 'script-command', {
       'node:child_process.ChildProcess.prototype.spawn': 'call',
       'node:child_process.spawn': 'call',
+      'node:child_process.spawnSync': 'call',
+      'node:cluster.Worker.prototype.kill': 'call',
+      'node:cluster.Worker.prototype.destroy': 'call',
     }, spawnInstance, [probe]),
     promisifiedCommand('exec'),
     promisifiedCommand('execFile'),

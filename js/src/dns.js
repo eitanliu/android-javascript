@@ -30,30 +30,30 @@ function format({ type, data, ttl }, all, withTtl) {
       if (all) value = { entries: value }
       break
     case 'MX':
-      value = { exchange: data.exchange, priority: data.preference }
+      value = { exchange: data.exchange, priority: data.preference, type }
       break
     case 'SRV':
-      value = { name: data.target, port: data.port, priority: data.priority, weight: data.weight }
+      value = { name: data.target, port: data.port, priority: data.priority, weight: data.weight, type }
       break
     case 'SOA':
       value = { nsname: data.mname, hostmaster: data.rname, serial: data.serial, refresh: data.refresh,
-        retry: data.retry, expire: data.expire, minttl: data.minimum }
+        retry: data.retry, expire: data.expire, minttl: data.minimum, type: all ? type : undefined }
       break
     case 'CAA':
-      value = { critical: data.flags, [data.tag]: data.value }
+      value = { critical: data.flags, type, [data.tag]: data.value }
       break
     case 'TLSA':
       value = { certUsage: data.usage, selector: data.selector, match: data.matchingType,
         data: Uint8Array.from(data.certificate).buffer }
       break
     case 'NAPTR':
-      value = { ...data, service: data.services }
-      delete value.services
+      value = { flags: data.flags, service: data.services, regexp: data.regexp, replacement: data.replacement,
+        order: data.order, preference: data.preference, type: all ? type : undefined }
       break
     default:
       value = all ? { value: data } : data
   }
-  return all ? { type, ...value } : value
+  return all ? { ...value, type } : value
 }
 
 function dnsError(code, host, syscall) {

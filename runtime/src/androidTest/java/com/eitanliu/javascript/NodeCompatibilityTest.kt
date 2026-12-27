@@ -111,6 +111,9 @@ class NodeCompatibilityTest {
             if (mode == "tls-loopback") {
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runTlsLoopback(runtime, test) }
             }
+            if (mode == "dns-review-loopback") {
+                return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runDnsReview(runtime, test, directory) }
+            }
             if (mode == "http-upgrade-loopback") {
                 val id = test.getValue("id").jsonPrimitive.content
                 val scenario = httpUpgradeModes.single { id == "integration/http-switch-$it" }

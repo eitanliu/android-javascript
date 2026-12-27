@@ -3,7 +3,16 @@ import { inspect } from 'node-inspect-extracted'
 import { invalidArgumentType } from './platform-operations'
 
 export const isIPv4 = address => typeof address === 'string' && ipaddr.IPv4.isValidFourPartDecimal(address)
-export const isIPv6 = address => typeof address === 'string' && ipaddr.IPv6.isValid(address)
+export function isIPv6(address) {
+  if (typeof address !== 'string' || !address.includes(':')) return false
+  const zone = address.indexOf('%')
+  if (zone >= 0) {
+    if (!/^[\da-z.:-]+$/i.test(address.slice(zone + 1))) return false
+    address = address.slice(0, zone)
+  }
+  if (address.includes('.') && !isIPv4(address.slice(address.lastIndexOf(':') + 1))) return false
+  return ipaddr.IPv6.isValid(address)
+}
 export const isIP = address => isIPv4(address) ? 4 : isIPv6(address) ? 6 : 0
 
 function invalid(code, message) {
@@ -20,11 +29,12 @@ function addressText(address) {
   return ip.toString()
 }
 
-function integer(name, value, max) {
+function integer(name, value, max, min = 0) {
   if (typeof value !== 'number') invalidArgumentType(name, 'of type number', value)
-  if (!Number.isInteger(value) || value < 0 || value > max) {
-    throw Object.assign(new RangeError('The value of "' + name + '" is out of range. It must be >= 0 && <= ' +
-      max + '. Received ' + value), { code: 'ERR_OUT_OF_RANGE' })
+  if (!Number.isInteger(value) || value < min || value > max) {
+    const range = Number.isInteger(value) ? '>= ' + min + ' && <= ' + max : 'an integer'
+    throw Object.assign(new RangeError('The value of "' + name + '" is out of range. It must be ' +
+      range + '. Received ' + value), { code: 'ERR_OUT_OF_RANGE' })
   }
 }
 
@@ -43,8 +53,10 @@ export class SocketAddress {
       invalidArgumentType('options', 'of type object', options)
     }
     const { family = 'ipv4', address = family === 'ipv4' ? '127.0.0.1' : '::', port = 0, flowlabel = 0 } = options
-    this.#family = String(family).toLowerCase()
-    if (!['ipv4', 'ipv6'].includes(this.#family)) throw invalid('ERR_INVALID_ARG_VALUE', 'Invalid address family')
+    this.#family = typeof family?.toLowerCase === 'function' ? family.toLowerCase() : family
+    if (!['ipv4', 'ipv6'].includes(this.#family)) {
+      throw invalid('ERR_INVALID_ARG_VALUE', "The property 'options.family' is invalid. Received " + inspect(family))
+    }
     if (typeof address !== 'string') invalidArgumentType('options.address', 'of type string', address)
     if (!['number', 'string'].includes(typeof port) || !String(port).trim() || !Number.isInteger(+port) ||
         port < 0 || port > 65535) {
@@ -54,13 +66,13 @@ export class SocketAddress {
     if ('ipv' + isIP(address) !== this.#family) {
       throw Object.assign(new Error('Invalid socket address'), { code: 'ERR_INVALID_ADDRESS' })
     }
-    this.#address = addressText(address)
+    this.#address = addressText(address.split('%', 1)[0])
     this.#port = Number(port)
     this.#flowlabel = this.#family === 'ipv6' ? flowlabel : 0
   }
 
   static parse(input) {
-    if (typeof input !== 'string') throw invalid('ERR_INVALID_ARG_TYPE', 'Expected address text')
+    if (typeof input !== 'string') invalidArgumentType('input', 'of type string', input)
     try {
       const { hostname, port } = new URL('http://' + input)
       const ipv6 = hostname.startsWith('[')
@@ -72,7 +84,7 @@ export class SocketAddress {
   }
 
   static isSocketAddress(input) {
-    return input instanceof SocketAddress
+    return !!input && typeof input === 'object' && #address in input
   }
 
   get address() {
@@ -96,9 +108,9 @@ export class SocketAddress {
   }
 }
 
-function asAddress(value, family) {
-  if (value instanceof SocketAddress) return value
-  if (typeof value !== 'string') invalidArgumentType('address', 'of type string', value)
+function asAddress(value, family, name = 'address') {
+  if (SocketAddress.isSocketAddress(value)) return value
+  if (typeof value !== 'string') invalidArgumentType(name, 'of type string', value)
   if (typeof family !== 'string') invalidArgumentType('family', 'of type string', family)
   return new SocketAddress({ family, address: value })
 }
@@ -111,7 +123,7 @@ export class BlockList {
   ])
 
   static isBlockList(input) {
-    return input instanceof BlockList
+    return !!input && typeof input === 'object' && #rules in input
   }
 
   get rules() {
@@ -150,21 +162,31 @@ export class BlockList {
 
   addAddresses(addresses, family = 'ipv4') {
     if (!Array.isArray(addresses)) invalidArgumentType('addresses', 'an instance of Array', addresses)
-    const items = addresses.map(address => asAddress(address, family))
+    if (typeof family !== 'string') invalidArgumentType('family', 'of type string', family)
+    const items = Array.from(addresses, (address, index) => asAddress(address, family, 'addresses[' + index + ']'))
     for (const item of items) this.addAddress(item)
   }
 
   addCIDRs(items) {
     if (!Array.isArray(items)) invalidArgumentType('cidrs', 'an instance of Array', items)
-    const parsed = items.map(item => this.#cidr(item))
+    const parsed = Array.from(items, (item, index) => {
+      if (typeof item !== 'string') invalidArgumentType('cidrs[' + index + ']', 'of type string', item)
+      return this.#cidr(item)
+    })
     for (const args of parsed) this.addSubnet(...args)
   }
 
   #cidr(value) {
     if (typeof value !== 'string') invalidArgumentType('cidr', 'of type string', value)
-    const parts = /^(.+)\/(0|-?[1-9]\d*)$/.exec(value)
-    if (!parts) throw invalid('ERR_INVALID_ARG_VALUE', 'Expected an IP prefix')
-    return [parts[1], Number(parts[2]), parts[1].includes(':') ? 'ipv6' : 'ipv4']
+    const slash = value.lastIndexOf('/')
+    const address = value.slice(0, slash)
+    const length = value.slice(slash + 1)
+    const prefix = Number.parseInt(length, 10)
+    if (slash < 0 || Number.isNaN(prefix) || String(prefix) !== length) {
+      const reason = slash < 0 ? 'must contain a prefix length (e.g. "10.0.0.0/8")' : 'prefix length must be a valid integer'
+      throw invalid('ERR_INVALID_ARG_VALUE', "The argument 'cidr' " + reason + '. Received ' + inspect(value))
+    }
+    return [address, prefix, address.includes(':') ? 'ipv6' : 'ipv4']
   }
 
   addCIDR(value) {
@@ -185,13 +207,13 @@ export class BlockList {
     this.#remove('Address', item, item.address)
   }
   removeSubnet(value, prefix, family = 'ipv4') {
-    const item = asAddress(value, family)
+    const item = asAddress(value, family, 'network')
     integer('prefix', prefix, item.family === 'ipv6' ? 128 : 32)
     this.#remove('Subnet', item, item.address + '/' + prefix)
   }
   removeRange(from, to, family = 'ipv4') {
-    const item = asAddress(from, family)
-    this.#remove('Range', item, item.address + '-' + asAddress(to, family).address)
+    const item = asAddress(from, family, 'start')
+    this.#remove('Range', item, item.address + '-' + asAddress(to, family, 'end').address)
   }
 
   addAddress(value, family = 'ipv4') {
@@ -201,16 +223,18 @@ export class BlockList {
   }
 
   addRange(from, to, family = 'ipv4') {
-    const first = asAddress(from, family)
-    const last = asAddress(to, family)
+    const first = asAddress(from, family, 'start')
+    const last = asAddress(to, family, 'end')
     const begin = numberOf(first.address)
     const end = numberOf(last.address)
-    if (first.family !== last.family || begin > end) throw invalid('ERR_INVALID_ARG_VALUE', 'Invalid range')
+    if (first.family !== last.family || begin > end) {
+      throw invalid('ERR_INVALID_ARG_VALUE', "The argument 'start' must come before end. Received " + inspect(first))
+    }
     this.#add('Range', first, first.address + '-' + last.address, begin, end)
   }
 
   addSubnet(value, prefix, family = 'ipv4') {
-    const item = asAddress(value, family)
+    const item = asAddress(value, family, 'network')
     const bits = item.family === 'ipv6' ? 128 : 32
     integer('prefix', prefix, bits)
     const mask = (1n << BigInt(bits - prefix)) - 1n
@@ -244,11 +268,11 @@ export function familyOptions() {
     getDefaultAutoSelectFamily: () => select,
     getDefaultAutoSelectFamilyAttemptTimeout: () => timeout,
     setDefaultAutoSelectFamily(value) {
-      if (typeof value !== 'boolean') throw invalid('ERR_INVALID_ARG_TYPE', 'Expected a boolean')
+      if (typeof value !== 'boolean') invalidArgumentType('value', 'of type boolean', value)
       select = value
     },
     setDefaultAutoSelectFamilyAttemptTimeout(value) {
-      if (!Number.isInteger(value) || value <= 0) throw new RangeError('Invalid timeout')
+      integer('value', value, 0x7fffffff, 1)
       timeout = Math.max(value, 10)
     },
   }

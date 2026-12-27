@@ -58,6 +58,7 @@ const modes = {
   loopback: '回环监听授权',
   'websocket-loopback': '仅限测试回环 WebSocket 端点',
   'http-upgrade-loopback': '仅限明确授权的同一回环 HTTP 与 TCP 端点',
+  'dns-review-loopback': '自建回环解析器与固定的测试域名',
   'tls-loopback': '仅限测试回环 TLS 端点与测试证书',
   'node-release-metadata': '显式启用 useNodeReleaseMetadata',
   'no-warnings': '显式关闭默认警告输出，仍交付脚本事件',

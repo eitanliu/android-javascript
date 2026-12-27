@@ -537,6 +537,254 @@ async function reads(require, framed) {
   return 'ok'
 }
 
+// 先缓冲一个临时响应，再交付双工流，验证报文顺序与末尾的分块预告字段。
+async function information(require) {
+  const assert = require('node:assert/strict')
+  const http = require('node:http')
+  const { duplexPair } = require('node:stream')
+  const { once } = require('node:events')
+  const [left, right] = duplexPair()
+  const input = new http.IncomingMessage(left)
+  input.method = 'GET'
+  input.httpVersionMajor = 1
+  input.httpVersionMinor = 1
+  const res = new http.ServerResponse(input)
+  const chunks = []
+  right.on('data', bytes => chunks.push(bytes))
+  const end = once(right, 'end')
+  try {
+    assert.throws(() => res.writeInformation(101), { code: 'ERR_HTTP_INVALID_STATUS_CODE' })
+    assert.throws(() => res.writeInformation(200), { code: 'ERR_OUT_OF_RANGE' })
+    assert.throws(() => res.writeInformation(103, ['odd']), { code: 'ERR_INVALID_ARG_VALUE' })
+    assert.throws(() => res.writeEarlyHints({ link: 'invalid' }), { code: 'ERR_INVALID_ARG_VALUE' })
+    const callbacks = []
+    res.writeContinue(() => callbacks.push(100))
+    assert.deepEqual(callbacks, [])
+    assert.equal(res.writableLength, Buffer.byteLength('HTTP/1.1 100 Continue\r\n\r\n'))
+    res.assignSocket(left)
+    res.writeProcessing(() => callbacks.push(102))
+    assert.equal(res.writeInformation(103, ['X-Item', 'a', 'X-Item', 'b'], () => callbacks.push(103)), true)
+    assert.equal(res.writeInformation(103, [['X-Item', 'c']], () => callbacks.push(104)), true)
+    res.writeEarlyHints({})
+    res.writeEarlyHints({ link: [] })
+    res.writeEarlyHints({ link: ['</one>; rel=preload', '</two>; rel=preload'], 'x-local': '1' }, () => callbacks.push(105))
+    assert.equal(res.headersSent, false)
+    res.setHeader('Trailer', 'x-trace')
+    res.setHeader('Transfer-Encoding', 'chunked')
+    assert.equal(res.writeHeader(200), res)
+    assert.throws(() => res.writeInformation(102), { code: 'ERR_HTTP_HEADERS_SENT' })
+    res.addTrailers({ 'x-trace': 'finished' })
+    const finished = once(res, 'finish')
+    res.end('ok')
+    await finished
+    if (!left.writableEnded) left.end()
+    await end
+    assert.deepEqual(callbacks, [100, 102, 103, 104, 105])
+    const data = Buffer.concat(chunks).toString()
+    assert.deepEqual(data.split('\r\n\r\n').slice(0, 5), [
+      'HTTP/1.1 100 Continue',
+      'HTTP/1.1 102 Processing',
+      'HTTP/1.1 103 Early Hints\r\nX-Item: a\r\nX-Item: b',
+      'HTTP/1.1 103 Early Hints\r\nX-Item: c',
+      'HTTP/1.1 103 Early Hints\r\nLink: </one>; rel=preload, </two>; rel=preload\r\nx-local: 1',
+    ])
+    assert.match(data, /HTTP\/1\.1 200 OK/)
+    assert.ok(data.endsWith('2\r\nok\r\n0\r\nx-trace: finished\r\n\r\n'))
+  } finally {
+    left.destroy()
+    right.destroy()
+  }
+  return 'ok'
+}
+
+async function frameInformation(require) {
+  const assert = require('node:assert/strict')
+  const { once } = require('node:events')
+  const h2 = require('node:http2')
+  const [left, right] = require('node:stream').duplexPair()
+  const server = h2.performServerHandshake(right)
+  const client = h2.connect('http://local.test', { createConnection: () => left })
+  try {
+    const next = once(server, 'stream')
+    const message = client.request({ ':path': '/start' })
+    const statuses = []
+    message.on('headers', fields => statuses.push([fields[':status'], fields.link]))
+    const reply = once(message, 'response')
+    const complete = once(message, 'end')
+    message.resume()
+    const [stream, fields, , raw] = await next
+    const incoming = new h2.Http2ServerRequest(stream, fields, {}, raw)
+    const outgoing = new h2.Http2ServerResponse(stream)
+    assert.equal(incoming.setTimeout(0), incoming)
+    assert.equal(outgoing.setTimeout(0), undefined)
+    incoming.resume()
+    const warnings = []
+    function warning(event) {
+      if (event.name === 'UnsupportedWarning') warnings.push(event.message)
+    }
+    process.on('warning', warning)
+    try {
+      assert.equal(outgoing.statusMessage, '')
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(warnings.length, 1)
+      outgoing.statusMessage = 'ignored'
+      assert.equal(outgoing.statusMessage, '')
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(warnings, ['Status message is not supported by HTTP/2 (RFC7540 8.1.2.4)'])
+    } finally {
+      process.off('warning', warning)
+    }
+    assert.equal(outgoing.writeContinue(), true)
+    assert.equal(outgoing.writeInformation(102, { 'x-stage': 'work' }), true)
+    assert.equal(outgoing.writeEarlyHints({ link: '</next>; rel=preload' }), true)
+    const pushed = once(client, 'stream')
+    const response = await new Promise((resolve, reject) => {
+      outgoing.createPushResponse({ ':path': '/next' }, (error, value) => error ? reject(error) : resolve(value))
+    })
+    const [streamed, promised] = await pushed
+    assert.equal(promised[':path'], '/next')
+    assert.ok(response instanceof h2.Http2ServerResponse)
+    const data = []
+    streamed.on('data', chunk => data.push(chunk))
+    const pushedEnd = once(streamed, 'end')
+    response.end('next')
+    await pushedEnd
+    assert.equal(Buffer.concat(data).toString(), 'next')
+    outgoing.flushHeaders()
+    assert.equal(outgoing.headersSent, true)
+    assert.equal((await reply)[0][':status'], 200)
+    outgoing.end()
+    await complete
+    assert.deepEqual(statuses, [[100, undefined], [102, undefined], [103, '</next>; rel=preload']])
+  } finally {
+    client.destroy()
+    server.destroy()
+  }
+  return 'ok'
+}
+
+// 使用事件对象本身进行派发，记录派发期间和派发结束后的目标、阶段和传播状态。
+function webEvents(require) {
+  const assert = require('node:assert/strict')
+  const http = require('node:http')
+  for (const Type of [http.CloseEvent, http.MessageEvent]) {
+    const event = new Type('first')
+    assert.equal(event.type, 'first')
+    assert.ok(Number.isFinite(event.timeStamp))
+    assert.equal(event.initEvent('second', false, true), undefined)
+    assert.equal(event.type, 'second')
+    const target = new EventTarget()
+    const observed = []
+    target.addEventListener('second', data => {
+      observed.push(data.target === target, data.currentTarget === target, data.srcElement === target)
+      observed.push(data.eventPhase, data.composedPath().length, data.cancelBubble)
+      data.stopPropagation()
+      observed.push(data.cancelBubble)
+      data.stopImmediatePropagation()
+    })
+    target.addEventListener('second', () => observed.push('unexpected'))
+    assert.equal(target.dispatchEvent(event), true)
+    assert.deepEqual(observed, [true, true, true, 2, 1, false, true])
+    assert.equal(event.target, target)
+    assert.equal(event.currentTarget, null)
+    assert.equal(event.eventPhase, 0)
+    assert.deepEqual(event.composedPath(), [])
+  }
+  return 'ok'
+}
+
+// 只在未监听的服务上更新 TLS 配置，不传出密钥，也不据此推断已完成握手。
+function configuration(require) {
+  const assert = require('node:assert/strict')
+  const http = require('node:http')
+  const https = require('node:https')
+  const plain = http.globalAgent
+  const secure = https.globalAgent
+  const proxy = 'http://127.0.0.1:8080'
+  const restore = http.setGlobalProxyFromEnv({ HTTP_PROXY: proxy, HTTPS_PROXY: proxy })
+  try {
+    assert.notEqual(http.globalAgent, plain)
+    assert.notEqual(https.globalAgent, secure)
+    assert.equal(http.globalAgent.options.proxyEnv.HTTP_PROXY, proxy)
+    assert.equal(https.globalAgent.options.proxyEnv.HTTPS_PROXY, proxy)
+  } finally {
+    restore()
+  }
+  assert.equal(http.globalAgent, plain)
+  assert.equal(https.globalAgent, secure)
+  assert.throws(() => http.setMaxIdleHTTPParsers(0), { code: 'ERR_OUT_OF_RANGE' })
+  assert.equal(http.setMaxIdleHTTPParsers(8), undefined)
+  const server = https.createServer()
+  assert.ok(server instanceof https.Server)
+  assert.equal(server.listening, false)
+  const first = server.getTicketKeys()
+  assert.ok(Buffer.isBuffer(first))
+  assert.equal(first.length, 48)
+  const second = https.createServer().getTicketKeys()
+  assert.equal(server.setTicketKeys(second), undefined)
+  assert.ok(server.getTicketKeys().equals(second))
+  second.fill(0)
+  assert.ok(!server.getTicketKeys().equals(second))
+  assert.equal(server.setSecureContext({ ticketKeys: first }), undefined)
+  assert.ok(server.getTicketKeys().equals(first))
+  assert.throws(() => server.addContext('', {}), { code: 'ERR_TLS_REQUIRED_SERVER_NAME' })
+  assert.equal(server.addContext('local.test', { minVersion: 'TLSv1.2' }), undefined)
+  return 'ok'
+}
+
+async function cancellation(require) {
+  const assert = require('node:assert/strict')
+  const http = require('node:http')
+  const https = require('node:https')
+  const { once } = require('node:events')
+  const { Socket } = require('node:net')
+  // 连接提供者延迟交付。get 自动结束写端，request 还可追加字段，取消后到达的套接字应释放。
+  for (const api of [http, https]) {
+    for (const name of ['get', 'request']) {
+      let complete
+      const req = api[name]({
+        path: '/deferred',
+        createConnection(options, callback) {
+          complete = callback
+        },
+      })
+      assert.equal(req.path, '/deferred')
+      assert.equal(typeof complete, 'function')
+      assert.equal(req.writableEnded, name === 'get')
+      if (name === 'request') {
+        assert.equal(req.addTrailers({ 'x-final': 'result' }), undefined)
+        const callback = () => {}
+        assert.equal(req.setTimeout(100, callback), req)
+        assert.ok(req.listeners('timeout').includes(callback))
+        req.clearTimeout()
+        req.off('timeout', callback)
+      }
+      const cancelled = once(req, 'abort')
+      req.abort()
+      assert.equal(req.aborted, true)
+      await cancelled
+      const socket = new Socket()
+      const closed = once(socket, 'close')
+      complete(null, socket)
+      await closed
+      assert.equal(socket.destroyed, true)
+    }
+  }
+  const socket = new Socket()
+  try {
+    const incoming = new http.IncomingMessage(socket)
+    for (const message of [incoming, new http.ServerResponse(incoming), new http.OutgoingMessage()]) {
+      const timeout = () => {}
+      assert.equal(message.setTimeout(0, timeout), message)
+      assert.ok(message.listeners('timeout').includes(timeout))
+      message.off('timeout', timeout)
+    }
+  } finally {
+    socket.destroy()
+  }
+  return 'ok'
+}
+
 function evidence(target, name, type, keys) {
   for (const key of keys.split(' ')) target[name + '.' + key] = type
 }
@@ -628,6 +876,28 @@ export function httpReviewCases() {
     target[name + '[Symbol.asyncDispose]'] = 'call'
     return review(index ? 'read-frames' : 'read-messages', target, reads, index === 1)
   })
+  const interim = {}
+  evidence(interim, 'node:http.ServerResponse.prototype', 'call', 'writeInformation writeContinue writeProcessing writeEarlyHints writeHeader addTrailers')
+  const frameHints = {}
+  evidence(frameHints, 'node:http2.Http2ServerRequest.prototype', 'call', 'setTimeout')
+  evidence(frameHints, 'node:http2.Http2ServerResponse.prototype', 'call', 'setTimeout writeInformation writeContinue writeEarlyHints createPushResponse flushHeaders')
+  evidence(frameHints, 'node:http2.Http2ServerResponse.prototype', 'warning', 'statusMessage')
+  const web = {}
+  for (const type of ['node:http.MessageEvent.prototype', 'node:http.CloseEvent.prototype']) {
+    evidence(web, type, 'getter', 'type timeStamp target currentTarget srcElement eventPhase cancelBubble')
+    evidence(web, type, 'call', 'initEvent composedPath stopPropagation stopImmediatePropagation')
+  }
+  const config = {}
+  evidence(config, 'node:http', 'call', 'setMaxIdleHTTPParsers setGlobalProxyFromEnv')
+  evidence(config, 'node:https', 'call', 'createServer')
+  evidence(config, 'node:https.Server.prototype', 'call', 'getTicketKeys setTicketKeys setSecureContext addContext')
+  const cancel = {}
+  evidence(cancel, 'node:http', 'call', 'get request')
+  evidence(cancel, 'node:https', 'call', 'get request')
+  evidence(cancel, 'node:http.ClientRequest.prototype', 'call', 'abort setTimeout clearTimeout addTrailers')
+  for (const type of ['IncomingMessage', 'ServerResponse', 'OutgoingMessage']) {
+    evidence(cancel, 'node:http.' + type + '.prototype', 'call', 'setTimeout')
+  }
   return [
     review('messages', events, messages, listeners),
     review('headers', plain, httpMessages, listeners, fields),
@@ -636,5 +906,18 @@ export function httpReviewCases() {
     review('stream-tools', streams, streamTools),
     review('read-tools', readers, readTools),
     ...readCases,
+    review('information', interim, information),
+    review('frame-information', frameHints, frameInformation),
+    review('web-events', web, webEvents),
+    {
+      ...review('configuration', config, configuration),
+      verifiedBranches: Object.fromEntries(Object.keys(config).filter(id => id.startsWith('node:https.Server.'))
+        .map(id => [id, 'before-listen'])),
+    },
+    {
+      ...review('cancel-before-connect', cancel, cancellation),
+      verifiedBranches: Object.fromEntries(['node:http.get', 'node:http.request', 'node:https.get', 'node:https.request']
+        .map(id => [id, 'cancel-before-connect'])),
+    },
   ]
 }
