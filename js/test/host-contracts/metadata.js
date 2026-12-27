@@ -44,6 +44,8 @@ assert.equal((await io.lstat('sym')).isSymbolicLink(), true)
 await io.unlink('sym')
 const data = await invoke('statfs', '.')
 const large = await io.statfs('.', { bigint: true })
+assert.equal(data.constructor.name, 'StatFs')
+assert.equal(large.constructor.name, 'StatFs')
 for (const key of ['type', 'bsize', 'frsize', 'blocks', 'bfree', 'bavail', 'files', 'ffree']) {
   assert.equal(typeof data[key], 'number')
   assert.equal(typeof large[key], 'bigint')

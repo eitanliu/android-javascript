@@ -124,4 +124,123 @@ try {
   session.destroy()
   accepted?.destroy()
 }
+
+// 在实际传输、取消和关闭时验证会话与流的只读状态，赋值不能改变后续协议事件。
+function checkReadOnly(target, names) {
+  for (const name of names) {
+    const value = target[name]
+    assert.equal(Object.hasOwn(target, name), false, name)
+    let prototype = Object.getPrototypeOf(target)
+    while (prototype && !Object.hasOwn(prototype, name)) prototype = Object.getPrototypeOf(prototype)
+    const field = Object.getOwnPropertyDescriptor(prototype, name)
+    assert.equal(typeof field.get, 'function', name)
+    assert.equal(field.set, undefined, name)
+    assert.equal(field.enumerable, false, name)
+    assert.equal(field.configurable, true, name)
+    assert.equal(Reflect.set(target, name, null), false, name)
+    assert.throws(() => {
+      'use strict'
+      target[name] = null
+    }, TypeError)
+    assert.equal(target[name], value, name)
+  }
+}
+const owner = http2.createServer()
+for (const target of [owner, secure]) {
+  assert.equal(target.setTimeout(-1), target)
+  assert.equal(target.timeout, -1)
+  assert.throws(() => target.setTimeout(0, null), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.equal(target.timeout, 0)
+}
+const [input, output] = duplexPair()
+const incoming = once(owner, 'session')
+owner.emit('connection', output)
+const outgoing = http2.connect('http://unit.invalid', { createConnection: () => input })
+const ready = once(outgoing, 'remoteSettings')
+const [inbound] = await incoming
+try {
+  await ready
+  checkReadOnly(inbound, ['server'])
+  assert.equal(inbound.server, owner)
+  for (const target of [outgoing, inbound]) {
+    checkReadOnly(target, ['alpnProtocol', 'connecting', 'closed', 'destroyed', 'encrypted', 'type'])
+    assert.equal(target.type, target === outgoing ? 1 : 0)
+    assert.equal(target.alpnProtocol, 'h2c')
+    assert.equal(target.encrypted, false)
+    assert.equal(target.connecting, false)
+    assert.equal(target.closed, false)
+    assert.equal(target.destroyed, false)
+  }
+  const received = once(owner, 'stream')
+  const local = outgoing.request({ ':method': 'POST' })
+  const [remote] = await received
+  for (const stream of [local, remote]) {
+    checkReadOnly(stream, ['id', 'session', 'endAfterHeaders', 'aborted', 'rstCode',
+      'sentHeaders', 'sentInfoHeaders', 'sentTrailers', 'bufferSize'])
+    assert.equal(stream.session, stream === local ? outgoing : inbound)
+    assert.equal(stream.id, 1)
+    assert.equal(stream.endAfterHeaders, false)
+    assert.equal(stream.aborted, false)
+    assert.equal(stream.rstCode, 0)
+  }
+  for (const target of [outgoing, inbound, local, remote]) {
+    assert.equal(target.setTimeout, outgoing.setTimeout)
+    assert.equal(target.setTimeout.name, 'setStreamTimeout')
+    const timeout = () => assert.fail('timeout')
+    assert.equal(target.setTimeout(1000, timeout), target)
+    assert.equal(target.timeout, 1000)
+    assert.equal(target.listenerCount('timeout', timeout), 1)
+    assert.equal(target.setTimeout(0, timeout), target)
+    assert.equal(target.listenerCount('timeout', timeout), 0)
+    assert.throws(() => target.setTimeout(0, null), { code: 'ERR_INVALID_ARG_TYPE' })
+    assert.throws(() => target.setTimeout(-1), { code: 'ERR_OUT_OF_RANGE' })
+    target.setTimeout(0)
+  }
+  const finished = Promise.all([once(local, 'close'), once(remote, 'close')])
+  local.close(http2.constants.NGHTTP2_CANCEL)
+  await finished
+  for (const stream of [local, remote]) {
+    assert.equal(stream.id, 1)
+    assert.equal(stream.session, undefined)
+    assert.equal(stream.aborted, true)
+    assert.equal(stream.rstCode, http2.constants.NGHTTP2_CANCEL)
+    assert.equal(stream.destroyed, true)
+  }
+  // 仅首个入站 HEADERS 的结束位决定 endAfterHeaders，响应头不能反向改写请求状态。
+  const next = once(owner, 'stream')
+  const get = outgoing.request()
+  const [reply] = await next
+  assert.equal(reply.endAfterHeaders, true)
+  const done = Promise.all([once(get, 'close'), once(reply, 'close')])
+  for (const stream of [get, reply]) stream.setTimeout(1000, () => assert.fail('stream timeout'))
+  get.resume()
+  reply.respond({ ':status': 204 }, { endStream: true })
+  await done
+  assert.equal(get.endAfterHeaders, false)
+  for (const stream of [get, reply]) {
+    assert.equal(stream.timeout, 0)
+    assert.equal(stream.listenerCount('timeout'), 0)
+  }
+  const closed = once(inbound, 'close')
+  inbound.setTimeout(1000, () => assert.fail('session timeout'))
+  assert.equal(owner.close(), undefined)
+  assert.equal(inbound.closed, true)
+  await closed
+  assert.equal(inbound.destroyed, true)
+  assert.equal(inbound.timeout, 1000)
+  assert.equal(inbound.listenerCount('timeout'), 0)
+} finally {
+  outgoing.destroy()
+  inbound.destroy()
+}
+
+// 直接销毁与正常关闭有不同状态，未监听的明文服务异步释放报告关闭错误。
+const [solo, other] = duplexPair()
+const standalone = http2.performServerHandshake(solo)
+assert.equal(standalone.server, undefined)
+standalone.destroy()
+assert.equal(standalone.closed, false)
+assert.equal(standalone.destroyed, true)
+other.destroy()
+await assert.rejects(http2.createServer()[Symbol.asyncDispose](), { code: 'ERR_SERVER_NOT_RUNNING' })
 'ok'

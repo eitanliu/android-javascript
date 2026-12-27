@@ -221,22 +221,26 @@ class PerformanceMeasure extends PerformanceEntry {
 class PerformanceNodeTiming extends PerformanceEntry {
   constructor() {
     super(permission, 'node', 'node', 0, 0)
-  }
-  get duration() {
-    return now()
-  }
-  get idleTime() {
-    return eventLoopUtilization().idle
+    for (const [name, value] of Object.entries({ name: 'node', entryType: 'node', startTime: 0 })) {
+      Object.defineProperty(this, name, { configurable: true, enumerable: true, value })
+    }
+    // 只发布本会话实际记录的里程碑和空闲时间。AndroidX 不公开 libuv 循环的事件计数。
+    Object.defineProperty(this, 'duration', { configurable: true, enumerable: true, get: now })
+    for (const name of ['nodeStart', 'v8Start', 'environment', 'loopStart', 'loopExit', 'bootstrapComplete']) {
+      Object.defineProperty(this, name, { configurable: true, enumerable: true, get: () => milestones[name] })
+    }
+    Object.defineProperty(this, 'idleTime', {
+      configurable: true, enumerable: true, get: () => eventLoopUtilization().idle,
+    })
   }
   toJSON() {
-    return { ...super.toJSON(), ...milestones, idleTime: this.idleTime }
+    const { startTime, duration, nodeStart, v8Start, bootstrapComplete, environment, loopStart, loopExit, idleTime } = this
+    return { name: 'node', entryType: 'node', startTime, duration, nodeStart, v8Start, bootstrapComplete, environment,
+      loopStart, loopExit, idleTime }
   }
 }
 
 const nodeTiming = new PerformanceNodeTiming()
-for (const key of Object.keys(milestones)) {
-  Object.defineProperty(nodeTiming, key, { enumerable: true, get: () => milestones[key] })
-}
 for (const [Type, keys] of [
   [PerformanceEntry, ['name', 'entryType', 'startTime', 'duration', 'toJSON']],
   [PerformanceMark, ['detail']], [PerformanceMeasure, ['detail']],

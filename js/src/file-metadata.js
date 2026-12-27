@@ -42,6 +42,7 @@ export function fileStats(data, options) {
   for (const key of fieldNames) {
     if (data[key] !== undefined) stat[key] = bigint ? BigInt(data[key]) : Number(data[key])
   }
+  const nanos = {}
   for (const key of times) {
     const seconds = data[key + 'Sec']
     const fraction = data[key + 'Nsec']
@@ -49,17 +50,23 @@ export function fileStats(data, options) {
     if (bigint) {
       const ns = seconds == null ? BigInt(millis ?? 0) * 1000000n : BigInt(seconds) * 1000000000n + BigInt(fraction)
       stat[key + 'Ms'] = ns / 1000000n
-      stat[key + 'Ns'] = ns
+      nanos[key + 'Ns'] = ns
     } else {
       stat[key + 'Ms'] = seconds == null ? millis : seconds * 1000 + fraction / 1e6
     }
   }
-  return stat
+  return bigint ? Object.assign(stat, nanos) : stat
 }
 
-// 内存卷已经计算好含纳秒的时间字段，只替换公开原型，不经过数值往返。
-export function volumeStats(stat, bigint) {
-  return Object.setPrototypeOf(stat, bigint ? BigIntStats.prototype : Stats.prototype)
+// 按 Node 公开顺序保留卷内的数值和纳秒，首次访问日期时再由对应的毫秒数计算。
+export function volumeStats(data, bigint) {
+  const stat = Object.create(bigint ? BigIntStats.prototype : Stats.prototype)
+  for (const name of fieldNames) stat[name] = data[name]
+  for (const key of times) stat[key + 'Ms'] = data[key + 'Ms']
+  if (bigint) {
+    for (const key of times) stat[key + 'Ns'] = data[key + 'Ns']
+  }
+  return stat
 }
 
 // 日期在首次访问时缓存到实例，后续赋值只影响该份统计结果。
@@ -84,6 +91,7 @@ export class StatFs {
     for (const [name, value] of Object.entries(values)) this[name] = bigint ? BigInt(value) : Number(value)
   }
 }
+constructorNames({ StatFs })
 
 export function fileInteger(name, value, min, max) {
   if (typeof value !== 'number') invalidArgumentType(name, 'of type number', value)

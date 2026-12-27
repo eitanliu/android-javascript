@@ -1,7 +1,7 @@
 import path from 'path-browserify'
 import { canonical } from './resolver'
 import { installFileBlobs } from './blob'
-import { chdirError, commonFiles, directoryListing } from './volumes'
+import { chdirError, commonFiles, Dirent, directoryListing } from './volumes'
 import { installDirectories } from './directory'
 import { memoryVolume } from './memory-volume'
 import { pathModules } from './paths'
@@ -86,46 +86,6 @@ export function memoryFiles(sources, heapBytes, links = {}, wasmFiles = [], owne
     fs.symlinkSync(target, file)
   }
   return installFilePromises(fs, true)
-}
-
-const modeTypes = new Map([
-  [0o100000, 1], [0o040000, 2], [0o120000, 3], [0o010000, 4],
-  [0o140000, 5], [0o020000, 6], [0o060000, 7],
-])
-
-function direntType(data) {
-  if (data.mode !== undefined) return modeTypes.get(Number(data.mode) & 0o170000) ?? 0
-  return data.directory ? 2 : data.link ? 3 : 1
-}
-
-class Dirent {
-  #type
-  constructor(name, type, parentPath) {
-    this.#type = type
-    this.name = name
-    this.parentPath = parentPath
-  }
-  isDirectory() {
-    return this.#type === 2
-  }
-  isFile() {
-    return this.#type === 1
-  }
-  isSymbolicLink() {
-    return this.#type === 3
-  }
-  isFIFO() {
-    return this.#type === 4
-  }
-  isSocket() {
-    return this.#type === 5
-  }
-  isCharacterDevice() {
-    return this.#type === 6
-  }
-  isBlockDevice() {
-    return this.#type === 7
-  }
 }
 
 export function fileSystem(request, root, mounted = false) {
@@ -216,12 +176,12 @@ export function fileSystem(request, root, mounted = false) {
     writeFile: write('writeFile'),
     appendFile: write('appendFile'),
     async readdir(file, options, promise = true) {
-      const walk = directoryListing(rawPath(file), options, promise)
+      const walk = directoryListing(rawPath(file), options, promise, file)
       let step = walk.next()
       while (!step.done) {
         const types = !!(options?.withFileTypes || options?.recursive)
         const rows = await perform('readdir', step.value, types)
-        step = walk.next(rows.map(row => types ? new Dirent(row.name, direntType(row), step.value) : { name: row }))
+        step = walk.next(types ? rows : rows.map(name => ({ name })))
       }
       return step.value
     },

@@ -49,6 +49,8 @@ async function exchangeHttpUpgrade(require, port, mode, entry = 'net.connect') {
     }
     request.end()
     await closed
+    // 数字地址不进入自动选择分支，即使已经完成连接也不创建尝试列表。
+    assert.equal(Object.hasOwn(socket, 'autoSelectFamilyAttemptedAddresses'), false)
     assert.ok(request.closed && request.destroyed)
     assert.equal(request.res.statusCode, !connect ? 101 : mode === 'connect-refused' ? 403 : 200)
     if (!connect) assert.equal(request.res.headers.upgrade, 'example')

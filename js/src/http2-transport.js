@@ -61,7 +61,9 @@ function sessionSocket(socket) {
 
 // 每条物理连接只绑定一个会话。网络访问、证书策略和监听权限沿用现有 net / tls 实现。
 export function createHttp2Transport(net, tls, api, fs) {
-  const { ClientHttp2Stream, ServerHttp2Stream, warnPriority } = makeHttp2Streams(Stream.Duplex, api, fs)
+  const {
+    ClientHttp2Stream, ServerHttp2Stream, streamState, warnPriority, setStreamTimeout, clearTimer, refreshTimer,
+  } = makeHttp2Streams(Stream.Duplex, api, fs)
   const defaults = {
     ...api.getDefaultSettings(), maxHeaderSize: 0xffffffff, maxHeaderListSize: 0xffffffff,
   }
@@ -85,8 +87,12 @@ export function createHttp2Transport(net, tls, api, fs) {
     #limit = initialWindow
     #ending = false
     #sentGoaway = false
-    #timer
-    #timeout = 0
+    #type
+    #connecting = true
+    #closed = false
+    #destroyed = false
+    #encrypted
+    #alpnProtocol
     #serial = 0
     #origins
     #originLimit
@@ -99,16 +105,13 @@ export function createHttp2Transport(net, tls, api, fs) {
       }
       bound.add(socket)
       this.#socket = socket
-      this.type = type
+      this.#type = type
       this.#next = type ? 1 : 2
       this._target = target
       this.#originLimit = options.maxOriginSetSize ?? 128
       this._strictFields = options.strictSingleValueFields ?? true
       this._local = { ...defaults }
       this._remote = { ...defaults }
-      this.connecting = true
-      this.closed = false
-      this.destroyed = false
       this.goawayCode = 0
       this.goawayLastStreamID = 0
       this.#decoder = new FrameDecoder(message => this.#receive(message), { preface: type === 0 })
@@ -120,13 +123,13 @@ export function createHttp2Transport(net, tls, api, fs) {
       })
       const start = () => {
         if (this.destroyed) return
-        this.encrypted = !!socket.encrypted
+        this.#encrypted = !!socket.encrypted
         if (this.encrypted && socket.alpnProtocol !== 'h2' || target?.scheme === 'https' && !this.encrypted) {
           this.destroy(h2Error('ERR_HTTP2_ERROR', 'HTTP/2 requires an h2 ALPN negotiation'))
           return
         }
-        this.alpnProtocol = this.encrypted ? 'h2' : 'h2c'
-        this.connecting = false
+        this.#alpnProtocol = this.encrypted ? 'h2' : 'h2c'
+        this.#connecting = false
         if (type) this.#send(PREFACE)
         this.settings(options.settings ?? {})
         if (!type && Array.isArray(options.origins)) this.origin(...options.origins)
@@ -160,6 +163,12 @@ export function createHttp2Transport(net, tls, api, fs) {
       } else start()
     }
 
+    get type() { return this.#type }
+    get connecting() { return this.#connecting }
+    get closed() { return this.#closed }
+    get destroyed() { return this.#destroyed }
+    get encrypted() { return this.#encrypted }
+    get alpnProtocol() { return this.#alpnProtocol }
     get socket() {
       if (!this.destroyed) return this.#view ??= sessionSocket(this.#socket)
     }
@@ -188,17 +197,6 @@ export function createHttp2Transport(net, tls, api, fs) {
     }
     ref() { this.#socket.ref?.() }
     unref() { this.#socket.unref?.() }
-    #touch() {
-      clearTimeout(this.#timer)
-      if (this.#timeout && !this.destroyed) this.#timer = setTimeout(() => this.emit('timeout'), this.#timeout)
-    }
-    setTimeout(ms, callback) {
-      integer('msecs', ms, 0, 0xffffffff)
-      this.#timeout = ms
-      if (callback) this.once('timeout', callback)
-      this.#touch()
-      return this
-    }
     setNextStreamID(id) {
       if (this.destroyed) throw invalidSession()
       integer('id', id, 1, maximumWindow)
@@ -213,7 +211,7 @@ export function createHttp2Transport(net, tls, api, fs) {
 
     #send(data) {
       if (this.destroyed || this.#ending) return
-      this.#touch()
+      refreshTimer(this)
       if (!this.#socket.write(data)) this.#blocked = true
     }
     _writeFrame(type, flags, id, payload) {
@@ -343,7 +341,7 @@ export function createHttp2Transport(net, tls, api, fs) {
     }
 
     #receive(message) {
-      this.#touch()
+      refreshTimer(this)
       const { type, flags, payload, streamId: id } = message
       if (!this.#negotiated) {
         if (type !== FRAME.SETTINGS || flags & FLAGS.ACK) throw protocolError('Expected initial SETTINGS')
@@ -443,7 +441,7 @@ export function createHttp2Transport(net, tls, api, fs) {
           if (this.goawayCode) {
             this.destroy(h2Error('ERR_HTTP2_SESSION_ERROR', 'Session closed with error code ' + this.goawayCode))
           } else {
-            this.closed = true
+            this.#closed = true
             for (const [key, item] of this.#streams) {
               if (key % 2 === this.type && key > this.goawayLastStreamID) {
                 item._peerReset = true
@@ -505,7 +503,7 @@ export function createHttp2Transport(net, tls, api, fs) {
         this.#streams.set(id, stream)
         stream._inboundHeaders = headers
         stream.headRequest = headers[':method'] === 'HEAD'
-        stream.endAfterHeaders = end
+        streamState.get(stream).endAfterHeaders = end
         if (push) {
           stream._localEnd = true
           stream.end()
@@ -524,7 +522,6 @@ export function createHttp2Transport(net, tls, api, fs) {
             this.#originSet().delete(request[':scheme'] + '://' + request[':authority'])
           }
           stream._expect(headers)
-          stream.endAfterHeaders = end
           stream.emit(id % 2 ? 'response' : 'push', headers, flags, raw)
         }
       } else {
@@ -559,7 +556,7 @@ export function createHttp2Transport(net, tls, api, fs) {
           stream.destroy(h2Error('ERR_HTTP2_OUT_OF_STREAMS', 'No stream ID is available'))
           continue
         }
-        stream.id = this.#next
+        streamState.get(stream).id = this.#next
         this.#next += 2
         this.#streams.set(stream.id, stream)
         stream._sendWindow = this._remote.initialWindowSize
@@ -611,7 +608,7 @@ export function createHttp2Transport(net, tls, api, fs) {
     close(callback) {
       if (callback) this.once('close', callback)
       if (this.destroyed || this.#ending) return
-      this.closed = true
+      this.#closed = true
       if (!this.connecting && !this.#sentGoaway) this.goaway()
       for (const { stream } of this.#pending.splice(0)) stream.close(8)
       this.#finish()
@@ -633,9 +630,9 @@ export function createHttp2Transport(net, tls, api, fs) {
     }
     #shutdown(error) {
       if (this.destroyed) return
-      this.destroyed = true
-      this.closed = true
-      clearTimeout(this.#timer)
+      this.#destroyed = true
+      clearTimer(this)
+      this.removeAllListeners('timeout')
       for (const stream of this.#streams.values()) stream.destroy(error)
       for (const { stream } of this.#pending.splice(0)) stream.destroy(error)
       for (const ping of this.#pings.splice(0)) process.nextTick(ping.callback, h2Error('ERR_HTTP2_PING_CANCEL', 'HTTP2 ping cancelled'), 0)
@@ -651,6 +648,8 @@ export function createHttp2Transport(net, tls, api, fs) {
       })
     }
   }
+
+  Http2Session.prototype.setTimeout = setStreamTimeout
 
   class ClientHttp2Session extends Http2Session {
     request(headers = {}, options) {
@@ -758,6 +757,7 @@ export function createHttp2Transport(net, tls, api, fs) {
   function serverType(Base, secure) {
     return class extends Base {
       #options
+      #sessions = new Set()
       constructor(options, handler) {
         const settings = { ...sessionOptions(options) }
         api.getPackedSettings(settings.settings)
@@ -771,6 +771,8 @@ export function createHttp2Transport(net, tls, api, fs) {
             return
           }
           const session = new ServerHttp2Session(socket, settings, this)
+          this.#sessions.add(session)
+          session.once('close', () => this.#sessions.delete(session))
           session.on('error', error => this.emit('sessionError', error, session))
           session.on('stream', (stream, headers, flags, raw) => {
             const handled = this.emit('stream', stream, headers, flags, raw)
@@ -792,10 +794,17 @@ export function createHttp2Transport(net, tls, api, fs) {
         // 只更新新会话的初始设置。已建立的会话单独通过 session.settings 协商。
         this.#options.settings = { ...this.#options.settings, ...settings }
       }
+      close(...args) {
+        super.close(...args)
+        for (const session of this.#sessions) session.close()
+      }
       setTimeout(ms, handler) {
-        integer('msecs', ms, 0, 0xffffffff)
+        // 服务端保存配置，建立会话时由会话的 setTimeout 校验时长。
         this.timeout = ms
-        if (handler) this.on('timeout', handler)
+        if (handler !== undefined) {
+          if (typeof handler !== 'function') invalidArgumentType('callback', 'of type function', handler)
+          this.on('timeout', handler)
+        }
         return this
       }
     }
@@ -803,6 +812,17 @@ export function createHttp2Transport(net, tls, api, fs) {
 
   const Http2Server = serverType(net.Server, false)
   const Http2SecureServer = serverType(tls.Server, true)
+  // 明文服务器的异步释放等待底层监听器的关闭回调，未监听时保留 ERR_SERVER_NOT_RUNNING。
+  Object.defineProperty(Http2Server.prototype, Symbol.asyncDispose, {
+    configurable: true, writable: true,
+    value: {
+      async [Symbol.asyncDispose]() {
+        await new Promise((resolve, reject) => {
+          net.Server.prototype.close.call(this, error => error ? reject(error) : resolve())
+        })
+      },
+    }[Symbol.asyncDispose],
+  })
   function createServer(options, handler) {
     if (typeof options === 'function') return new Http2Server({}, options)
     return new Http2Server(options, handler)

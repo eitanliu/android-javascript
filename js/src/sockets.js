@@ -190,7 +190,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       this.connecting = false
       this.encrypted = false
       this.options = new Map()
-      this.timeout = 0
+      this.server = null
       if (options.handle != null) {
         this.#bound = consumeSocket(options.handle)
         this.#resource.start()
@@ -499,6 +499,8 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       this.encrypted = true
       this.connecting = true
       this.authorized = false
+      this.authorizationError = null
+      this.server = options.server
       this.servername = null
       this.alpnProtocol = null
       const session = options.session

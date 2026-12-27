@@ -3,6 +3,7 @@ import { inspect } from 'node-inspect-extracted'
 import { hostMethod } from './host-sync'
 import { failure, invalidArgumentType } from './platform-operations'
 import { directoryError, emptyPath, missingPath, validateFileCall } from './file-api'
+import { Dirent, direntType } from './volumes'
 
 function closed() {
   return Object.assign(new Error('Directory handle was closed'), { code: 'ERR_DIR_CLOSED' })
@@ -113,8 +114,9 @@ export function installDirectories(fs, rawPath, memory) {
       const { encoding, bufferSize } = this.#options
       let count = 0
       while (count < bufferSize) {
-        const entry = cursor.reader.readSync()
-        if (entry === null) break
+        const row = cursor.reader.readSync()
+        if (row === null) break
+        const entry = memory ? new Dirent(row.name, direntType(row), cursor.folder) : row
         if (encoding === 'buffer') entry.name = Buffer.from(entry.name)
         else if (encoding && encoding !== 'utf8') entry.name = Buffer.from(entry.name).toString(encoding)
         entry.parentPath = cursor.folder

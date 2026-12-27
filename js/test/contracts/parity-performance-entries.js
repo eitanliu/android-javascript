@@ -9,6 +9,22 @@ assert.equal(performance.nodeTiming.startTime, 0)
 assert.ok(performance.nodeTiming.duration >= 0)
 assert.ok(performance.nodeTiming.bootstrapComplete >= performance.nodeTiming.environment)
 assert.ok(performance.nodeTiming.idleTime >= 0)
+// 构造得到的定时记录与默认记录都有自己的只读字段。JSON 读取实际接收者，不把计数对象带出会话。
+for (const entry of [performance.nodeTiming, new performance.nodeTiming.constructor()]) {
+  for (const key of ['name', 'entryType', 'startTime', 'duration', 'nodeStart', 'v8Start', 'environment',
+    'loopStart', 'loopExit', 'bootstrapComplete', 'idleTime']) {
+    const descriptor = Object.getOwnPropertyDescriptor(entry, key)
+    assert.ok(descriptor.enumerable && descriptor.configurable)
+    assert.equal(Reflect.set(entry, key, 42), false)
+    if (Object.hasOwn(descriptor, 'value')) assert.equal(descriptor.writable, false)
+    else assert.equal(typeof descriptor.get.call(null), 'number')
+  }
+  assert.deepEqual(Object.keys(entry.toJSON()), [
+    'name', 'entryType', 'startTime', 'duration', 'nodeStart', 'v8Start', 'bootstrapComplete', 'environment',
+    'loopStart', 'loopExit', 'idleTime',
+  ])
+  assert.equal(entry.toJSON.call({ loopExit: 3 }).loopExit, 3)
+}
 assert.equal(performance.onresourcetimingbufferfull, null)
 assert.equal(performance.toJSON().timeOrigin, performance.timeOrigin)
 assert.equal(typeof performance.toJSON().eventLoopUtilization.active, 'number')

@@ -1,9 +1,11 @@
 import { invalidArgumentType } from './platform-operations'
+import { constructorNames } from './properties'
 
 // 只跟踪当前会话创建的资源。系统引擎不暴露内部 Promise 和原生线程的生命周期。
 let sequence = 1
 let current = { id: sequence, trigger: 0, owner: {}, stores: new Map() }
 const hooks = new Set()
+const hookListeners = new WeakMap()
 const ownerKey = Symbol('resourceOwner')
 let updateDomain
 export let hasPromisePrototype
@@ -28,7 +30,10 @@ export function nextResourceId() {
 }
 
 function notify(name, ...args) {
-  for (const hook of [...hooks]) hook[name]?.(...args)
+  for (const hook of [...hooks]) {
+    const listener = hookListeners.get(hook)?.[name]
+    if (listener) Reflect.apply(listener, hook, args)
+  }
 }
 
 function destroyed(id) {
@@ -45,14 +50,17 @@ function callback(fn) {
 
 class AsyncHook {
   constructor(options) {
+    const listeners = Object.create(null)
     for (const name of ['init', 'before', 'after', 'destroy', 'promiseResolve']) {
       const fn = options[name]
       if (fn === undefined) continue
       if (typeof fn !== 'function') {
         throw Object.assign(new TypeError('hook.' + name + ' must be a function'), { code: 'ERR_ASYNC_CALLBACK' })
       }
-      this[name] = fn
+      listeners[name] = fn
     }
+    // 只采用注册时传入的回调，实例上之后写入的同名属性不参与分发。
+    hookListeners.set(this, listeners)
   }
   enable() {
     hooks.add(this)
@@ -68,7 +76,7 @@ export class AsyncResource {
   #frame
   constructor(type, options = {}) {
     if (typeof type !== 'string') invalidArgumentType('type', 'of type string', type)
-    if (!type && [...hooks].some(hook => hook.init)) {
+    if (!type && [...hooks].some(hook => hookListeners.get(hook)?.init)) {
       throw Object.assign(new TypeError('Invalid name for async "type": ' + type), { code: 'ERR_ASYNC_TYPE' })
     }
     const trigger = typeof options === 'number' ? options : options.triggerAsyncId
@@ -184,6 +192,25 @@ export function bindReaction(listener, receiver) {
   }
 }
 
+class RunScope {
+  #storage
+  #previous
+  #disposed = false
+  constructor(storage, previous) {
+    this.#storage = storage
+    this.#previous = previous
+  }
+  dispose() {
+    if (this.#disposed) return
+    this.#disposed = true
+    this.#storage.enterWith(this.#previous)
+  }
+  [Symbol.dispose]() {
+    this.dispose()
+  }
+}
+constructorNames({ AsyncHook, RunScope })
+
 class AsyncLocalStorage {
   #key = Symbol()
   #name
@@ -222,13 +249,7 @@ class AsyncLocalStorage {
   withScope(store) {
     const previous = this.getStore()
     this.enterWith(store)
-    let disposed = false
-    const dispose = () => {
-      if (disposed) return
-      disposed = true
-      this.enterWith(previous)
-    }
-    return { dispose, [Symbol.dispose]: dispose }
+    return new RunScope(this, previous)
   }
   static bind(fn) {
     return AsyncResource.bind(fn)

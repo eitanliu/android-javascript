@@ -1121,7 +1121,7 @@ export function httpServer(base, secure) {
       }
       this.keepAliveTimeout = httpInteger('keepAliveTimeout', settings.keepAliveTimeout) ?? 5000
       this.keepAliveTimeoutBuffer = httpInteger('keepAliveTimeoutBuffer', settings.keepAliveTimeoutBuffer) ?? 1000
-      this.maxRequestsPerSocket = 0
+      if (!secure) this.maxRequestsPerSocket = 0
       this.timeout = 0
       this.on('listening', () => closingServers.delete(this))
       if (handler) this.on('request', handler)

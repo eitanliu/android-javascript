@@ -118,6 +118,10 @@ class FSWatcher extends events {
   }
 }
 
+// Node 保留 start 供旧调用方使用。实际订阅在 watch 创建实例时就已完成。
+FSWatcher.prototype.start = () => {}
+for (const key of ['close', 'ref', 'unref']) Object.defineProperty(FSWatcher.prototype, key, { enumerable: true })
+
 export function installWatch(fs, filename, subscribe) {
   constructorNames({ FSWatcher })
   fs.watch = function watch(target, options, listener) {
@@ -213,6 +217,9 @@ export function installWatch(fs, filename, subscribe) {
 
 export function installVolumeWatch(fs, rawPath) {
   const watch = fs.watch
+  // 卷内实现的构造器不是 node:fs 的公开入口。watch 与 watchFile 仍从各自的工厂创建对象。
+  delete fs.FSWatcher
+  delete fs.StatWatcher
   installWatch(fs, rawPath, (file, recursive, change, fail, close) => {
     const source = watch(file, { recursive, persistent: false })
     source.on('change', change)

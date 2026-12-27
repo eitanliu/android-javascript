@@ -6,6 +6,43 @@ import { sendFile } from './http2-files'
 
 export function makeHttp2Streams(Duplex, api, fs) {
   const sent = new WeakMap()
+  const streamState = new WeakMap()
+  const timers = new WeakMap()
+
+  // 会话与流共享 setTimeout 入口，计时器和监听器仍然各自独立。
+  function clearTimer(owner) {
+    clearTimeout(timers.get(owner))
+    timers.delete(owner)
+  }
+  function refreshTimer(owner) {
+    timers.get(owner)?.refresh()
+  }
+  function setStreamTimeout(ms, callback) {
+    if (this.destroyed) return this
+    this.timeout = ms
+    if (typeof ms !== 'number') invalidArgumentType('msecs', 'of type number', ms)
+    if (!Number.isFinite(ms) || ms < 0) {
+      throw h2Error('ERR_OUT_OF_RANGE',
+        'The value of "msecs" is out of range. It must be a non-negative finite number. Received ' + ms, RangeError)
+    }
+    if (ms > 0x7fffffff) {
+      process.emitWarning(ms + ' does not fit into a 32-bit signed integer.\nTimer duration was truncated to 2147483647.',
+        'TimeoutOverflowWarning')
+      ms = 0x7fffffff
+    }
+    clearTimer(this)
+    if (ms) {
+      timers.set(this, setTimeout(() => this.emit('timeout'), ms).unref())
+      if (streamState.has(this)) refreshTimer(this.session)
+    }
+    if (callback !== undefined) {
+      if (typeof callback !== 'function') invalidArgumentType('callback', 'of type function', callback)
+      if (ms) this.once('timeout', callback)
+      else this.off('timeout', callback)
+    }
+    return this
+  }
+
   function finishOutput(stream) {
     if (stream._localEnd) return
     if (stream._waitForTrailers) {
@@ -32,11 +69,12 @@ export function makeHttp2Streams(Duplex, api, fs) {
   ].map(name => [api.constants['NGHTTP2_' + name], 'NGHTTP2_' + name]))
 
   class Http2Stream extends Duplex {
-    #timer
+    #session
+    #rstCode = 0
+    #aborted = false
     #credit = 0
     #readSize = 0
     #waiting
-    #timeout = 0
     #received = 0
     #expected
     #closing = false
@@ -44,11 +82,8 @@ export function makeHttp2Streams(Duplex, api, fs) {
 
     constructor(session, id, headers) {
       super({ allowHalfOpen: true, autoDestroy: false })
-      this.session = session
-      this.id = id
-      this.rstCode = 0
-      this.aborted = false
-      this.endAfterHeaders = false
+      this.#session = session
+      streamState.set(this, { id, endAfterHeaders: false })
       sent.set(this, { headers })
       this._localEnd = false
       this._remoteEnd = false
@@ -58,6 +93,11 @@ export function makeHttp2Streams(Duplex, api, fs) {
       this.once('end', () => this._complete())
     }
 
+    get id() { return streamState.get(this).id }
+    get endAfterHeaders() { return streamState.get(this).endAfterHeaders }
+    get session() { return this.#session }
+    get rstCode() { return this.#rstCode }
+    get aborted() { return this.#aborted }
     get pending() { return this.id === undefined }
     get closed() { return this.#closing || this.destroyed || this._localEnd && this._remoteEnd }
     get headersSent() { return this.sentHeaders !== undefined }
@@ -81,15 +121,7 @@ export function makeHttp2Streams(Duplex, api, fs) {
       waiting?.resume()
     }
     _touch() {
-      clearTimeout(this.#timer)
-      if (this.#timeout && !this.destroyed) this.#timer = setTimeout(() => this.emit('timeout'), this.#timeout)
-    }
-    setTimeout(ms, callback) {
-      if (typeof ms !== 'number') invalidArgumentType('msecs', 'of type number', ms)
-      this.#timeout = ms
-      if (callback) this.once('timeout', callback)
-      this._touch()
-      return this
+      refreshTimer(this)
     }
 
     // 入站帧由连接驱动。Readable 预取时调用 _read 并不代表应用已消费字节。
@@ -184,6 +216,7 @@ export function makeHttp2Streams(Duplex, api, fs) {
 
     _complete() {
       if (this._localEnd && this.writableFinished && (this.#closing || this._remoteEnd && this.readableEnded)) {
+        if (!this.#closing) this.setTimeout(0)
         this.destroy()
       }
     }
@@ -200,7 +233,7 @@ export function makeHttp2Streams(Duplex, api, fs) {
       this.#closing = true
       this.setTimeout(0)
       this.removeAllListeners('timeout')
-      this.rstCode = code
+      this.#rstCode = code
       // 正常关闭必须排在已经调用 end() 提交的全部 DATA 帧之后。显式销毁、非零错误和对端复位无需等待。
       if (!code && !this._peerReset && this.writableEnded && !this.writableFinished) return
       const error = code && code !== 8 ? h2Error('ERR_HTTP2_STREAM_ERROR',
@@ -208,16 +241,17 @@ export function makeHttp2Streams(Duplex, api, fs) {
       this.destroy(error)
     }
     _destroy(error, done) {
-      clearTimeout(this.#timer)
+      clearTimer(this)
+      this.removeAllListeners('timeout')
       this.#writing = 0
       sent.get(this).file = false
       if (!this.writableEnded && !this.aborted) {
-        this.aborted = true
+        this.#aborted = true
         this.emit('aborted')
       }
-      if (error && !this.rstCode) this.rstCode = error.name === 'AbortError' ? 8 : 2
+      if (error && !this.#rstCode) this.#rstCode = error.name === 'AbortError' ? 8 : 2
       this.session._retire(this, error)
-      this.session = undefined
+      this.#session = undefined
       if (this.#waiting) process.nextTick(this.#waiting.done, error)
       this.#waiting = undefined
       done(error)
@@ -228,7 +262,8 @@ export function makeHttp2Streams(Duplex, api, fs) {
     warnPriority('http2Stream.priority is longer supported after priority signalling was deprecated in RFC 9113')
     if (this.destroyed) throw h2Error('ERR_HTTP2_INVALID_STREAM', 'The stream has been destroyed')
   }
-  constructorNames({ deprecated })
+  constructorNames({ deprecated, setStreamTimeout })
+  Http2Stream.prototype.setTimeout = setStreamTimeout
   Http2Stream.prototype.priority = deprecated
 
   class ClientHttp2Stream extends Http2Stream {}
@@ -296,5 +331,5 @@ export function makeHttp2Streams(Duplex, api, fs) {
   }
 
   constructorNames({ Http2Stream, ClientHttp2Stream, ServerHttp2Stream })
-  return { ClientHttp2Stream, ServerHttp2Stream, warnPriority }
+  return { ClientHttp2Stream, ServerHttp2Stream, streamState, warnPriority, setStreamTimeout, clearTimer, refreshTimer }
 }

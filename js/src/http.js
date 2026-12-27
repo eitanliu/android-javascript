@@ -1,4 +1,5 @@
 import EventEmitter from './events'
+import { inspect } from 'node-inspect-extracted'
 import { addAbortListener } from './event-target'
 import { enumerableMethods } from './server'
 import { constructorNames } from './properties'
@@ -48,23 +49,35 @@ class Agent extends EventEmitter {
 
   constructor(options) {
     super()
-    options ??= {}
-    this.options = { ...options }
+    this.options = { __proto__: null, ...options }
+    options = this.options
+    if (options.noDelay === undefined) options.noDelay = true
+    options.path = null
     this.protocol = 'http:'
     this.defaultPort = 80
-    this.keepAlive = !!options.keepAlive
-    this.keepAliveMsecs = options.keepAliveMsecs ?? 1000
+    this.keepAlive = options.keepAlive || false
+    this.keepAliveMsecs = options.keepAliveMsecs || 1000
     const buffer = options.agentKeepAliveTimeoutBuffer
-    this.agentKeepAliveTimeoutBuffer = typeof buffer === 'number' && buffer >= 0 ? buffer : 1000
+    this.agentKeepAliveTimeoutBuffer = Number.isFinite(buffer) && buffer >= 0 ? buffer : 1000
     this.sockets = Object.create(null)
     this.freeSockets = Object.create(null)
     this.requests = Object.create(null)
     this.totalSocketCount = 0
-    this.maxSockets = options.maxSockets ?? Infinity
-    this.maxTotalSockets = options.maxTotalSockets ?? Infinity
-    this.maxFreeSockets = options.maxFreeSockets ?? 256
-    this.scheduling = options.scheduling ?? 'lifo'
-    if (!(this.maxSockets > 0 && this.maxTotalSockets > 0)) throw new RangeError('Invalid agent limit')
+    this.maxSockets = options.maxSockets || Agent.defaultMaxSockets
+    this.maxFreeSockets = options.maxFreeSockets || 256
+    this.scheduling = options.scheduling || 'lifo'
+    if (this.scheduling !== 'fifo' && this.scheduling !== 'lifo') {
+      throw Object.assign(new TypeError("The argument 'scheduling' must be one of: 'fifo', 'lifo'. Received " +
+        inspect(this.scheduling)), { code: 'ERR_INVALID_ARG_VALUE' })
+    }
+    // 每个来源的上限为 0 时使用默认值，总连接数则必须显式大于等于 1。
+    const { maxTotalSockets = Infinity } = options
+    if (typeof maxTotalSockets !== 'number') invalidArgumentType('maxTotalSockets', 'of type number', maxTotalSockets)
+    if (!(maxTotalSockets >= 1)) {
+      throw Object.assign(new RangeError('The value of "maxTotalSockets" is out of range. It must be >= 1. Received ' +
+        maxTotalSockets), { code: 'ERR_OUT_OF_RANGE' })
+    }
+    this.maxTotalSockets = maxTotalSockets
   }
 
   getName({ host, port, localAddress, family, socketPath } = {}) {
@@ -353,32 +366,41 @@ enumerableMethods(Agent, ['createConnection', 'getName', 'addRequest', 'createSo
   'keepSocketAlive', 'reuseSocket', 'destroy'])
 enumerableMethods(SecureAgent, ['createConnection', 'addRequest', 'keepSocketAlive', 'getName'])
 
+function hostname(value, name) {
+  if (value != null && typeof value !== 'string') {
+    invalidArgumentType('options.' + name, 'of type string or one of undefined or null', value)
+  }
+  return value
+}
+
 function parseOptions(protocol, input, options) {
   let url
   if (typeof input === 'string' || input instanceof URL) {
     url = new URL(input)
-    options ??= {}
+    options = { hostname: url.hostname.replace(/^\[|\]$/g, ''), ...options }
   } else {
     options = { ...input, ...options }
-    const host = options.hostname ?? options.host ?? 'localhost'
-    const authority = host.includes(':') && !host.startsWith('[') && host.split(':').length > 2 ? '[' + host + ']' : host
-    url = new URL((options.protocol ?? protocol) + '//' + authority)
   }
-  const requested = options.protocol || url.protocol
+  const requested = options.protocol || url?.protocol || protocol
   if (requested !== protocol) {
     throw Object.assign(new TypeError('Protocol "' + requested + '" not supported. Expected "' + protocol + '"'), {
       code: 'ERR_INVALID_PROTOCOL',
     })
   }
-  if (url.protocol !== protocol) url.protocol = protocol
-  if (options.hostname || options.host) url.hostname = options.hostname ?? options.host
-  if (options.port !== undefined) url.port = options.port
+  // 对象参数保留主机名的原始拼写，方括号只用于地址和 Host 报头。授权仍按解析后的目标 URL 校验。
+  const host = hostname(options.hostname, 'hostname') || hostname(options.host, 'host') || 'localhost'
+  const authority = !host.startsWith('[') && host.split(':').length > 2 ? '[' + host + ']' : host
+  if (!url) url = new URL(protocol + '//' + authority)
+  else {
+    if (url.protocol !== protocol) url.protocol = protocol
+    url.hostname = authority
+  }
   if (options.path) {
     const query = options.path.indexOf('?')
     url.pathname = query < 0 ? options.path : options.path.slice(0, query)
     url.search = query < 0 ? '' : options.path.slice(query)
   }
-  return { url, options }
+  return { url, options, host, authority }
 }
 
 // 两个模块共用 ClientRequest 和生命周期，仅入口选择默认协议、代理及 TLS 策略。
@@ -434,7 +456,7 @@ export function httpClients(hostRequest, secureServer) {
       this.maxHeaderSize = httpInteger('maxHeaderSize', options.maxHeaderSize)
       const path = url.pathname + url.search
       this.path = this.method === 'CONNECT' ? (options.path || path.slice(1) || '/') : path
-      this.host = url.hostname
+      this.host = parsed.host
       this.protocol = protocol
       this.aborted = false
       this.upgradeOrConnect = false
@@ -448,6 +470,13 @@ export function httpClients(hostRequest, secureServer) {
         this.#tls = tlsPolicy(this.#pool)
       }
       for (const [name, value] of Object.entries(options.headers ?? {})) this.setHeader(name, value)
+      const defaultPort = options.defaultPort || this.agent?.defaultPort
+      const port = (options.port === undefined ? url.port : options.port) || defaultPort || 80
+      const setHost = options.setHost === undefined ? options.setDefaultHeaders !== false : !!options.setHost
+      if (setHost && !this.getHeader('host') && !Array.isArray(options.headers)) {
+        this.setHeader('Host', parsed.authority + (Number(port) === defaultPort ? '' : ':' + port))
+      }
+      url.port = port
       this.#connecting = direct || this.agent.createConnection !== Type.prototype.createConnection ||
         this.agent.createSocket !== Agent.prototype.createSocket
       const signal = options.signal
@@ -463,7 +492,7 @@ export function httpClients(hostRequest, secureServer) {
       }
       if (this.#connecting) {
         const connection = {
-          ...options, host: this.host, port: Number(url.port || this.agent?.defaultPort || api.globalAgent.defaultPort),
+          ...options, host: this.host, port: Number(port),
           path: direct ? undefined : null,
         }
         // 取消由请求独占处理。传给自定义连接器会让套接字重复响应同一个信号。

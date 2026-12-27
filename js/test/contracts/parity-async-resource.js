@@ -120,4 +120,57 @@ try {
   assert.equal(hook.disable(), hook)
   store.disable()
 }
+
+// createHook 捕获注册时的回调，分发时用钩子本身作为接收者。
+{
+  const calls = []
+  const observer = hooks.createHook({
+    init(id, type) {
+      if (type === 'scope-test') calls.push([id, this === observer])
+    },
+  })
+  assert.equal(observer.constructor.name, 'AsyncHook')
+  assert.equal(observer.init, undefined)
+  observer.init = () => calls.push('replaced')
+  observer.enable()
+  try {
+    const resource = new hooks.AsyncResource('scope-test')
+    resource.emitDestroy()
+    assert.deepEqual(calls, [[resource.asyncId(), true]])
+  } finally {
+    observer.disable()
+  }
+}
+
+// 作用域通过原型方法释放，重复释放不覆盖新值。符号入口调用当前实例的 dispose。
+{
+  const context = new hooks.AsyncLocalStorage({ defaultValue: 'base' })
+  const first = context.withScope('first')
+  const second = context.withScope('second')
+  assert.equal(first.constructor.name, 'RunScope')
+  assert.deepEqual(Object.keys(first), [])
+  assert.equal(first.dispose, second.dispose)
+  assert.notEqual(first[Symbol.dispose], first.dispose)
+  const release = first.dispose
+  assert.throws(() => release(), TypeError)
+  assert.equal(context.getStore(), 'second')
+  assert.equal(first.dispose(), undefined)
+  assert.equal(context.getStore(), 'base')
+  assert.equal(second[Symbol.dispose](), undefined)
+  assert.equal(context.getStore(), 'first')
+  context.enterWith('new')
+  first[Symbol.dispose]()
+  assert.equal(context.getStore(), 'new')
+  const delegated = context.withScope('delegated')
+  let count = 0
+  delegated.dispose = function () {
+    count++
+    release.call(this)
+    return 42
+  }
+  assert.equal(delegated[Symbol.dispose](), undefined)
+  assert.equal(count, 1)
+  assert.equal(context.getStore(), 'new')
+  context.disable()
+}
 'ok'

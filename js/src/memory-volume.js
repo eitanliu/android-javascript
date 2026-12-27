@@ -4,7 +4,7 @@ import { Node, Superblock } from '@jsonjoy.com/fs-core'
 import { utf8Stream } from './utf8-stream'
 import { splitSeconds, Stats, StatFs, umask, volumeStats } from './file-metadata'
 import { attachFileStreams } from './file-streams'
-import { chdirError, directoryListing } from './volumes'
+import { chdirError, Dirent, directoryListing } from './volumes'
 import { installGlob } from './glob'
 import { pathModules } from './paths'
 import { bindWasiVolume } from './wasi-volume'
@@ -124,13 +124,13 @@ function preciseTimes(fs, store) {
   }
 }
 
-// 保留内存卷的目录项类型判断，递归列表与宿主目录共用遍历顺序。
+// 内存卷与宿主目录共用公开目录项和递归遍历顺序。
 function directoryEntries(fs) {
   const list = fs.readdirSync
   function readdir(file, options, promise = false) {
     if (!options?.withFileTypes && !options?.recursive) return list(file, options)
     const base = file instanceof URL ? pathModules.url.fileURLToPath(file) : Buffer.isBuffer(file) ? file.toString() : file
-    const walk = directoryListing(base, options, promise)
+    const walk = directoryListing(base, options, promise, file)
     let step = walk.next()
     while (!step.done) step = walk.next(list(step.value, { withFileTypes: true }))
     return step.value
@@ -145,19 +145,7 @@ function directoryEntries(fs) {
     if (typeof callback !== 'function') throw Object.assign(new TypeError('Missing callback'), { code: 'ERR_INVALID_ARG_TYPE' })
     Promise.resolve().then(() => readdir(file, options)).then(entries => callback(null, entries), callback)
   }
-  const modes = [0, 0o100000, 0o040000, 0o120000, 0o010000, 0o140000, 0o020000, 0o060000]
-  // 目录枚举仍由内存卷创建条目。调用方手动构造的条目使用同一个原型和类型判断。
-  fs.Dirent = new Proxy(fs.Dirent, {
-    construct(Type, [name, type, parentPath], target) {
-      const entry = Reflect.construct(Type, [], target)
-      entry.name = name
-      entry.parentPath = parentPath
-      entry.mode = modes[type] ?? 0
-      delete entry.path
-      return entry
-    },
-  })
-  fs.Dirent.prototype.constructor = fs.Dirent
+  fs.Dirent = Dirent
 }
 
 export function memoryVolume(heapBytes = 0, owner, request) {

@@ -268,8 +268,22 @@ export function createServerTypes(call, Socket, TLSSocket, attachSocket, reserva
           }
           return
         }
-        if (this.#listener !== listener || this.#connections.size >= this.maxConnections) {
+        if (this.#listener !== listener) {
           await call('close', peer.id)
+          continue
+        }
+        if (this.maxConnections != null && this.#connections.size >= this.maxConnections) {
+          try {
+            // 本地管道没有网络端点。TCP 只报告本次已接收连接的实际地址，不向脚本交付句柄。
+            if (peer.path !== undefined) this.emit('drop')
+            else this.emit('drop', {
+              __proto__: null,
+              localAddress: peer.localAddress, localPort: peer.localPort, localFamily: peer.family,
+              remoteAddress: peer.address, remotePort: peer.port, remoteFamily: peer.family,
+            })
+          } finally {
+            await call('close', peer.id)
+          }
           continue
         }
         const socket = this.secure ? new TLSSocket(this) : new Socket(this)

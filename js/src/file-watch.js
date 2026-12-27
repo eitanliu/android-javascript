@@ -160,6 +160,8 @@ export function installStatWatch(fs, filename, poll, start) {
       this.#reference.stop()
     }
   }
+  StatWatcher.prototype.start = () => {}
+  for (const key of ['stop', 'ref', 'unref']) Object.defineProperty(StatWatcher.prototype, key, { enumerable: true })
   fs.watchFile = function watchFile(target, options, listener) {
     const name = key(target)
     if (!options || typeof options !== 'object') {

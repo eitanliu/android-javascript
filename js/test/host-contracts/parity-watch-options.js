@@ -55,6 +55,11 @@ try {
   // 回调入口仍接受 buffer 编码。ref/unref 改变进程保活，重复关闭只发一次事件。
   const watcher = fs.watch(folder, { encoding: 'buffer', persistent: false })
   assert.equal(watcher.constructor.name, 'FSWatcher')
+  assert.equal(Object.hasOwn(fs, 'FSWatcher'), false)
+  assert.equal(watcher.start(), undefined)
+  for (const key of ['start', 'close', 'ref', 'unref']) {
+    assert.equal(Object.getPrototypeOf(watcher).propertyIsEnumerable(key), true)
+  }
   let closes = 0
   watcher.on('close', () => closes++)
   try {

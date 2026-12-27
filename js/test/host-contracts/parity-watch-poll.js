@@ -12,6 +12,11 @@ const second = () => {}
 const shared = fs.watchFile(file, noop)
 try {
   assert.equal(shared.constructor.name, 'StatWatcher')
+  assert.equal(Object.hasOwn(fs, 'StatWatcher'), false)
+  assert.equal(shared.start(), undefined)
+  for (const key of ['start', 'stop', 'ref', 'unref']) {
+    assert.equal(Object.getPrototypeOf(shared).propertyIsEnumerable(key), true)
+  }
   assert.equal(fs.watchFile('./' + file, second), shared)
   assert.equal(count('StatWatcher'), before + 1)
   fs.unwatchFile(file, () => {})
