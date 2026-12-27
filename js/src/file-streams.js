@@ -1,5 +1,6 @@
 import { Stream } from '@jspm/core/nodelibs/stream'
 import { attachFileReaders } from './file-readers'
+import { installReadFile } from './file-api'
 import { attachFileWriters } from './file-writers'
 import { rawPath } from './files'
 import { invalidArgumentType } from './platform-operations'
@@ -73,6 +74,7 @@ async function writeCustom(stream, io, data, vector) {
 // 路径流异步打开一次，读取和写入使用同一会话句柄。显式关闭要等当前 I/O 完成。
 export function attachFileStreams(fs, FileHandle, fromDescriptor = fd => new FileHandle(fd)) {
   attachFileReaders(FileHandle)
+  installReadFile(fs, FileHandle, fromDescriptor)
   attachFileWriters(fs, FileHandle)
   const operation = Symbol('fileOperation')
   const custom = new WeakMap()

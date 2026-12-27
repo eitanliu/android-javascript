@@ -26,6 +26,17 @@ export function* directoryListing(base, options, promise) {
   return items
 }
 
+// chdir 失败时公开原工作目录和调用方传入的目标，不泄露内部 stat 使用的归一化路径。
+export function chdirError(error, path, dest) {
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+    const missing = error.code === 'ENOENT'
+    error.errno = missing ? -2 : -20
+    const reason = missing ? 'no such file or directory' : 'not a directory'
+    error.message = error.code + ': ' + reason + ", chdir '" + path + "' -> '" + dest + "'"
+  }
+  return Object.assign(error, { syscall: 'chdir', path, dest })
+}
+
 export function commonFiles(fs) {
   fs.promises.constants = fs.constants
   installGlob(fs)

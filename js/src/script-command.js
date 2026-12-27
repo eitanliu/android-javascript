@@ -3,7 +3,7 @@ import { Readable, Writable } from '@jspm/core/nodelibs/stream'
 import { Console } from './console'
 import { uncaught } from './session-process'
 import { waitForIdle } from './worker-threads'
-import { configureArguments } from './startup-options'
+import { configureArguments, environmentWarnings } from './startup-options'
 import { scriptIpc } from './script-ipc'
 import { initializeClusterWorker } from './cluster'
 
@@ -62,6 +62,13 @@ export async function startCommand(request, loader, host) {
   }
 
   async function run() {
+    let environmentSilent
+    try {
+      environmentSilent = environmentWarnings(process.env.NODE_OPTIONS)
+    } catch (error) {
+      console.error(error.message)
+      return 9
+    }
     const imports = []
     let index = 0
     let source
@@ -85,7 +92,7 @@ export async function startCommand(request, loader, host) {
         return 9
       }
     }
-    configureArguments(process, args.slice(0, index))
+    configureArguments(process, args.slice(0, index), environmentSilent)
     const argv = args.slice(index)
     if (source === undefined) {
       if (!argv.length) throw Error('Missing script entry')

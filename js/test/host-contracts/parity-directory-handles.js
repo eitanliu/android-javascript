@@ -45,7 +45,9 @@ try {
     assert.throws(() => fs.opendirSync(root, { bufferSize: size }), { code: 'ERR_OUT_OF_RANGE' })
   }
   assert.throws(() => fs.opendirSync(root, { bufferSize: '1' }), invalid)
-  await assert.rejects(io.opendir(root, { encoding: 'invalid-codec' }), { code: 'ERR_INVALID_ARG_VALUE' })
+  await assert.rejects(io.opendir(root, { encoding: 'invalid-codec' }), {
+    code: 'ERR_INVALID_ARG_VALUE', message: "The argument 'encoding' is invalid encoding. Received 'invalid-codec'",
+  })
   assert.throws(() => fs.opendir(root, { signal: {} }, () => {}), invalid)
   for (const [file, code] of [[root + '/absent', 'ENOENT'], [root + '/first', 'ENOTDIR']]) {
     await assert.rejects(io.opendir(file), { code, path: file, syscall: 'opendir' })
@@ -82,7 +84,15 @@ try {
   assert.throws(() => dir.close(null), invalid)
   assert.throws(() => dir.closeSync(), closed)
   await assert.rejects(dir.read(), closed)
-  await assert.rejects(dir.close(), closed)
+  // 已关闭时 Promise 直接拒绝。即使回调版仍需等待 nextTick，也不能把 Promise 延迟到下一轮。
+  const rejected = []
+  const repeated = dir.close().catch(error => {
+    rejected.push(error.code)
+    throw error
+  })
+  queueMicrotask(() => rejected.push('microtask'))
+  await assert.rejects(repeated, closed)
+  assert.deepEqual(rejected, ['ERR_DIR_CLOSED', 'microtask'])
   assert.equal((await close(dir)).code, 'ERR_DIR_CLOSED')
   assert.equal(dir[Symbol.dispose](), undefined)
   assert.equal(await dir[Symbol.asyncDispose](), undefined)

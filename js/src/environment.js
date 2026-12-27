@@ -134,7 +134,7 @@ export function environment({
   process.emitWarning = warningEmitter(process)
   const argv = noProcessWarnings ? ['--no-warnings'] : []
   if (experimentalStreamIter) argv.push('--experimental-stream-iter')
-  configureArguments(process, worker?.execArgv ?? argv)
+  configureArguments(process, worker?.execArgv ?? argv, worker?.environmentSilent)
   releaseInfo(process, useNodeReleaseMetadata)
   installEnvironmentGlobals(diagnosticModules.perf_hooks, { arch, parallelism, version: process.version })
   Object.defineProperties(process, {

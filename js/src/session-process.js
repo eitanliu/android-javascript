@@ -5,6 +5,7 @@ import { installSignals } from './signals'
 import { milestone } from './diagnostics'
 import { lazy } from './properties'
 import { failure, invalidArgumentType } from './platform-operations'
+import { allowedEnvironmentFlags } from './startup-options'
 
 function invalid(name, code = 'ERR_INVALID_ARG_TYPE') {
   throw Object.assign(new TypeError('Invalid ' + name), { code })
@@ -222,17 +223,6 @@ function diagnostics(process, os, fs, request, resources) {
   }
 }
 
-// 没有 Node 启动器或 NODE_OPTIONS 解析器，因此没有可注入会话的启动标志。
-class EnvironmentFlags extends Set {
-  add() {
-    return this
-  }
-  delete() {
-    return false
-  }
-  clear() {}
-}
-
 let capture
 let capturedByDomain = false
 let savedFlag = false
@@ -337,7 +327,7 @@ export function sessionProcess(process, os, fs, request, resources, coverage) {
       },
     })
   }
-  lazy(process, 'allowedNodeEnvironmentFlags', () => Object.freeze(new EnvironmentFlags()), true)
+  lazy(process, 'allowedNodeEnvironmentFlags', allowedEnvironmentFlags, true)
   Object.assign(process, {
     domain: null,
     hasUncaughtExceptionCaptureCallback: () => capture != null || capturedByDomain,

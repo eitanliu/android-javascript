@@ -53,9 +53,9 @@ test('ecosystemReferenceExercisesBehavior', async () => {
   assert.deepEqual(read('integration/abort-event-and-timer'), [0, rejected, rejected])
 })
 
-// 命令、CPU 和 WebSocket 均只在各自的授权选项下验证，成功样本不得改变默认权限。
+// 命令、CPU 均只在各自的授权选项下验证，成功样本不得改变默认权限。
 test('authorizedCasesUseSeparateModes', async () => {
-  const cases = [...processModeCases(), ...webSocketModeCases()]
+  const cases = processModeCases()
   const rows = await executeSuite(new NodeReferenceAdapter(), cases)
   for (const row of rows) {
     assert.equal(row.status, 'pass', row.id + ' ' + (row.error?.message ?? row.stderr))
@@ -84,9 +84,36 @@ test('authorizedCasesUseSeparateModes', async () => {
     assert.equal(sample(name).measurement.android, owner)
     assert.deepEqual(read(name), { user: true, system: true })
   }
-  assert.equal(sample('websocket-loopback').mode, 'websocket-loopback')
-  assert.deepEqual(read('websocket-loopback'), {
-    states: [0, 1, 2, 3], buffered: [0, 9, 0], messages: ['你好', [0, 255, 42]],
-    protocol: 'echo', extensions: '', close: [1000, 'done', true],
-  })
+})
+
+// 两个实际构造器分别完成三帧交换，前一条连接释放之后才启动另一条。
+test('webSocketEntriesUseSeparateLoopbacks', async () => {
+  const cases = webSocketModeCases()
+  const adapter = new NodeReferenceAdapter()
+  const run = adapter.execute.bind(adapter)
+  let active = false
+  adapter.execute = async item => {
+    assert.equal(active, false)
+    active = true
+    try {
+      return await run(item)
+    } finally {
+      active = false
+    }
+  }
+  const rows = await executeSuite(adapter, cases)
+  assert.equal(rows.length, 2)
+  for (const [index, entry] of ['node:http.WebSocket', 'global.WebSocket'].entries()) {
+    const item = cases[index]
+    assert.equal(item.mode, 'websocket-loopback')
+    assert.equal(item.verificationTypes[entry], 'constructor')
+    assert.equal(item.verifiedApis.includes(index ? 'node:http.WebSocket' : 'global.WebSocket'), false)
+    assert.equal(rows[index].status, 'pass')
+    assert.equal(rows[index].stdout, '')
+    assert.equal(rows[index].stderr, '')
+    assert.deepEqual(JSON.parse(rows[index].value), {
+      states: [0, 1, 2, 3], buffered: [0, 9, 0], messages: ['你好', [0, 255, 42]],
+      protocol: 'echo', extensions: '', close: [1000, 'done', true],
+    })
+  }
 })

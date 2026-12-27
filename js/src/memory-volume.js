@@ -3,7 +3,7 @@ import { Node, Superblock } from '@jsonjoy.com/fs-core'
 import { utf8Stream } from './utf8-stream'
 import { splitSeconds, Stats, StatFs, umask, volumeStats } from './file-metadata'
 import { attachFileStreams } from './file-streams'
-import { directoryListing } from './volumes'
+import { chdirError, directoryListing } from './volumes'
 import { installGlob } from './glob'
 import { pathModules } from './paths'
 import { bindWasiVolume } from './wasi-volume'
@@ -173,11 +173,15 @@ export function memoryVolume(heapBytes = 0, owner, request) {
     '/tmp': {},
   })
   process.chdir = folder => {
-    const next = path.resolve(cwd, folder)
-    if (!fs.statSync(next).isDirectory()) {
-      throw Object.assign(new Error('ENOTDIR: ' + folder), { code: 'ENOTDIR', path: cwd, dest: folder })
+    // 保留空路径交给 statSync 拒绝，不能被 resolve 解释成当前目录。
+    const next = folder === '' ? '' : path.resolve(cwd, folder)
+    try {
+      if (!fs.statSync(next).isDirectory()) throw Object.assign(new Error('Not a directory'), { code: 'ENOTDIR' })
+      cwd = fs.realpathSync(next)
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+      throw chdirError(error, cwd, folder)
     }
-    cwd = fs.realpathSync(next)
   }
   // 统计独立 inode，硬链接不重复计数。系统自动选择堆大小时，无法查询未分配空间。
   fs.statfsSync = (file, options = {}) => {

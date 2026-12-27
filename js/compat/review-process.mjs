@@ -53,7 +53,33 @@ function identity(require) {
   assert.equal(flags.has(invalid), false)
   assert.equal(flags.add(invalid), flags)
   assert.equal(flags.has(invalid), false)
-  assert.equal(flags.has('--no-warnings'), proc.platform !== 'android')
+  for (const key of ['--warnings', '--no-warnings', 'no-warnings', '--no_warnings', 'no_warnings', '--no-warnings=1']) {
+    assert.equal(flags.has(key), true, key)
+  }
+  for (const key of ['no-warnings=1', '-no-warnings', '--eval', 123, Symbol('flag')]) {
+    assert.equal(flags.has(key), false)
+  }
+  assert.equal(flags.constructor.name, 'NodeEnvironmentFlagsSet')
+  assert.equal(Object.isFrozen(Object.getPrototypeOf(flags)), true)
+  assert.equal(flags.keys, flags.values)
+  assert.equal(flags[Symbol.iterator], flags.values)
+  const entries = [...flags]
+  assert.equal(flags.delete('--no-warnings'), false)
+  flags.clear()
+  assert.deepEqual([...flags], entries)
+  const observed = []
+  flags.forEach((value, key, set) => {
+    assert.equal(set, flags)
+    assert.equal(value, key)
+    observed.push(value)
+  })
+  // 原生的 forEach 遍历完整的选项及别名表，迭代器对同名别名去重。
+  assert.equal(observed.length, flags.size)
+  assert.deepEqual([...new Set(observed)], entries)
+  if (proc.platform === 'android') {
+    assert.deepEqual(entries, ['--warnings', '--no-warnings'])
+    assert.equal(flags.size, 2)
+  }
   const original = proc.debugPort
   try {
     proc.debugPort = 0

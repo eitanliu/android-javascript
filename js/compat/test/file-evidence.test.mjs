@@ -7,9 +7,11 @@ import { executeSuite } from '../protocol.mjs'
 // 两个文件模式使用相同脚本，原生端在两个独立工作目录实际读写。
 test('fileEvidenceExercisesBothModes', async () => {
   const cases = fileEvidenceCases()
-  assert.deepEqual(cases.map(row => row.mode), ['memory', 'files', 'memory', 'files'])
-  assert.equal(cases[0].source, cases[1].source)
-  assert.equal(cases[2].source, cases[3].source)
+  for (const name of ['file-entries', 'empty-path', 'read-file-options', 'working-directory']) {
+    const pair = cases.filter(item => item.id.startsWith('behavior/' + name + '-'))
+    assert.deepEqual(pair.map(item => item.mode), ['memory', 'files'])
+    assert.equal(pair[0].source, pair[1].source)
+  }
   const names = [
     'access', 'mkdir', 'readFile', 'open', 'readv', 'write', 'close', 'createWriteStream', 'exists',
     'promises.access', 'promises.open', 'promises.readdir', 'promises.realpath',
@@ -18,13 +20,22 @@ test('fileEvidenceExercisesBothModes', async () => {
     assert.deepEqual(new Set(item.verifiedApis), new Set(names.map(name => 'node:fs.' + name)))
     for (const id of item.verifiedApis) assert.equal(item.verificationTypes[id], 'call')
   }
-  for (const item of cases.slice(2)) {
+  for (const item of cases.slice(2, 4)) {
     assert.equal(item.verifiedApis.length, 17)
     assert.equal(item.verificationTypes['node:fs.existsSync'], 'call')
     for (const name of ['access', 'stat', 'lstat', 'statfs', 'readFile', 'open', 'readdir', 'opendir']) {
       assert.equal(item.verificationTypes['node:fs.' + name + 'Sync'], 'call')
       assert.equal(item.verificationTypes['node:fs/promises.' + name], 'call')
     }
+  }
+  for (const item of cases.slice(4, 6)) {
+    assert.deepEqual(item.verifiedApis, ['node:fs.readFile', 'node:fs.readFileSync', 'node:fs.promises.readFile',
+      'node:fs/promises.readFile', 'node:fs/promises.open'])
+  }
+  for (const item of cases.slice(6)) {
+    assert.deepEqual(item.fixtures.map(row => row.path), ['workspace/note.txt', 'workspace/sub dir/note.txt'])
+    assert.equal(item.verificationTypes['node:process.chdir'], 'call')
+    assert.equal(item.verificationTypes['node:process.cwd'], 'call')
   }
   const results = await executeSuite(new NodeReferenceAdapter(), cases)
   for (const item of results) {

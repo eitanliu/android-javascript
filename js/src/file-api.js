@@ -167,10 +167,10 @@ export function emptyPath(value) {
   return value === '' || (ArrayBuffer.isView(value) && !value.byteLength)
 }
 
-export function missingPath(name) {
+export function missingPath(name, path = '') {
   const syscall = name === 'readFile' ? 'open' : name === 'readdir' ? 'scandir' : name
-  return Object.assign(new Error("ENOENT: no such file or directory, " + syscall + " ''"), {
-    code: 'ENOENT', errno: -2, syscall, path: '',
+  return Object.assign(new Error("ENOENT: no such file or directory, " + syscall + " '" + path + "'"), {
+    code: 'ENOENT', errno: -2, syscall, path,
   })
 }
 
@@ -215,25 +215,125 @@ function validateWrite(args) {
   args[4] = typeof position === 'number' ? position : null
 }
 
-function readInto(options, bytes) {
-  checkAbort(options.signal)
+// 工厂接收整个文件大小，不受描述符当前偏移影响。校验完成之前不能消费任何文件数据。
+function* bufferReads(options, stat, signal) {
+  const size = stat.isFile() ? stat.size : 0
   const factory = typeof options.buffer === 'function'
-  const view = factory ? options.buffer(bytes.length) : options.buffer
+  const view = factory ? options.buffer(size) : options.buffer
   if (!ArrayBuffer.isView(view)) {
     invalidArgumentType('options.buffer()', 'an instance of Buffer, TypedArray, or DataView', view)
   }
-  if (bytes.length > view.byteLength) {
-    const name = factory ? 'options.buffer().byteLength' : 'options.buffer.byteLength'
-    const message = "The property '" + name + "' is smaller than the file size of " + bytes.length +
+  const name = factory ? 'options.buffer().byteLength' : 'options.buffer.byteLength'
+  if (size > view.byteLength) {
+    const message = "The property '" + name + "' is smaller than the file size of " + size +
       ' bytes. Received ' + view.byteLength
     throw Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_VALUE' })
   }
-  const buffer = Buffer.from(view.buffer, view.byteOffset, bytes.length)
-  buffer.set(bytes)
-  return options.encoding ? buffer.toString(options.encoding) : buffer
+  const buffer = Buffer.from(view.buffer, view.byteOffset, view.byteLength)
+  const length = size || buffer.length
+  let offset = 0
+  while (offset < length) {
+    checkAbort(signal)
+    const count = yield [buffer, offset, Math.min(length - offset, 512 * 1024), null]
+    if (!count) break
+    offset += count
+  }
+  if (!size && offset === length) {
+    checkAbort(signal)
+    if (yield [Buffer.alloc(1), 0, 1, null]) {
+      const message = "The property '" + name + "' is too small to contain the entire file. Received " + length
+      throw Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_VALUE' })
+    }
+  }
+  const result = buffer.subarray(0, offset)
+  return options.encoding ? result.toString(options.encoding) : result
 }
 
-function callbackApi(name, slots, original, memory) {
+function bufferedSync(fs, file, options) {
+  const owned = typeof file !== 'number'
+  const fd = owned ? fs.openSync(file, options.flag ?? 'r') : file
+  try {
+    const reader = bufferReads(options, fs.fstatSync(fd))
+    let step = reader.next()
+    while (!step.done) step = reader.next(fs.readSync(fd, ...step.value))
+    return step.value
+  } finally {
+    if (owned) fs.closeSync(fd)
+  }
+}
+
+const bufferedReaders = new WeakMap()
+
+export function installReadFile(fs, FileHandle, fromDescriptor) {
+  const byHandle = FileHandle.prototype.readFile
+  const byPath = fs.promises.readFile
+  async function buffered(file, options, sync = false) {
+    const owned = !(file instanceof FileHandle) && typeof file !== 'number'
+    const signal = sync ? undefined : options.signal
+    checkAbort(signal)
+    const handle = owned ? await fs.promises.open(file, options.flag ?? 'r')
+      : typeof file === 'number' ? fromDescriptor(file) : file
+    try {
+      const stat = await handle.stat()
+      checkAbort(signal)
+      const reader = bufferReads(options, stat, signal)
+      let step = reader.next()
+      while (!step.done) step = reader.next((await handle.read(...step.value)).bytesRead)
+      return step.value
+    } finally {
+      if (owned) await handle.close()
+    }
+  }
+  bufferedReaders.set(fs, buffered)
+  async function readFile(file, options) {
+    validateOptions('readFile', [file, options])
+    const handle = file instanceof FileHandle
+    if (!handle) {
+      checkAbort(options?.signal)
+      validatePath(file)
+      validateFlags(options?.flag || 'r')
+    }
+    const encoding = typeof options === 'string' ? options : options?.encoding
+    // Promise 路径先打开文件，再创建解码器。句柄入口则在检查取消信号之前创建解码器。
+    if (encoding === 'buffer') {
+      if (!handle) {
+        const opened = await fs.promises.open(file, options.flag || 'r')
+        await opened.close()
+      }
+      throw Object.assign(new TypeError('Unknown encoding: buffer'), { code: 'ERR_UNKNOWN_ENCODING' })
+    }
+    if (handle) {
+      checkAbort(options?.signal)
+      validateDescriptor(file.fd)
+    }
+    if (options?.buffer !== undefined) return buffered(file, options)
+    let result
+    try {
+      result = handle ? await byHandle.call(file, options) : await byPath(file, options)
+    } catch (error) {
+      if (error?.code === 'ENOENT' && error.syscall === 'readFile') throw missingPath('open', error.path)
+      throw error
+    }
+    checkAbort(options?.signal)
+    return result
+  }
+  fs.promises.readFile = readFile
+  const methods = {
+    readFile(options) {
+      if (this.fd === -1) {
+        return Promise.reject(Object.assign(new Error('file closed'), { code: 'EBADF', syscall: 'readFile' }))
+      }
+      return readFile(this, options)
+    },
+  }
+  FileHandle.prototype.readFile = methods.readFile
+}
+
+export function bufferedHostRead(fs, file, options) {
+  return bufferedReaders.get(fs)(file, options, true)
+}
+
+function callbackApi(name, slots, original, memory, fs) {
   if (name === 'opendir') return signature(original, name, slots + 1)
   return signature(function (...args) {
     if (name === 'fchmod' || name === 'fchown') {
@@ -268,16 +368,7 @@ function callbackApi(name, slots, original, memory) {
     if (name === 'readFile') {
       const options = args[1]
       if (options?.buffer !== undefined) {
-        original(args[0], { flag: options.flag ?? 'r' }, (error, bytes) => {
-          if (error) return done(error)
-          let data
-          try {
-            data = readInto(options, bytes)
-          } catch (error) {
-            return done(error)
-          }
-          done(null, data)
-        })
+        bufferedReaders.get(fs)(args[0], options).then(data => done(null, data), error => done(error))
       } else original(...args, done)
       return
     }
@@ -323,12 +414,16 @@ export function installFileApi(fs, memory) {
   constructorNames({ Dirent: fs.Dirent, Dir: fs.Dir, Utf8Stream: fs.Utf8Stream })
   signature(fs.Dirent, 'Dirent', 3)
   for (const [name, slots] of Object.entries(signatures)) {
-    fs[name] = callbackApi(name, slots, fs[name], memory)
+    fs[name] = callbackApi(name, slots, fs[name], memory, fs)
     // 宿主转译器以函数身份识别同步调用，因此保留原方法，仅还原公开签名。
     const key = name + 'Sync'
     if (memory && lookups.has(name)) {
       const original = fs[key]
       fs[key] = (...args) => {
+        if (name === 'readFile' && !emptyPath(args[0])) {
+          validateOptions(name, args)
+          if (args[1]?.buffer !== undefined) return bufferedSync(fs, args[0], args[1])
+        }
         if (!emptyPath(args[0])) return original(...args)
         validateOptions(name, args)
         return checkEmptyLookup(name, args, true)
@@ -353,7 +448,7 @@ export function installFileApi(fs, memory) {
       : original.length
     io[name] = signature(async (...args) => {
       const missing = lookups.has(name) && emptyPath(args[0])
-      if (memory || missing) validateOptions(name, args)
+      if ((memory && name !== 'readFile') || missing) validateOptions(name, args)
       if (missing) return checkEmptyLookup(name, args, false)
       return original(...args)
     }, name, arity)

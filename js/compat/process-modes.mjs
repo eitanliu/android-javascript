@@ -82,8 +82,8 @@ const silentSession = `
   const [warning] = await received
   assert.equal(warning.code, 'SESSION_WARNING')
   const source = "require('node:worker_threads').parentPort.postMessage([process.execArgv, Object.hasOwn(process, 'noProcessWarnings'), process.noProcessWarnings === true])"
-  async function observe(execArgv, expected, quiet) {
-    const worker = new Worker(source, { eval: true, execArgv })
+  async function observe(execArgv, expected, quiet, env) {
+    const worker = new Worker(source, { eval: true, execArgv, env })
     const exited = once(worker, 'exit')
     const [actual] = await once(worker, 'message')
     assert.deepEqual(await exited, [0])
@@ -94,12 +94,19 @@ const silentSession = `
   const repeated = ['--trace-warnings', '--no-warnings', '--no-warnings']
   const reset = ['--no-warnings', '--warnings']
   const resetValue = ['--no-warnings', '--warnings=false']
+  const env = { NODE_OPTIONS: '--no_warnings' }
+  assert.throws(() => new Worker(source, { eval: true, env: { NODE_OPTIONS: '--unknown-review-option' } }), {
+    code: 'ERR_WORKER_INVALID_EXEC_ARGV',
+  })
   return [
     await observe(undefined, ['--no-warnings'], true),
     await observe([], [], false),
     await observe(repeated, repeated, true),
     await observe(reset, reset, false),
     await observe(resetValue, resetValue, false),
+    await observe([], [], true, env),
+    await observe(['--warnings'], ['--warnings'], false, env),
+    await observe([], [], false, { NODE_OPTIONS: '--no-warnings --warnings' }),
   ]
 `
 

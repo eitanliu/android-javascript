@@ -156,7 +156,9 @@ class NodeCompatibilityTest {
                 return Json.parseToJsonElement(value).jsonObject
             }
             if (mode == "websocket-loopback") {
-                check(test.getValue("id").jsonPrimitive.content == "behavior/websocket-loopback")
+                check(test.getValue("id").jsonPrimitive.content in setOf(
+                    "behavior/websocket-loopback", "behavior/global-websocket-loopback",
+                ))
                 val value = withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {
                     withWebSocketFixture { origin ->
                         val options = SessionOptions(webSocketAccess = WebSocketAccess(setOf(origin)))

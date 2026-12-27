@@ -114,11 +114,17 @@ export class NodeReferenceAdapter {
 
   async executeBatch(tests) {
     const rows = Array(tests.length)
+    let websocket = Promise.resolve()
     let index = 0
     const next = async () => {
       while (index < tests.length) {
         const i = index++
-        rows[i] = await this.execute(tests[i])
+        // 同一时刻只运行一个 WebSocket 回环用例，其他独立进程仍可并行。
+        const test = tests[i]
+        if (test.mode === 'websocket-loopback') {
+          websocket = websocket.then(() => this.execute(test))
+          rows[i] = await websocket
+        } else rows[i] = await this.execute(test)
       }
     }
     const capacity = Math.max(1, Math.floor(process.availableMemory() / process.memoryUsage.rss()))

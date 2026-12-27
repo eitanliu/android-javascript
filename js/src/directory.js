@@ -1,6 +1,7 @@
 import path from 'path-browserify'
+import { inspect } from 'node-inspect-extracted'
 import { hostMethod } from './host-sync'
-import { invalidArgumentType } from './platform-operations'
+import { failure, invalidArgumentType } from './platform-operations'
 import { directoryError, emptyPath, missingPath, validateFileCall } from './file-api'
 
 function closed() {
@@ -25,7 +26,7 @@ function settings(file, options) {
   const result = { bufferSize: 32, ...input }
   const { encoding, signal } = result
   if (encoding && encoding !== 'buffer' && !Buffer.isEncoding(encoding)) {
-    throw Object.assign(new TypeError('Invalid encoding: ' + String(encoding)), { code: 'ERR_INVALID_ARG_VALUE' })
+    throw failure(TypeError, 'ERR_INVALID_ARG_VALUE', "The argument 'encoding' is invalid encoding. Received " + inspect(encoding))
   }
   if (signal !== undefined && typeof signal?.aborted !== 'boolean') {
     invalidArgumentType('options.signal', 'an instance of AbortSignal', signal)
@@ -215,6 +216,7 @@ export function installDirectories(fs, rawPath, memory) {
 
     close(callback) {
       if (callback === undefined) {
+        if (this.#closed) return Promise.reject(closed())
         return new Promise((resolve, reject) => this.#close(error => error ? reject(error) : resolve()))
       }
       callbackType(callback)

@@ -2,6 +2,7 @@ import { EventEmitter } from '@jspm/core/nodelibs/events'
 import { creationMode, fileMode, fileStats, ownership, timestamp } from './file-metadata'
 import { hostSyncFiles } from './host-sync'
 import { attachFileStreams } from './file-streams'
+import { missingPath } from './file-api'
 
 function byteView(value) {
   if (!ArrayBuffer.isView(value)) {
@@ -174,6 +175,7 @@ export function fileHandles(fs, request, filename, ready) {
     try {
       return new FileHandle(await call('open', target, flags, creationMode(mode)))
     } catch (error) {
+      if (error.code === 'ENOENT') throw missingPath('open', String(file))
       if (error.code === 'ERR_INVALID_ARG_VALUE') {
         throw Object.assign(new TypeError('Invalid flags'), { code: error.code })
       }

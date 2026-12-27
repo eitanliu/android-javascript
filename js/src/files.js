@@ -1,7 +1,7 @@
 import path from 'path-browserify'
 import { canonical } from './resolver'
 import { installFileBlobs } from './blob'
-import { commonFiles, directoryListing } from './volumes'
+import { chdirError, commonFiles, directoryListing } from './volumes'
 import { installDirectories } from './directory'
 import { memoryVolume } from './memory-volume'
 import { pathModules } from './paths'
@@ -398,7 +398,7 @@ export function fileSystem(request, root, mounted = false) {
       await promises.access(target, fs.constants.X_OK)
       cwd = path.resolve('/', target)
     } catch (error) {
-      throw Object.assign(error, { syscall: 'chdir', path: cwd, dest: folder })
+      throw chdirError(error, cwd, folder)
     }
   })
   fs.Utf8Stream = utf8Stream(fs, true)

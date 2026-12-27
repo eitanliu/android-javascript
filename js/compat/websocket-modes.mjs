@@ -68,14 +68,13 @@ async function serve(require, assert) {
 }
 
 // 两端运行相同的客户端。动态端口只用于构造和核对目标地址，不进入跨端比较结果。
-async function exchange(require, origin, startPeer) {
+async function exchange(require, origin, startPeer, globalEntry) {
   const assert = require('node:assert/strict')
-  const { WebSocket } = require('node:http')
   const peer = origin === undefined ? await startPeer(require, assert) : undefined
   const url = (origin ?? peer.origin) + '/echo'
   try {
     const completed = new Promise((resolve, reject) => {
-      const socket = new WebSocket(url, 'echo')
+      const socket = globalEntry ? new globalThis.WebSocket(url, 'echo') : new (require('node:http').WebSocket)(url, 'echo')
       assert.equal(socket.url, url)
       const { inspect } = require('node:util')
       assert.equal(socket[inspect.custom](-1, {}, inspect), 'WebSocket')
@@ -155,11 +154,17 @@ export function webSocketModeCases() {
   for (const name of ['onopen', 'onmessage', 'onclose', 'onerror', 'addEventListener', 'dispatchEvent', 'removeEventListener']) {
     verificationTypes['node:http.WebSocket.prototype.' + name] = 'event'
   }
-  const apis = Object.keys(verificationTypes)
-  return [{
-    id: 'behavior/websocket-loopback', filename: 'behavior/websocket-loopback.cjs',
-    category: 'behavior', mode: 'websocket-loopback', modules: ['node:http'], apis, verifiedApis: apis, verificationTypes,
-    source: 'return await (' + exchange.toString() + ')(require, ' +
-      'typeof webSocketFixtureOrigin === "string" ? webSocketFixtureOrigin : undefined, ' + serve.toString() + ')',
-  }]
+  // 每个入口独立建连和关闭。全局只登记实际使用的构造器，原型成员仍归属 HTTP 模块。
+  return [false, true].map(globalEntry => {
+    const id = globalEntry ? 'behavior/global-websocket-loopback' : 'behavior/websocket-loopback'
+    const types = globalEntry ? { 'global.WebSocket': 'constructor' } : verificationTypes
+    const apis = Object.keys(types)
+    return {
+      id, filename: id + '.cjs', category: 'behavior', mode: 'websocket-loopback',
+      modules: [globalEntry ? 'global' : 'node:http'], apis, verifiedApis: apis, verificationTypes: types,
+      source: 'return await (' + exchange.toString() + ')(require, ' +
+        'typeof webSocketFixtureOrigin === "string" ? webSocketFixtureOrigin : undefined, ' +
+        serve.toString() + ', ' + globalEntry + ')',
+    }
+  })
 }
