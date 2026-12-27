@@ -77,8 +77,10 @@ function identity(require) {
   assert.equal(observed.length, flags.size)
   assert.deepEqual([...new Set(observed)], entries)
   if (proc.platform === 'android') {
-    assert.deepEqual(entries, ['--warnings', '--no-warnings'])
-    assert.equal(flags.size, 2)
+    const supported = ['throw-deprecation', 'deprecation', 'trace-warnings', 'warnings', 'trace-deprecation']
+      .flatMap(name => ['--' + name, '--no-' + name])
+    assert.deepEqual(entries, supported)
+    assert.equal(flags.size, supported.length)
   }
   const original = proc.debugPort
   try {

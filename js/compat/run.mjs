@@ -12,6 +12,7 @@ import { ecosystemCases } from './ecosystem.mjs'
 import { engineBoundaryCases } from './engine-boundaries.mjs'
 import { fileEvidenceCases } from './file-evidence.mjs'
 import { writeGlobalMembers } from './global-members.mjs'
+import { globalEnvironmentCases } from './global-environment-cases.mjs'
 import { httpLifecycleCases } from './http-lifecycle.mjs'
 import { httpUpgradeCases } from './http-upgrade-modes.mjs'
 import { http2FileCases } from './http2-files.mjs'
@@ -20,9 +21,11 @@ import { iterCases } from './iter-cases.mjs'
 import { writeIterReport } from './iter-report.mjs'
 import { platformBoundaryCases } from './platform-boundaries.mjs'
 import { processModeCases } from './process-modes.mjs'
+import { processOptionCases } from './process-option-cases.mjs'
 import { promiseBoundaryCases } from './promise-boundaries.mjs'
 import { tlsModeCases } from './tls-modes.mjs'
 import { webSocketModeCases } from './websocket-modes.mjs'
+import { vmModuleCases } from './vm-module-modes.mjs'
 import { NodeReferenceAdapter } from './node.mjs'
 import { discoverOfficial, officialCases } from './official.mjs'
 import { executeSuite, runtimeVersion } from './protocol.mjs'
@@ -34,6 +37,7 @@ import { differentialCases } from './differential.mjs'
 import { reviewCases } from './review-cases.mjs'
 import { returnedObjectCases, writeReturnedObjects } from './return-objects.mjs'
 import { sourceCallCases } from './review-source-calls.mjs'
+import { secondaryMemberCases } from './secondary-members.mjs'
 import { attachWorkerEvidence } from './review-workers.mjs'
 import { surfaceCases } from './surface.mjs'
 import { writeSurface } from './check-surface.mjs'
@@ -71,9 +75,11 @@ const [sources, catalog, ecosystem, differential] = await Promise.all([
 const official = await officialCases(sourceDir, catalog)
 const selected = selectTests([
   ...official, ...ecosystem, ...attachWorkerEvidence(differential), ...fileEvidenceCases(), ...directoryCases(), ...isolatedTestCases(),
-  ...linkCases(), ...watchCases(), ...processModeCases(),
+  ...linkCases(), ...watchCases(), ...processModeCases(), ...processOptionCases(),
   ...httpLifecycleCases(), ...httpUpgradeCases(), ...http2FileCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
-  ...reviewCases(sourceDir), ...sourceCallCases(), ...iterCases(), ...returnedObjectCases(),
+  ...reviewCases(sourceDir), ...sourceCallCases(), ...secondaryMemberCases(), ...globalEnvironmentCases(),
+  ...iterCases(), ...vmModuleCases(),
+  ...returnedObjectCases(),
   ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
 ], filters)
 if (!selected.length) throw Error('No tests selected')

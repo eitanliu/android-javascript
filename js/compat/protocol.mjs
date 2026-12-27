@@ -7,6 +7,7 @@ export const statuses = new Set(['pass', 'fail', 'skip', 'timeout', 'crash', 'er
 export const inspectorEventFlags = Object.freeze(['--experimental-network-inspection', '--experimental-storage-inspection'])
 export const inspectorResourceFlag = '--experimental-inspector-network-resource'
 export const streamIteratorFlag = '--experimental-stream-iter'
+export const vmModulesFlag = '--experimental-vm-modules'
 const inspectorFlags = [...inspectorEventFlags, inspectorResourceFlag]
 
 export function eventFlags(test) {

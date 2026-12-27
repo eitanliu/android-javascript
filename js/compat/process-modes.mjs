@@ -254,10 +254,82 @@ function command(args, expected) {
 }
 
 const probe = fixture('process-probe.cjs', `
-  if (process.argv[2] === 'spawn') process.stdin.resume()
-  process.stdout.write('stdout:' + process.argv[2] + ':完成')
-  process.stderr.write('stderr:' + process.argv[2])
+  const assert = require('node:assert/strict')
+  const fs = require('node:fs')
+  assert.deepEqual([process.stdin.fd, process.stdout.fd, process.stderr.fd], [0, 1, 2])
+  if (process.argv[2] === 'spawn') {
+    process.stdin.once('data', input => {
+      assert.equal(input.toString(), '!')
+      for (let index = 0; index < 5; index++) {
+        fs.writeSync(1, 'b' + index)
+        fs.writevSync(2, [Buffer.from('e'), Buffer.from(String(index))])
+      }
+      process.exit(7)
+    })
+    process.stdin.resume()
+  }
+  const output = 'stdout:' + process.argv[2] + ':完成'
+  fs.write(process.stdout.fd, output, (error, count, data) => {
+    assert.ifError(error)
+    assert.equal(count, Buffer.byteLength(output))
+    assert.equal(data, output)
+  })
+  const diagnostic = 'stderr:' + process.argv[2]
+  assert.equal(fs.writeSync(process.stderr.fd, diagnostic), diagnostic.length)
 `)
+
+// 原生端只写本用例的两条捕获管道；Android 端只写当前会话的 Writable。
+async function standardDescriptors(require) {
+  const assert = require('node:assert/strict')
+  const fs = require('node:fs')
+  const process = require('node:process')
+  for (const [fd, name] of ['stdin', 'stdout', 'stderr'].entries()) {
+    assert.equal(process[name].fd, fd)
+    assert.deepEqual(Object.getOwnPropertyDescriptor(process[name], 'fd'), {
+      value: fd, enumerable: true, writable: true, configurable: true,
+    })
+  }
+  const output = process.stdout.fd
+  const diagnostic = process.stderr.fd
+  const bytes = Buffer.from('!abc?').subarray(1, 4)
+  assert.equal(fs.writeSync(output, bytes, { offset: 1, length: 2 }), 2)
+  assert.equal(fs.writevSync(diagnostic, [Buffer.from('d'), Buffer.from('e')]), 2)
+  for (const [method, fd, payload, length] of [
+    ['write', output, '中文', 6],
+    ['writev', diagnostic, [bytes, Buffer.from('f')], 4],
+  ]) {
+    let returned = false
+    const [count, data] = await new Promise((resolve, reject) => {
+      const value = fs[method](fd, payload, (error, written, original) => {
+        if (!returned) reject(Error('Synchronous write callback'))
+        else if (error) reject(error)
+        else resolve([written, original])
+      })
+      assert.equal(value, undefined)
+      returned = true
+    })
+    assert.equal(count, length)
+    assert.equal(data, payload)
+  }
+  assert.throws(() => fs.writeSync(diagnostic, 'no seek', 0), { code: 'ESPIPE', syscall: 'write' })
+  const [error, count, original] = await new Promise(resolve => {
+    fs.write(output, bytes, 0, 1, 0, (...args) => resolve(args))
+  })
+  assert.equal(error.code, 'ESPIPE')
+  assert.equal(count, 0)
+  assert.equal(original, bytes)
+  return 'ok'
+}
+
+function descriptorCase(mode) {
+  const test = example('process-fds-' + mode, mode, {
+    'node:process.stdin': 'getter', 'node:process.stdout': 'getter', 'node:process.stderr': 'getter',
+    'node:fs.writeSync': 'call', 'node:fs.writevSync': 'call', 'node:fs.write': 'call', 'node:fs.writev': 'call',
+  }, 'return await (' + standardDescriptors.toString() + ')(require)')
+  // 实例上的 fd 只属于资料表，不扩展默认反射分母。
+  test.apis = [...test.apis, 'node:process.stdin.fd', 'node:process.stdout.fd', 'node:process.stderr.fd']
+  return test
+}
 
 const observeChild = `
   const assert = require('node:assert/strict')
@@ -310,6 +382,24 @@ const spawnInstance = observeChild + `
   assert.ok(Buffer.isBuffer(sync.stdout) && Buffer.isBuffer(sync.stderr))
   assert.equal(sync.stdout.toString(), result.stdout)
   assert.equal(sync.stderr.toString(), result.stderr)
+
+  // 收到首块后通知同一脚本以非零值退出，close 时两条管道必须已交付所有同步写入。
+  {
+    const { once } = require('node:events')
+    const early = cp.spawn(process.execPath, ['process-probe.cjs', 'spawn'], { env: {}, stdio: 'pipe' })
+    observe(early)
+    const parts = []
+    const errors = []
+    const closed = once(early, 'close')
+    early.stdout.on('data', bytes => parts.push(bytes))
+    early.stderr.on('data', bytes => errors.push(bytes))
+    await once(early.stdout, 'data')
+    early.stdin.end('!')
+    assert.deepEqual(await closed, [7, null])
+    assert.deepEqual(events, ['spawn', ['exit', 7, null], ['close', 7, null]])
+    assert.equal(Buffer.concat(parts).toString(), result.stdout + 'b0b1b2b3b4')
+    assert.equal(Buffer.concat(errors).toString(), result.stderr + 'e0e1e2e3e4')
+  }
 
   // 只给本例自建的子进程包装 Worker。收到输出后脚本仍在等待标准输入，避免把自然退出当作停止成功。
   const cluster = require('node:cluster')
@@ -441,6 +531,7 @@ export function processModeCases() {
   const source = readFileSync(new URL('../../runtime/src/androidTest/assets/system-only/process-current-identity.js', import.meta.url), 'utf8')
   return [
     currentPriorityCase(),
+    ...['default', 'memory'].map(descriptorCase),
     {
       ...example('process-current-identity', 'app-current-identity',
         Object.fromEntries(identity.map(name => [name, 'call'])), source),

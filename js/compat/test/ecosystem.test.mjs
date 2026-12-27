@@ -59,8 +59,9 @@ test('authorizedCasesUseSeparateModes', async () => {
   const rows = await executeSuite(new NodeReferenceAdapter(), cases)
   for (const row of rows) {
     assert.equal(row.status, 'pass', row.id + ' ' + (row.error?.message ?? row.stderr))
-    assert.equal(row.stdout, '')
-    assert.equal(row.stderr, '')
+    const output = /^behavior\/process-fds-(default|memory)$/.test(row.id)
+    assert.equal(row.stdout, output ? 'bc中文' : '', row.id)
+    assert.equal(row.stderr, output ? 'deabcf' : '', row.id)
   }
   const read = name => JSON.parse(rows.find(row => row.id === 'behavior/' + name).value)
   const sample = name => cases.find(item => item.id === 'behavior/' + name)

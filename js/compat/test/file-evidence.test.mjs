@@ -7,7 +7,7 @@ import { executeSuite } from '../protocol.mjs'
 // 两个文件模式使用相同脚本，原生端在两个独立工作目录实际读写。
 test('fileEvidenceExercisesBothModes', async () => {
   const cases = fileEvidenceCases()
-  for (const name of ['file-entries', 'empty-path', 'read-file-options', 'working-directory']) {
+  for (const name of ['file-entries', 'empty-path', 'read-file-options', 'working-directory', 'file-members']) {
     const pair = cases.filter(item => item.id.startsWith('behavior/' + name + '-'))
     assert.deepEqual(pair.map(item => item.mode), ['memory', 'files'])
     assert.equal(pair[0].source, pair[1].source)
@@ -32,7 +32,7 @@ test('fileEvidenceExercisesBothModes', async () => {
     assert.deepEqual(item.verifiedApis, ['node:fs.readFile', 'node:fs.readFileSync', 'node:fs.promises.readFile',
       'node:fs/promises.readFile', 'node:fs/promises.open'])
   }
-  for (const item of cases.slice(6)) {
+  for (const item of cases.slice(6, 8)) {
     assert.deepEqual(item.fixtures.map(row => row.path), ['workspace/note.txt', 'workspace/sub dir/note.txt'])
     assert.equal(item.verificationTypes['node:process.chdir'], 'call')
     assert.equal(item.verificationTypes['node:process.cwd'], 'call')

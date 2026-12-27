@@ -4,7 +4,9 @@ import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fixedPriorityCase } from './process-modes.mjs'
-import { eventFlags, runtimeVersion, streamIteratorEnabled, streamIteratorFlag, unavailable, validateCases } from './protocol.mjs'
+import {
+  eventFlags, runtimeVersion, streamIteratorEnabled, streamIteratorFlag, unavailable, validateCases, vmModulesFlag,
+} from './protocol.mjs'
 
 const entry = fileURLToPath(new URL('./node-entry.cjs', import.meta.url))
 const moduleEntry = fileURLToPath(new URL('./node-entry.mjs', import.meta.url))
@@ -43,11 +45,13 @@ export class NodeReferenceAdapter {
       if (test.flags?.includes('--pending-deprecation')) flags.push('--pending-deprecation')
       flags.push(...eventFlags(test))
       if (streamIteratorEnabled(test)) flags.push(streamIteratorFlag)
+      if (test.flags?.includes(vmModulesFlag)) flags.push(vmModulesFlag)
       const start = performance.now()
       const pty = test.mode === 'pty' && [
         'behavior/parity-tty-loopback', 'behavior/parity-tty-cancel',
         'behavior/review-tty-input', 'behavior/review-tty-output',
         'behavior/review-iter-terminal',
+        'behavior/returned-terminal',
       ].includes(test.id)
       // 既有基线仍走 CommonJS 文件入口。按需验证无主模块的启动方式，测试源码始终经 stdin 传入。
       const invocation = test.referenceEntry === 'eval' ? ['-e', 'require(' + JSON.stringify(entry) + ')'] :

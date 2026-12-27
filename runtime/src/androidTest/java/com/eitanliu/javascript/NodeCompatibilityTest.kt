@@ -326,10 +326,12 @@ class NodeCompatibilityTest {
                         "behavior/parity-tty-loopback", "behavior/parity-tty-cancel",
                         "behavior/review-tty-input", "behavior/review-tty-output",
                         "behavior/review-iter-terminal",
+                        "behavior/returned-terminal",
                     ),
                 useNodeReleaseMetadata = mode == "node-release-metadata",
                 noProcessWarnings = mode == "no-warnings",
                 experimentalStreamIter = test["experimentalStreamIter"]?.jsonPrimitive?.boolean == true,
+                experimentalVmModules = test["experimentalVmModules"]?.jsonPrimitive?.boolean == true,
                 coverageDirectory = if (mode == "memory" &&
                     test.getValue("id").jsonPrimitive.content == "integration/parity-memory-v8-coverage"
                 ) "coverage" else null,

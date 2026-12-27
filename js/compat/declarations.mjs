@@ -1,11 +1,15 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { secondaryDeclarations } from './secondary-members.mjs'
+import { processOptionDeclarations } from './process-option-cases.mjs'
+import { vmModulesFlag } from './protocol.mjs'
 
 // 资料清单、运行时反射、单独的全局成员和条件入口分别计数。此模块不加载被测模块，也不执行用例。
 const inputs = { globals: 'global-members.json', returned: 'returned-objects.json', iterators: 'iter-report.json' }
 const categories = {
   sameName: '默认反射同名', globalMember: '全局成员附表', returned: '返回对象附表',
-  conditional: '条件入口', otherPath: '其他公开路径', factoryCandidate: '工厂或回调接收者候选',
+  conditional: '条件入口', otherPath: '其他公开路径', tested: '资料原路径已有独立断言',
+  factoryCandidate: '工厂或回调接收者候选',
   callback: '调用方提供的钩子', typeDeclaration: '仅类型资料', instance: '实例声明', unresolved: '待定位',
 }
 const outcomes = {
@@ -26,6 +30,8 @@ const cell = value => String(value).replace(/[&<>|`\r\n]/g, char => '&#' + char.
 // 这里仅列出经过逐项审阅、有独立断言的资料用例。必须同时核对计划中的路径、执行状态和两端结果。
 // 不能因为其他用例的 apis 中包含相同名称，就把它当成已调用。
 const reviewed = new Map([
+  ...Object.entries(secondaryDeclarations),
+  ...Object.entries(processOptionDeclarations),
   ['behavior/source-punycode-ucs2-roundtrip', {
     'node:punycode.ucs2.decode': 'call', 'node:punycode.ucs2.encode': 'call',
   }],
@@ -35,6 +41,11 @@ const reviewed = new Map([
     'node:test.snapshot.setResolveSnapshotPath': 'call', 'node:test.snapshot.setDefaultSnapshotSerializers': 'call',
   }],
 ])
+for (const mode of ['default', 'memory']) {
+  reviewed.set('behavior/process-fds-' + mode, {
+    'node:process.stdin.fd': 'value', 'node:process.stdout.fd': 'value', 'node:process.stderr.fd': 'value',
+  })
+}
 for (const isolation of ['none', 'process']) {
   for (const only of [false, true]) {
     reviewed.set('behavior/source-test-run-only-' + isolation + '-' + only, {
@@ -54,8 +65,10 @@ function testIndex(tests) {
     const explicit = new Set(test.verifiedApis)
     for (const path of new Set([...(test.apis ?? []), ...explicit])) {
       const source = reviewed.get(test.id)
+      const vmOperation = test.flags?.includes(vmModulesFlag) && condition(path) === vmModulesFlag ?
+        test.vmVerificationTypes?.[path] : undefined
       const operation = explicit.has(path) ? test.verificationTypes?.[path] :
-        source && Object.hasOwn(source, path) ? source[path] : null
+        source && Object.hasOwn(source, path) ? source[path] : vmOperation ?? null
       const item = {
         id: test.id, mode: test.mode ?? 'default', flags: test.flags ?? [],
         status: test.status, reference: test.reference?.status ?? null, target: test.target?.status ?? null,
@@ -71,6 +84,14 @@ function testIndex(tests) {
 
 // 只登记逐条确认的命名空间关系。目标路径即使有通过证据，也不能作为原路径的操作证据。
 const destinations = new Map([
+  ['node:dns.Resolver.Resolver', 'node:dns.Resolver'],
+  ['node:dns/promises.cancel', 'node:dns/promises.Resolver.prototype.cancel'],
+  ['node:http.ClientRequest.prototype.destroy.destroyed', 'node:http.ClientRequest.prototype.destroyed'],
+  ['node:net.BlockList.prototype.PRIVATE_RANGES', 'node:net.BlockList.PRIVATE_RANGES'],
+  ['node:net.Server.prototype.listen.listen', 'node:net.Server.prototype.listen'],
+  ['node:net.Socket.prototype.connect.connect', 'node:net.Socket.prototype.connect'],
+  ['node:net.Socket.prototype.setKeepAlive.setKeepAlive', 'node:net.Socket.prototype.setKeepAlive'],
+  ['node:readline.InterfaceConstructor', 'node:readline.Interface'],
   ['node:stream/web.from', 'node:stream/web.ReadableStream.from'],
   ['node:test.register', 'node:test.assert.register'],
   ['node:test.setDefaultSnapshotSerializers', 'node:test.snapshot.setDefaultSnapshotSerializers'],
@@ -78,6 +99,25 @@ const destinations = new Map([
   ['node:process.has', 'node:process.permission.has'],
   ['node:process.drop', 'node:process.permission.drop'],
 ])
+// 保留原资料中的模块路径。另一个位置描述具体接收者，不能据此认定存在同名顶层导出。
+// 普通 Stats 没有纳秒字段。只有显式要求 bigint 的 BigIntStats 实例上能读取这些值。
+for (const field of ['atimeNs', 'mtimeNs', 'ctimeNs', 'birthtimeNs']) {
+  destinations.set('node:fs.Stats.prototype.' + field, 'node:fs.BigIntStats.prototype.' + field)
+}
+for (const field of ['bavail', 'bfree', 'blocks', 'bsize', 'ffree', 'files', 'frsize', 'type']) {
+  destinations.set('node:fs.StatsFs.prototype.' + field, 'node:fs.StatFs.prototype.' + field)
+}
+for (const field of ['auth', 'hash', 'host', 'hostname', 'href', 'path', 'pathname', 'port', 'protocol', 'query', 'search', 'slashes']) {
+  destinations.set('node:url.' + field, 'node:url.Url.prototype.' + field)
+}
+for (const field of ['categories', 'enabled', 'enable', 'disable']) {
+  destinations.set('node:trace_events.' + field, 'node:trace_events.Tracing.prototype.' + field)
+}
+for (const field of ['close', 'getCursorPos', 'getPrompt', 'pause', 'prompt', 'resume', 'setPrompt', 'write', 'line',
+  'cursor', '[Symbol.asyncIterator]', '[Symbol.dispose]']) {
+  const suffix = '.prototype' + (field.startsWith('[') ? field : '.' + field)
+  destinations.set('node:readline.InterfaceConstructor' + suffix, 'node:readline.Interface' + suffix)
+}
 for (const name of ['cached_builtins', 'debug', 'inspector', 'ipv6', 'require_module', 'tls', 'tls_alpn', 'tls_ocsp',
   'tls_sni', 'typescript', 'uv']) {
   destinations.set('node:process.' + name, 'node:process.features.' + name)
@@ -118,6 +158,7 @@ function category(id, declaration, facts) {
   if (facts.global) return 'globalMember'
   if (facts.returned.length) return 'returned'
   if (facts.condition) return 'conditional'
+  if (facts.tests.some(item => item.verified && (actions.has(item.operation) || item.operation === 'value'))) return 'tested'
   if (facts.crossPath) return 'otherPath'
   if (id === 'node:module.initialize' || /^node:async_hooks\.AsyncHook\.prototype\.(init|before|after|destroy|promiseResolve)$/.test(id)) {
     return 'callback'
@@ -131,7 +172,7 @@ function category(id, declaration, facts) {
 function condition(id) {
   if (id.startsWith('node:stream/iter.') || id.startsWith('node:stream/iter[') ||
       destinations.get(id)?.startsWith('node:zlib/iter.')) return '--experimental-stream-iter'
-  if (/^node:vm\.(?:SourceTextModule|SyntheticModule|Module)(?:\.|$)/.test(id)) return '--experimental-vm-modules'
+  if (/^node:vm\.(?:SourceTextModule|SyntheticModule|Module)(?:\.|$)/.test(id)) return vmModulesFlag
   if (/^node:test\.(?:MockModuleContext|MockTracker\.prototype\.module)(?:\.|$)/.test(id)) {
     return '--experimental-test-module-mocks'
   }
@@ -180,7 +221,11 @@ function returnedEvidence(supplement, byId) {
     const complete = probes.has(item.testId)
       ? [test.reference, test.target].every(result => result?.status === 'pass')
       : passed(test) && eligible(test)
-    const verified = item.status === 'PASS' && !!item.operation && complete &&
+    // 同一接收者执行结果一致时，声明位置、构造名或描述符的差异仍单独保留。
+    const comparable = item.status === 'PASS' || (item.status === 'DIFFERENCE' &&
+      item.reference?.kind === item.target?.kind && item.reference?.kind !== 'missing' &&
+      item.differences?.length > 0 && !item.differences.includes('kind'))
+    const verified = comparable && !!item.operation && complete &&
       item.reference?.operation === item.operation && item.target?.operation === item.operation
     const row = {
       owner: item.owner, route: item.route, member: item.member, testId: item.testId, mode: item.mode,
@@ -213,16 +258,18 @@ export function declarationReport(report, sources, supplements = {}) {
       returned: returned.get(id) ?? [], tests,
       crossPath: alternate ? {
         id: alternate, reflection: describeShape(api[alternate]), tests: index.get(alternate) ?? [],
-        iterator: iterators.get(alternate) ?? null,
+        iterator: iterators.get(alternate) ?? null, returned: returned.get(alternate) ?? [],
       } : null,
     }
     const evidence = [...tests, ...facts.returned, ...(facts.iterator?.tests ?? [])]
     const operations = evidence.filter(row => row.verified).map(row => row.operation)
     if (facts.crossPath) {
       const { tests, iterator, reflection } = facts.crossPath
-      const samples = [...tests, ...(iterator?.tests ?? [])]
+      const instances = facts.crossPath.returned
+      const samples = [...tests, ...(iterator?.tests ?? []), ...instances]
+      const observed = instances.some(row => ['PASS', 'DIFFERENCE'].includes(row.status))
       facts.crossPath.outcome = classify(samples.filter(row => row.verified).map(row => row.operation),
-        !!reflection || !!iterator?.structure.length, samples.length > 0)
+        observed || !!reflection || !!iterator?.structure.length, samples.length > 0)
     }
     const observed = !!reflection || !!global || !!facts.iterator?.structure.length ||
       facts.returned.some(item => ['PASS', 'DIFFERENCE'].includes(item.status))
@@ -304,7 +351,10 @@ function declarationsMarkdown(data) {
   for (const [name, input] of Object.entries(data.inputs)) {
     const label = input.status === 'used' ? '[' + input.file + '](' + input.file + ')' :
       input.file + (input.status === 'missing' ? ' 未提供' : ' 与本轮元数据不符')
-    lines.push('- ' + label)
+    const counts = input.scope
+    lines.push('- ' + label + (counts ? ' 共 ' + counts.total + ' 条，资料差集同名 ' + counts.sourceOnly +
+      ' 条，资料与默认反射均同名 ' + counts.sameName + ' 条，其他路径 ' + counts.crossPath +
+      ' 条，无声明对应 ' + counts.unmapped + ' 条。' : ''))
   }
   lines.push('', '## 按模块核对', '',
     '未取得证据的条目仍需确认版本、启动条件、类型归属或真实接收者。未直接对应不表示 Android 缺失。', '')
@@ -313,7 +363,8 @@ function declarationsMarkdown(data) {
       '| 资料路径 | 类型 | 类别 | 原路径证据 | 条件或其他位置 |', '| --- | --- | --- | --- | --- |')
     for (const row of groupRows) {
       const alternate = row.crossPath && row.crossPath.id + '（' + outcomes[row.crossPath.outcome] + '）'
-      const positions = [row.condition, alternate, ...new Set(row.returned.map(item => item.route))].filter(Boolean)
+      const routes = row.returned.map(item => item.route + '（' + item.status + '）')
+      const positions = [row.condition, alternate, ...new Set(routes)].filter(Boolean)
       lines.push('| ' + [row.id, row.declaration.kind, categories[row.category], outcomes[row.outcome],
         positions.join('、') || '—'].map(cell).join(' | ') + ' |')
     }
@@ -345,6 +396,17 @@ export async function writeDeclarations(directory, report, sources) {
     input.status = 'used'
   }
   const data = { ...declarationReport(report, sources, supplements), inputs: inputsUsed }
+  const declarations = new Map(data.rows.map(row => [row.id, row]))
+  const related = new Set(data.rows.filter(row => row.crossPath).map(row => row.crossPath.id))
+  for (const [name, supplement] of Object.entries(supplements)) {
+    const scope = { total: supplement.rows.length, sourceOnly: 0, sameName: 0, crossPath: 0, unmapped: 0 }
+    for (const { id } of supplement.rows) {
+      const entry = declarations.get(id)
+      if (entry) scope[entry.reflection ? 'sameName' : 'sourceOnly']++
+      else scope[related.has(id) ? 'crossPath' : 'unmapped']++
+    }
+    inputsUsed[name].scope = scope
+  }
   await Promise.all([
     writeFile(join(directory, 'declarations.json'), JSON.stringify(data, null, 2) + '\n'),
     writeFile(join(directory, 'declarations.csv'), declarationsCsv(data)),

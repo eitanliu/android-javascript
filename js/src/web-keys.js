@@ -69,14 +69,19 @@ export class CryptoKey {
     return keyState(this).extractable
   }
   get algorithm() {
-    const { algorithm } = keyState(this)
+    const state = keyState(this)
+    if (state.publicAlgorithm) return state.publicAlgorithm
+    const { algorithm } = state
     const result = { ...algorithm }
     if (algorithm.hash) result.hash = { ...algorithm.hash }
     if (algorithm.publicExponent) result.publicExponent = algorithm.publicExponent.slice()
+    // 重复读取返回同一公开对象。操作授权和导出始终使用独立的内部记录。
+    state.publicAlgorithm = result
     return result
   }
   get usages() {
-    return keyState(this).usages.slice()
+    const state = keyState(this)
+    return state.publicUsages ??= state.usages.slice()
   }
 }
 
@@ -323,11 +328,12 @@ export function webKeyMethods(crypto) {
     },
     async exportKey(format, input) {
       const key = nodeKey(input)
-      const name = input.algorithm.name
+      const { algorithm, usages } = keyState(input)
+      const name = algorithm.name
       if (format === 'jwk') {
-        const jwk = { key_ops: input.usages, ext: true, ...key.export({ format }) }
-        if (aes.has(name)) jwk.alg = 'A' + input.algorithm.length + name.slice(4)
-        if (name === 'HMAC') jwk.alg = 'HS' + input.algorithm.hash.name.slice(4)
+        const jwk = { key_ops: usages.slice(), ext: true, ...key.export({ format }) }
+        if (aes.has(name)) jwk.alg = 'A' + algorithm.length + name.slice(4)
+        if (name === 'HMAC') jwk.alg = 'HS' + algorithm.hash.name.slice(4)
         return jwk
       }
       if (kems.has(key.asymmetricKeyType) && (format === 'raw-public' || format === 'raw-seed')) {

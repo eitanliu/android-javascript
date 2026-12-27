@@ -1,19 +1,47 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { inspectFileMembers } from './file-members.mjs'
+import { networkCollectors, networkFamilies } from './return-network.mjs'
 
 // 白名单按公开文档和声明中的类型编排。只观察工厂返回值，不枚举运行库私有键。
 const symbols = 'hasRef ref unref [Symbol.dispose]'
 const metrics = 'count countBigInt exceeds exceedsBigInt max maxBigInt mean min minBigInt percentile percentileBigInt percentiles percentilesBigInt reset stddev'
 const events = 'addListener emit on once prependListener prependOnceListener removeListener off removeAllListeners setMaxListeners getMaxListeners listeners rawListeners listenerCount eventNames'
+const statFields = 'bavail bfree blocks bsize ffree files frsize type'
+const serverMembers = events + ' close [Symbol.asyncDispose] setTimeout updateSettings timeout listen address getConnections ref unref maxConnections connections listening'
 const session = events + ' close destroy goaway ping ref setLocalWindowSize setTimeout settings unref alpnProtocol closed connecting destroyed encrypted localSettings originSet pendingSettingsAck remoteSettings socket state type'
 const stream = events + ' close priority setTimeout sendTrailers aborted bufferSize closed destroyed endAfterHeaders id pending rstCode sentHeaders sentInfoHeaders sentTrailers session state allowHalfOpen pipe compose ' +
   'readableAborted readable readableDidRead readableEncoding readableEnded readableFlowing readableHighWaterMark readableLength readableObjectMode errored read setEncoding pause resume isPaused unpipe unshift wrap push iterator map filter forEach toArray some find every flatMap drop take asIndexedPairs reduce destroy [Symbol.asyncIterator] [Symbol.asyncDispose] ' +
   'writable writableAborted writableEnded writableFinished writableHighWaterMark writableLength writableObjectMode writableCorked writableNeedDrain write setDefaultEncoding end cork uncork'
 
+const statNumbers = 'dev mode nlink uid gid rdev blksize ino size blocks atimeMs mtimeMs ctimeMs birthtimeMs'
 const families = {
   files: [
     ['node:fs/promises.FileHandle', 'fs.promises.open()', 'fd appendFile chmod chown close createReadStream createWriteStream datasync read readableWebStream readFile readLines readv stat sync truncate utimes write writeFile writev [Symbol.asyncDispose]'],
     ['node:fs.Dir', 'fs.promises.opendir()', 'path read readSync close closeSync [Symbol.asyncIterator] [Symbol.asyncDispose] [Symbol.dispose]'],
+    ['node:fs.Dirent', 'fs.promises.readdir(path, { withFileTypes: true })', 'name parentPath'],
+    ['node:fs.Stats', 'fs.promises.stat()', statNumbers],
+    ['node:fs.BigIntStats', 'fs.promises.stat(path, { bigint: true })', statNumbers + ' atimeNs mtimeNs ctimeNs birthtimeNs'],
+    ['node:fs.ReadStream', 'fs.createReadStream()', 'path bytesRead'],
+    ['node:fs.WriteStream', 'fs.createWriteStream()', 'path bytesWritten'],
+  ],
+  watchers: [
+    ['node:fs.FSWatcher', 'fs.watch()', events + ' ref unref close'],
+    ['node:fs.StatWatcher', 'fs.watchFile()', events + ' ref unref'],
+    ['node:fs.StatFs', 'fs.statfsSync()', statFields],
+    ['node:fs.StatsFs', 'fs.statfsSync() → StatFs（类型声明别名）', statFields],
+  ],
+  hooks: [
+    ['node:async_hooks.AsyncHook', 'async_hooks.createHook()', 'enable disable asyncWrapProviders executionAsyncId executionAsyncResource triggerAsyncId'],
+    ['node:async_hooks.RunScope', 'storage.withScope()', 'dispose'],
+    ['node:diagnostics_channel.TracingChannel', 'diagnostics_channel.tracingChannel()', 'start end asyncStart asyncEnd error hasSubscribers subscribe unsubscribe traceCallback tracePromise traceSync'],
+  ],
+  ...networkFamilies,
+  timing: [
+    ['node:perf_hooks.PerformanceNodeTiming', 'performance.nodeTiming', 'bootstrapComplete duration entryType environment idleTime loopExit loopStart name nodeStart startTime toJSON uvMetricsInfo uvMetricsInfoBigInt v8Start'],
+  ],
+  secure: [
+    ['node:http2.Http2SecureServer', 'http2.createSecureServer()', serverMembers + ' addContext getTicketKeys setSecureContext setTicketKeys'],
   ],
   timers: [
     ['node:timers.Timeout', 'timers.setTimeout()', symbols + ' close refresh [Symbol.toPrimitive]'],
@@ -21,6 +49,7 @@ const families = {
     ['node:timers/promises.scheduler', 'timers.promises.scheduler', 'wait yield'],
   ],
   tests: [
+    ['node:test.TestsStream', 'test.run()', events + ' asIndexedPairs closed compose destroy destroyed drop errored every filter find flatMap forEach isPaused iterator map pause pipe push read readable readableAborted readableDidRead readableEncoding readableEnded readableFlowing readableHighWaterMark readableLength readableObjectMode reduce resume setEncoding some take toArray unpipe unshift wrap [Symbol.asyncIterator] [Symbol.asyncDispose]'],
     ['node:test.TestContext', 'test(name, t => …)', 'name fullName filePath tags passed error attempt workerId signal mock assert before beforeEach after afterEach diagnostic log plan runOnly skip todo test waitFor assert.callCount assert.called assert.fileSnapshot assert.lastCalledWith assert.nthCalledWith assert.snapshot'],
     ['node:test.SuiteContext', 'suite(name, s => …)', 'name fullName filePath passed attempt signal diagnostic log'],
     ['node:test.MockTracker', 'test.mock', 'fn getter method module property reset restoreAll setter timers'],
@@ -35,7 +64,7 @@ const families = {
     ['node:perf_hooks.SlidingWindowHistogram', 'createSlidingWindowHistogram()', 'record reset snapshot'],
   ],
   http2: [
-    ['node:http2.Http2Server', 'http2.createServer()', events + ' close [Symbol.asyncDispose] setTimeout updateSettings timeout listen address getConnections ref unref maxConnections connections listening'],
+    ['node:http2.Http2Server', 'http2.createServer()', serverMembers],
     ['node:http2.Http2Session', 'http2.connect() → Http2Session', session],
     ['node:http2.ClientHttp2Session', 'http2.connect()', session + ' request'],
     ['node:http2.ServerHttp2Session', 'http2.performServerHandshake()', session + ' altsvc origin server'],
@@ -51,7 +80,7 @@ export const returnObjectManifest = Object.entries(families).flatMap(([family, i
     return [null, ...members.split(' ')].map(member => ({
       id: member === null ? owner : prefix + (member.startsWith('[') ? '' : '.') + member,
       owner, route, member, testId: 'behavior/returned-' + family,
-      mode: family === 'files' || family === 'tests' ? 'memory' : 'default',
+      mode: family === 'terminal' ? 'pty' : ['files', 'tests', 'watchers', 'connection-limit'].includes(family) ? 'memory' : 'default',
     }))
   }))
 
@@ -97,10 +126,11 @@ function recorder(require, members) {
   return { rows, capture }
 }
 
-async function files(require, capture) {
+async function files(require, capture, inspectMembers) {
   const assert = require('node:assert/strict')
   const { promises: fs } = require('node:fs')
   assert.equal(fs, require('node:fs/promises'))
+  await inspectMembers(require, capture)
   const folder = 'returned-files'
   await fs.mkdir(folder)
   try {
@@ -131,6 +161,153 @@ async function files(require, capture) {
     }
   } finally {
     await fs.rm(folder, { recursive: true, force: true })
+  }
+}
+
+// 只观察本次用例创建的文件。两种监听方式均在删除临时目录前释放，不登记外部路径。
+async function watchers(require, capture) {
+  const assert = require('node:assert/strict')
+  const fs = require('node:fs')
+  function listeners(watch, mark) {
+    const key = Symbol('local')
+    const calls = []
+    const first = () => calls.push(1)
+    const second = () => calls.push(2)
+    const last = () => calls.push(3)
+    const limit = watch.getMaxListeners()
+    assert.equal(watch.setMaxListeners(12), watch)
+    assert.equal(watch.getMaxListeners(), 12)
+    watch.setMaxListeners(limit)
+    assert.equal(watch.on(key, last), watch)
+    assert.equal(watch.prependListener(key, second), watch)
+    assert.equal(watch.prependOnceListener(key, first), watch)
+    assert.equal(watch.once(key, first), watch)
+    assert.equal(watch.addListener(key, last), watch)
+    assert.ok(watch.eventNames().includes(key))
+    assert.equal(watch.listenerCount(key), 5)
+    assert.deepEqual(watch.listeners(key), [first, second, last, first, last])
+    assert.equal(watch.rawListeners(key)[0].listener, first)
+    assert.equal(watch.emit(key), true)
+    assert.deepEqual(calls, [1, 2, 3, 1, 3])
+    assert.equal(watch.off(key, second), watch)
+    assert.equal(watch.removeListener(key, last), watch)
+    assert.deepEqual(watch.listeners(key), [last])
+    assert.equal(watch.removeAllListeners(key), watch)
+    assert.equal(watch.emit(key), false)
+    mark('addListener', 'emit', 'on', 'once', 'prependListener', 'prependOnceListener', 'removeListener', 'off',
+      'removeAllListeners', 'setMaxListeners', 'getMaxListeners', 'listeners', 'rawListeners', 'listenerCount', 'eventNames')
+  }
+  const root = 'returned-watch'
+  const file = root + '/item'
+  fs.mkdirSync(root)
+  try {
+    fs.writeFileSync(file, 'sample')
+    const volume = fs.statfsSync(root)
+    const fields = capture('node:fs.StatFs', volume)
+    capture('node:fs.StatsFs', volume)
+    assert.ok(Number.isSafeInteger(volume.bsize) && volume.bsize > 0)
+    assert.ok(Number.isSafeInteger(volume.blocks) && volume.blocks >= 0)
+    const keys = ['bavail', 'bfree', 'blocks', 'bsize', 'ffree', 'files', 'frsize', 'type']
+    for (const key of keys) assert.ok(Number.isInteger(volume[key]), key)
+    assert.ok(volume.bavail <= volume.bfree && volume.bfree <= volume.blocks)
+    fields(...keys)
+    const watch = fs.watch(file, { persistent: false })
+    try {
+      const mark = capture('node:fs.FSWatcher', watch)
+      listeners(watch, mark)
+      assert.equal(watch.ref(), watch)
+      assert.equal(watch.unref(), watch)
+      mark('ref', 'unref')
+      const closed = new Promise(resolve => watch.once('close', resolve))
+      watch.close()
+      await closed
+      mark('close')
+    } finally {
+      watch.close()
+    }
+    const listener = () => {}
+    const stat = fs.watchFile(file, { persistent: false }, listener)
+    try {
+      const mark = capture('node:fs.StatWatcher', stat)
+      listeners(stat, mark)
+      assert.equal(stat.ref(), stat)
+      assert.equal(stat.unref(), stat)
+      assert.ok(stat.listeners('change').includes(listener))
+      mark('ref', 'unref', 'listeners')
+    } finally {
+      fs.unwatchFile(file, listener)
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+}
+
+async function hooks(require, capture) {
+  const assert = require('node:assert/strict')
+  const api = require('node:async_hooks')
+  const ids = []
+  const hook = api.createHook({ init(id, type) { if (type === 'returned-object') ids.push(id) } })
+  const monitor = capture('node:async_hooks.AsyncHook', hook)
+  try {
+    assert.equal(hook.enable(), hook)
+    const resource = new api.AsyncResource('returned-object')
+    assert.deepEqual(ids, [resource.asyncId()])
+    resource.emitDestroy()
+    monitor('enable')
+  } finally {
+    assert.equal(hook.disable(), hook)
+  }
+  new api.AsyncResource('returned-object').emitDestroy()
+  assert.equal(ids.length, 1)
+  monitor('disable')
+  const storage = new api.AsyncLocalStorage()
+  const scope = storage.withScope(42)
+  const binding = capture('node:async_hooks.RunScope', scope)
+  assert.equal(storage.getStore(), 42)
+  scope.dispose()
+  assert.equal(storage.getStore(), undefined)
+  binding('dispose')
+  const trace = require('node:diagnostics_channel').tracingChannel('returned-object')
+  const diagnostic = capture('node:diagnostics_channel.TracingChannel', trace)
+  const calls = []
+  const listener = { start: () => calls.push('start'), end: () => calls.push('end') }
+  trace.subscribe(listener)
+  try {
+    assert.equal(trace.hasSubscribers, true)
+    assert.equal(await trace.tracePromise(async () => 3), 3)
+    assert.deepEqual(calls, ['start', 'end'])
+    diagnostic('subscribe', 'tracePromise')
+  } finally {
+    trace.unsubscribe(listener)
+  }
+  assert.equal(trace.hasSubscribers, false)
+  diagnostic('hasSubscribers', 'unsubscribe')
+}
+
+function timing(require, capture) {
+  const assert = require('node:assert/strict')
+  const entry = require('node:perf_hooks').performance.nodeTiming
+  const mark = capture('node:perf_hooks.PerformanceNodeTiming', entry)
+  assert.equal(entry.name, 'node')
+  assert.equal(entry.entryType, 'node')
+  assert.equal(entry.startTime, 0)
+  assert.equal(entry.toJSON().name, entry.name)
+  mark('name', 'entryType', 'startTime', 'toJSON')
+}
+
+// 只创建未监听的服务器，不设证书、不建立 TLS 连接，不调用票据与上下文设置方法。
+function secure(require, capture) {
+  const assert = require('node:assert/strict')
+  const server = require('node:http2').createSecureServer()
+  try {
+    const mark = capture('node:http2.Http2SecureServer', server)
+    assert.equal(server.listening, false)
+    assert.equal(server.address(), null)
+    assert.equal(server.setTimeout(0), server)
+    assert.equal(server.updateSettings({ maxConcurrentStreams: 3 }), undefined)
+    mark('listening', 'address', 'setTimeout', 'updateSettings')
+  } finally {
+    server.close()
   }
 }
 
@@ -189,11 +366,14 @@ async function tests(require, capture) {
   }
   try {
     const passed = []
-    for await (const { type, data } of run({ files: ['returned-context.cjs'], isolation: 'none' })) {
+    const stream = run({ files: ['returned-context.cjs'], isolation: 'none' })
+    const results = capture('node:test.TestsStream', stream)
+    for await (const { type, data } of stream) {
       if (type === 'test:fail') throw data.details.error
       if (type === 'test:pass') passed.push(data.name)
     }
     assert.deepEqual(passed, ['example', 'group'])
+    results('[Symbol.asyncIterator]')
   } finally {
     delete globalThis.captureReturnedContext
   }
@@ -271,7 +451,7 @@ async function http2(require, capture) {
   }
 }
 
-const collect = { files, timers, tests, histograms, http2 }
+const collect = { files, timers, tests, histograms, http2, watchers, hooks, timing, secure, ...networkCollectors }
 const contextSource = `const { test, suite } = require('node:test')
 suite('group', s => {
   globalThis.captureReturnedContext('SuiteContext', s, 'group')
@@ -289,7 +469,8 @@ export function returnedObjectCases() {
       returnedObjects, apis: returnedObjects.map(item => item.id), verifiedApis: [],
       fixtures: family === 'tests' ? [{ path: 'returned-context.cjs', base64: Buffer.from(contextSource).toString('base64') }] : [],
       source: 'const { rows, capture } = (' + recorder.toString() + ')(require,' + JSON.stringify(members) + ')\n' +
-        'await (' + execute.toString() + ')(require, capture)\nreturn rows',
+        'await (' + execute.toString() + ')(require, capture' +
+        (family === 'files' ? ', ' + inspectFileMembers.toString() : '') + ')\nreturn rows',
     }
   })
 }
@@ -328,6 +509,26 @@ function observation(item, data) {
   return entry
 }
 
+function locationNote({ owner, member }, status, target) {
+  if (owner === 'node:fs.StatsFs') return '类型声明采用 StatsFs，文档和原生返回对象使用 StatFs。两种定位共用同一对象。'
+  if (owner === 'node:async_hooks.AsyncHook' && status === 'UNOBSERVED') {
+    return '该名称属于模块入口 node:async_hooks.' + member + '，不是 createHook() 返回对象上的成员。'
+  }
+  if (owner === 'node:perf_hooks.PerformanceNodeTiming' && target?.kind === 'missing' &&
+      (member === 'uvMetricsInfo' || member === 'uvMetricsInfoBigInt')) {
+    return '系统 JavaScriptEngine 未公开此隔离环境的 libuv 事件循环计数。'
+  }
+  if (status !== 'UNOBSERVED') return
+  if (owner === 'node:net.Server' && member === 'dropMaxConnection') return '该属性用于集群工作进程，本例未启用集群。'
+  if (owner === 'node:net.Socket' && member === 'autoSelectFamilyAttemptedAddresses') {
+    return '启用自动选择且去重后至少有两个候选地址时，Node.js 在首次尝试前创建列表。当前回环仅授权单一数字地址，未验证多地址回退。'
+  }
+  if (owner === 'node:test.MockTracker' && member === 'module') return '模块模拟需要独立的实验性启动开关。'
+  if (member === 'asIndexedPairs') return '类型继承清单包含此名称，锁定版本的可读流上未观察到。'
+  if (member === 'writableAborted') return '可写流声明包含此属性，当前双工流实例上未观察到。'
+  if (member === 'maxConnections' || member === 'connections') return '未监听且未设置连接上限的服务器上未观察到此属性。'
+}
+
 function compareItem(item, reference, target) {
   const differences = []
   let status
@@ -342,23 +543,25 @@ function compareItem(item, reference, target) {
     if (reference.operation && reference.operation === target.operation) operation = reference.operation
     status = differences.length ? 'DIFFERENCE' : 'PASS'
   }
-  return { ...item, reference: reference ?? null, target: target ?? null, status, differences, operation }
+  const note = locationNote(item, status, target)
+  return { ...item, reference: reference ?? null, target: target ?? null, status, differences, operation, note }
 }
 
 function markdown(report) {
   const { summary, rows } = report
   const lines = [
     '# 工厂返回对象对照', '',
-    '默认模式下从真实对象读取公开成员的属性描述符。此表独立于顶层 API 反射和常规行为通过率。',
+    '从真实对象读取公开成员的属性描述符。此表独立于顶层 API 反射和常规行为通过率。',
     '类型行记录对象来源、实例类名和模块是否导出同名键。取得实例不能证明可以直接构造。',
     '结构一致只说明本次观察的描述符一致。操作列只列出两端实际执行并断言成功的调用或取值。',
-    '不含实验流迭代接口。文件与测试文件使用内存卷，HTTP/2 使用内存双工流，在收到请求、发送响应前观察。', '',
+    '不含实验流迭代接口。文件和监听器仅使用本次测试目录，Android 使用内存卷。HTTP/2 使用内存双工流，在收到请求、发送响应前观察。安全服务器不监听端口。',
+    'HTTP 请求停在连接交付前，TLS 只观察握手前的状态。终端字段使用本次测试独占的伪终端。', '',
     '| 观察项 | 结构一致 | 结构差异 | 原生未测 | 目标未测 | 两端均未观察到 | 方法或取值断言 |',
     '| ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
     '| ' + [summary.total, ...Object.keys(labels).map(key => summary[key]), summary.operations].join(' | ') + ' |',
     '', '## 分项记录', '',
-    '| 公开路径 | 实例来源 | 结论 | 原生 | 目标 | 差异字段 | 操作 | 样本 |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    '| 公开路径 | 实例来源 | 结论 | 原生 | 目标 | 差异字段 | 操作 | 样本 | 说明 |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
   ]
   function describe(item) {
     if (!item) return '未测'
@@ -367,7 +570,7 @@ function markdown(report) {
   }
   for (const row of rows) {
     const cells = [row.id, row.route, labels[row.status], describe(row.reference), describe(row.target),
-      row.differences.join(', ') || '—', row.operation ?? '—', row.testId]
+      row.differences.join(', ') || '—', row.operation ?? '—', row.testId, row.note ?? '']
     lines.push('| ' + cells.join(' | ') + ' |')
   }
   return lines.join('\n') + '\n'

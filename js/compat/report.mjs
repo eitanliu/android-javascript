@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { compareGaps, evidenceText, gapsMarkdown } from './gaps.mjs'
+import { vmModulesFlag } from './protocol.mjs'
 
 const fields = {
   PASS: 'passed', FAIL: 'failed', ERROR: 'errors', PARTIAL: 'partial', SKIP: 'skipped',
@@ -85,6 +86,14 @@ function compareTest(test, reference, target, metadata) {
     throw Error('实验流证据应单独登记到 iterVerificationTypes ' + id)
   }
   const iter = test.iterVerificationTypes
+  const vm = test.vmVerificationTypes
+  if (vm !== undefined && (!vm || typeof vm !== 'object' || Array.isArray(vm) ||
+      !test.flags?.includes(vmModulesFlag) || !Object.keys(vm).length ||
+      Object.entries(vm).some(([path, type]) => !test.apis?.includes(path) ||
+        !/^node:vm\.(?:Module|SyntheticModule|SourceTextModule)(?:\.|$)/.test(path) ||
+        !['constructor', 'getter', 'call', 'error'].includes(type)))) {
+    throw Error('实验模块证据须按启用选项和实际 VM 路径分别登记 ' + id)
+  }
   if (iter !== undefined && (!iter || typeof iter !== 'object' || Array.isArray(iter) ||
       !test.flags?.includes('--experimental-stream-iter') || !Object.keys(iter).length ||
       Object.entries(iter).some(([path, type]) => !experimental.test(path) ||
@@ -104,6 +113,7 @@ function compareTest(test, reference, target, metadata) {
     ...(test.verifiedApis ? { verifiedApis: [...new Set(test.verifiedApis)] } : {}),
     ...(test.verificationTypes ? { verificationTypes: test.verificationTypes } : {}),
     ...(iter ? { iterVerificationTypes: { ...iter } } : {}),
+    ...(vm ? { vmVerificationTypes: { ...vm } } : {}),
     ...(test.verifiedBranches ? { verifiedBranches: test.verifiedBranches } : {}),
     modules: [...new Set(test.modules)], apis: [...new Set(test.apis)],
     reference: reference ?? null, target: target ?? null,

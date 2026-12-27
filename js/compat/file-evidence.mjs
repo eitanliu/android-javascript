@@ -1,3 +1,5 @@
+import { inspectFileMembers } from './file-members.mjs'
+
 // 每轮在专用工作目录操作同一份文件，分别验证内存卷和宿主授权目录。
 async function fileEntries(require) {
   const assert = require('node:assert/strict')
@@ -353,6 +355,16 @@ export function fileEvidenceCases() {
         { path: 'workspace/sub dir/note.txt', base64: Buffer.from('child').toString('base64') },
       ],
       source: 'return await (' + workingDirectory.toString() + ')()',
+    })
+  }
+  const members = ['node:fs.createReadStream', 'node:fs.createWriteStream', 'node:fs.readdir',
+    'node:fs/promises.readdir', 'node:fs/promises.opendir', 'node:fs/promises.stat', 'node:fs/promises.statfs']
+  for (const mode of modes) {
+    const id = 'behavior/file-members-' + mode
+    cases.push({
+      id, filename: id + '.cjs', category: 'behavior', mode, modules: ['node:fs', 'node:fs/promises'],
+      apis: members, verifiedApis: members, verificationTypes: Object.fromEntries(members.map(key => [key, 'call'])),
+      source: 'return await (' + inspectFileMembers.toString() + ')(require)',
     })
   }
   return cases

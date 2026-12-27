@@ -78,6 +78,7 @@ test('declarationsRequireBothExecutionsAndExactPaths', () => {
   const sample = execution('behavior/source-punycode-ucs2-roundtrip', [id])
   const run = tests => declarationReport({ metadata, apis: {}, tests }, source)
   assert.equal(find(run([sample]), id).outcome, 'operation')
+  assert.equal(find(run([sample]), id).category, 'tested')
   assert.equal(find(run([sample]), 'node:punycode.ucs2.encode').outcome, 'pending')
   assert.equal(find(run([{ ...sample, target: { status: 'fail' } }]), id).outcome, 'linked')
   assert.equal(find(run([{ ...sample, status: 'PLATFORM_LIMITED' }]), id).outcome, 'linked')
@@ -100,6 +101,14 @@ test('declarationsTraceFactoryReceivers', () => {
   const run = () => declarationReport(report, sources, { returned: { rows, probes: [sample] } })
   assert.equal(find(run(), owner).outcome, 'factory')
   assert.equal(find(run(), member).outcome, 'operation')
+  rows[1].status = 'DIFFERENCE'
+  rows[1].differences = ['placement']
+  rows[1].reference.kind = rows[1].target.kind = 'method'
+  rows[1].target.placement = 'inherited'
+  assert.equal(find(run(), member).outcome, 'operation')
+  assert.equal(find(run(), member).returned[0].status, 'DIFFERENCE')
+  rows[1].differences = ['kind']
+  assert.equal(find(run(), member).outcome, 'structure')
   rows[1].target.operation = null
   assert.equal(find(run(), member).outcome, 'structure')
   sample.target.status = 'fail'
@@ -107,6 +116,26 @@ test('declarationsTraceFactoryReceivers', () => {
   sample.apis = []
   assert.equal(find(run(), owner).category, 'factoryCandidate')
   assert.equal(find(run(), owner).outcome, 'pending')
+})
+
+// bigint 时间字段归属实际取得的 BigIntStats，不能把纳秒值记录到普通 Stats。
+test('declarationsKeepNanosecondsOnBigIntStats', () => {
+  const id = 'node:fs.Stats.prototype.mtimeNs'
+  const owner = 'node:fs.BigIntStats'
+  const path = owner + '.prototype.mtimeNs'
+  const sample = execution('behavior/returned-files', [owner, path])
+  const row = {
+    id: path, owner, route: 'fs.promises.stat(path, { bigint: true })', testId: sample.id,
+    status: 'PASS', operation: 'value',
+    reference: { placement: 'own', operation: 'value' }, target: { placement: 'own', operation: 'value' },
+  }
+  const run = () => find(declarationReport({ metadata, apis: {}, tests: [] }, { apis: { [id]: docs } },
+    { returned: { rows: [row], probes: [sample] } }), id)
+  assert.equal(run().outcome, 'pending')
+  assert.equal(run().crossPath.id, path)
+  assert.equal(run().crossPath.outcome, 'value')
+  sample.target.status = 'fail'
+  assert.equal(run().crossPath.outcome, 'structure')
 })
 
 // 条件模块只接受显式启动记录。压缩转换的文档位置和实际命名空间保持独立。
@@ -128,6 +157,24 @@ test('declarationsDistinguishConditionalModules', () => {
   assert.equal(find(run(), original).crossPath.outcome, 'pending')
 })
 
+// 返回对象字段与顶层同名路径不等价。标准流编号的实测也仅归入实际入选的路径。
+test('declarationsKeepSecondaryAndDescriptorEvidenceScoped', () => {
+  const requested = 'node:url.pathname'
+  const accessed = 'node:url.Url.prototype.pathname'
+  const stdout = 'node:process.stdout.fd'
+  const stderr = 'node:process.stderr.fd'
+  const tests = [
+    execution('behavior/secondary-url-record', [requested, accessed]),
+    execution('behavior/process-fds-default', [stdout]),
+  ]
+  const apis = { [requested]: docs, [stdout]: typed, [stderr]: typed }
+  const data = declarationReport({ metadata, apis: {}, tests }, { apis })
+  assert.equal(find(data, requested).outcome, 'linked')
+  assert.equal(find(data, requested).crossPath.outcome, 'value')
+  assert.equal(find(data, stdout).outcome, 'value')
+  assert.equal(find(data, stderr).outcome, 'pending')
+})
+
 // 旧目录缺附表时仍可重算。过期版本不计证据，损坏的输入会明确失败。
 test('declarationsPersistExactDataAndCheckSupplementVersion', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'node-declarations-'))
@@ -146,6 +193,9 @@ test('declarationsPersistExactDataAndCheckSupplementVersion', async t => {
   assert.equal(csv.trim().split('\r\n').length, 3)
   assert.ok(csv.includes(JSON.stringify(typed).replaceAll('"', '""')))
   assert.match(await readFile(join(directory, 'declarations.md'), 'utf8'), /筛选后的用例/)
+  await writeFile(file, JSON.stringify({ metadata, rows: [{ id: 'global.Item', ...shape }, { id: 'global.Other', ...shape }] }))
+  const current = await writeDeclarations(directory, report, sources)
+  assert.deepEqual(current.inputs.globals.scope, { total: 2, sourceOnly: 1, sameName: 0, crossPath: 0, unmapped: 1 })
   await writeFile(file, '{')
   await assert.rejects(writeDeclarations(directory, report, sources), SyntaxError)
 })

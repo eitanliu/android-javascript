@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { parse } from 'acorn'
 import { analyze } from 'eslint-scope'
 import officialHarness from './common.cjs'
-import { streamIteratorFlag } from './protocol.mjs'
+import { streamIteratorFlag, vmModulesFlag } from './protocol.mjs'
 
 // 只调度已审阅的公开接口测试。发现新文件时先收录，不能仅凭文件名或静态导入执行未知程序。
 const portable = new Set(`
@@ -242,10 +242,29 @@ const streamIterFiles = new Map([
 ])
 const iterImport = name => /^(?:node:)?(?:stream|zlib)\/iter$/.test(name)
 
+// 这些模块图由脚本内存中的源码和显式链接器构建。锁版默认支持导入属性及静态源阶段语法。
+const vmModuleFiles = new Map([
+  ['test/parallel/test-vm-module-cached-data.js', 'abdeb7e3cbefdb9d84ea2f3d30b6f1db37d7f384543b84cf63072b46f87c5ceb'],
+  ['test/parallel/test-vm-module-evaluate-while-evaluating.js', 'f3ea064ed6c98582fb74ec427b6970b622da57c0a1b5b5b311c7e3b9074f1c02'],
+  ['test/parallel/test-vm-module-hasasyncgraph.js', 'd3321612e39bca10d0069715c795b5efd2eb723765646ac74c3ce451a999e926'],
+  ['test/parallel/test-vm-module-hastoplevelawait.js', '3a8e500f97b45b46b503731be26062c5fa0572c6250645b36f721068ca7b6259'],
+  ['test/parallel/test-vm-module-import-meta.js', 'bc7bfd212883c33b8c664b8832f18feaad462cf3b358b62c4c91db8ec4fa7602'],
+  ['test/parallel/test-vm-module-instantiate.js', '77889f9b5b2b44dd71dfc238f4e00cccd04e35c41503cbdd438e3804eb1156b1'],
+  ['test/parallel/test-vm-module-link.js', 'a1b7d9282f4e1524835c551c7d2a83b48e601441faf3446e2b52badf41d07ce9'],
+  ['test/parallel/test-vm-module-link-shared-deps.js', '65c581b594c9d1ddac8c92803084fab17d79ac94b8525e843d46e510e941cbff'],
+  ['test/parallel/test-vm-module-linkmodulerequests.js', '552e922e6bab16e65679fafafa2c95488ebd042d8c66baef2ac6b5d3de986e72'],
+  ['test/parallel/test-vm-module-linkmodulerequests-circular.js', '2fc84c4a4fa2091981efb38698bbd5af118a85e3496cf088f85f3e657a837c63'],
+  ['test/parallel/test-vm-module-linkmodulerequests-deep.js', 'ecdfd643214ae81b85158fb36116a165eb4ec853feac73475056e4066f874e28'],
+  ['test/parallel/test-vm-module-modulerequests.js', '281cd98b9f59e1623e4e9b44a88410399b41cfa390c705b258c78a1286597217'],
+  ['test/parallel/test-vm-module-reevaluate.js', '38229f0682019d8190cc14bde8589fe4550d7417365da2b69cd1dc90bb8f9f1e'],
+  ['test/parallel/test-vm-module-synthetic.js', '7912e0455ad36bfe7e5678292f88c3900c633c4af9c44f26e1d311523be2a7f5'],
+])
+
 // 受限模块只运行已审阅的本地操作。HTTP/2 握手使用自带的双工流，Inspector 仅连接当前会话，均不监听端口。
 // 文件名和内容摘要必须同时匹配，上游更改需重新审阅。
 const localOnly = new Map([
   ...streamIterFiles,
+  ...vmModuleFiles,
   ...watchFiles,
   ...localReadFiles,
   ['test/parallel/test-zlib-brotli-dictionary.js', '4ed378c2cf2f416665e129f5024b03415b0d1244b9352a49ddf7833d78973dc4'],
@@ -506,6 +525,7 @@ function classify(filename, source, entry) {
   }
   const verifiedLocal = localOnly.get(filename) === entry.sha256
   const iter = verifiedLocal && streamIterFiles.has(filename)
+  const vmModule = verifiedLocal && vmModuleFiles.has(filename)
   if (filename === 'test/parallel/test-stream-iter-broadcast-waiter-cleanup.js') {
     return ['v8-specific', '需要 --expose-gc 强制垃圾回收并读取 V8 堆占用']
   }
@@ -532,7 +552,8 @@ function classify(filename, source, entry) {
     return ['permission', '需要授权目录、进程或专用隔离配置']
   }
   if (entry.flags.some(flag => !['--no-warnings', '--pending-deprecation'].includes(flag) &&
-      !(iter && flag === streamIteratorFlag))) {
+      !(iter && flag === streamIteratorFlag) &&
+      !(vmModule && [vmModulesFlag, '--harmony-import-attributes', '--js-source-phase-imports'].includes(flag)))) {
     return ['unsupported', '需要 Node 启动参数']
   }
   if (entry.dynamic && !fixtureFiles.has(filename)) return ['unsupported', '存在动态模块路径']
