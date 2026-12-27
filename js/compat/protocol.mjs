@@ -9,6 +9,8 @@ export const inspectorResourceFlag = '--experimental-inspector-network-resource'
 export const streamIteratorFlag = '--experimental-stream-iter'
 export const vmModulesFlag = '--experimental-vm-modules'
 export const testModuleMocksFlag = '--experimental-test-module-mocks'
+export const eventSourceFlag = '--experimental-eventsource'
+export const webStorageFlag = '--experimental-webstorage'
 const inspectorFlags = [...inspectorEventFlags, inspectorResourceFlag]
 
 export function eventFlags(test) {

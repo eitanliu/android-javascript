@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { parse } from 'acorn'
 import { analyze } from 'eslint-scope'
 import officialHarness from './common.cjs'
-import { streamIteratorFlag, vmModulesFlag } from './protocol.mjs'
+import { eventSourceFlag, streamIteratorFlag, vmModulesFlag } from './protocol.mjs'
 
 // 只调度已审阅的公开接口测试。发现新文件时先收录，不能仅凭文件名或静态导入执行未知程序。
 const portable = new Set(`
@@ -261,9 +261,24 @@ const vmModuleFiles = new Map([
   ['test/parallel/test-vm-module-synthetic.js', '7912e0455ad36bfe7e5678292f88c3900c633c4af9c44f26e1d311523be2a7f5'],
 ])
 
+// 仅涉及内存中的地址、规则、消息复制或默认值。没有连接、监听、DNS 查询或套接字收发。
+const familyTimeout = 'test/parallel/test-net-autoselectfamily-attempt-timeout-default-value.js'
+const addressFiles = new Map([
+  ['test/parallel/test-net-isip.js', '26dc0603cb5d38cfd41b7ac2e8e16e2a8d3579c56b0445ecd905125674902580'],
+  ['test/parallel/test-net-isipv4.js', '08ec3a8f141553f154b86adbba2a5b33c61a41aba85aa1632627bf125ba1d3a4'],
+  ['test/parallel/test-net-isipv6.js', 'd2d15e14707a5a25d567f19e73fb4c505cd14e7f78cd1a0a5aae528dcc7c6865'],
+  ['test/parallel/test-blocklist.js', 'db85ceb9c7a26c1cde5ba0fa0a3e11ca382ec350670774f4b0711fcab6d30086'],
+  ['test/parallel/test-blocklist-clone.js', '7e067cb607730b021923c2dbb2b32725dbecbd244c8870104999ab8063116599'],
+  [familyTimeout, 'ba0c40f38697fc7190c3177fc7d17ab8baba4411780e4241b1eb07d6f7c894b9'],
+])
+const eventSourceEnabled = 'test/parallel/test-eventsource.js'
+
 // 受限模块只运行已审阅的本地操作。HTTP/2 握手使用自带的双工流，Inspector 仅连接当前会话，均不监听端口。
 // 文件名和内容摘要必须同时匹配，上游更改需重新审阅。
 const localOnly = new Map([
+  ...addressFiles,
+  [eventSourceEnabled, 'e107bba4754cce560bd720fbc58971f583a2bf5b17f40ee0c2bdf2c1641611fd'],
+  ['test/parallel/test-eventsource-disabled.js', '525c6a924f170de182369dd8e825ca77ce5ebc65b305252e871384a645314386'],
   ...streamIterFiles,
   ...vmModuleFiles,
   ...watchFiles,
@@ -525,6 +540,7 @@ function classify(filename, source, entry) {
     return ['native-addon', '需要原生扩展或嵌入接口']
   }
   const verifiedLocal = localOnly.get(filename) === entry.sha256
+  const addresses = verifiedLocal && addressFiles.has(filename)
   const iter = verifiedLocal && streamIterFiles.has(filename)
   const vmModule = verifiedLocal && vmModuleFiles.has(filename)
   if (filename === 'test/parallel/test-stream-iter-broadcast-waiter-cleanup.js') {
@@ -534,7 +550,8 @@ function classify(filename, source, entry) {
       filename === 'test/parallel/test-stream-iter-readable-interop-disabled.js') {
     return ['permission', '需要用 spawnPromisified 启动不同选项的 Node.js CLI 子进程']
   }
-  if (/^test\/internet\//.test(filename) || has(/^(?:net|https|tls|dgram|dns)(?:\/|$)/) ||
+  if (/^test\/internet\//.test(filename) || has(/^(?:https|tls|dgram|dns)(?:\/|$)/) ||
+      (!addresses && has(/^net(?:\/|$)/)) ||
       (!verifiedLocal && has(/^(?:http|http2)(?:\/|$)/))) {
     return ['network', '需要单独控制网络、端口或证书']
   }
@@ -553,6 +570,7 @@ function classify(filename, source, entry) {
     return ['permission', '需要授权目录、进程或专用隔离配置']
   }
   if (entry.flags.some(flag => !['--no-warnings', '--pending-deprecation'].includes(flag) &&
+      !(verifiedLocal && filename === eventSourceEnabled && flag === eventSourceFlag) &&
       !(iter && flag === streamIteratorFlag) &&
       !(vmModule && [vmModulesFlag, '--harmony-import-attributes', '--js-source-phase-imports'].includes(flag)))) {
     return ['unsupported', '需要 Node 启动参数']
@@ -560,6 +578,7 @@ function classify(filename, source, entry) {
   if (entry.dynamic && !fixtureFiles.has(filename)) return ['unsupported', '存在动态模块路径']
   if (!portable.has(filename) && !verifiedLocal) return ['untested', '尚未审阅执行条件']
   if (entry.imports.some(name => !compatibleImports.has(name.replace(/^node:/, '')) &&
+      !(addresses && name === 'net') &&
       !(iter && iterImport(name)) &&
       !(verifiedLocal && localReadFiles.has(filename) && name === '../common/tmpdir') &&
       !(verifiedLocal && filename === invalidDataUrls && name.startsWith('data:')) &&
@@ -682,6 +701,12 @@ export async function officialCases(sourceDir, catalog) {
       (node.id.name === 'getArrayBufferViews' && original.includes('getBufferSources')))
     const setup = required.map(node =>
       source.slice(node.start, node.end) + '\ncommon.' + node.id.name + ' = ' + node.id.name + ';')
+    if (filename === familyTimeout) {
+      // 与该版 test/common 的初始化一致，从当前默认值计算，原用例独立检查结果。
+      const init = 'net.setDefaultAutoSelectFamilyAttemptTimeout(platformTimeout(net.getDefaultAutoSelectFamilyAttemptTimeout() * 10));'
+      if (!source.includes(init)) throw Error('Unknown family timeout setup')
+      setup.push('{ const net = load("node:net"); const { platformTimeout } = common; ' + init + ' }')
+    }
     const resources = new Map()
     for (const name of ['arraystream', 'hijackstdio']) {
       if (item.imports.includes('../common/' + name)) {

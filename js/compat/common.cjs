@@ -49,7 +49,9 @@ module.exports = function officialHarness(load, file, usesThreadPool, observesRe
       try {
         return Reflect.apply(fn, this, args)
       } catch (error) {
-        if (index >= 0 || (this === process && error?.code === 'ERR_ASSERTION')) fail(error)
+        // 端口的事件分发器可能已捕获异常，不能仅凭 mustCall 的进入次数判定回调断言通过。
+        if (index >= 0 || (this === process && error?.code === 'ERR_ASSERTION') ||
+            (typeof MessagePort === 'function' && this instanceof MessagePort)) fail(error)
         throw error
       }
     }

@@ -4,7 +4,8 @@ import { posix } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { fixedPriorityCase } from './process-modes.mjs'
 import {
-  eventFlags, statuses, streamIteratorEnabled, testModuleMocksFlag, unavailable, validateCases, vmModulesFlag,
+  eventFlags, eventSourceFlag, statuses, streamIteratorEnabled, testModuleMocksFlag, unavailable, validateCases,
+  vmModulesFlag, webStorageFlag,
 } from './protocol.mjs'
 
 const application = 'com.eitanliu.javascript.test'
@@ -191,6 +192,8 @@ export class AndroidAdapter {
           experimentalStreamIter: streamIteratorEnabled(test) || undefined,
           experimentalVmModules: test.flags?.includes(vmModulesFlag) || undefined,
           experimentalTestModuleMocks: test.flags?.includes(testModuleMocksFlag) || undefined,
+          experimentalEventSource: test.flags?.includes(eventSourceFlag) || undefined,
+          experimentalWebStorage: test.flags?.includes(webStorageFlag) || undefined,
           fixtures: test.mode === 'memory' ? undefined : test.fixtures,
         })
       }).join('\n') + '\n'

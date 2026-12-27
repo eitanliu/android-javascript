@@ -72,7 +72,16 @@ const instances = new Map([
   ['node:crypto.DiffieHellmanGroup.prototype.verifyError', 'DiffieHellmanGroup 自有属性'],
 ])
 
-export function declarationRole(id, declaration) {
+export function declarationRole(id, declaration, modules = {}) {
+  // TypeScript 的全局符号表含带引号的环境模块名。核对声明来源、导入类型和模块表，避免误归真实全局。
+  const literal = /^global\."((?:node:)?[a-z0-9_/]+)"$/.exec(id)?.[1]
+  if (literal && declaration.kind === 'property' && declaration.type === 'typeof import(' + JSON.stringify(literal) + ')' &&
+      declaration.sources?.length && declaration.sources.every(source => source.startsWith('@types/node/'))) {
+    const module = literal.startsWith('node:') ? literal : 'node:' + literal
+    if (Object.hasOwn(modules, module)) {
+      return { category: 'ambientModule', route: '@types/node 中的 ' + module + ' 模块声明，不在 globalThis 上创建该属性' }
+    }
+  }
   if ((id === 'node:child_process.spawn.detached' || id === 'node:child_process.spawn.stdio') &&
       declaration.kind === 'property' && declaration.sources?.includes('doc/api/child_process.md')) {
     return { category: 'argumentDictionary', route: 'spawn() 的 options.' + id.split('.').at(-1), optional: true }

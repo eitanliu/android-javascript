@@ -252,6 +252,10 @@ class NodeCompatibilityTest {
             if (mode == "tls-loopback") {
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runTlsLoopback(runtime, test) }
             }
+            if (mode == "http2-limit-loopback") {
+                check(test.getValue("id").jsonPrimitive.content == "behavior/returned-secure-limit" && fixtures.isEmpty())
+                return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runHttp2Limit(runtime, test) }
+            }
             if (mode == "dns-review-loopback") {
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runDnsReview(runtime, test, directory) }
             }
@@ -282,6 +286,10 @@ class NodeCompatibilityTest {
             }
             if (mode == "http-lifecycle-loopback") {
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runHttpLifecycle(runtime, test) }
+            }
+            if (mode == "event-source-loopback") {
+                check(test.getValue("id").jsonPrimitive.content == "integration/event-source-loopback" && fixtures.isEmpty())
+                return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { runEventSourceLoopback(runtime, test) }
             }
             if (mode == "http-upgrade-loopback") {
                 val id = test.getValue("id").jsonPrimitive.content
@@ -375,6 +383,8 @@ class NodeCompatibilityTest {
                 experimentalStreamIter = test["experimentalStreamIter"]?.jsonPrimitive?.boolean == true,
                 experimentalVmModules = test["experimentalVmModules"]?.jsonPrimitive?.boolean == true,
                 experimentalTestModuleMocks = test["experimentalTestModuleMocks"]?.jsonPrimitive?.boolean == true,
+                experimentalEventSource = test["experimentalEventSource"]?.jsonPrimitive?.boolean == true,
+                experimentalWebStorage = test["experimentalWebStorage"]?.jsonPrimitive?.boolean == true,
                 coverageDirectory = if (mode == "memory" &&
                     test.getValue("id").jsonPrimitive.content == "integration/parity-memory-v8-coverage"
                 ) "coverage" else null,

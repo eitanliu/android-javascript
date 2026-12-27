@@ -35,7 +35,11 @@ test('inspectorDeclarationsRequireTheRightFlag', async () => {
   const cases = (await runtimeCases()).map(checked)
   const protocol = cases.find(sample => sample.id === 'integration/parity-inspector-protocol')
   const resource = cases.find(sample => sample.id === 'integration/parity-inspector-network-resource')
-  assert.equal(Object.keys(protocol.sourceVerificationTypes).length, 14)
+  for (const module of ['node:inspector', 'node:inspector/promises']) {
+    const paths = Object.keys(protocol.sourceVerificationTypes).filter(path => path.startsWith(module + '.'))
+    assert.equal(paths.length, 14)
+    assert.equal(resource.sourceVerificationTypes[module + '.NetworkResources.put'], 'call')
+  }
   for (const sample of [protocol, resource]) {
     for (const path of Object.keys(sample.sourceVerificationTypes)) {
       assert.equal(sample.verifiedApis.includes(path), false)

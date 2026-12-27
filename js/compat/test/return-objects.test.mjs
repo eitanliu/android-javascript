@@ -7,6 +7,33 @@ import { NodeReferenceAdapter } from '../node.mjs'
 import { executeSuite } from '../protocol.mjs'
 import { returnedObjectCases, returnObjectManifest, writeReturnedObjects } from '../return-objects.mjs'
 
+// 报告器工厂返回的转换流单独取证。缺少的类型成员不能由其它流的同名操作填充。
+test('reporterFactoriesTrackOnlyExercisedStreamMembers', async () => {
+  const sample = returnedObjectCases().find(item => item.id === 'behavior/returned-reporters')
+  assert.deepEqual(sample.verifiedApis, [])
+  assert.equal(new Set(sample.apis).size, 140)
+  const [result] = await executeSuite(new NodeReferenceAdapter(), [sample])
+  assert.equal(result.status, 'pass', result.error?.message)
+  assert.equal(result.stdout, '')
+  assert.equal(result.stderr, '')
+  const observations = JSON.parse(result.value)
+  for (const [name, className] of [['spec', 'SpecReporter'], ['lcov', 'LcovReporter']]) {
+    const owner = 'node:test/reporters.' + name
+    assert.deepEqual(observations[owner], { kind: 'instance', className, exported: true, operation: 'factory' })
+    const members = sample.returnedObjects.filter(item => item.owner === owner && item.member !== null)
+    assert.equal(members.length, 69)
+    for (const { id, member } of members) {
+      const item = observations[id]
+      if (member === 'asIndexedPairs' || member === 'writableAborted') {
+        assert.deepEqual(item, { kind: 'missing', placement: 'missing' })
+      } else {
+        assert.ok(['method', 'getter', 'value'].includes(item.kind), id)
+        assert.equal(item.operation, item.kind === 'method' ? 'call' : item.kind, id)
+      }
+    }
+  }
+})
+
 // 通过工厂实际取得对象。默认模式不启用实验性文件迭代接口，设备缺席时不能产生双端通过。
 test('returnedObjectsSeparateFactoryResultsAndSingleSidedEvidence', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'returned-objects-'))
@@ -33,6 +60,10 @@ test('returnedObjectsSeparateFactoryResultsAndSingleSidedEvidence', async t => {
   assert.equal(find('node:async_hooks.AsyncHook.prototype.executionAsyncId').reference.kind, 'missing')
   assert.equal(find('node:async_hooks.RunScope.prototype.dispose').reference.operation, 'call')
   assert.equal(find('node:http2.Http2SecureServer.prototype.listen').reference.operation, undefined)
+  const secure = find('node:http2.Http2SecureServer.prototype.maxConnections')
+  assert.equal(secure.mode, 'http2-limit-loopback')
+  assert.equal(secure.reference.placement, 'own')
+  assert.equal(secure.reference.operation, 'value')
   assert.equal(find('node:perf_hooks.PerformanceNodeTiming.prototype.uvMetricsInfo').reference.kind, 'getter')
   const data = JSON.parse(await readFile(join(directory, 'returned-objects.json'), 'utf8'))
   assert.deepEqual(data.summary, report.summary)

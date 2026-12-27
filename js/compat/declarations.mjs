@@ -10,6 +10,7 @@ import { testModuleMocksFlag, vmModulesFlag } from './protocol.mjs'
 // 资料清单、运行时反射、单独的全局成员和条件入口分别计数。此模块不加载被测模块，也不执行用例。
 const inputs = { globals: 'global-members.json', returned: 'returned-objects.json', iterators: 'iter-report.json' }
 const categories = {
+  ambientModule: '类型文件中的模块名',
   sameName: '默认反射同名', globalMember: '全局成员附表', returned: '返回对象附表',
   conditional: '条件入口', otherPath: '其他公开路径', tested: '资料原路径已有独立断言',
   factoryCandidate: '工厂或回调接收者候选',
@@ -17,6 +18,7 @@ const categories = {
   callback: '调用方提供的钩子', typeDeclaration: '仅类型资料', instance: '实例声明', unresolved: '待定位',
 }
 const outcomes = {
+  ambientModule: '模块声明，非全局字段',
   dataShape: '数据结构声明',
   callback: '运行时已触发调用方的回调',
   operation: '原路径有操作断言', value: '原路径仅取值', restricted: '仅拒绝或警告',
@@ -106,6 +108,8 @@ function testIndex(tests) {
 
 // 只登记逐条确认的命名空间关系。目标路径即使有通过证据，也不能作为原路径的操作证据。
 const destinations = new Map([
+  ['node:stream.push', 'node:stream.Readable.prototype.push'],
+  ['node:stream.read', 'node:stream.Readable.prototype.read'],
   ['node:dns.Resolver.Resolver', 'node:dns.Resolver'],
   ['node:dns/promises.cancel', 'node:dns/promises.Resolver.prototype.cancel'],
   ['node:http.ClientRequest.prototype.destroy.destroyed', 'node:http.ClientRequest.prototype.destroyed'],
@@ -122,6 +126,9 @@ const destinations = new Map([
   ['node:process.drop', 'node:process.permission.drop'],
 ])
 // 保留原资料中的模块路径。另一个位置描述具体接收者，不能据此认定存在同名顶层导出。
+for (const name of ['asyncWrapProviders', 'executionAsyncId', 'executionAsyncResource', 'triggerAsyncId']) {
+  destinations.set('node:async_hooks.AsyncHook.prototype.' + name, 'node:async_hooks.' + name)
+}
 // 普通 Stats 没有纳秒字段。只有显式要求 bigint 的 BigIntStats 实例上能读取这些值。
 for (const field of ['atimeNs', 'mtimeNs', 'ctimeNs', 'birthtimeNs']) {
   destinations.set('node:fs.Stats.prototype.' + field, 'node:fs.BigIntStats.prototype.' + field)
@@ -164,7 +171,13 @@ for (const format of ['Gzip', 'Deflate', 'Brotli', 'Zstd']) {
   }
 }
 
-function destination(id) {
+function destination(id, api) {
+  // SlowBuffer() 实际返回 Buffer。仅在参考快照里存在同名 Buffer 自有方法时提供交叉位置。
+  if (id.startsWith('node:buffer.SlowBuffer.prototype.') && !Object.hasOwn(api, id)) {
+    const path = id.replace('node:buffer.SlowBuffer.', 'node:buffer.Buffer.')
+    const entry = api[path]?.reference
+    if (entry?.kind === 'function' && entry.inherited === false) return path
+  }
   const member = memberDestination(id)
   if (member) return member
   if (id === 'node:net.connect.connect') return 'node:net.connect'
@@ -312,9 +325,9 @@ export function declarationReport(report, sources, supplements = {}) {
     const declaration = sources.apis[id]
     const reflection = Object.hasOwn(api, id) ? describeShape(api[id]) : null
     const global = globals.get(id)
-    const alternate = destination(id)
+    const alternate = destination(id, api)
     const tests = evidenceFor(id)
-    const role = declarationRole(id, declaration)
+    const role = declarationRole(id, declaration, sources.modules)
     const facts = {
       ...(role && { role }),
       reflection, global: describeShape(global), modulePaths: global?.modulePaths ?? [],
@@ -341,9 +354,11 @@ export function declarationReport(report, sources, supplements = {}) {
       facts.returned.some(item => ['PASS', 'DIFFERENCE'].includes(item.status))
     const kind = category(id, declaration, facts)
     const dictionary = kind === 'argumentDictionary' || kind === 'resultDictionary'
+    const outcome = kind === 'ambientModule' ? 'ambientModule' : dictionary ? 'dataShape' :
+      classify(operations, observed, tests.length > 0)
     return {
       id, module: moduleOf(id), declaration, category: kind, ...facts,
-      outcome: dictionary ? 'dataShape' : classify(operations, observed, tests.length > 0),
+      outcome,
     }
   })
   const reflectionOnly = alphabetical(api).filter(id => !Object.hasOwn(sources.apis, id)).map(id => ({

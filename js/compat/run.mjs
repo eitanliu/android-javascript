@@ -10,6 +10,7 @@ import { watchCases } from './watch-cases.mjs'
 import { isolatedTestCases } from './isolated-test-cases.mjs'
 import { ecosystemCases } from './ecosystem.mjs'
 import { engineBoundaryCases } from './engine-boundaries.mjs'
+import { eventSourceCases } from './event-source-cases.mjs'
 import { fileEvidenceCases } from './file-evidence.mjs'
 import { writeGlobalMembers } from './global-members.mjs'
 import { globalMemberCases } from './global-cases.mjs'
@@ -27,6 +28,7 @@ import { processOptionCases } from './process-option-cases.mjs'
 import { promiseBoundaryCases } from './promise-boundaries.mjs'
 import { tlsModeCases } from './tls-modes.mjs'
 import { webSocketModeCases } from './websocket-modes.mjs'
+import { webStorageCases } from './web-storage-cases.mjs'
 import { vmModuleCases } from './vm-module-modes.mjs'
 import { NodeReferenceAdapter } from './node.mjs'
 import { mockModuleCases } from './mock-module-modes.mjs'
@@ -39,6 +41,7 @@ import { extractSources, syncSources } from './sources.mjs'
 import { differentialCases } from './differential.mjs'
 import { reviewCases } from './review-cases.mjs'
 import { returnedObjectCases, writeReturnedObjects } from './return-objects.mjs'
+import { streamEventCases } from './return-stream-events.mjs'
 import { sourceCallCases } from './review-source-calls.mjs'
 import { secondaryMemberCases } from './secondary-members.mjs'
 import { attachWorkerEvidence } from './review-workers.mjs'
@@ -81,9 +84,9 @@ const selected = selectTests([
   ...linkCases(), ...watchCases(), ...processModeCases(), ...processOptionCases(),
   ...httpLifecycleCases(), ...httpUpgradeCases(), ...http2FileCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
   ...reviewCases(sourceDir), ...sourceCallCases(), ...secondaryMemberCases(),
-  ...globalMemberCases(), ...instanceCases(), ...networkPerformanceCases(),
+  ...globalMemberCases(), ...instanceCases(), ...networkPerformanceCases(), ...eventSourceCases(), ...webStorageCases(),
   ...iterCases(), ...vmModuleCases(), ...mockModuleCases(),
-  ...returnedObjectCases(),
+  ...returnedObjectCases(), ...streamEventCases(),
   ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),
 ], filters)
 if (!selected.length) throw Error('No tests selected')

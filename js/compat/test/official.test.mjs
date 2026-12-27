@@ -38,6 +38,37 @@ test('streamIterationRequiresPinnedSource', async t => {
   assert.deepEqual(await officialCases(root, catalog), [])
 })
 
+// 即使文件名与本地地址样本相同，正文或启动参数改变后也必须回到未授权分类。
+test('localAddressAndEventSourceSamplesRequireReviewedDigests', async t => {
+  const { catalog } = await tree(t, {
+    'parallel/test-net-isip.js': "require('net').isIP('127.0.0.1')",
+    'parallel/test-blocklist.js': "new (require('net').BlockList)()",
+    'parallel/test-socketaddress.js': "new (require('net').SocketAddress)()",
+    'parallel/test-eventsource.js': '// Flags: --experimental-eventsource\nvoid typeof EventSource',
+    'parallel/test-eventsource-disabled.js': 'void typeof EventSource',
+  })
+  for (const item of catalog.tests) {
+    assert.equal(item.runnable, false)
+    if (item.imports.includes('net')) assert.equal(item.category, 'network')
+  }
+})
+
+// 模拟端口事件分发器捕获了监听器异常。即使回调次数正确，测试仍必须保留原异常。
+test('messagePortMustCallRequiresSuccessfulCompletion', async () => {
+  const { port1, port2 } = new MessageChannel()
+  const error = Error('callback failed')
+  try {
+    const execute = officialHarness(createRequire(import.meta.url), 'test/parallel/test-blocklist-clone.js')
+    await assert.rejects(execute(load => {
+      const listener = load('../common').mustCall(() => { throw error })
+      assert.throws(() => listener.call(port1), cause => cause === error)
+    }), cause => cause === error)
+  } finally {
+    port1.close()
+    port2.close()
+  }
+})
+
 // 扫描不执行脚本。解构和重命名保留原 API，局部同名对象不能成为覆盖证据。
 test('officialDiscovery', async t => {
   const { catalog } = await tree(t, {

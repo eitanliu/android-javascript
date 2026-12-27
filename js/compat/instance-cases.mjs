@@ -264,6 +264,54 @@ function performanceTypes(require) {
   return 'ok'
 }
 
+// PerformanceNodeEntry 由观察器交付，不是公开构造器。函数计时保留实参身份，不提供 GC 专属字段。
+async function performanceNode(require) {
+  const assert = require('node:assert/strict')
+  const hooks = require('node:perf_hooks')
+  assert.equal(Object.hasOwn(hooks, 'PerformanceNodeEntry'), false)
+  assert.equal(Object.hasOwn(await import('node:perf_hooks'), 'PerformanceNodeEntry'), false)
+  const received = Promise.withResolvers()
+  const observer = new hooks.PerformanceObserver(list => received.resolve(list.getEntriesByType('function')))
+  try {
+    observer.observe({ type: 'function' })
+    const marker = {}
+    const measured = hooks.timerify(function measuredCall(value, n) { return value === marker && n === 42 })
+    assert.equal(measured(marker, 42), true)
+    const entries = await received.promise
+    assert.equal(entries.length, 1)
+    const [entry] = entries
+    assert.ok(entry instanceof hooks.PerformanceEntry)
+    assert.equal(entry.constructor.name, 'PerformanceNodeEntry')
+    assert.equal(entry.constructor.length, 0)
+    assert.equal(Object.getPrototypeOf(entry.constructor), hooks.PerformanceEntry)
+    assert.equal(Object.prototype.toString.call(entry), '[object Object]')
+    assert.throws(() => new entry.constructor(), { name: 'TypeError', code: 'ERR_ILLEGAL_CONSTRUCTOR' })
+    const prototype = Object.getPrototypeOf(entry)
+    const getter = Object.getOwnPropertyDescriptor(prototype, 'detail').get
+    assert.throws(() => getter.call({}), {
+      name: 'TypeError', code: 'ERR_INVALID_THIS', message: 'Value of "this" must be of type NodePerformanceEntry',
+    })
+    assert.throws(() => prototype.toJSON.call(null), { code: 'ERR_INVALID_THIS' })
+    assert.equal(entry.entryType, 'function')
+    assert.equal(entry.name, 'measuredCall')
+    assert.equal(entry[0], marker)
+    assert.equal(entry.detail[0], marker)
+    assert.equal(entry.detail[1], 42)
+    assert.equal('flags' in entry, false)
+    assert.equal('kind' in entry, false)
+    const saved = entry.toJSON()
+    assert.equal(saved.detail, entry.detail)
+    assert.ok(saved.duration >= 0 && saved.startTime >= 0)
+    for (const name of ['name', 'entryType', 'duration', 'startTime', 'detail']) {
+      Object.defineProperty(entry, name, { value: 'shadowed' })
+    }
+    assert.deepEqual(entry.toJSON(), saved)
+  } finally {
+    observer.disconnect()
+  }
+  return 'ok'
+}
+
 export function instanceCases() {
   const codecs = ['Deflate', 'DeflateRaw', 'Inflate', 'InflateRaw', 'Gzip', 'Gunzip', 'Unzip',
     'BrotliCompress', 'BrotliDecompress', 'ZstdCompress', 'ZstdDecompress']
@@ -295,5 +343,8 @@ export function instanceCases() {
     make(wasi, 'wasi', { value: ['WASI.prototype.wasiImport'] }),
     make(performanceTypes, 'perf_hooks', { getter: ['PerformanceObserver.supportedEntryTypes'] },
       ['node:perf_hooks.PerformanceObserver.prototype.supportedEntryTypes']),
+    make(performanceNode, 'perf_hooks', {
+      factory: ['PerformanceNodeEntry'], getter: ['PerformanceNodeEntry.prototype.detail'],
+    }),
   ]
 }

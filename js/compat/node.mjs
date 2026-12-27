@@ -5,7 +5,8 @@ import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fixedPriorityCase } from './process-modes.mjs'
 import {
-  eventFlags, runtimeVersion, streamIteratorEnabled, streamIteratorFlag, testModuleMocksFlag, unavailable, validateCases, vmModulesFlag,
+  eventFlags, eventSourceFlag, runtimeVersion, streamIteratorEnabled, streamIteratorFlag, testModuleMocksFlag,
+  unavailable, validateCases, vmModulesFlag, webStorageFlag,
 } from './protocol.mjs'
 
 const entry = fileURLToPath(new URL('./node-entry.cjs', import.meta.url))
@@ -47,6 +48,8 @@ export class NodeReferenceAdapter {
       if (streamIteratorEnabled(test)) flags.push(streamIteratorFlag)
       if (test.flags?.includes(vmModulesFlag)) flags.push(vmModulesFlag)
       if (test.flags?.includes(testModuleMocksFlag)) flags.push(testModuleMocksFlag)
+      if (test.flags?.includes(eventSourceFlag)) flags.push(eventSourceFlag)
+      if (test.flags?.includes(webStorageFlag)) flags.push(webStorageFlag)
       const start = performance.now()
       const pty = test.mode === 'pty' && [
         'behavior/parity-tty-loopback', 'behavior/parity-tty-cancel',

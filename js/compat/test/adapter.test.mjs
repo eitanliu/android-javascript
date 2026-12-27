@@ -8,7 +8,7 @@ function job(id, source, options = {}) {
   return { id, filename: 'cases/' + id + '.cjs', source, ...options }
 }
 
-// 协议事件与内存资源开关独立下发，不能把其它启动参数转发给原生进程或设备脚本。
+// 协议事件与内存资源开关独立下发，未登记的参数不能转发给原生进程或设备脚本。
 test('inspectorEventsRequireExplicitFlags', async () => {
   const flags = ['--experimental-network-inspection', '--experimental-storage-inspection']
   const resource = '--experimental-inspector-network-resource'
@@ -20,7 +20,7 @@ test('inspectorEventsRequireExplicitFlags', async () => {
   assert.equal(ordinary.status, 'pass')
   assert.deepEqual(JSON.parse(ordinary.value), [])
   assert.equal(events.status, 'pass')
-  assert.deepEqual(JSON.parse(events.value), flags)
+  assert.deepEqual(JSON.parse(events.value), [...flags, '--experimental-webstorage'])
   assert.equal(resources.status, 'pass')
   assert.deepEqual(JSON.parse(resources.value), [resource])
   assert.ok(!deviceSource(input[0]).includes(resource))
@@ -33,6 +33,26 @@ test('inspectorEventsRequireExplicitFlags', async () => {
     assert.ok(!deviceSource(input[2]).includes(name))
   }
   assert.doesNotMatch(deviceSource(input[1]), /experimental-webstorage|not-a-node-option/)
+})
+
+// 两个 Web 选项只由会话启动配置提供，既不重复下发，也不能通过修改公开参数启用。
+test('webGlobalsAreSelectedIndependently', async () => {
+  const storage = '--experimental-webstorage'
+  const events = '--experimental-eventsource'
+  const source = `
+    const initial = process.execArgv.filter(flag => flag !== '--no-warnings')
+    process.execArgv.push('--experimental-eventsource', '--experimental-webstorage')
+    return [initial, typeof Storage, typeof EventSource]
+  `
+  const options = [[], [storage], [events], [events, storage]]
+  const rows = await executeSuite(new NodeReferenceAdapter(), options.map((flags, index) =>
+    job('web-' + index, source, { flags: [...flags, ...flags, '--not-a-node-option'] })))
+  for (const [index, flags] of options.entries()) {
+    assert.equal(rows[index].status, 'pass')
+    assert.deepEqual(JSON.parse(rows[index].value), [
+      flags, flags.includes(storage) ? 'function' : 'undefined', flags.includes(events) ? 'function' : 'undefined',
+    ])
+  }
 })
 
 // 脚本先返回也必须等待进程结束。迟到的断言失败和仍保活的定时器不能沿用暂存的成功结果。

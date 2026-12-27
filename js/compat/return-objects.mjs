@@ -3,20 +3,29 @@ import { join } from 'node:path'
 import { connectionEndpoint } from './connection-endpoint.mjs'
 import { inspectFileMembers } from './file-members.mjs'
 import { networkCollectors, networkFamilies } from './return-network.mjs'
+import { reporters } from './return-reporters.mjs'
+import { secureLimit } from './return-secure-limit.mjs'
+import { collectStreamEvents, streamEventFamily } from './return-stream-events.mjs'
 
 // 白名单按公开文档和声明中的类型编排。只观察工厂返回值，不枚举运行库私有键。
 const symbols = 'hasRef ref unref [Symbol.dispose]'
 const metrics = 'count countBigInt exceeds exceedsBigInt max maxBigInt mean min minBigInt percentile percentileBigInt percentiles percentilesBigInt reset stddev'
 const events = 'addListener emit on once prependListener prependOnceListener removeListener off removeAllListeners setMaxListeners getMaxListeners listeners rawListeners listenerCount eventNames'
 const statFields = 'bavail bfree blocks bsize ffree files frsize type'
-const serverMembers = events + ' close [Symbol.asyncDispose] setTimeout updateSettings timeout listen address getConnections ref unref maxConnections connections listening'
+const serverMembers = events + ' close [Symbol.asyncDispose] setTimeout updateSettings timeout listen address getConnections ref unref connections listening'
 const session = events + ' close destroy goaway ping ref setLocalWindowSize setTimeout settings unref alpnProtocol closed connecting destroyed encrypted localSettings originSet pendingSettingsAck remoteSettings socket state type'
-const stream = events + ' close priority setTimeout sendTrailers aborted bufferSize closed destroyed endAfterHeaders id pending rstCode sentHeaders sentInfoHeaders sentTrailers session state allowHalfOpen pipe compose ' +
-  'readableAborted readable readableDidRead readableEncoding readableEnded readableFlowing readableHighWaterMark readableLength readableObjectMode errored read setEncoding pause resume isPaused unpipe unshift wrap push iterator map filter forEach toArray some find every flatMap drop take asIndexedPairs reduce destroy [Symbol.asyncIterator] [Symbol.asyncDispose] ' +
+const streamMembers = 'readableAborted readable readableDidRead readableEncoding readableEnded readableFlowing readableHighWaterMark readableLength readableObjectMode errored read setEncoding pause resume isPaused unpipe unshift wrap push iterator map filter forEach toArray some find every flatMap drop take asIndexedPairs reduce destroy [Symbol.asyncIterator] [Symbol.asyncDispose] ' +
   'writable writableAborted writableEnded writableFinished writableHighWaterMark writableLength writableObjectMode writableCorked writableNeedDrain write setDefaultEncoding end cork uncork'
+const stream = events + ' close priority setTimeout sendTrailers aborted bufferSize closed destroyed endAfterHeaders id pending rstCode sentHeaders sentInfoHeaders sentTrailers session state allowHalfOpen pipe compose ' + streamMembers
+const reporter = events + ' closed destroyed allowHalfOpen pipe compose ' + streamMembers
 
 const statNumbers = 'dev mode nlink uid gid rdev blksize ino size blocks atimeMs mtimeMs ctimeMs birthtimeMs'
 const families = {
+  reporters: [
+    ['node:test/reporters.spec', 'spec() → SpecReporter', reporter],
+    ['node:test/reporters.lcov', 'new lcov() → LcovReporter', reporter],
+  ],
+  'stream-events': streamEventFamily,
   files: [
     ['node:fs/promises.FileHandle', 'fs.promises.open()', 'fd appendFile chmod chown close createReadStream createWriteStream datasync read readableWebStream readFile readLines readv stat sync truncate utimes write writeFile writev [Symbol.asyncDispose]'],
     ['node:fs.Dir', 'fs.promises.opendir()', 'path read readSync close closeSync [Symbol.asyncIterator] [Symbol.asyncDispose] [Symbol.dispose]'],
@@ -52,6 +61,9 @@ const families = {
   secure: [
     ['node:http2.Http2SecureServer', 'http2.createSecureServer()', serverMembers + ' addContext getTicketKeys setSecureContext setTicketKeys'],
   ],
+  'secure-limit': [
+    ['node:http2.Http2SecureServer', 'TLS 回环监听，先触发 drop 再恢复 HTTP/2 请求', 'maxConnections'],
+  ],
   timers: [
     ['node:timers.Timeout', 'timers.setTimeout()', symbols + ' close refresh [Symbol.toPrimitive]'],
     ['node:timers.Immediate', 'timers.setImmediate()', symbols],
@@ -73,7 +85,7 @@ const families = {
     ['node:perf_hooks.SlidingWindowHistogram', 'createSlidingWindowHistogram()', 'record reset snapshot'],
   ],
   'http2-limit': [
-    ['node:http2.Http2Server', 'http2.createServer()，会话内管道拒绝连接后恢复 HTTP/2 请求', serverMembers],
+    ['node:http2.Http2Server', 'http2.createServer()，会话内管道拒绝连接后恢复 HTTP/2 请求', serverMembers + ' maxConnections'],
   ],
   http2: [
     ['node:http2.Http2Session', 'http2.connect() → Http2Session', session],
@@ -88,10 +100,14 @@ const families = {
 export const returnObjectManifest = Object.entries(families).flatMap(([family, items]) =>
   items.flatMap(([owner, route, members]) => {
     const prefix = owner.endsWith('.scheduler') ? owner : owner + '.prototype'
-    return [null, ...members.split(' ').filter(Boolean)].map(member => ({
+    const names = members.split(' ').filter(Boolean)
+    // 安全服务器的工厂行由未监听的常规样本记录，独立回环只补连接上限。
+    if (family !== 'secure-limit') names.unshift(null)
+    return names.map(member => ({
       id: member === null ? owner : prefix + (member.startsWith('[') ? '' : '.') + member,
       owner, route, member, testId: 'behavior/returned-' + family,
-      mode: family === 'tcp-family' ? 'tcp-family-loopback' : family === 'terminal' ? 'pty' :
+      mode: family === 'secure-limit' ? 'http2-limit-loopback' :
+        family === 'tcp-family' ? 'tcp-family-loopback' : family === 'terminal' ? 'pty' :
         ['files', 'tests', 'watchers', 'connection-limit', 'http2-limit'].includes(family) ? 'memory' : 'default',
     }))
   }))
@@ -586,7 +602,9 @@ async function http2(require, capture) {
 }
 
 const collect = {
+  reporters, 'stream-events': collectStreamEvents,
   files, timers, tests, histograms, 'http2-limit': http2Limit, http2, watchers, hooks, messaging, locks, timing, secure,
+  'secure-limit': secureLimit,
   ...networkCollectors,
 }
 const contextSource = `const { test, suite } = require('node:test')
@@ -648,6 +666,9 @@ function observation(item, data) {
 }
 
 function locationNote({ owner, member }, status, target) {
+  if (owner === 'node:stream.EventEmitterAsyncResource' && member === null && status === 'PASS' && !target.exported) {
+    return 'stream 从 EventEmitter 继承该构造器。此处的导出标记只检查模块自有属性。'
+  }
   if (owner === 'node:fs.StatsFs') return '类型声明采用 StatsFs，文档和原生返回对象使用 StatFs。两种定位共用同一对象。'
   if (owner === 'node:async_hooks.AsyncHook' && status === 'UNOBSERVED') {
     return '该名称属于模块入口 node:async_hooks.' + member + '，不是 createHook() 返回对象上的成员。'
@@ -693,8 +714,8 @@ function markdown(report) {
     '从真实对象读取公开成员的属性描述符。此表独立于顶层 API 反射和常规行为通过率。',
     '类型行记录对象来源、实例类名和模块是否导出同名键。取得实例不能证明可以直接构造。',
     '结构一致只说明本次观察的描述符一致。操作列只列出两端实际执行并断言成功的调用或取值。',
-    '不含实验流迭代接口。文件和监听器仅使用本次测试目录，Android 使用内存卷。HTTP/2 使用内存双工流，在收到请求、发送响应前观察。安全服务器不监听端口。',
-    'HTTP 请求停在连接交付前，TLS 只观察握手前的状态。终端字段使用本次测试独占的伪终端。', '',
+    '不含实验流迭代接口。文件与文件监听器仅使用本次测试目录，Android 使用内存卷。HTTP/2 会话使用内存双工流，明文连接上限使用本地管道。',
+    'HTTP 请求停在连接交付前，普通 TLS 对象只观察握手前状态。安全服务器的连接上限另用临时证书及本机回环验证，设备需支持系统 ALPN。终端字段使用本次测试独占的伪终端。', '',
     '| 观察项 | 结构一致 | 结构差异 | 原生未测 | 目标未测 | 两端均未观察到 | 方法或取值断言 |',
     '| ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
     '| ' + [summary.total, ...Object.keys(labels).map(key => summary[key]), summary.operations].join(' | ') + ' |',
