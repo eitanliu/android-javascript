@@ -3,7 +3,7 @@ import { diagnostics } from './channels'
 import { invalidArgumentType } from './platform-operations'
 import { renderTable } from './console-table'
 
-const brand = Symbol('isConsole')
+const brand = Symbol('kIsConsole')
 const ignore = () => {}
 
 function validateOutput(stream, name) {
@@ -201,7 +201,7 @@ for (const name of Object.getOwnPropertyNames(ConsoleInstance.prototype)) {
 }
 Object.defineProperties(ConsoleInstance, {
   name: { value: 'Console' },
-  [Symbol.hasInstance]: { value: value => !!value?.[brand] },
+  [Symbol.hasInstance]: { value: value => value[brand] },
 })
 export const Console = new Proxy(ConsoleInstance, {
   apply(Type, receiver, args) {

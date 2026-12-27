@@ -187,13 +187,6 @@ function operation(format, input, options = {}, consumed) {
   return Buffer.concat(parts, length)
 }
 
-function option(value, min, max) {
-  if (typeof value !== 'number') throw Object.assign(new TypeError('Expected a number'), { code: 'ERR_INVALID_ARG_TYPE' })
-  if (!Number.isInteger(value) || value < min || value > max) {
-    throw Object.assign(new RangeError('Invalid compression option'), { code: 'ERR_OUT_OF_RANGE' })
-  }
-}
-
 // RFC 7932 第 9 节。显式中途刷新时输出非末尾的字面数据块，后续仍属于同一个 Brotli 流。
 // WASM 的压缩入口只能结束整帧，普通未刷新路径继续使用原编码器。
 function literalBlocks(data, first, output) {
@@ -232,8 +225,13 @@ function register(name, codec) {
       return operation(name, input, this.#options, size => { this.#stream.bytesWritten = size })
     }
     reset() {
+      if (name === 'zstdCompress' && this.#flushed && !this.#complete) {
+        const message = 'Cannot reset a zstd stream with an incomplete frame; end the frame or discard the output produced so far'
+        this.#stream.destroy(Object.assign(new Error(message), { code: 'ERR_ZLIB_INCOMPLETE_FRAME', errno: 60 }))
+        return
+      }
       this.#parts = []
-      this.#output = this.#stream.bytesWritten = 0
+      this.#output = 0
       this.#flushed = this.#complete = false
       this.#prefix = Buffer.alloc(0)
       this.#decoder?.free?.()
@@ -368,21 +366,31 @@ function register(name, codec) {
       done(error)
     }
   }
-  if (brotliMode) {
-    Codec.prototype.params = function (level, strategy, callback) {
-      option(level, -1, 9)
-      option(strategy, 0, 4)
-      // Node 24 的继承接口使用 Z_SYNC_FLUSH，其值在 Brotli 中对应 FINISH。
-      this.flush(2, callback)
+  installCodec(key, Codec, codec)
+}
+
+// 内置的 JS deflate 不导出 deflateParams。由相同编码器取得各级搜索参数，
+// 仅在块边界切换匹配策略，保留当前窗口、帧头、字典与校验状态。
+const levels = new Map()
+function compressionLevel(Base, level) {
+  if (!levels.has(level)) {
+    const probe = new Base({ level })
+    try {
+      const state = probe._handle.strm.state
+      const fields = ['level', 'good_match', 'max_lazy_match', 'nice_match', 'max_chain_length']
+      levels.set(level, Object.fromEntries(fields.map(key => [key, state[key]])))
+    } finally {
+      probe.close()
     }
   }
-  installCodec(key, Codec, codec)
+  return levels.get(level)
 }
 
 // 将压缩库的旧式流接入和其他内置模块相同的 Transform、背压及销毁生命周期。
 function legacyStream(name) {
   const Base = zlib[name]
   const decoding = ['Gunzip', 'Inflate', 'InflateRaw', 'Unzip'].includes(name)
+  const commands = new WeakMap()
   class CompressionStream {
     #stream
     #codec
@@ -417,6 +425,11 @@ function legacyStream(name) {
       return buffer
     }
     _transform(chunk, encoding, done) {
+      const kind = commands.get(chunk)
+      if (kind !== undefined) {
+        this.#codec.flush(kind, done)
+        return
+      }
       this.#codec.write(chunk, error => {
         const remaining = decoding ? this.#codec._handle?.strm.avail_in ?? 0 : 0
         this.#stream.bytesWritten += chunk.length - remaining
@@ -433,14 +446,26 @@ function legacyStream(name) {
       done(error)
     }
     reset() {
+      const handle = this.#codec._handle
+      if (name === 'Gzip' && handle.strm.total_out && handle.err !== zlib.constants.Z_STREAM_END) {
+        const message = 'Cannot reset a gzip stream with an incomplete member; end the stream or start a new gzip compressor'
+        this.#stream.destroy(Object.assign(new Error(message), { code: 'ERR_ZLIB_INCOMPLETE_FRAME', errno: -2 }))
+        return
+      }
       this.#codec.reset()
-      this.#stream.bytesWritten = 0
     }
-    flush(...args) {
-      return this.#codec.flush(...args)
+    flush(kind, callback) {
+      const marker = Buffer.alloc(0)
+      commands.set(marker, kind)
+      this.#stream.write(marker, callback)
     }
-    params(...args) {
-      return this.#codec.params(...args)
+    params(level, strategy) {
+      // Node 24 仅 DEFLATE 和 DEFLATERAW 改变后续块的压缩参数，GZIP 保持初始压缩级别。
+      if (name !== 'Deflate' && name !== 'DeflateRaw') return
+      const state = this.#codec._handle.strm.state
+      // 无压缩块不维护匹配链，重新启用压缩时丢弃可能已经移出窗口的索引。
+      if (!state.level && level) state.head.fill(0)
+      Object.assign(state, compressionLevel(Base, Math.trunc(level)), { strategy: Math.trunc(strategy) })
     }
   }
   installCodec(name, CompressionStream)

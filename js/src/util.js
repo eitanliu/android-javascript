@@ -10,6 +10,7 @@ import { failure, invalidArgumentType } from './platform-operations'
 import stripAnsi from 'strip-ansi'
 import { constructorNames } from './properties'
 import { callSiteLocation } from './source-maps'
+import { debounce, throttle } from './util-schedule'
 
 const wrapCallback = util.promisify
 const customPromise = Symbol.for('nodejs.util.promisify.custom')
@@ -94,7 +95,7 @@ function stripVTControlCharacters(str) {
 }
 
 function promisify(fn) {
-  if (typeof fn !== 'function') throw Object.assign(new TypeError('Expected a function'), { code: 'ERR_INVALID_ARG_TYPE' })
+  if (typeof fn !== 'function') invalidArgumentType('original', 'of type function', fn)
   const custom = fn[customPromise]
   if (custom && typeof custom !== 'function') {
     throw Object.assign(new TypeError('Expected a custom promise function'), { code: 'ERR_INVALID_ARG_TYPE' })
@@ -106,6 +107,28 @@ function promisify(fn) {
   return result
 }
 promisify.custom = customPromise
+
+function callbackify(original) {
+  if (typeof original !== 'function') invalidArgumentType('original', 'of type function', original)
+  function callbackified(...args) {
+    const callback = args.pop()
+    if (typeof callback !== 'function') invalidArgumentType('last argument', 'of type function', callback)
+    const done = callback.bind(this)
+    Reflect.apply(original, this, args).then(
+      value => process.nextTick(done, null, value),
+      reason => {
+        const error = reason || Object.assign(failure(Error, 'ERR_FALSY_VALUE_REJECTION',
+          'Promise was rejected with falsy value'), { reason })
+        process.nextTick(done, error)
+      },
+    )
+  }
+  const properties = Object.getOwnPropertyDescriptors(original)
+  for (const descriptor of Object.values(properties)) Object.setPrototypeOf(descriptor, null)
+  if (typeof properties.length?.value === 'number') properties.length.value++
+  if (typeof properties.name?.value === 'string') properties.name.value += 'Callbackified'
+  return Object.defineProperties(callbackified, properties)
+}
 
 function mimeError(field, value, offset) {
   const suffix = offset >= 0 ? ' at ' + offset : ''
@@ -168,8 +191,9 @@ class MIMEType {
     this.#params = new MIMEParams(mimeOwner, this.#mime)
   }
   static parse(input) {
+    const text = ''.concat(input)
     try {
-      return new MIMEType(input)
+      return new MIMEType(text)
     } catch {
       return null
     }
@@ -212,7 +236,7 @@ Object.defineProperty(MIMEParams.prototype, Symbol.iterator, {
 })
 
 function parseEnv(input) {
-  if (typeof input !== 'string') throw new TypeError('Expected a string')
+  if (typeof input !== 'string') invalidArgumentType('content', 'of type string', input)
   const result = {}
   const entry = /^[ \t]*(?:export[ \t]+)?([\w.-]+)[ \t]*=[ \t]*("(?:\\.|[^"\\])*"|'[^']*'|`[^`]*`|[^#\n]*)[ \t]*(?:#.*)?$/gm
   for (const [, key, raw] of input.replace(/\r\n?/g, '\n').matchAll(entry)) {
@@ -243,12 +267,16 @@ async function aborted(signal, resource) {
 }
 
 function diff(actual, expected) {
-  const parts = input => {
+  if (actual === expected) return []
+  const parts = (input, name) => {
     if (typeof input === 'string') return input.split('')
-    if (Array.isArray(input) && input.every(item => typeof item === 'string')) return input
-    throw new TypeError('Expected strings or arrays of strings')
+    if (!Array.isArray(input)) invalidArgumentType(name, 'of type string', input)
+    for (let i = 0; i < input.length; i++) {
+      if (typeof input[i] !== 'string') invalidArgumentType(name + '[' + i + ']', 'of type string', input[i])
+    }
+    return input
   }
-  return diffArrays(parts(actual), parts(expected)).flatMap(change =>
+  return diffArrays(parts(actual, 'actual'), parts(expected, 'expected')).flatMap(change =>
     change.value.map(value => [change.added ? -1 : change.removed ? 1 : 0, value]))
 }
 
@@ -320,74 +348,6 @@ function styleText(style, text, options) {
   return validate && !stream.isTTY ? text : open + formatted + close
 }
 
-function scheduled(fn, interval, limit, options = {}) {
-  if (typeof fn !== 'function' || !Number.isFinite(interval) || interval < 0) throw new TypeError('Invalid scheduling arguments')
-  const queue = []
-  let timer
-  let windowStart = -Infinity
-  let active = 0
-  function execute(tasks) {
-    const last = tasks.at(-1)
-    let result
-    try {
-      result = Promise.resolve(fn.apply(last.receiver, last.args))
-    } catch (error) {
-      result = Promise.reject(error)
-    }
-    for (const task of tasks) result.then(task.resolve, task.reject)
-  }
-  function flush() {
-    clearTimeout(timer)
-    timer = undefined
-    if (!queue.length) return
-    if (limit === undefined) {
-      execute(queue.splice(0))
-      return
-    }
-    const now = performance.now()
-    if (now - windowStart >= interval) {
-      windowStart = now
-      active = 0
-    }
-    while (queue.length && active < limit) {
-      active++
-      execute(queue.splice(0, 1))
-    }
-    if (queue.length) timer = setTimeout(flush, Math.max(1, windowStart + interval - now))
-  }
-  function cancel() {
-    clearTimeout(timer)
-    timer = undefined
-    const error = Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
-    for (const job of queue.splice(0)) job.reject(error)
-  }
-  function call(...args) {
-    const task = { args, receiver: this }
-    task.promise = new Promise((resolve, reject) => Object.assign(task, { resolve, reject }))
-    queue.push(task)
-    if (options.signal?.aborted) cancel()
-    else if (limit !== undefined) flush()
-    else {
-      clearTimeout(timer)
-      timer = setTimeout(flush, interval)
-    }
-    return task.promise
-  }
-  options.signal?.addEventListener('abort', cancel, { once: true })
-  call.cancel = cancel
-  Object.defineProperties(call, {
-    pending: { get: () => queue.at(-1)?.promise ?? null },
-    pendingCount: { get: () => queue.length },
-  })
-  if (limit === undefined) call.flush = flush
-  else {
-    const count = () => performance.now() - windowStart < interval ? active : 0
-    Object.defineProperty(call, 'activeCount', { get: count })
-    call.hasImmediateCapacity = () => count() < limit
-  }
-  return call
-}
-
 const captureFrames = Error.captureStackTrace
 
 function getCallSites(frameCount = 10, options) {
@@ -447,25 +407,25 @@ export function utilityMethods(constants) {
   const errors = new Map(NODE_SYSTEM_ERRORS.map(([code, [name, message]]) =>
     [constants[name] != null ? -constants[name] : code, [name, message]]))
   function systemError(code) {
-    if (!Number.isSafeInteger(code) || code >= 0) throw new RangeError('Expected a negative error number')
+    if (typeof code !== 'number') invalidArgumentType('err', 'of type number', code)
+    if (!Number.isSafeInteger(code) || code >= 0) {
+      throw failure(RangeError, 'ERR_OUT_OF_RANGE',
+        'The value of "err" is out of range. It must be a negative integer. Received ' + inspect(code))
+    }
     return errors.get(code) ?? Array(2).fill('Unknown system error ' + code)
   }
   return {
-    inherits, deprecate, stripVTControlCharacters,
+    inherits, deprecate, stripVTControlCharacters, callbackify,
     MIMEType, MIMEParams, parseArgs, parseEnv, diff, styleText, aborted, inspect, formatWithOptions, promisify,
     transferableAbortController, transferableAbortSignal, setTraceSigInt,
     format: (...args) => args.length ? formatWithOptions({}, ...args) : '',
     debug: debuglog, debuglog,
     markPromiseAsHandled(promise) {
-      if (!(promise instanceof Promise)) throw new TypeError('Expected a promise')
-      promise.catch(() => {})
+      if (!util.types.isPromise(promise)) invalidArgumentType('promise', 'an instance of Promise', promise)
+      Promise.prototype.then.call(promise, undefined, () => {})
     },
     getCallSites,
-    debounce: (fn, delay, options) => scheduled(fn, delay, undefined, options),
-    throttle(fn, limit, interval, options) {
-      if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('Invalid call limit')
-      return scheduled(fn, interval, limit, options)
-    },
+    debounce, throttle,
     convertProcessSignalToExitCode(signal) {
       if (!signalNames.includes(signal)) {
         const choices = signalNames.map(name => "'" + name + "'").join(', ')
@@ -488,6 +448,6 @@ export function utilityMethods(constants) {
       Error.captureStackTrace?.(error, util._exceptionWithHostPort)
       return error
     },
-    toUSVString: value => new TextDecoder('utf8', { ignoreBOM: true }).decode(new TextEncoder().encode(String(value))),
+    toUSVString: value => new TextDecoder('utf8', { ignoreBOM: true }).decode(new TextEncoder().encode(''.concat(value))),
   }
 }

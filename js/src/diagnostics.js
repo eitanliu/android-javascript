@@ -3,14 +3,22 @@ import { defineEventAttribute } from 'event-target-shim'
 import { Event, EventTarget } from './event-target'
 import { createHistogram, importHistogram } from './histogram'
 import { inspect } from 'node-inspect-extracted'
-import { invalidArgumentType } from './platform-operations'
+import { failure, invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 
 const tracers = new Set()
 class Tracing {
-  constructor({ categories }) {
-    if (!Array.isArray(categories) || !categories.length || categories.some(item => typeof item !== 'string')) {
-      throw new TypeError('Expected non-empty categories')
+  constructor(options) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      invalidArgumentType('options', 'of type object', options)
+    }
+    const { categories } = options
+    if (!Array.isArray(categories)) invalidArgumentType('options.categories', 'an instance of Array', categories)
+    if (!categories.length) {
+      throw failure(TypeError, 'ERR_TRACE_EVENTS_CATEGORY_REQUIRED', 'At least one category is required')
+    }
+    for (const [index, category] of categories.entries()) {
+      if (typeof category !== 'string') invalidArgumentType('options.categories[' + index + ']', 'of type string', category)
     }
     this.categories = categories.join(',')
   }
@@ -357,15 +365,34 @@ function clear(type, name) {
   entries = entries.filter(item => item.entryType !== type || (name !== undefined && item.name !== name))
 }
 
-function createSlidingWindowHistogram({ chunks, recordsPerChunk, chunkDuration }) {
-  const byTime = chunkDuration !== undefined
-  if ((recordsPerChunk !== undefined) === byTime ||
-      ![chunks, recordsPerChunk ?? chunkDuration].every(n => Number.isSafeInteger(n) && n > 0)) {
-    throw new RangeError('Invalid histogram window')
+function positiveInteger(name, value, maximum = Number.MAX_SAFE_INTEGER) {
+  if (typeof value !== 'number') invalidArgumentType(name, 'of type number', value)
+  if (!Number.isInteger(value) || value < 1 || value > maximum) {
+    const range = Number.isInteger(value) ? '>= 1 && <= ' + maximum : 'an integer'
+    throw failure(RangeError, 'ERR_OUT_OF_RANGE',
+      'The value of "' + name + '" is out of range. It must be ' + range + '. Received ' + inspect(value))
   }
+}
+
+function createSlidingWindowHistogram(options) {
+  checkOptions(options)
+  const { chunks, recordsPerChunk, chunkDuration } = options
+  positiveInteger('options.chunks', chunks, 1024)
+  const byTime = chunkDuration !== undefined
+  if ((recordsPerChunk !== undefined) === byTime) {
+    fail('ERR_INVALID_ARG_VALUE',
+      'The argument \'options\' must specify exactly one of "chunkDuration" or "recordsPerChunk". Received ' + inspect(options))
+  }
+  // Node 以无符号 64 位纳秒存储每个时间段的长度，公开选项使用毫秒。
+  if (byTime) positiveInteger('options.chunkDuration', chunkDuration, Number((2n ** 64n - 1n) / 1000000n))
+  else positiveInteger('options.recordsPerChunk', recordsPerChunk)
+  const { lowest, highest, figures } = options
+  const settings = { lowest, highest, figures }
+  // 构造时校验窗口精度与范围。各快照使用独立计数，避免重置代数干扰 diff。
+  createHistogram(settings)
   const buckets = new Map()
   let index = 0
-  const start = now()
+  let start = now()
   function rotate() {
     const id = byTime ? Math.floor((now() - start) / chunkDuration) : Math.floor(Math.max(index - 1, 0) / recordsPerChunk)
     for (const key of buckets.keys()) if (key <= id - chunks) buckets.delete(key)
@@ -373,7 +400,9 @@ function createSlidingWindowHistogram({ chunks, recordsPerChunk, chunkDuration }
   }
   return {
     record(n) {
-      if (!Number.isSafeInteger(Number(n)) || n <= 0) throw new RangeError('Invalid record')
+      if (typeof n === 'bigint') {
+        if (n < 1n || n > 2n ** 63n - 1n) throw failure(RangeError, 'ERR_OUT_OF_RANGE', 'value is out of range')
+      } else positiveInteger('val', n)
       index++
       const id = rotate()
       if (!buckets.has(id)) buckets.set(id, [])
@@ -381,19 +410,22 @@ function createSlidingWindowHistogram({ chunks, recordsPerChunk, chunkDuration }
     },
     snapshot() {
       rotate()
-      const histogram = createHistogram()
+      const histogram = createHistogram(settings)
       for (const bucket of buckets.values()) for (const n of bucket) histogram.record(n)
-      return histogram
+      return histogram.snapshot()
     },
     reset() {
       buckets.clear()
       index = 0
+      start = now()
     },
   }
 }
 
-function monitorEventLoopDelay({ resolution = 10 } = {}) {
-  if (!Number.isInteger(resolution) || resolution <= 0) throw new RangeError('Invalid resolution')
+function monitorEventLoopDelay(options = {}) {
+  checkOptions(options)
+  const { resolution = 10 } = options
+  positiveInteger('options.resolution', resolution)
   const histogram = createHistogram()
   let id
   histogram.enable = () => {

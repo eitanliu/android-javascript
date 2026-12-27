@@ -189,6 +189,17 @@ class StreamIterFlagError extends TypeError {
 
 function installInterop() {
   const { Readable, Writable, finished } = stream
+  // 旧式流可能只提供 close 或事件接口。保持源的对象模式，并通过统一的流销毁入口收尾。
+  Readable.wrap = function wrap(source, options) {
+    return new Readable({
+      objectMode: source.readableObjectMode ?? source.objectMode ?? true,
+      ...options,
+      destroy(error, done) {
+        stream.destroy(source, error)
+        done(error)
+      },
+    }).wrap(source)
+  }
   constructorNames({ AbortError })
   Object.defineProperty(StreamIterFlagError.prototype, 'constructor', { get: () => TypeError })
   // 默认 Node 环境公开协议方法，但只有进程启动时启用实验选项才能使用批量迭代。
@@ -307,6 +318,8 @@ export function streamModules(bufferModule, zlib) {
   installCompletion()
   constructorNames({ Blob: MemoryBlob, File: MemoryFile }, true)
   const { Stream, Readable, Writable, Duplex, Transform, PassThrough } = stream
+  // 所有流及派生的 HTTP 类型共用公开事件构造器，静态默认值也作用于继承入口。
+  Object.setPrototypeOf(Stream, EventEmitter)
   // 流在清理监听器后可能留下空槽。只列出仍有监听器的事件，保留符号键。
   Stream.prototype.eventNames = function eventNames() {
     const events = this._events
@@ -349,9 +362,14 @@ export function streamModules(bufferModule, zlib) {
           done()
         },
         destroy(error, done) {
-          this.resumePeer?.(error ?? new Error('Peer closed'))
           this.resumePeer = null
-          if (this.other && !this.other.destroyed && !this.writableFinished) this.other.destroy(error)
+          // 只在故障端投递原错误，另一端在当前解析栈退出后关闭。正常销毁只通知对端 EOF。
+          const peer = this.other
+          if (peer && !peer.destroyed) process.nextTick(() => {
+            if (peer.destroyed) return
+            if (error) peer.destroy()
+            else peer.push(null)
+          })
           done(error)
         },
       })

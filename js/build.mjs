@@ -49,9 +49,23 @@ const result = await build({
     // 流库内建的浏览器 nextTick 依赖定时器。导出它实际导入的调度对象，交给会话安装统一的微任务顺序。
     name: 'stream-scheduler',
     setup(builder) {
-      builder.onLoad({ filter: /[\\/]@jspm[\\/]core[\\/]nodelibs[\\/]browser[\\/]stream\.js$/ }, async ({ path }) => ({
-        contents: await readFile(path, 'utf8') + '\nexport { process as streamScheduler }\n',
-      }))
+      builder.onLoad({ filter: /[\\/]@jspm[\\/]core[\\/]nodelibs[\\/]browser[\\/]stream\.js$/ }, async ({ path }) => {
+        const contents = await readFile(path, 'utf8')
+        const pkg = JSON.parse(await readFile(join(path, '../../../package.json'), 'utf8'))
+        // readableBuffer 的原型访问器不可重定义。构建时将实际读队列和公开数组一起接入，避免维护两份缓存。
+        const queue = 'new BufferList()'
+        const getter = 'return (this || _global$2)._readableState && (this || _global$2)._readableState.buffer;'
+        if (pkg.name !== '@jspm/core' || pkg.version !== '2.1.0' ||
+            contents.split(queue).length !== 2 || contents.split(getter).length !== 2) {
+          throw Error('Unexpected stream buffer implementation')
+        }
+        const module = JSON.stringify(join(process.cwd(), 'src/readable-queue.js'))
+        return {
+          contents: 'import { ReadableQueue } from ' + module + '\n' +
+            contents.replace(queue, 'new ReadableQueue()').replace(getter, getter.slice(0, -1) + '.chunks;') +
+            '\nexport { process as streamScheduler }\n',
+        }
+      })
     },
   }],
   mainFields: ['module', 'main'],

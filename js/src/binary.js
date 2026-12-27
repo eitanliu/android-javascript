@@ -40,6 +40,16 @@ function unknownEncoding(value) {
   throw Object.assign(new TypeError('Unknown encoding: ' + label), { code: 'ERR_UNKNOWN_ENCODING' })
 }
 
+function byteIndex(value) {
+  const index = Math.trunc(value) || 0
+  if (index < 0) throw Object.assign(new RangeError('Index out of range'), { code: 'ERR_OUT_OF_RANGE' })
+  return index
+}
+
+function checkString(value) {
+  if (typeof value !== 'string') throw Object.assign(new TypeError('argument must be a string'), { code: 'ERR_INVALID_ARG_TYPE' })
+}
+
 // 每个未配对的代理码元都编码为一个替代字符，包括连续的高代理项。
 function utf8Length(text) {
   let length = text.length
@@ -153,6 +163,7 @@ export function installBuffer(api) {
   function FastBuffer(...args) {
     return Object.setPrototypeOf(new Uint8Array(...args), prototype)
   }
+  Object.defineProperty(FastBuffer, 'name', { value: 'FastBuffer' })
   FastBuffer.prototype = prototype
   Object.setPrototypeOf(FastBuffer, Uint8Array)
   Object.defineProperty(Buffer, Symbol.species, { configurable: true, get: () => FastBuffer })
@@ -359,7 +370,7 @@ export function installBuffer(api) {
     }
     if (!encoding) encoding = 'utf8'
     if (!Buffer.isEncoding(encoding)) unknownEncoding(encoding)
-    if (typeof text !== 'string') throw Object.assign(new TypeError('argument must be a string'), { code: 'ERR_INVALID_ARG_TYPE' })
+    checkString(text)
     if (!length) return 0
     if (/^utf-?8$/i.test(encoding)) {
       const target = new Uint8Array(this.buffer, this.byteOffset + offset, length)
@@ -425,28 +436,35 @@ export function installBuffer(api) {
   }
   for (const name of ['ascii', 'base64', 'base64url', 'hex', 'latin1', 'ucs2', 'utf8']) {
     prototype[name + 'Slice'] = function (start, end) {
-      return this.toString(name, start, end)
+      if (!this.length) return ''
+      start = byteIndex(start)
+      end = end === undefined ? this.length : byteIndex(end)
+      if (end <= start) return ''
+      if (end > this.length) throw Object.assign(new RangeError('Index out of range'), { code: 'ERR_OUT_OF_RANGE' })
+      return prototype.toString.call(this, name, start, end)
     }
+    // 直接字符串写入先检查原始数值。其余编码按整数下标定位，允许截断到剩余空间。
+    const strict = name === 'ascii' || name === 'latin1' || name === 'utf8'
     prototype[name + 'Write'] = function (text, offset, length) {
-      offset = offset === undefined ? 0 : +offset
-      length = length === undefined ? this.length - offset : +length
-      if (offset < 0 || length < 0 || offset + length > this.length) bounds()
+      if (strict) {
+        offset = offset === undefined ? 0 : Number(offset)
+        if (offset < 0 || offset > this.length) bounds('offset')
+        length = length === undefined ? this.length - offset : Number(length)
+        if (length < 0 || length > this.length - offset) bounds('length')
+        offset = byteIndex(offset)
+        length = byteIndex(length)
+      } else {
+        checkString(text)
+        offset = byteIndex(offset)
+        if (offset > this.length) bounds('offset')
+        const available = this.length - offset
+        length = length === undefined ? available : Math.min(byteIndex(length), available)
+      }
       return prototype.write.call(this, text, offset, length, name)
     }
   }
   installNumbers(prototype)
   installByteRanges(Buffer, maximum, unknownEncoding)
-  for (const order of ['BE', 'LE']) {
-    for (const type of ['Int', 'UInt']) {
-      const key = 'readBig' + type + '64' + order
-      const read = prototype[key]
-      prototype[key] = function (offset = 0) {
-        checkInteger(offset, 'offset', 0, this.length - 8, 'and')
-        return read.call(this, offset)
-      }
-    }
-    for (const op of ['read', 'write']) prototype[op + 'BigUint64' + order] = prototype[op + 'BigUInt64' + order]
-  }
   api.isAscii = value => view(value).every(byte => byte < 128)
   api.isUtf8 = value => {
     const data = view(value)

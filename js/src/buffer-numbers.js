@@ -1,4 +1,5 @@
 import { invalidArgumentType } from './platform-operations'
+import { inspect } from 'node-inspect-extracted'
 
 export function bounds(name) {
   const message = name ? '"' + name + '" is outside of buffer bounds' : 'Attempt to access memory outside buffer bounds'
@@ -6,8 +7,10 @@ export function bounds(name) {
 }
 
 export function outOfRange(name, constraint, value) {
-  const received = Number.isInteger(value) && Math.abs(value) > 0x100000000
-    ? String(value).replace(/\B(?=(\d{3})+(?!\d))/g, '_') : value
+  const large = typeof value === 'bigint' ? value > 0x100000000n || value < -0x100000000n
+    : Number.isInteger(value) && Math.abs(value) > 0x100000000
+  const received = large ? String(value).replace(/\B(?=(\d{3})+(?!\d))/g, '_') + (typeof value === 'bigint' ? 'n' : '')
+    : inspect(value)
   const message = 'The value of "' + name + '" is out of range. It must be ' + constraint + '. Received ' + received
   throw Object.assign(new RangeError(message), { code: 'ERR_OUT_OF_RANGE' })
 }
@@ -57,6 +60,31 @@ function readInteger(array, offset, width, signed, little) {
 }
 
 export function installNumbers(prototype) {
+  // 64 位写入先检查值，再检查偏移。拆成两个字避免 DataView 对字符串和布尔值的隐式 BigInt 转换。
+  for (const order of ['BE', 'LE']) {
+    const little = order === 'LE'
+    for (const signed of [true, false]) {
+      const suffix = (signed ? 'BigInt64' : 'BigUInt64') + order
+      const read = prototype['read' + suffix]
+      const min = signed ? -(2n ** 63n) : 0n
+      const max = signed ? 2n ** 63n - 1n : 2n ** 64n - 1n
+      prototype['read' + suffix] = function (offset = 0) {
+        checkOffset(this, offset, 8)
+        return read.call(this, offset)
+      }
+      prototype['write' + suffix] = function (value, offset = 0) {
+        if (value > max || value < min) {
+          outOfRange('value', signed ? '>= -(2n ** 63n) and < 2n ** 63n' : '>= 0n and < 2n ** 64n', value)
+        }
+        checkOffset(this, offset, 8)
+        const data = new DataView(this.buffer, this.byteOffset + offset, 8)
+        data.setUint32(little ? 0 : 4, Number(value & 0xffffffffn), little)
+        data.setUint32(little ? 4 : 0, Number(value >> 32n & 0xffffffffn), little)
+        return offset + 8
+      }
+    }
+    for (const op of ['read', 'write']) prototype[op + 'BigUint64' + order] = prototype[op + 'BigUInt64' + order]
+  }
   for (const signed of [true, false]) {
     for (const width of [0, 1, 2, 4]) {
       for (const order of width === 1 ? [''] : ['BE', 'LE']) {

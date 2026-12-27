@@ -103,14 +103,18 @@ Object.assign(ZlibBase.prototype, {
       kind = undefined
     }
     kind = range(kind, 'kind', 0, bounds[this._flushBoundIdx], this._defaultFullFlushFlag)
-    if (this.writableEnded) {
+    if (this.writableFinished) {
       if (callback) process.nextTick(callback)
+      return
+    }
+    if (this.writableEnded) {
+      if (callback) this.once('end', callback)
       return
     }
     return engines.get(this).flush(kind, callback)
   },
   close(callback) {
-    if (callback) this.once('close', callback)
+    if (callback) Stream.finished(this, callback)
     this.destroy()
   },
   _destroy(error, callback) {
@@ -154,7 +158,22 @@ inherit(Zlib, ZlibBase)
 Zlib.prototype.params = function params(level, strategy, callback) {
   range(level, 'level', -1, 9)
   range(strategy, 'strategy', 0, 4)
-  return engines.get(this).params(level, strategy, callback)
+  if (this._level === level && this._strategy === strategy) {
+    process.nextTick(callback)
+    return
+  }
+  // 等待已排队的写入以及 Z_SYNC_FLUSH 完成。Brotli 的同一操作码表示 FINISH。
+  this.flush(2, error => {
+    const engine = engines.get(this)
+    if (error || this.destroyed || !engine) {
+      if (callback) callback(error)
+      return
+    }
+    engine.params?.(level, strategy)
+    this._level = level
+    this._strategy = strategy
+    if (callback) callback()
+  })
 }
 
 function Brotli(options, definition) {
