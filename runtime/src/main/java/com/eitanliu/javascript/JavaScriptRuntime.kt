@@ -15,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,6 +59,18 @@ data class WorkerInspectorRequest(
 )
 
 /**
+ * 普通 Worker 打开独立目录前的请求。evaluate 为 true 时 entry 是脚本文本，否则是解析后的入口。
+ * name 和 arguments 来自脚本，不能单独用于确认身份。threadId 只在当前会话树中有效。
+ */
+data class WorkerFileRequest(
+    val threadId: Long,
+    val entry: String,
+    val evaluate: Boolean,
+    val name: String,
+    val arguments: List<String>,
+)
+
+/**
  * 选项按会话生效。timeoutMillis 为 0 时不设置执行时限，heapBytes 为 0 时由系统引擎选择堆大小。
  * 显式设置堆大小需要提供程序支持。处理器在后台协程执行，关闭会话时取消。
  * useNodeReleaseMetadata 仅供依赖 Node.js 发行信息的脚本使用。开启时读取随运行库打包的目标版本与发行字段。
@@ -65,6 +78,9 @@ data class WorkerInspectorRequest(
  * allowWorkerInspector 默认拒绝。宿主在后台逐个检查直接 Worker 的入口，返回 true 允许它在父会话中调试求值，
  * 可执行拥有父会话权限的代码。子线程不会直接继承这些权限。内部模块加载器、孙线程和脚本命令不参与授权。
  * 宿主回调抛错会使本次启动失败，线程退出或会话关闭时断开全部相关检查连接。
+ * workerFileAccess 在后台为根会话的直接 Worker 单独选择根目录，默认不继承父目录。返回 null 时保持原有隔离，
+ * 返回目录时使用其读写策略和独立的文件句柄，回调抛错会使该 Worker 启动失败。内部加载器与孙线程不参与授权。
+ * 终止 Worker 或关闭会话时回收其句柄。已经写入目录的数据会保留，不会向脚本暴露父会话的文件描述符。
  * noProcessWarnings 对应 Node 的 --no-warnings，只关闭警告的默认输出，仍交付 warning 事件。
  * experimentalStreamIter 默认关闭。开启后提供 stream/iter、zlib/iter 和文件句柄的批量流接口，文件权限与当前会话相同。
  * experimentalVmModules 默认关闭。开启后可用显式链接器在当前会话求值内存模块，不授予文件或网络访问。
@@ -124,6 +140,7 @@ data class SessionOptions(
     val experimentalEventSource: Boolean = false,
     val experimentalWebStorage: Boolean = false,
     val localStorageFile: File? = null,
+    val workerFileAccess: ((WorkerFileRequest) -> NodeDirectory?)? = null,
 ) {
     val usesMemoryFiles get() = memoryFileSystem || fileAccess is NodeStorage.MemoryDirectory ||
         fileMount != null || fileMounts.isNotEmpty()
@@ -232,7 +249,7 @@ class JavaScriptRuntime private constructor(
         authorize: (ChildProcessRequest) -> ScriptCommand?,
     ): ChildProcessAccess = ScriptProcessAccess(systemCommands, authorize) { createSession(it, true) }
 
-    /** Worker 共享本次导入的源码快照和运行库设置，各自使用新会话。不会继承宿主函数、文件、进程或网络授权。 */
+    /** Worker 共享本次导入的源码快照和运行库设置，各自使用新会话。宿主函数、文件、进程或网络授权不会自动继承。 */
     suspend fun openSession(options: SessionOptions = SessionOptions()): JavaScriptSession = createSession(options, false)
 
     private suspend fun createSession(
@@ -266,13 +283,18 @@ class JavaScriptRuntime private constructor(
         testFileIsolation: Boolean = true,
     ): JavaScriptSession {
         val inspectorPolicy = if (parent == null && !command) options.allowWorkerInspector else null
+        val filePolicy = if (parent == null && !command) options.workerFileAccess else null
         val workers = SessionWorkers(parent, inspectorPolicy) { pipe ->
+            val directory = if (filePolicy != null && !pipe.loader) {
+                runInterruptible(Dispatchers.IO) { filePolicy(pipe.fileRequest()) }
+            } else null
             val child = SessionOptions(
                 modules = options.modules,
+                fileAccess = directory,
                 onConsole = options.onConsole,
                 timeoutMillis = options.timeoutMillis,
                 heapBytes = options.heapBytes,
-                memoryFileSystem = options.usesMemoryFiles,
+                memoryFileSystem = directory == null && options.usesMemoryFiles,
                 useNodeReleaseMetadata = options.useNodeReleaseMetadata,
                 noProcessWarnings = options.noProcessWarnings,
                 experimentalStreamIter = options.experimentalStreamIter,

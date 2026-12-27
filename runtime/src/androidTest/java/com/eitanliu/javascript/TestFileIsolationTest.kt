@@ -36,6 +36,9 @@ class TestFileIsolationTest {
             noProcessWarnings = true,
             childProcessAccess = ChildProcessAccess { error("Unexpected process request") },
             allowWorkerInspector = { true },
+            workerFileAccess = { error("Unexpected Worker directory request") },
+            experimentalWebStorage = true,
+            localStorageFile = context.cacheDir.resolve("parent-only.db"),
             processAccess = ProcessAccess(resources = true),
             inspectorLoopbackPort = 0,
             pseudoTerminal = true,
@@ -54,6 +57,9 @@ class TestFileIsolationTest {
                 assertNull(options.webSocketAccess)
                 assertNull(options.childProcessAccess)
                 assertNull(options.allowWorkerInspector)
+                assertNull(options.workerFileAccess)
+                assertTrue(options.experimentalWebStorage)
+                assertNull(options.localStorageFile)
                 assertNull(options.inspectorLoopbackPort)
                 assertTrue(!options.pseudoTerminal && !options.processAccess.resources)
                 runtime.openSession(options)

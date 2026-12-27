@@ -39,6 +39,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLContext
 
 class NodeCompatibilityTest {
@@ -214,6 +215,28 @@ class NodeCompatibilityTest {
             if (mode == "app-current-identity") {
                 check(test.getValue("id").jsonPrimitive.content == "behavior/process-current-identity" && fixtures.isEmpty())
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { currentIdentity(runtime) }
+            }
+            if (mode == "worker-files") {
+                check(test.getValue("id").jsonPrimitive.content == "integration/worker-directory" && fixtures.isEmpty())
+                val entry = context.assets.open("system-only/worker-directory.cjs").bufferedReader().use { it.readText() }
+                val approved = AtomicBoolean()
+                val options = SessionOptions(
+                    fileAccess = FileAccess(directory, writable = true),
+                    workerFileAccess = { worker ->
+                        if (worker.evaluate && worker.threadId > 0 && worker.entry == entry &&
+                            worker.name == "file-peer" && worker.arguments == listOf("sample.bin") &&
+                            approved.compareAndSet(false, true)
+                        ) FileAccess(directory, writable = true) else null
+                    },
+                )
+                val value = withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {
+                    runtime.openSession(options).use { it.execute(test.getValue("source").jsonPrimitive.content) }
+                }
+                val record = Json.parseToJsonElement(value).jsonObject
+                if (record.getValue("status").jsonPrimitive.content == "pass") {
+                    check(approved.get() && directory.resolve("sample.bin").readText() == "父子")
+                }
+                return record
             }
             for (entry in fixtures) {
                 val file = directory.resolve(entry.jsonObject.getValue("path").jsonPrimitive.content).canonicalFile

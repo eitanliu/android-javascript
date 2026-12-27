@@ -32,6 +32,7 @@ import { tlsModeCases } from './tls-modes.mjs'
 import { webSocketModeCases } from './websocket-modes.mjs'
 import { webStorageCases } from './web-storage-cases.mjs'
 import { workerAddressCases } from './worker-address-cases.mjs'
+import { workerDirectoryCases } from './worker-directory-cases.mjs'
 import { vmModuleCases } from './vm-module-modes.mjs'
 import { NodeReferenceAdapter } from './node.mjs'
 import { mockModuleCases } from './mock-module-modes.mjs'
@@ -89,7 +90,7 @@ const selected = selectTests([
   ...httpLifecycleCases(), ...httpUpgradeCases(), ...http2FileCases(), ...webSocketModeCases(), ...tlsModeCases(), ...inspectorModeCases(),
   ...reviewCases(sourceDir), ...sourceCallCases(), ...sourceObjectCases(), ...secondaryMemberCases(),
   ...globalMemberCases(), ...instanceCases(), ...networkPerformanceCases(),
-  ...eventSourceCases(), ...webStorageCases(), ...localStorageCases(), ...workerAddressCases(),
+  ...eventSourceCases(), ...webStorageCases(), ...localStorageCases(), ...workerAddressCases(), ...workerDirectoryCases(),
   ...iterCases(), ...iterInstanceCases(), ...vmModuleCases(), ...mockModuleCases(),
   ...returnedObjectCases(), ...streamEventCases(),
   ...engineBoundaryCases(), ...promiseBoundaryCases(), ...platformBoundaryCases(),

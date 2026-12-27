@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -163,6 +164,7 @@ class SessionWorkers(
         options: JsonObject,
         buffers: List<ByteArray>,
         allowInspector: Boolean,
+        val loader: Boolean = false,
     ) {
         val links = mutableSetOf<String>()
         val threadId = options.getValue("threadId").jsonPrimitive.long
@@ -179,6 +181,15 @@ class SessionWorkers(
         // 仅在子会话请求读取后交付输入块，独立于 parentPort 消息。关闭会唤醒挂起的写入。
         val stdin = Channel<Packet>(Channel.RENDEZVOUS)
         lateinit var job: Job
+
+        /** 请求字段只取自已提交的启动快照。是否为内部加载器由宿主收到的操作类型决定。 */
+        fun fileRequest() = WorkerFileRequest(
+            threadId = threadId,
+            entry = startup.getValue("entry").jsonPrimitive.content,
+            evaluate = startup.getValue("evaluate").jsonPrimitive.boolean,
+            name = startup.getValue("name").jsonPrimitive.content,
+            arguments = startup.getValue("argv").jsonArray.map { it.jsonPrimitive.content },
+        )
 
         fun emit(event: String, data: JsonElement = JsonNull, buffers: List<ByteArray> = emptyList()) {
             val value = buildJsonObject {
@@ -243,7 +254,10 @@ class SessionWorkers(
                         environment = it
                     }
                 } else null
-                val pipe = Pipe(memory, routes, shared, options, buffers, allowInspector)
+                val pipe = Pipe(
+                    memory, routes, shared, options, buffers, allowInspector,
+                    loader = args.first().jsonPrimitive.content == "startLoader",
+                )
                 children[id] = pipe
                 var status = 1
                 pipe.job = scope.launch {
@@ -251,13 +265,15 @@ class SessionWorkers(
                         val open = openSession ?: throw CancellationException("Session closed")
                         open(pipe).use { worker ->
                             pipe.emit("online")
-                            status = worker.evaluate("startWorker()").toInt()
+                            status = try {
+                                worker.evaluate("startWorker()").toInt()
+                            } catch (exit: JavaScriptExitException) {
+                                exit.exitCode
+                            }
                         }
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: JavaScriptExitException) {
-                        status = error.exitCode
                     } catch (error: Exception) {
+                        // 宿主策略抛出的异常属于启动失败。只有实际取消 Worker 任务时才省略错误通知。
+                        currentCoroutineContext().ensureActive()
                         pipe.emit("error", JsonPrimitive(error.message ?: "Worker failed"))
                     }
                 }
