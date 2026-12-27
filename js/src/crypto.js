@@ -15,6 +15,7 @@ import { rsaSignature } from './rsa'
 import { CryptoKey, webKeyMethods } from './web-keys'
 import { installWebCrypto } from './web-crypto-types'
 import { constructorNames } from './properties'
+import { macType } from './provider-mac'
 import { keyBytes, keyMethods, KeyObject, Sign, Verify } from './keys'
 import { X509Certificate } from './certificates'
 import { dhMethods } from './dh'
@@ -154,11 +155,7 @@ function deprecatedConstructor(Type, code) {
   return deprecated
 }
 
-class Mac extends Hmac {
-  final(encoding) {
-    return this.digest(encoding)
-  }
-}
+const Mac = macType(LazyTransform, Hmac, KeyObject)
 
 function deriveScrypt(async, password, salt, length, options = {}) {
   const params = {
@@ -516,8 +513,7 @@ export async function cryptoModule(request) {
     createHmac: (name, key, options) => new Hmac(name, key, options),
     getMacs: () => ['hmac'],
     createMac(name, key, options) {
-      if (name.toLowerCase() !== 'hmac') throw new Error('Unsupported MAC')
-      return new Mac(options.digest, key, options)
+      return new Mac(name, key, options)
     },
     hkdfSync: (name, key, salt, info, length) =>
       hkdf(hashFor(name), keyBytes(key), bytes(salt), bytes(info), length).buffer,

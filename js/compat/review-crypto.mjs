@@ -12,15 +12,17 @@ const constructors = {
 }
 const names = Object.keys(constructors)
 
-function scenario(name, routine, input, checks) {
+function scenario(name, routine, input, checks, sourceVerificationTypes) {
   const id = 'behavior/crypto-' + name
   const verificationTypes = {}
   for (const [type, fields] of Object.entries(checks)) {
     for (const field of fields) verificationTypes['node:crypto.' + field] = type
   }
-  const apis = Object.keys(verificationTypes)
+  const verifiedApis = Object.keys(verificationTypes)
+  const apis = sourceVerificationTypes ? [...verifiedApis, ...Object.keys(sourceVerificationTypes)] : verifiedApis
   return {
-    id, filename: id + '.cjs', category: 'behavior', modules: ['node:crypto'], apis, verifiedApis: apis,
+    id, filename: id + '.cjs', category: 'behavior', modules: ['node:crypto'], apis, verifiedApis,
+    ...(sourceVerificationTypes && { sourceVerificationTypes }),
     verificationTypes, source: 'return await (' + routine.toString() + ')(require, ' + JSON.stringify(input) + ')',
   }
 }
@@ -35,6 +37,12 @@ function capabilities(require, constants) {
   // 只读取标准命名组的公开参数，不生成交换密钥或执行共享秘密计算。
   const group = api.createDiffieHellmanGroup('modp14')
   assert.ok(group instanceof api.DiffieHellmanGroup)
+  const explicit = api.createDiffieHellman(group.getPrime(), group.getGenerator())
+  assert.ok(explicit instanceof api.DiffieHellman)
+  for (const instance of [group, explicit]) {
+    assert.equal(Object.hasOwn(instance, 'verifyError'), true)
+    assert.equal(instance.verifyError, 0)
+  }
   assert.deepEqual(group.getGenerator(), api.getDiffieHellman('modp14').getGenerator())
   assert.ok(api.getMacs().includes('hmac'))
   assert.equal(api.getFips(), 0)
@@ -60,7 +68,54 @@ function capabilityCase() {
       'secureHeapUsed', 'createMac', 'createHmac'],
     getter: ['fips'],
     value: ['constants', ...Object.keys(constants).map(k => 'constants.' + k)],
+  }, {
+    'node:crypto.DiffieHellman.prototype.verifyError': 'value',
+    'node:crypto.DiffieHellmanGroup.prototype.verifyError': 'value',
   })
+}
+
+// 接收者只通过公开工厂取得。使用同一份固定本地数据比较已有 HMAC 接口和转换流的结果。
+async function macLifecycle(require) {
+  const assert = require('node:assert/strict')
+  const api = require('node:crypto')
+  const { once } = require('node:events')
+  const { Transform } = require('node:stream')
+  const key = Buffer.from('local-contract')
+  const options = { digest: 'sha256' }
+  const expected = api.createHmac('sha256', key).update('example').digest()
+  const mac = api.createMac('HMAC', api.createSecretKey(key), options)
+  assert.equal(mac.constructor.name, 'Mac')
+  assert.equal(mac.constructor.length, 3)
+  assert.ok(mac instanceof Transform)
+  assert.equal(mac instanceof api.Hmac, false)
+  assert.equal(typeof mac.digest, 'undefined')
+  assert.equal(mac.update('exam'), mac)
+  const view = Buffer.from('-ple-')
+  assert.equal(mac.update(new DataView(view.buffer, view.byteOffset + 1, 3)), mac)
+  assert.throws(() => mac.final('bad-format'), { code: 'ERR_INVALID_ARG_VALUE' })
+  assert.equal(mac.final('hex'), expected.toString('hex'))
+  for (const fn of [() => mac.update(''), () => mac.final()]) {
+    assert.throws(fn, { name: 'Error', code: 'ERR_CRYPTO_MAC_FINALIZED', message: 'MAC already finalized' })
+  }
+  const stream = api.createMac('hmac', key, options)
+  const output = []
+  stream.on('data', part => output.push(part))
+  const ended = once(stream, 'end')
+  stream.write('exam')
+  stream.end(Buffer.from('ple'))
+  await ended
+  assert.deepEqual(Buffer.concat(output), expected)
+  assert.throws(() => stream.final(), { code: 'ERR_CRYPTO_MAC_FINALIZED' })
+  const empty = api.createMac('hmac', key, options)
+  assert.throws(() => empty.update(new ArrayBuffer(2)), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.throws(() => empty.update('f', 'hex'), { code: 'ERR_INVALID_ARG_VALUE' })
+  assert.throws(() => api.createMac('hmac', 'key', options), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.throws(() => api.createMac('hmac', key), { code: 'ERR_INVALID_ARG_VALUE' })
+  assert.throws(() => api.createMac('hmac', key, { digest: 3 }), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.throws(() => api.createMac('hmac', key, { ...options, outputLength: -1 }), { code: 'ERR_OUT_OF_RANGE' })
+  assert.throws(() => api.createMac('hmac', key, { ...options, iv: key }), { code: 'ERR_INVALID_ARG_VALUE' })
+  assert.throws(() => api.createMac('not-a-mac', key), { code: 'ERR_CRYPTO_INVALID_MAC' })
+  return 'ok'
 }
 
 async function signing(require) {
@@ -75,6 +130,8 @@ async function signing(require) {
     })
   })
   const imported = api.createPublicKey({ key: publicKey.export({ format: 'jwk' }), format: 'jwk' })
+  assert.equal(imported.asymmetricKeyType, 'ec')
+  assert.equal(imported.asymmetricKeyDetails.namedCurve, 'prime256v1')
   assert.equal(imported.equals(publicKey), true)
   const local = api.createPrivateKey({ key: privateKey.export({ format: 'jwk' }), format: 'jwk' })
   assert.ok(local.equals(privateKey))
@@ -302,10 +359,19 @@ export function cryptoReviewCases(sourceDir) {
       call: ['Sign.fromWeb', 'Sign.toWeb', 'Verify.fromWeb', 'Verify.toWeb'],
     }),
     capabilityCase(),
+    scenario('mac-lifecycle', macLifecycle, {}, { call: ['createMac', 'createHmac', 'createSecretKey'] }, {
+      'node:crypto.Mac': 'factory',
+      'node:crypto.Mac.prototype.update': 'call',
+      'node:crypto.Mac.prototype.final': 'call',
+    }),
     scenario('signatures', signing, {}, {
       call: ['generateKeyPair', 'createPublicKey', 'createPrivateKey', 'X509Certificate.prototype.checkPrivateKey',
         'createSign', 'createVerify', 'Sign.prototype.update',
         'Sign.prototype.sign', 'Verify.prototype.update', 'Verify.prototype.verify', 'KeyObject.prototype.equals'],
+    }, {
+      'node:crypto.KeyObject.prototype.export': 'call',
+      'node:crypto.KeyObject.prototype.asymmetricKeyType': 'value',
+      'node:crypto.KeyObject.prototype.asymmetricKeyDetails': 'value',
     }),
     scenario('random-sources', randomSources, {}, {
       call: ['randomBytes', 'pseudoRandomBytes', 'prng', 'rng', 'randomInt', 'randomUUID', 'generatePrime',
@@ -321,6 +387,8 @@ export function cryptoReviewCases(sourceDir) {
       getter: ['KeyObject.prototype.type'],
       value: ['KeyObject.prototype[Symbol.toStringTag]'],
       error: ['KeyObject'],
+    }, {
+      'node:crypto.KeyObject.prototype.symmetricKeySize': 'value',
     }),
     x509Case(),
     ...(sourceDir ? [publicRequestCase(sourceDir)] : []),
