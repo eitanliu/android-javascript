@@ -13,8 +13,10 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -501,7 +503,7 @@ private fun Editor(
                             },
                         ) { Text(stringResource(kind.title)) }
                     }
-                    WorkspaceButton(enabled = !running, modifier = Modifier.weight(1.25f))
+                    WorkspaceButton(enabled = !running)
                 }
             }
             if (example.tab == Example.PiAi) {
@@ -514,24 +516,24 @@ private fun Editor(
                         focus.clearFocus()
                         onSelect(it)
                     }
-                    OutlinedButton(enabled = !running && piReady, onClick = {
-                        focus.clearFocus()
-                        onChat()
-                    }) {
+                    OutlinedButton(
+                        enabled = !running && piReady,
+                        colors = ButtonDefaults.outlinedButtonColors().let { it.copy(disabledContentColor = it.contentColor) },
+                        border = ButtonDefaults.outlinedButtonBorder(enabled = true),
+                        onClick = {
+                            focus.clearFocus()
+                            onChat()
+                        },
+                    ) {
                         Text(stringResource(if (example == Example.PiAi) R.string.pi_online else R.string.pi_durable_chat))
                     }
-                    ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, enabled = !running && piReady) {
+                    ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, enabled = piReady, running = running) {
                         focus.clearFocus()
                         onPiSettings()
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(example.hint), Modifier.weight(1f), style = type.bodyMedium, color = colors.onSurfaceVariant)
-                if (example.tab == Example.PiAi) {
-                    PiStorageMenu(piStorage, enabled = !running && piReady, onSelect = onStorage)
-                }
-            }
+            Text(stringResource(example.hint), style = type.bodyMedium, color = colors.onSurfaceVariant)
             if (example == Example.Dom) {
                 OutlinedTextField(
                     value = pageUrl,
@@ -554,11 +556,15 @@ private fun Editor(
                     maxLines = 13,
                 )
             }
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
+                if (example.tab == Example.PiAi) {
+                    PiStorageMenu(piStorage, enabled = !running && piReady, onSelect = onStorage)
+                    Spacer(Modifier.weight(1f))
+                }
                 TextButton(enabled = !running, colors = actionColors, onClick = onReset) {
                     Text(stringResource(R.string.reset))
                 }
@@ -634,6 +640,8 @@ private fun PiExamples(
         OutlinedButton(
             modifier = Modifier.fillMaxWidth(),
             enabled = enabled,
+            colors = ButtonDefaults.outlinedButtonColors().let { it.copy(disabledContentColor = it.contentColor) },
+            border = ButtonDefaults.outlinedButtonBorder(enabled = true),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             onClick = { expanded = true },
         ) {

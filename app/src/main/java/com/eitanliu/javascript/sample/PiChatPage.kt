@@ -17,6 +17,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -273,7 +274,8 @@ fun PiChatPage(
                     ActionIconButton(
                         R.drawable.ic_new_chat,
                         R.string.pi_new,
-                        enabled = available && !running && state.lines.isNotEmpty(),
+                        enabled = available && state.lines.isNotEmpty(),
+                        running = running,
                         onClick = {
                             val task = scope.launch(start = CoroutineStart.LAZY) {
                                 try {
@@ -291,7 +293,7 @@ fun PiChatPage(
                             task.start()
                         },
                     )
-                    ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, enabled = available && !running, onClick = onSettings)
+                    ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, enabled = available, running = running, onClick = onSettings)
                 }
             }
             if (ready && !wide) {
@@ -379,13 +381,17 @@ fun PiChatPage(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Checkbox(checked = state.useTool, enabled = !running, onCheckedChange = null)
+                        Checkbox(checked = state.useTool, onCheckedChange = null)
                         Text(stringResource(if (state.durable) R.string.pi_code_mode else R.string.pi_use_tool), style = type.labelLarge)
                     }
-                    TextButton(enabled = !running, onClick = {
-                        state.useTool = true
-                        state.prompt = resources.getString(if (state.durable) R.string.pi_code_prompt else R.string.pi_tool_prompt)
-                    }) { Text(stringResource(R.string.pi_tool_example)) }
+                    TextButton(
+                        enabled = !running,
+                        colors = ButtonDefaults.textButtonColors().let { it.copy(disabledContentColor = it.contentColor) },
+                        onClick = {
+                            state.useTool = true
+                            state.prompt = resources.getString(if (state.durable) R.string.pi_code_prompt else R.string.pi_tool_prompt)
+                        },
+                    ) { Text(stringResource(R.string.pi_tool_example)) }
                     FilledIconButton(
                         enabled = running || available && state.prompt.isNotBlank(),
                         onClick = { if (running) state.task?.cancel() else send() },

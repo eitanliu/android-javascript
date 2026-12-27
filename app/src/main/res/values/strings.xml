@@ -54,8 +54,6 @@
     <string name="pi_memory">内存</string>
     <string name="pi_disk_hint">重启后继续原会话</string>
     <string name="pi_memory_hint">临时会话，不覆盖磁盘记录</string>
-    <string name="pi_storage_note">三个 Pi 入口共用。切换会丢弃临时会话，连接和工作目录不变。</string>
-    <string name="pi_storage_roam_note">切换会重启 Roam，丢弃临时会话。共用连接和工作目录不变。</string>
     <string name="roam_starting">正在启动本机服务并加载插件…</string>
     <string name="roam_opening">正在打开本机网页…</string>
     <string name="roam_retry">重新启动</string>

@@ -2,7 +2,6 @@ package com.eitanliu.javascript.sample
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -29,7 +28,6 @@ private val PiStorage.title get() = if (this == PiStorage.Disk) R.string.pi_disk
 fun PiStorageMenu(
     storage: PiStorage,
     enabled: Boolean,
-    roam: Boolean = false,
     onSelect: (PiStorage) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -66,12 +64,6 @@ fun PiStorageMenu(
                     },
                 )
             }
-            Text(
-                stringResource(if (roam) R.string.pi_storage_roam_note else R.string.pi_storage_note),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                style = type.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
         }
     }
 }

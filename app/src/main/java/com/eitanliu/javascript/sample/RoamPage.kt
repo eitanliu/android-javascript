@@ -129,7 +129,7 @@ private fun RoamContent(
             Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ActionIconButton(R.drawable.ic_arrow_back, R.string.console_back, onClick = onBack)
                 Text(stringResource(R.string.pi_roam), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                PiStorageMenu(storage, enabled, roam = true, onSelect = onStorage)
+                PiStorageMenu(storage, enabled, onSelect = onStorage)
                 ActionIconButton(R.drawable.ic_settings, R.string.pi_settings, enabled = enabled, onClick = onSettings)
             }
             if (web != null) {
