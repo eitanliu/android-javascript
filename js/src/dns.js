@@ -1,6 +1,7 @@
 import packet from 'dns-packet'
 import ipaddr from 'ipaddr.js'
-import { isIP } from './addresses'
+import { addressText, isIP } from './addresses'
+import { beginTiming } from './diagnostics'
 import { inspect } from 'node-inspect-extracted'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames, customPromisifyArgs } from './properties'
@@ -100,6 +101,18 @@ function validatePort(value) {
   }
 }
 
+// 系统端口只返回反查主机名。常用 TCP 服务采用标准名称，未覆盖的端口保留十进制数字。
+const services = {
+  7: 'echo', 9: 'discard', 20: 'ftp-data', 21: 'ftp', 22: 'ssh', 23: 'telnet', 25: 'smtp',
+  53: 'domain', 80: 'http', 110: 'pop3', 143: 'imap', 389: 'ldap', 443: 'https', 587: 'submission',
+  636: 'ldaps', 993: 'imaps', 995: 'pop3s', 3306: 'mysql', 5432: 'postgresql', 8080: 'http-alt',
+}
+
+function lookupFailure(error, host, syscall) {
+  if (error.code === 'ENOTFOUND' || error.message === 'ENOTFOUND') throw dnsError('ENOTFOUND', host, syscall)
+  throw error
+}
+
 function resolverValue(value, name, min, max) {
   if (typeof value !== 'number') invalidArgumentType('options.' + name, 'of type number', value)
   if (!Number.isInteger(value) || value < min || value > max) {
@@ -164,19 +177,43 @@ export function dnsModules(request, servers) {
     if (verbatim != null && typeof verbatim !== 'boolean') invalidArgumentType('options.verbatim', 'of type boolean', verbatim)
     const selected = options?.order ?? (verbatim == null ? order : verbatim ? 'verbatim' : 'ipv4first')
     oneOf('options.order', selected, orders)
-    return { family, all, selected }
+    return { __proto__: null, family, all, selected, hints: hints ?? 0, callbackMode }
   }
-  function lookupResult(host, { family, all, selected }) {
+  function lookupResult(host, options, measured = true) {
+    const { family, all, selected, hints } = options
     if (!host) return all ? [] : { address: null, family: family === 6 ? 6 : 4 }
     const literal = isIP(host)
     if (literal) {
       const item = { address: host, family: literal }
       return all ? [item] : item
     }
-    return request('socket', ['lookup', host, family]).promise.then(values => {
+    // 只向宿主查询一次原名称。V4MAPPED 仅用于 IPv6 查询，ALL 决定有原生 IPv6 时是否保留映射项。
+    const mapped = family === 6 && (hints & V4MAPPED) !== 0
+    const complete = measured ? beginTiming('dns', 'lookup') : undefined
+    return request('socket', ['lookup', host, mapped ? 0 : family]).promise.then(values => {
+      // Android 的 InetAddress 可能返回展开的 IPv6 文本。字面量在上面直接返回，不重写调用方的拼写。
+      for (const item of values) {
+        if (item.family === 6 && !item.address.includes('%')) item.address = addressText(item.address)
+      }
+      if (mapped) {
+        const native = values.filter(item => item.family === 6)
+        values = native.length && !(hints & ALL) ? native : values.map(item => item.family === 4
+          ? { address: '::ffff:' + item.address, family: 6 }
+          : item)
+      }
+      if (!values.length) throw dnsError('ENOTFOUND', host, 'getaddrinfo')
       if (selected !== 'verbatim') values.sort((a, b) => selected === 'ipv4first' ? a.family - b.family : b.family - a.family)
+      if (complete) {
+        const detail = {
+          hostname: host, family, hints, verbatim: selected === 'verbatim', order: selected,
+          addresses: all ? values : values.map(item => item.address),
+        }
+        // 仅在这次查询自己的选项副本上延迟报告。回调执行完才投递，失败时不生成成功计时。
+        if (options.callbackMode) options.finish = () => complete(detail)
+        else complete(detail)
+      }
       return all ? values : values[0]
-    })
+    }, error => lookupFailure(error, host, 'getaddrinfo'))
   }
   function lookup(host, options) {
     if (host) validateName('hostname', host)
@@ -271,7 +308,8 @@ export function dnsModules(request, servers) {
             break
           } catch (error) {
             if (!source && server === null && error.message === 'ENOTSUP' && (type === 'A' || type === 'AAAA') && !ttl) {
-              return (await lookup(host, { family: type === 'A' ? 4 : 6, all: true })).map(item => item.address)
+              const options = lookupOptions({ family: type === 'A' ? 4 : 6, all: true }, false)
+              return (await lookupResult(host, options, false)).map(item => item.address)
             }
             if (index + 1 < attempts && ['ESERVFAIL', 'ETIMEOUT', 'ECONNREFUSED'].includes(error.message)) continue
             if (/^E[A-Z]+$/.test(error.message)) throw dnsError(error.message, host, queryName(type))
@@ -307,9 +345,15 @@ export function dnsModules(request, servers) {
       if (callback) throw error
       return Promise.reject(error)
     }
+    const complete = beginTiming('dns', queryName(type))
     const pending = query(resolver, type, host, ttl)
-    if (!callback) return pending
-    pending.then(result => callback(null, result), callback)
+    if (!callback && !complete) return pending
+    const completed = pending.then(result => {
+      callback?.(null, result)
+      complete?.({ host, ttl, result })
+      return result
+    }, callback)
+    if (!callback) return completed
     return {}
   }
 
@@ -359,14 +403,19 @@ export function dnsModules(request, servers) {
     validatePort(port)
   }
   async function service(ip, port) {
-    const hostname = await request('socket', ['reverse', ip]).promise
-    const services = { 22: 'ssh', 25: 'smtp', 53: 'domain', 80: 'http', 443: 'https' }
+    const hostname = await request('socket', ['reverse', ip]).promise.catch(error => lookupFailure(error, ip, 'getnameinfo'))
     return { hostname, service: services[port] ?? String(port) }
   }
   function lookupService(ip, port) {
     if (arguments.length !== 2) fail('ERR_MISSING_ARGS', 'The "address" and "port" arguments must be specified')
     validateService(ip, port)
-    return service(ip, +port)
+    const complete = beginTiming('dns', 'lookupService')
+    const pending = service(ip, +port)
+    if (!complete) return pending
+    return pending.then(result => {
+      complete({ host: ip, port: +port, ...result })
+      return result
+    })
   }
   const promises = {
     ...routing, lookup, lookupService, Resolver: PromiseResolver,
@@ -396,7 +445,11 @@ export function dnsModules(request, servers) {
       if (arguments.length !== 3) fail('ERR_MISSING_ARGS', 'The "address", "port", and "callback" arguments must be specified')
       validateService(ip, port)
       validateCallback(callback)
-      service(ip, +port).then(result => callback(null, result.hostname, result.service), callback)
+      const complete = beginTiming('dns', 'lookupService')
+      service(ip, +port).then(result => {
+        callback(null, result.hostname, result.service)
+        complete?.({ host: ip, port: +port, ...result })
+      }, callback)
       return {}
     },
     lookup: function lookup(host, options, callback) {
@@ -409,10 +462,12 @@ export function dnsModules(request, servers) {
         validateCallback(options)
       }
       validateCallback(callback)
-      const result = lookupResult(host, lookupOptions(options, true))
+      const selected = lookupOptions(options, true)
+      const result = lookupResult(host, selected)
       const done = result => {
         if (Array.isArray(result)) callback(null, result)
         else callback(null, result.address, result.family)
+        selected.finish?.()
       }
       if (!host || isIP(host)) process.nextTick(done, result)
       else result.then(done, callback)

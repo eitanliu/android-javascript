@@ -122,14 +122,16 @@ function extractFields(item) {
 
 export class FrameDecoder {
   #callback
+  #onFrame
   #preface
   #header = Buffer.allocUnsafe(9)
   #filled = 0
   #item
   #pending
 
-  constructor(callback, { preface = false, maxFrameSize = 16384 } = {}) {
+  constructor(callback, { preface = false, maxFrameSize = 16384, onFrame } = {}) {
     this.#callback = callback
+    this.#onFrame = onFrame
     this.#preface = preface ? 0 : PREFACE.length
     this.maxFrameSize = maxFrameSize
   }
@@ -155,6 +157,7 @@ export class FrameDecoder {
     this.#item = undefined
     this.#filled = 0
     extractFields(item)
+    this.#onFrame?.()
     if (item.type === FRAME.CONTINUATION) {
       const { item: first, fragments } = this.#pending
       if (item.payload.length) fragments.push(item.payload)

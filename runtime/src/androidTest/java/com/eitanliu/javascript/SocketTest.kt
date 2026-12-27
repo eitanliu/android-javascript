@@ -21,9 +21,11 @@ import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.net.ssl.SSLContext
@@ -457,6 +459,111 @@ class SocketTest {
         }
     }
 
+    // 自定义解析必须同时通过主机、地址和实际服务名授权，尝试监听器内关闭时不得发起 TCP 连接。
+    @Test
+    fun customLookupAndCancellationRespectEndpoints() = runBlocking {
+        ServerSocket(0, 1, local).use { server ->
+            val host = SocketEndpoint("localhost", server.localPort, Transport.TCP)
+            val ip = host.copy(host = "127.0.0.1")
+            val access = SocketAccess(
+                endpoints = setOf(host, ip, host.copy(transport = Transport.TLS), ip.copy(transport = Transport.TLS)),
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                    val result = session.execute(
+                        """
+                        const assert = require('node:assert/strict')
+                        const port = ${server.localPort}
+                        const check = (module, host, addresses, cancel) => new Promise((resolve, reject) => {
+                          const events = []
+                          const socket = require(module).connect({
+                            port, host, autoSelectFamily: true,
+                            lookup(name, settings, done) {
+                              assert.equal(settings.all, true)
+                              assert.equal(settings.hints, require('node:dns').ADDRCONFIG)
+                              process.nextTick(done, null, addresses.map(address => ({
+                                address, family: require('node:net').isIP(address)
+                              })))
+                            }
+                          })
+                          socket.on('connectionAttempt', () => {
+                            events.push('attempt')
+                            if (cancel) socket.destroy()
+                          })
+                          socket.on('connect', () => {
+                            socket.destroy()
+                            reject(Error('Unexpected connection'))
+                          })
+                          socket.on('error', error => events.push(error.code))
+                          socket.on('close', failed => resolve([...events, failed]))
+                        })
+                        const only = ['127.0.0.1']
+                        assert.deepEqual(await check('net', 'denied.invalid', only), ['EACCES', true])
+                        assert.deepEqual(await check('net', 'localhost', [...only, '::1']), ['EACCES', true])
+                        assert.deepEqual(await check('tls', 'localhost', only), ['EACCES', true])
+                        assert.deepEqual(await check('net', 'localhost', only, true), ['attempt', false])
+                        'ok'
+                        """.trimIndent(),
+                    )
+                    assertEquals("ok", result)
+                }
+            }
+            server.soTimeout = 250
+            try {
+                server.accept().use { error("Connection accepted after denial or cancellation") }
+            } catch (_: SocketTimeoutException) {
+                // 没有连接到达监听端口。
+            }
+        }
+    }
+
+    // 首个地址已建立 TCP 后对端中断 TLS，保留握手错误，不能再尝试下一个地址。
+    @Test
+    fun handshakeFailureIsNotAnAddressFailure() = runBlocking {
+        ServerSocket(0, 1, local).use { server ->
+            server.soTimeout = 5000
+            Socket().use { reserved ->
+                reserved.bind(InetSocketAddress("::1", server.localPort))
+                val addresses = listOf("127.0.0.1", "::1").map { SocketEndpoint(it, server.localPort, Transport.TLS) }
+                val access = SocketAccess(
+                    endpoints = addresses.toSet() + SocketEndpoint("localhost", server.localPort, Transport.TLS),
+                    tlsServerNames = addresses.associateWith { setOf("localhost") },
+                )
+                val peer = async(Dispatchers.IO) {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        assertTrue(socket.getInputStream().read() >= 0)
+                    }
+                }
+                JavaScriptRuntime.connect(context).use { runtime ->
+                    runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                        val result = session.execute(
+                            """
+                            const net = require('node:net')
+                            const trace = []
+                            const socket = require('node:tls').connect({
+                              host: 'localhost', port: ${server.localPort}, autoSelectFamily: true,
+                              lookup(name, options, done) {
+                                process.nextTick(done, null, ['127.0.0.1', '::1'].map(address => ({
+                                  address, family: net.isIP(address)
+                                })))
+                              }
+                            })
+                            socket.on('connectionAttempt', address => trace.push(address))
+                            socket.on('connectionAttemptFailed', () => trace.push('failed'))
+                            socket.on('error', error => trace.push(error instanceof AggregateError ? 'aggregate' : 'tls'))
+                            await new Promise(resolve => socket.on('close', resolve))
+                            trace
+                            """.trimIndent(),
+                        )
+                        assertEquals("""["127.0.0.1","tls"]""", result)
+                    }
+                }
+                peer.await()
+            }
+        }
+    }
+
     // 只允许指定名字的查询和指定端口的 TCP，拒绝复用授权改连 TLS。
     @Test
     fun authorizedTcpAndDns() = runBlocking {
@@ -480,6 +587,17 @@ class SocketTest {
                         """
                         const dns = require('dns/promises')
                         const address = await dns.lookup('localhost', { family: 4 })
+                        const assert = require('node:assert/strict')
+                        const { V4MAPPED, ALL } = require('node:dns')
+                        const values = await dns.lookup('localhost', { all: true })
+                        const native = values.filter(item => item.family === 6).map(item => item.address)
+                        const mapped = values.filter(item => item.family === 4).map(item => '::ffff:' + item.address)
+                        for (const hints of [V4MAPPED, V4MAPPED | ALL]) {
+                          const result = await dns.lookup('localhost', { family: 6, all: true, hints })
+                          const expected = hints & ALL ? native.concat(mapped) : native.length ? native : mapped
+                          assert.ok(result.every(item => item.family === 6))
+                          assert.deepEqual(result.map(item => item.address).sort(), expected.sort())
+                        }
                         const denied = await dns.lookup('other.invalid').catch(e => e.message)
                         const deniedTls = await new Promise(resolve => {
                           const client = require('tls').connect(${server.localPort}, '127.0.0.1')

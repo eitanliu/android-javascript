@@ -1,6 +1,7 @@
 import EventEmitter from './events'
 import { inspect } from 'node-inspect-extracted'
 import { sessionBuiltin } from './bindings'
+import { beginTiming } from './diagnostics'
 import { addAbortListener } from './event-target'
 import { enumerableMethods } from './server'
 import { constructorNames } from './properties'
@@ -779,6 +780,10 @@ export function httpClients(hostRequest, secureServer) {
 
     async _dispatch() {
       try {
+        const endTiming = beginTiming('http', 'HttpClient')
+        const req = endTiming && {
+          method: this.method, url: this.protocol + '//' + this.#url.host + this.path, headers: this.getHeaders(),
+        }
         const { response, head, event } = await this.#send()
         if (this.destroyed) {
           response.destroy()
@@ -812,6 +817,9 @@ export function httpClients(hostRequest, secureServer) {
           this.destroy()
           return
         }
+        endTiming?.({
+          req, res: { statusCode: response.statusCode, statusMessage: response.statusMessage, headers: response.headers },
+        })
         response.req = this
         this.res = response
         this.#activity()

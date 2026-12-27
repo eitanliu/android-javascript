@@ -2,12 +2,15 @@ package com.eitanliu.javascript
 
 import android.content.Context
 import android.jsruntime.platform.SessionTerminal
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.util.Base64
 import androidx.javascriptengine.JavaScriptIsolate
 import androidx.javascriptengine.JavaScriptSandbox
 import androidx.javascriptengine.Message
 import androidx.javascriptengine.MessagePort
 import androidx.javascriptengine.TerminationInfo
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,6 +38,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.net.BindException
 import java.net.ConnectException
+import java.net.Inet4Address
 import java.net.NoRouteToHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -57,6 +61,7 @@ class HostBridge(
     private val dispatcher = Dispatchers.Default.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val jobs = mutableMapOf<Long, Job>()
+    private val attempts = mutableMapOf<Long, CompletableDeferred<Unit>>()
     private val binaryFiles = (options.modules as? NodeProject.Sources)?.let { modules ->
         require(modules.resourceFiles.keys.none { it in modules.wasmFiles }) { "Duplicate project resource" }
         modules.wasmFiles + modules.resourceFiles
@@ -164,6 +169,10 @@ class HostBridge(
         val method = request.getValue("method").jsonPrimitive.content
         require((request["binary"]?.jsonPrimitive?.int ?: 0) == buffers.size)
         require(buffers.isEmpty() || method == "worker")
+        if (method == "confirmSocket") {
+            attempts.remove(id)?.complete(Unit)
+            return
+        }
         if (method == "cancel") {
             jobs.remove(id)?.cancel()
             // 响应头可能已发出，脚本此时还没有拿到响应体编号。
@@ -244,7 +253,8 @@ class HostBridge(
                     "context" -> checkNotNull(contexts).perform(args)
                     "testFile" -> testFiles?.perform(args) ?: throw SecurityException("Nested test file isolation denied")
                     "atomic" -> checkNotNull(workers).memory.atomic(args)
-                    "socket" -> sockets?.perform(id, args) ?: throw SecurityException("Socket access denied")
+                    "socket" -> sockets?.perform(id, args) { socketAttempt(id, it) }
+                        ?: throw SecurityException("Socket access denied")
                     "inspectorSocket" -> inspectorSockets?.perform(id, args) ?: throw SecurityException("Inspector access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
                     "fetch" -> checkNotNull(network) { "Network access denied" }.fetch(args)
@@ -307,6 +317,9 @@ class HostBridge(
                     error is SessionContexts.Failure -> error.code
                     error is SecurityException -> "EACCES"
                     error is BindException -> "EADDRINUSE"
+                    method == "socket" && error.message == "ENOTFOUND" -> "ENOTFOUND"
+                    method == "socket" && args.first().jsonPrimitive.content in listOf("lookup", "connect", "connectBound") ->
+                        error.message?.takeIf { it.startsWith("ERR_TLS_") } ?: socketError(error)
                     method == "child" && error.message == "EPIPE" -> "EPIPE"
                     else -> error.message?.takeIf { it.startsWith("ERR_TLS_") }
                         ?: if (method == "fetchStream" || method == "fetchRead") networkError(error) else null
@@ -316,6 +329,37 @@ class HostBridge(
                 jobs.remove(id)
             }
         }
+    }
+
+    // 监听器能在 connectionAttempt 内取消。等待脚本处理完本轮事件后才拨号，取消或会话关闭会一并中断等待。
+    private suspend fun socketAttempt(id: Long, attempt: SessionSockets.ConnectionAttempt) = withContext(dispatcher) {
+        ensureActive()
+        val confirm = if (attempt.failure == null) CompletableDeferred<Unit>() else null
+        val event = buildJsonObject {
+            put("id", id)
+            put("progress", buildJsonObject {
+                put("address", attempt.address.socketAddressText)
+                put("family", if (attempt.address is Inet4Address) 4 else 6)
+                put("multiple", attempt.multiple)
+                if (attempt.timeout) put("timeout", true)
+                if (confirm != null) put("confirm", true)
+                attempt.failure?.let { put("code", socketError(it) ?: "ERR_NETWORK_IO") }
+            })
+        }
+        if (confirm != null) attempts[id] = confirm
+        try {
+            checkNotNull(port).postMessage(Message.createStringMessage(event.toString()))
+            confirm?.await()
+        } finally {
+            attempts.remove(id)
+        }
+        Unit
+    }
+
+    private fun socketError(error: Exception): String? {
+        if (error is SSLException || error is UnknownHostException) return networkError(error)
+        val cause = error as? ErrnoException ?: error.cause as? ErrnoException
+        return cause?.let { OsConstants.errnoName(it.errno) } ?: networkError(error)
     }
 
     private fun networkError(error: Exception) = when (error) {

@@ -12,6 +12,8 @@ import android.system.OsConstants
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -37,6 +39,7 @@ import java.net.MulticastSocket
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.WeakHashMap
 import javax.net.ssl.ExtendedSSLSession
 import javax.net.ssl.SNIHostName
@@ -91,6 +94,8 @@ data class ListenEndpoint(
 
 /**
  * 出站、独立域名查询和本机监听分别授权。出站 TLS 默认使用系统信任链。
+ * 出站连接只向创建它的会话交付实际尝试过的目标地址，不返回未尝试的候选列表。
+ * 自定义 lookup 的每个数字地址还需同端口、同协议授权。TLS 在原端点与地址端点均需允许实际使用的服务名。
  * dnsServers 按规范化的 IP 或 IP 与端口映射到宿主解析器。脚本不能自行增加地址或绕过域名授权。
  * dnsRoutes 仅在脚本选择来源 IP 时使用。未授权的来源与服务器组合会被拒绝。
  * boundSockets 为每个会话预留指定的明文 TCP 地址，失败时会话初始化失败。未领取的端口随会话关闭。
@@ -144,6 +149,18 @@ class SocketAccess(
     }
 
     fun allows(endpoint: SocketEndpoint): Boolean = endpoint.copy(host = endpoint.host.lowercase()) in allowed
+
+    /** 脚本不能将已授权的域名重定向到未经宿主授权的地址，也不能用地址授权改变证书校验名称。 */
+    fun checkDestination(endpoint: SocketEndpoint, address: InetAddress, serverName: String) {
+        val target = allowed.firstOrNull {
+            it.port == endpoint.port && it.transport == endpoint.transport && numericAddress(it.host) == address
+        } ?: throw SecurityException("Socket endpoint denied")
+        if (target.transport == Transport.TLS) {
+            serverName(target, serverName)
+        } else {
+            check(NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(target.host)) { "Cleartext denied" }
+        }
+    }
 
     fun serverName(endpoint: SocketEndpoint, value: String?): String {
         if (value.isNullOrEmpty() || value.equals(endpoint.host, ignoreCase = true)) return endpoint.host
@@ -537,13 +554,40 @@ class SessionSockets(
         })
     }
 
-    private fun connect(
+    /** 一次实际 TCP 尝试。建立 TCP 后的证书或握手错误不触发地址回退。 */
+    class ConnectionAttempt(
+        val address: InetAddress,
+        val multiple: Boolean = false,
+        val failure: Exception? = null,
+        val timeout: Boolean = false,
+    )
+
+    private class ConnectFailure(val error: IOException) : IOException(error)
+
+    private fun destinations(
+        endpoint: SocketEndpoint,
+        family: Int,
+        serverName: String,
+        candidates: JsonArray?,
+    ): List<InetAddress> {
+        if (candidates == null) return resolve(endpoint.host, family)
+        require(candidates.isNotEmpty() && endpoint.transport != Transport.UDP) { "EINVAL" }
+        return candidates.map {
+            val address = requireNotNull(numericAddress(it.jsonPrimitive.content)) { "EINVAL" }
+            access.checkDestination(endpoint, address, serverName)
+            address
+        }
+    }
+
+    private suspend fun connect(
         id: Long,
         endpoint: SocketEndpoint,
         family: Int,
         timeout: Int,
         settings: JsonObject?,
         serverName: String?,
+        candidates: JsonArray?,
+        attempt: (suspend (ConnectionAttempt) -> Unit)?,
     ): JsonElement {
         if (!access.allows(endpoint)) throw SecurityException("Socket endpoint denied")
         val (host, _, transport) = endpoint
@@ -551,21 +595,38 @@ class SessionSockets(
         if (transport != Transport.TLS) {
             check(NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(host)) { "Cleartext denied" }
         }
-        val addresses = resolve(host, family)
-        if (timeout > 0 && family == 0 && transport != Transport.UDP) {
-            for (address in addresses.dropLast(1)) {
-                try {
-                    return connectAddress(id, endpoint, address, timeout.coerceAtLeast(10), settings, tlsHost)
-                } catch (_: IOException) {
-                    // 仅在同一授权主机的候选地址间回退，不更改端口、协议或证书校验。
+        val resolved = destinations(endpoint, family, tlsHost, candidates)
+        if (transport == Transport.UDP) {
+            return connectAddress(id, endpoint, resolved.first(), 0, settings, tlsHost)
+        }
+        // 以解析器首条结果的地址族为先，去重后交替尝试，不改变已授权主机、端口和证书名称。
+        val addresses = if (timeout > 0 && family == 0) {
+            val first = resolved.first().family
+            val (preferred, alternate) = resolved.distinct().partition { it.family == first }
+            buildList {
+                for (index in 0 until maxOf(preferred.size, alternate.size)) {
+                    preferred.getOrNull(index)?.let(::add)
+                    alternate.getOrNull(index)?.let(::add)
                 }
             }
-            return connectAddress(id, endpoint, addresses.last(), 0, settings, tlsHost)
+        } else listOf(resolved.first())
+        val multiple = addresses.size > 1
+        for ((index, address) in addresses.withIndex()) {
+            val last = index == addresses.lastIndex
+            attempt?.invoke(ConnectionAttempt(address, multiple))
+            try {
+                return connectAddress(id, endpoint, address, if (last) 0 else timeout.coerceAtLeast(10), settings, tlsHost)
+            } catch (failure: ConnectFailure) {
+                currentCoroutineContext().ensureActive()
+                val timedOut = !last && failure.error is SocketTimeoutException
+                attempt?.invoke(ConnectionAttempt(address, multiple, failure.error, timedOut))
+                if (last) throw failure.error
+            }
         }
-        return connectAddress(id, endpoint, addresses.first(), 0, settings, tlsHost)
+        error("ENOTFOUND")
     }
 
-    private fun connectAddress(
+    private suspend fun connectAddress(
         id: Long,
         endpoint: SocketEndpoint,
         address: InetAddress,
@@ -582,6 +643,7 @@ class SessionSockets(
         }
         try {
             register(id, socket)
+            currentCoroutineContext().ensureActive()
             val local: InetSocketAddress
             var encrypted: SSLSocket? = null
             if (socket is DatagramSocket) {
@@ -589,7 +651,11 @@ class SessionSockets(
                 local = socket.localSocketAddress as InetSocketAddress
             } else {
                 socket as Socket
-                socket.connect(peer, timeout)
+                try {
+                    socket.connect(peer, timeout)
+                } catch (failure: IOException) {
+                    throw ConnectFailure(failure)
+                }
                 local = socket.localSocketAddress as InetSocketAddress
                 if (transport == Transport.TLS) {
                     val connection = socket as TlsTransport
@@ -661,7 +727,14 @@ class SessionSockets(
         return JsonPrimitive(bytes.size)
     }
 
-    suspend fun perform(callId: Long, args: JsonArray): JsonElement = withContext(Dispatchers.IO) {
+    suspend fun perform(callId: Long, args: JsonArray) = perform(callId, args, null)
+
+    /** 连接尝试按实际顺序回报，回调失败或取消时停止后续尝试。 */
+    suspend fun perform(
+        callId: Long,
+        args: JsonArray,
+        attempt: (suspend (ConnectionAttempt) -> Unit)?,
+    ): JsonElement = withContext(Dispatchers.IO) {
         val method = args[0].jsonPrimitive.content
         when (method) {
             "lookup" -> lookup(args[1].jsonPrimitive.content, args[2].jsonPrimitive.int)
@@ -697,6 +770,8 @@ class SessionSockets(
                     args.getOrNull(5)?.jsonPrimitive?.int ?: 0,
                     args.getOrNull(6) as? JsonObject,
                     args.getOrNull(7)?.jsonPrimitive?.contentOrNull,
+                    args.getOrNull(8) as? JsonArray,
+                    attempt,
                 )
             }
             "close" -> {
@@ -745,10 +820,20 @@ class SessionSockets(
                     "connectBound" -> {
                         val host = args[2].jsonPrimitive.content
                         val port = args[3].jsonPrimitive.int
-                        if (!access.allows(SocketEndpoint(host, port, Transport.TCP))) throw SecurityException("Socket endpoint denied")
+                        val endpoint = SocketEndpoint(host, port, Transport.TCP)
+                        if (!access.allows(endpoint)) throw SecurityException("Socket endpoint denied")
                         check(NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(host)) { "Cleartext denied" }
                         val socket = connection as BoundTcp
-                        socket.connect(resolve(host, args[4].jsonPrimitive.int), port)
+                        val addresses = destinations(endpoint, args[4].jsonPrimitive.int, host, args.getOrNull(5) as? JsonArray)
+                        val local = socket.details(args[1].jsonPrimitive.long).getValue("family").jsonPrimitive.content
+                        val target = addresses.firstOrNull { "IPv${it.family}" == local } ?: error("EAFNOSUPPORT")
+                        attempt?.invoke(ConnectionAttempt(target))
+                        try {
+                            socket.connect(listOf(target), port)
+                        } catch (failure: ErrnoException) {
+                            attempt?.invoke(ConnectionAttempt(target, failure = failure))
+                            throw failure
+                        }
                         socket.details(args[1].jsonPrimitive.long)
                     }
                     "accept" -> accept(callId, connection)

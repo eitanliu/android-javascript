@@ -23,7 +23,7 @@ function numberOf(address) {
   return ipaddr.parse(address).toByteArray().reduce((number, byte) => (number << 8n) | BigInt(byte), 0n)
 }
 
-function addressText(address) {
+export function addressText(address) {
   const ip = ipaddr.parse(address)
   if (ip.kind() === 'ipv6' && ip.isIPv4MappedAddress()) return '::ffff:' + ip.toIPv4Address()
   return ip.toString()

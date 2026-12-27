@@ -3,6 +3,7 @@ import { formatWithOptions } from 'node-inspect-extracted'
 import { Readable, Stream } from '@jspm/core/nodelibs/stream'
 import { disposeListener, enumerableMethods, serverApi, serverOptions } from './server'
 import { constructorNames } from './properties'
+import { beginTiming } from './diagnostics'
 import { invalidArgumentType } from './platform-operations'
 import { registerReadable } from './streams'
 
@@ -578,10 +579,21 @@ class ServerResponse extends OutgoingMessage {
   #expected
   #directHeaders
   #persistent = false
+  #timing
 
   constructor(request, options) {
     super(options)
     this.req = request
+    const complete = beginTiming('http', 'HttpRequest')
+    if (complete && request) {
+      const req = { method: request.method, url: request.url, headers: request.headers }
+      this.#timing = () => complete({
+        req, res: {
+          statusCode: this.statusCode, statusMessage: this.statusMessage ?? STATUS_CODES[this.statusCode] ?? 'unknown',
+          headers: this.getHeaders(),
+        },
+      })
+    }
     this.sendDate = true
     this.maxRequestsOnConnectionReached = false
     if (request?.httpVersionMajor < 1 || request?.httpVersionMinor < 1) {
@@ -821,12 +833,17 @@ class ServerResponse extends OutgoingMessage {
       const body = this.chunkedEncoding ? trailerFrame(this._trailers)
         : buffered && !this.#noBody ? Buffer.concat(this.#chunks) : undefined
       const socket = this.socket
+      const complete = error => {
+        if (!error) this.#timing?.()
+        this.#timing = undefined
+        done(error)
+      }
       if (this.#persistent) {
-        socket.write(body ?? Buffer.alloc(0), done)
+        socket.write(body ?? Buffer.alloc(0), complete)
         return
       }
       socket.end(body, error => {
-        done(error)
+        complete(error)
         socket.destroy()
       })
     } catch (error) {

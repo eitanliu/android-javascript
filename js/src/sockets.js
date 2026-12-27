@@ -6,8 +6,10 @@ import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, checkSocketInteger, fam
 import { checkServerIdentity, X509Certificate } from './certificates'
 import { applyIdentity, convertALPNProtocols, setIdentity, tlsContext, tlsPolicy } from './tls-context'
 import { ResourceReference } from './resources'
+import { beginTiming } from './diagnostics'
+import { connectionAttempts, connectionLookup } from './connection-attempts'
 import { hostMethod } from './host-sync'
-import { invalidArgumentType } from './platform-operations'
+import { failure, invalidArgumentType } from './platform-operations'
 import { terminalStats } from './non-terminal'
 
 const destinations = new WeakMap()
@@ -46,6 +48,16 @@ function validateConnection(options, host, port) {
     throw Object.assign(new TypeError('The "options" or "port" or "path" argument must be specified'), { code: 'ERR_MISSING_ARGS' })
   }
   if (typeof host !== 'string') invalidArgumentType('options.host', 'of type string', host)
+  if (host.includes('\0')) {
+    throw failure(TypeError, 'ERR_INVALID_ARG_VALUE',
+      "The property 'options.host' must be a string without null bytes. Received " + inspect(host))
+  }
+  if (options.localAddress && !isIP(options.localAddress)) {
+    throw failure(TypeError, 'ERR_INVALID_IP_ADDRESS', 'Invalid IP address: ' + options.localAddress)
+  }
+  if (options.localPort && typeof options.localPort !== 'number') {
+    invalidArgumentType('options.localPort', 'of type number', options.localPort)
+  }
   if (typeof port !== 'number' && typeof port !== 'string') {
     invalidArgumentType('options.port', 'one of type number or string', port)
   }
@@ -165,6 +177,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       attachSocket = (socket, peer) => socket.#attach(peer)
     }
     #bound
+    #opening
     #resource = new ResourceReference('TCPSocketWrap')
     #read = 0
     #written = 0
@@ -180,7 +193,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       }
       const { highWaterMark, readableHighWaterMark, writableHighWaterMark, readable, writable, onread } = options
       super({
-        allowHalfOpen: !!options.allowHalfOpen, autoDestroy: true, readable, writable,
+        allowHalfOpen: !!options.allowHalfOpen, autoDestroy: true, emitClose: false, readable, writable,
         highWaterMark, readableHighWaterMark, writableHighWaterMark, decodeStrings: false,
       })
       if (!options.encrypted && typeof onread?.callback === 'function' &&
@@ -200,7 +213,8 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     connect(...args) {
       if (this.pendingConnection || this.destroyed) throw new Error('Socket already used')
       const [options, callback] = optionsFor(args)
-      const { host = 'localhost', port, family = 0 } = options
+      const host = options.host || 'localhost'
+      const { port } = options
       if (options.path != null) {
         if (!pipes || this.encrypted || this.#bound) throw new Error('Unix sockets unsupported')
         if (typeof options.path !== 'string') invalidArgumentType('options.path', 'of type string', options.path)
@@ -210,6 +224,8 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       }
       const policy = this.encrypted ? tlsPolicy(options) : undefined
       if (options.path == null) validateConnection(options, host, port)
+      const automatic = options.autoSelectFamily ?? familyDefaults.getDefaultAutoSelectFamily()
+      const resolver = options.path == null && connectionLookup(options, host, port, automatic && !this.#bound)
       if (policy) {
         const session = options.session
         if (session) this.setSession(session)
@@ -223,22 +239,28 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       if (options.timeout !== undefined) this.setTimeout(options.timeout)
       if (options.noDelay !== undefined) this.setNoDelay(options.noDelay)
       if (options.keepAlive !== undefined) this.setKeepAlive(options.keepAlive)
-      const automatic = options.autoSelectFamily ?? familyDefaults.getDefaultAutoSelectFamily()
       const timeout = Math.max(10, options.autoSelectFamilyAttemptTimeout ?? familyDefaults.getDefaultAutoSelectFamilyAttemptTimeout())
-      const connect = () => {
+      const connect = addresses => {
         if (this.destroyed) throw Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_CLOSED' })
         if (options.path != null) return call('pipeConnect', options.path)
-        if (this.#bound) return call('connectBound', this.#bound.id, host, Number(port), family)
+        const { family, all } = resolver
         if (policy && offered.has(this)) {
           policy.session = offered.get(this)
           offered.delete(this)
         }
-        return call('connect', host, Number(port), this.encrypted ? 'TLS' : 'TCP', family,
-          automatic && !family ? timeout : 0, policy, servername)
+        const attempts = connectionAttempts(this, host, Number(port), !addresses && !isIP(host))
+        const parameters = this.#bound ? ['connectBound', this.#bound.id, host, Number(port), family]
+          : ['connect', host, Number(port), this.encrypted ? 'TLS' : 'TCP', family, all ? timeout : 0, policy, servername]
+        if (addresses) parameters.push(addresses)
+        this.#opening = request(channel, parameters, undefined, attempts.progress)
+        return this.#opening.promise.catch(attempts.reject)
       }
       // 原生连接发起后到实际握手前仍能同步调用 setSession。
-      this.pendingConnection = this.encrypted ? Promise.resolve().then(connect) : connect()
+      const endConnect = options.path == null && !this.encrypted ? beginTiming('net', 'connect') : undefined
+      const addresses = resolver && resolver.resolve?.(this)
+      this.pendingConnection = addresses ? addresses.then(connect) : this.encrypted ? Promise.resolve().then(connect) : connect()
       this.pendingConnection.then(peer => {
+        this.#opening = undefined
         this.connecting = false
         if (this.destroyed) {
           close(peer.id)
@@ -257,11 +279,13 @@ export function socketModules(request, system, channel = 'socket', pipes) {
           sessionEvents(this)
         }
         this.emit('ready')
+        endConnect?.({ host: peer.address, port: peer.port })
         const reader = readers.get(this)
         if (reader) readInto(this, reader)
       }, error => {
+        this.#opening = undefined
         this.connecting = false
-        this.destroy(error)
+        if (!this.destroyed) this.destroy(error)
       })
       return this
     }
@@ -475,13 +499,19 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       socketOperation(this, 'end').then(() => done(), done)
     }
 
-    _destroy(error, done) {
+    _destroy(error, callback) {
+      const done = failure => {
+        callback(failure)
+        process.nextTick(() => this.emit('close', !!failure))
+      }
       this.connecting = false
       this.#read = readers.get(this)?.consumed ?? this.#read
       readers.delete(this)
       clearTimeout(this.idleTimer)
       this.#resource.stop()
-      const reference = this.peer ?? this.#bound
+      const reference = this.peer ?? this.#bound ?? this.#opening
+      this.#opening?.cancel(error ?? Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_CLOSED' }))
+      this.#opening = undefined
       this.#bound = undefined
       if (reference && this.#reset) call('reset', reference.id, retained.has(this)).then(() => done(error), done)
       else if (reference) close(reference.id, retained.has(this)).then(() => done(error))

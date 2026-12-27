@@ -283,7 +283,7 @@ class PerformanceObserverEntryList {
   }
 }
 
-const supportedTypes = Object.freeze(['mark', 'measure', 'function', 'resource'])
+const supportedTypes = Object.freeze(['dns', 'function', 'http', 'http2', 'mark', 'measure', 'net', 'resource'])
 class PerformanceObserver {
   #types = new Set()
   #records = []
@@ -325,7 +325,7 @@ class PerformanceObserver {
         this.#notify()
       }
     }
-    if (this.#types.size) observers.set(this, item => this.#add(item))
+    if (this.#types.size) observers.set(this, { types: this.#types, add: item => this.#add(item) })
     else this.disconnect()
   }
 
@@ -367,7 +367,7 @@ class PerformanceObserver {
 
 function publish(entry, buffer = entry.entryType !== 'function') {
   if (buffer) entries.push(entry)
-  for (const notify of observers.values()) notify(entry)
+  for (const observer of observers.values()) observer.add(entry)
   return entry
 }
 
@@ -482,10 +482,10 @@ function monitorEventLoopDelay(options = {}) {
 
 class PerformanceNodeEntry extends PerformanceEntry {
   #detail
-  constructor(name, start, duration, args) {
-    super(permission, name, 'function', start, duration)
+  constructor(name, start, duration, args, type = 'function') {
+    super(permission, name, type, start, duration)
     this.#detail = args
-    Object.assign(this, args)
+    if (type === 'function' || type === 'http2') Object.assign(this, args)
   }
   get detail() {
     return this.#detail
@@ -493,6 +493,22 @@ class PerformanceNodeEntry extends PerformanceEntry {
   toJSON() {
     return { ...super.toJSON(), detail: this.detail }
   }
+}
+
+function observing(type) {
+  for (const observer of observers.values()) if (observer.types.has(type)) return true
+  return false
+}
+
+// 仅在同一会话已有对应观察者时才计时。完成时检查订阅，不写入可重放的全局时间线。
+export function beginTiming(type, name) {
+  if (!observing(type)) return
+  const start = now()
+  const complete = detail => {
+    if (observing(type)) publish(new PerformanceNodeEntry(name, start, now() - start, detail, type), false)
+  }
+  complete.elapsed = () => now() - start
+  return complete
 }
 
 let recordablePrototype

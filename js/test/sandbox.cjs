@@ -50,6 +50,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
       }
       const socket = method === 'inspectorSocket' ? inspectorTransport : method === 'socket' ? socketTransport : undefined
       if (socket) {
+        if (method === 'socket' && args[0] === 'connect') args.push(progress => reply({ progress }))
         Promise.resolve().then(() => socket(...args)).then(
           result => reply({ result }),
           error => reply({ error: error.message, code: error.code }),

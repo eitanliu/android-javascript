@@ -7,6 +7,7 @@ import { h2Error, incomingFields, outgoingFields } from './http2-fields'
 import { makeHttp2Streams } from './http2-stream'
 import { altService, originFields, parseOrigins } from './http2-origins'
 import { validateSettings } from './http2-settings'
+import { sessionTiming } from './http2-timing'
 
 const bound = new WeakSet()
 const maximumWindow = 0x7fffffff
@@ -96,6 +97,7 @@ export function createHttp2Transport(net, tls, api, fs) {
     #serial = 0
     #origins
     #originLimit
+    #timing
 
     constructor(type, socket, options, target) {
       super()
@@ -114,7 +116,9 @@ export function createHttp2Transport(net, tls, api, fs) {
       this._remote = { ...defaults }
       this.goawayCode = 0
       this.goawayLastStreamID = 0
-      this.#decoder = new FrameDecoder(message => this.#receive(message), { preface: type === 0 })
+      this.#decoder = new FrameDecoder(message => this.#receive(message), {
+        preface: type === 0, onFrame: () => this.#timing?.frameReceived(),
+      })
       socket.on('error', error => this.destroy(error))
       socket.once('close', () => this.#shutdown())
       socket.on('drain', () => {
@@ -130,6 +134,7 @@ export function createHttp2Transport(net, tls, api, fs) {
         }
         this.#alpnProtocol = this.encrypted ? 'h2' : 'h2c'
         this.#connecting = false
+        this.#timing = sessionTiming(type ? 'client' : 'server')
         if (type) this.#send(PREFACE)
         this.settings(options.settings ?? {})
         if (!type && Array.isArray(options.origins)) this.origin(...options.origins)
@@ -137,6 +142,7 @@ export function createHttp2Transport(net, tls, api, fs) {
         socket.on('data', data => queueMicrotask(() => {
           if (this.destroyed) return
           try {
+            this.#timing?.received(data.byteLength)
             this.#decoder.push(data)
           } catch (error) {
             this.destroy(error, error.errno ?? 1)
@@ -213,6 +219,7 @@ export function createHttp2Transport(net, tls, api, fs) {
       if (this.destroyed || this.#ending) return
       refreshTimer(this)
       if (!this.#socket.write(data)) this.#blocked = true
+      this.#timing?.sent(data)
     }
     _writeFrame(type, flags, id, payload) {
       if (type === FRAME.ALTSVC && id && !this.#streams.has(id)) return
@@ -357,7 +364,9 @@ export function createHttp2Transport(net, tls, api, fs) {
             const index = this.#pings.findIndex(item => item.bytes.equals(payload))
             if (index !== -1) {
               const [ping] = this.#pings.splice(index, 1)
-              ping.callback(null, performance.now() - ping.start, payload)
+              const duration = performance.now() - ping.start
+              this.#timing?.ping(duration)
+              ping.callback(null, duration, payload)
             }
           } else {
             this._writeFrame(FRAME.PING, FLAGS.ACK, 0, payload)
@@ -382,6 +391,7 @@ export function createHttp2Transport(net, tls, api, fs) {
             stream._recvWindow -= size
             if (stream._recvWindow < 0) stream.close(3)
             else {
+              this.#timing?.data(id, payload.length)
               stream._data(payload, size)
               if (flags & FLAGS.END_STREAM) stream._endRemote()
             }
@@ -501,6 +511,8 @@ export function createHttp2Transport(net, tls, api, fs) {
       if (opening) {
         stream = push ? new ClientHttp2Stream(this, id, headers) : new ServerHttp2Stream(this, id)
         this.#streams.set(id, stream)
+        this.#timing?.open(id)
+        this.#timing?.headers(id)
         stream._inboundHeaders = headers
         stream.headRequest = headers[':method'] === 'HEAD'
         streamState.get(stream).endAfterHeaders = end
@@ -510,6 +522,7 @@ export function createHttp2Transport(net, tls, api, fs) {
         } else stream._expect(headers)
         this.emit('stream', stream, headers, flags, raw)
       } else if (kind === 'response') {
+        this.#timing?.headers(id)
         const status = headers[':status']
         if (status < 200) {
           if (end || status === 101) return stream.close(1)
@@ -559,6 +572,7 @@ export function createHttp2Transport(net, tls, api, fs) {
         streamState.get(stream).id = this.#next
         this.#next += 2
         this.#streams.set(stream.id, stream)
+        this.#timing?.open(stream.id)
         stream._sendWindow = this._remote.initialWindowSize
         stream._recvWindow = this._local.initialWindowSize
         stream._localEnd = end && !stream._waitForTrailers
@@ -578,6 +592,7 @@ export function createHttp2Transport(net, tls, api, fs) {
       const stream = new ServerHttp2Stream(this, this.#next)
       this.#next += 2
       this.#streams.set(stream.id, stream)
+      this.#timing?.open(stream.id)
       stream._inboundHeaders = fields.headers
       stream.headRequest = fields.headers[':method'] === 'HEAD'
       stream._endRemote()
@@ -590,6 +605,7 @@ export function createHttp2Transport(net, tls, api, fs) {
           this._writeFrame(FRAME.RST_STREAM, 0, stream.id, uint32(stream.rstCode))
         }
         this.#streams.delete(stream.id)
+        this.#timing?.retire(stream.id)
       } else this.#pending = this.#pending.filter(item => item.stream !== stream)
       const active = this.#outgoing.get(stream)
       this.#outgoing.delete(stream)
@@ -634,6 +650,8 @@ export function createHttp2Transport(net, tls, api, fs) {
       clearTimer(this)
       this.removeAllListeners('timeout')
       for (const stream of this.#streams.values()) stream.destroy(error)
+      this.#timing?.close()
+      this.#timing = undefined
       for (const { stream } of this.#pending.splice(0)) stream.destroy(error)
       for (const ping of this.#pings.splice(0)) process.nextTick(ping.callback, h2Error('ERR_HTTP2_PING_CANCEL', 'HTTP2 ping cancelled'), 0)
       for (const ack of this.#acks.splice(0)) {

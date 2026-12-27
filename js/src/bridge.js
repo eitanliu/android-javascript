@@ -25,6 +25,10 @@ export function connect(port) {
       try {
         task.progress?.(progress)
       } finally {
+        // connect 的监听器可在尝试前销毁套接字。仅对尚未取消的请求放行本次连接。
+        if (task.method === 'socket' && progress?.confirm && pending.has(id)) {
+          port.postMessage(JSON.stringify({ id, method: 'confirmSocket' }))
+        }
         Promise.resolve().then(endTurn)
       }
       return
@@ -58,8 +62,10 @@ export function connect(port) {
         && (method !== 'context' || args[0] !== 'receive')
       pending.set(id, { resolve, reject, method, tracked, progress })
     })
-    function cancel() {
+    function cancel(reason) {
+      const task = pending.get(id)
       if (pending.delete(id)) {
+        if (reason !== undefined) task.reject(reason)
         port.postMessage(JSON.stringify({ id, method: 'cancel' }))
         request.onIdle?.()
       }
