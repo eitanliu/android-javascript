@@ -60,6 +60,18 @@ function readInteger(array, offset, width, signed, little) {
 }
 
 export function installNumbers(prototype) {
+  for (const width of [2, 4, 8]) {
+    const name = 'swap' + width * 8
+    const swap = prototype[name]
+    prototype[name] = function () {
+      if (this.length % width) {
+        throw Object.assign(new RangeError('Buffer size must be a multiple of ' + width * 8 + '-bits'), {
+          code: 'ERR_INVALID_BUFFER_SIZE',
+        })
+      }
+      return swap.call(this)
+    }
+  }
   // 64 位写入先检查值，再检查偏移。拆成两个字避免 DataView 对字符串和布尔值的隐式 BigInt 转换。
   for (const order of ['BE', 'LE']) {
     const little = order === 'LE'

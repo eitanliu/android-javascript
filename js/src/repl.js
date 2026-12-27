@@ -56,12 +56,12 @@ function unsupported(message) {
   throw Object.assign(new Error(message), { code: 'ERR_NOT_SUPPORTED' })
 }
 
-class Recoverable extends SyntaxError {
-  constructor(error) {
-    super()
-    this.err = error
-  }
+// 可继续输入的标记继承 SyntaxError 的公开方法，本身不创建额外的原生错误和栈。
+function Recoverable(error) {
+  this.err = error
 }
+Object.setPrototypeOf(Recoverable, SyntaxError)
+Object.setPrototypeOf(Recoverable.prototype, SyntaxError.prototype)
 
 function isValidSyntax(input) {
   try {

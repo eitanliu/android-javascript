@@ -1,4 +1,5 @@
 import { inspect } from 'node-inspect-extracted'
+import { invalidArgumentType } from './platform-operations'
 
 const fileBacked = new WeakSet()
 const duplicate = Symbol('duplicate')
@@ -65,8 +66,11 @@ class FilePart {
   }
 }
 
-function index(value, size) {
-  if (typeof value === 'symbol' || typeof value === 'bigint') invalid('Invalid Blob index')
+function index(value, size, name) {
+  if (typeof value === 'symbol' || typeof value === 'bigint') {
+    const type = typeof value === 'symbol' ? 'Symbol' : 'BigInt'
+    invalid(name + ' is a ' + type + ' and cannot be converted to a number.')
+  }
   // Web IDL 的整数 clamp 在恰好一半时取最近的偶数。
   const number = +value || 0
   const floor = Math.floor(number)
@@ -74,12 +78,10 @@ function index(value, size) {
   return n < 0 ? Math.max(size + n, 0) : Math.min(n, size)
 }
 
-function partBytes(value, endings, position) {
+function partBytes(value, endings) {
   if (value instanceof ArrayBuffer) return new Uint8Array(value).slice()
   if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice()
-  if (typeof value === 'symbol') invalid('Value[' + position + '] is a Symbol and cannot be converted to a string.')
-  const text = String(value)
-  return Buffer.from(endings === 'native' ? text.replace(/\r\n?/g, '\n') : text)
+  return Buffer.from(endings === 'native' ? value.replace(/\r\n?/g, '\n') : value)
 }
 
 export let workerBlob
@@ -122,25 +124,31 @@ export class MemoryBlob {
       fileBacked.add(this)
       return
     }
-    if (!parts || !['object', 'function'].includes(typeof parts) || typeof parts[Symbol.iterator] !== 'function') {
-      invalid('Value cannot be converted to sequence.')
-    }
-    if (options != null && !['object', 'function'].includes(typeof options)) invalid('The "options" argument must be a dictionary.')
-    const { type = '', endings = 'transparent' } = options ?? {}
+    if (!parts || !['object', 'function'].includes(typeof parts)) invalid('Value cannot be converted to sequence.')
+    const iterate = parts[Symbol.iterator]
+    if (typeof iterate !== 'function') invalid('Value cannot be converted to sequence.')
+    // Web IDL 先转换来源序列，再读取选项。字节快照在选项转换完成后生成。
+    const sources = Array.from({ [Symbol.iterator]: () => iterate.call(parts) }, (value, position) => {
+      if (value instanceof MemoryBlob || value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return value
+      if (typeof value === 'symbol') invalid('Value[' + position + '] is a Symbol and cannot be converted to a string.')
+      return String(value)
+    })
+    if (options != null && !['object', 'function'].includes(typeof options)) invalidArgumentType('options', 'a dictionary', options)
+    const { endings: rawEndings = 'transparent', type = '' } = options ?? {}
+    const endings = ''.concat(rawEndings)
     if (endings !== 'transparent' && endings !== 'native') {
-      throw Object.assign(new TypeError('Invalid options.endings'), { code: 'ERR_INVALID_ARG_VALUE' })
+      const message = "The property 'options.endings' is invalid. Received " + inspect(endings)
+      throw Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_VALUE' })
     }
-    let position = 0
-    for (const item of parts) {
+    for (const item of sources) {
       if (item instanceof MemoryBlob) {
         for (const part of item.#parts) this.#parts.push(part)
         this.#size += item.#size
       } else {
-        const data = partBytes(item, endings, position)
+        const data = partBytes(item, endings)
         if (data.length) this.#parts.push(data)
         this.#size += data.length
       }
-      position++
     }
     const mime = `${type}`
     this.#type = /[^\x20-\x7e]/.test(mime) ? '' : mime.toLowerCase()
@@ -161,9 +169,9 @@ export class MemoryBlob {
 
   // 分片只在实例内部共享。跨越多个文件与内存片段时不提前合并或读取。
   slice(start = 0, end = this.size, type = '') {
+    let first = index(start, this.#size, 'start')
+    let last = index(end, this.#size, 'end')
     const result = new MemoryBlob([], { type })
-    let first = index(start, this.#size)
-    let last = index(end, this.#size)
     if (last <= first) return result
     result.#size = last - first
     for (const part of this.#parts) {
@@ -240,10 +248,11 @@ export class MemoryFile extends MemoryBlob {
       })
     }
     super(parts, options)
+    const modified = options?.lastModified
+    const time = modified === undefined ? Date.now() : +modified
+    this.#lastModified = Number.isNaN(time) ? 0 : time
     const label = `${name}`
     this.#name = label.toWellFormed?.() ?? new TextDecoder('utf8', { ignoreBOM: true }).decode(new TextEncoder().encode(label))
-    const modified = options?.lastModified
-    this.#lastModified = modified === undefined ? Date.now() : +modified || 0
   }
 
   get name() {

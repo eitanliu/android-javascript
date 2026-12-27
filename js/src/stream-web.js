@@ -427,6 +427,22 @@ export function compressionStream(stream, zlib, decode) {
   return CodecStream
 }
 
+// 控制器和 BYOB 请求只能由对应流创建。保留流库实际创建的原型，使全局入口和模块入口识别同一实例。
+export function installControllerTypes(types) {
+  for (const name of ['ReadableStreamBYOBRequest', 'ReadableByteStreamController', 'ReadableStreamDefaultController',
+    'TransformStreamDefaultController', 'WritableStreamDefaultController']) {
+    const Original = types[name]
+    const Type = new Proxy(Original, {
+      construct() {
+        throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
+      },
+    })
+    Original.prototype.constructor = Type
+    types[name] = Type
+    if (globalThis[name] === Original) globalThis[name] = Type
+  }
+}
+
 export function installWebAdapters(stream) {
   const { Readable, Writable, Duplex } = stream
   Readable.fromWeb = (source, options) => {

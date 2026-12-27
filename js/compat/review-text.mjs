@@ -418,6 +418,257 @@ function numberCases() {
   ]
 }
 
+function checkAllocations(require) {
+  const assert = require('node:assert/strict')
+  const api = require('node:buffer')
+  const { Buffer, constants } = api
+  assert.equal(Buffer.poolSize, 65536)
+  assert.equal(constants.MAX_LENGTH, ['arm', 'ia32'].includes(process.arch) ? 0x7fffffff : Number.MAX_SAFE_INTEGER)
+  assert.equal(constants.MAX_STRING_LENGTH, 536870888)
+  assert.equal(api.kMaxLength, constants.MAX_LENGTH)
+  assert.equal(api.kStringMaxLength, constants.MAX_STRING_LENGTH)
+  assert.equal(api.INSPECT_MAX_BYTES, 50)
+  try {
+    api.INSPECT_MAX_BYTES = 1
+    assert.equal(Buffer.from('ab').inspect(), '<Buffer 61 ... 1 more byte>')
+    assert.throws(() => { api.INSPECT_MAX_BYTES = -1 }, { code: 'ERR_OUT_OF_RANGE' })
+  } finally {
+    api.INSPECT_MAX_BYTES = 50
+  }
+  const text = 'A💡'
+  const data = Buffer.from(text)
+  assert.deepEqual([...data], [65, 240, 159, 146, 161])
+  assert.equal(Buffer.byteLength(text), 5)
+  assert.equal(Buffer.stringLength(data), 3)
+  assert.equal(Buffer.isBuffer(data), true)
+  assert.equal(Buffer.isBuffer(new Uint8Array()), false)
+  assert.equal(Buffer.isEncoding('base64url'), true)
+  assert.equal(Buffer.isEncoding('bad'), false)
+  assert.equal(Buffer.alloc(4, 'ab').toString(), 'abab')
+  for (const name of ['alloc', 'allocUnsafe', 'allocUnsafeSlow']) {
+    const bytes = Buffer[name](8)
+    assert.equal(bytes.length, 8)
+    assert.equal(Buffer.isBuffer(bytes), true)
+    assert.throws(() => Buffer[name](-1), { code: 'ERR_OUT_OF_RANGE' })
+    assert.throws(() => Buffer[name]('2'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  const bytes = Uint8Array.of(4, 3, 2, 1)
+  const copy = Buffer.copyBytesFrom(new Uint16Array(bytes.buffer), 1, 1)
+  bytes.fill(0)
+  assert.deepEqual([...copy], [2, 1])
+  assert.deepEqual([...Buffer.concat([copy, Uint8Array.of(3)], 4)], [2, 1, 3, 0])
+  assert.equal(Buffer.compare(copy, Uint8Array.of(2, 2)), -1)
+  for (const name of ['byteLength', 'copyBytesFrom', 'stringLength', 'from', 'compare', 'concat']) {
+    assert.throws(() => Buffer[name](null), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  return 'ok'
+}
+
+// SlowBuffer 构造器返回 Buffer。显式从对应原型取方法和访问器，避免测试到 Buffer 的同名覆盖方法。
+function checkTypedArrays(require, name) {
+  const assert = require('node:assert/strict')
+  const { Buffer, SlowBuffer } = require('node:buffer')
+  const slow = name === 'SlowBuffer'
+  const Type = slow ? SlowBuffer : Buffer
+  const data = new Type(3)
+  const proto = Type.prototype
+  assert.equal(Buffer.isBuffer(data), true)
+  assert.equal(data instanceof Type, !slow)
+  assert.equal(Type.BYTES_PER_ELEMENT, 1)
+  assert.equal(proto.BYTES_PER_ELEMENT, 1)
+  assert.deepEqual([...Type.from([256, 255])], [0, 255])
+  assert.deepEqual([...Type.of(-1, 3)], [255, 3])
+  const Species = Type[Symbol.species]
+  assert.equal(Species === Type, slow)
+  assert.equal(Buffer.isBuffer(new Species(1)), true)
+  if (!slow) assert.equal(Species.name, 'FastBuffer')
+  assert.equal(Reflect.get(proto, 'buffer', data), data.buffer)
+  assert.equal(Reflect.get(proto, 'byteLength', data), 3)
+  assert.equal(Reflect.get(proto, 'byteOffset', data), 0)
+  assert.equal(Reflect.get(proto, 'length', data), 3)
+  assert.equal(Reflect.get(proto, Symbol.toStringTag, data), 'Uint8Array')
+  const call = (method, ...args) => Reflect.apply(proto[method], data, args)
+  const values = [67, 65, 66]
+  assert.equal(call('set', values), undefined)
+  assert.deepEqual([...call('entries')], [[0, 67], [1, 65], [2, 66]])
+  assert.deepEqual([...call('keys')], [0, 1, 2])
+  assert.deepEqual([...call('values')], values)
+  assert.deepEqual([...call(Symbol.iterator)], values)
+  assert.equal(call('at', -1), 66)
+  assert.equal(call('every', x => x > 60), true)
+  assert.equal(call('some', x => x === 65), true)
+  assert.deepEqual([...call('filter', x => x > 65)], [67, 66])
+  assert.equal(call('find', x => x > 65), 67)
+  assert.equal(call('findLast', x => x > 65), 66)
+  assert.equal(call('findIndex', x => x > 65), 0)
+  assert.equal(call('findLastIndex', x => x > 65), 2)
+  const visited = []
+  call('forEach', x => visited.push(x))
+  assert.deepEqual(visited, values)
+  assert.equal(call('join', '-'), '67-65-66')
+  assert.deepEqual([...call('map', x => x - 1)], [66, 64, 65])
+  assert.equal(call('reduce', (s, x) => s + x, ''), '676566')
+  assert.equal(call('reduceRight', (s, x) => s + x, ''), '666567')
+  assert.deepEqual([...call('toReversed')], [66, 65, 67])
+  assert.deepEqual([...call('toSorted')], [65, 66, 67])
+  assert.deepEqual([...call('with', -1, 255)], [67, 65, 255])
+  assert.deepEqual([...data], values)
+  assert.equal(call('toLocaleString'), slow ? '67,65,66' : 'CAB')
+  assert.equal(call('toString'), slow ? '67,65,66' : 'CAB')
+  assert.equal(call('includes', 65), true)
+  assert.equal(call('indexOf', 65), 1)
+  assert.equal(call('lastIndexOf', 66), 2)
+  const slice = call('slice', 1)
+  const view = call('subarray', 1)
+  assert.equal(call('fill', 42, 1, 2), data)
+  assert.equal(slice[0], slow ? 65 : 42)
+  assert.equal(view[0], 42)
+  assert.deepEqual([...call('sort')], [42, 66, 67])
+  assert.deepEqual([...call('reverse')], [67, 66, 42])
+  assert.deepEqual([...call('copyWithin', 1, 0, 2)], [67, 67, 66])
+  assert.throws(() => call('with', 3, 0), RangeError)
+  assert.throws(() => call('map', null), TypeError)
+  assert.throws(() => call('set', [1, 2, 3, 4]), RangeError)
+  return 'ok'
+}
+
+function checkBufferOperations(require) {
+  const assert = require('node:assert/strict')
+  const { Buffer } = require('node:buffer')
+  const data = Buffer.alloc(4)
+  assert.equal(data.write('A雪', 0, 4, 'utf8'), 4)
+  assert.deepEqual(data.toJSON(), { type: 'Buffer', data: [65, 233, 155, 170] })
+  assert.equal(data.inspect(), '<Buffer 41 e9 9b aa>')
+  assert.equal(data[Symbol.for('nodejs.util.inspect.custom')](), '<Buffer 41 e9 9b aa>')
+  const section = data.subarray(1)
+  assert.equal(section.parent, data.buffer)
+  assert.equal(section.offset, 1)
+  assert.equal(data.compare(section), -1)
+  assert.equal(section.equals(Buffer.from('雪')), true)
+  assert.equal(data.copy(data, 1, 0, 3), 3)
+  assert.deepEqual([...data], [65, 65, 233, 155])
+  assert.throws(() => data.write('x', -1), { code: 'ERR_OUT_OF_RANGE' })
+  assert.throws(() => data.copy(null), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.throws(() => data.equals({}), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.throws(() => data.compare('a'), { code: 'ERR_INVALID_ARG_TYPE' })
+  for (const width of [2, 4, 8]) {
+    const method = 'swap' + width * 8
+    const bytes = Buffer.from([0, 1, 2, 3, 4, 5, 6, 7])
+    assert.equal(bytes[method](), bytes)
+    for (let i = 0; i < 8; i++) assert.equal(bytes[i], i ^ (width - 1))
+    assert.throws(() => Buffer.alloc(3)[method](), { code: 'ERR_INVALID_BUFFER_SIZE' })
+  }
+  return 'ok'
+}
+
+function checkCodecs(require) {
+  const assert = require('node:assert/strict')
+  const api = require('node:buffer')
+  assert.equal(api.isUtf8(Buffer.from('雪')), true)
+  assert.equal(api.isUtf8(Uint8Array.of(0xc0, 0xaf)), false)
+  assert.equal(api.isAscii(Uint8Array.of(0, 127)), true)
+  assert.equal(api.isAscii(Uint8Array.of(128)), false)
+  assert.equal(api.btoa('ÿ?'), '/z8=')
+  assert.equal(api.atob('/z8='), 'ÿ?')
+  assert.deepEqual([...api.transcode(Buffer.from('雪'), 'utf8', 'utf16le')], [234, 150])
+  assert.throws(() => api.btoa('雪'), { name: 'InvalidCharacterError' })
+  assert.throws(() => api.atob('%'), { name: 'InvalidCharacterError' })
+  for (const name of ['isUtf8', 'isAscii', 'transcode']) {
+    assert.throws(() => api[name]('abc'), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  return 'ok'
+}
+
+async function checkBytes(require, name) {
+  const assert = require('node:assert/strict')
+  const { File, Blob } = require('node:buffer')
+  const file = name === 'File'
+  const order = []
+  const parts = {
+    get [Symbol.iterator]() {
+      order.push('iterator')
+      return function* () {
+        yield { toString() { order.push('part'); return 'A\r\n' } }
+        yield Uint8Array.of(233)
+        yield Uint8Array.of(155, 170)
+      }
+    },
+  }
+  const options = {
+    get endings() { order.push('endings'); return ['native'] },
+    get type() { order.push('type'); return 'TEXT/PLAIN' },
+    get lastModified() { order.push('lastModified'); return -0 },
+  }
+  const filename = { toString() { order.push('name'); return 'test.txt' } }
+  const item = file ? new File(parts, filename, options) : new Blob(parts, options)
+  assert.deepEqual(order, ['iterator', 'part', 'endings', 'type', ...(file ? ['lastModified', 'name'] : [])])
+  if (file) {
+    assert.equal(item.name, 'test.txt')
+    assert.ok(Object.is(item.lastModified, -0))
+    assert.throws(() => new File([]), { code: 'ERR_MISSING_ARGS' })
+  }
+  assert.equal(item[Symbol.toStringTag], name)
+  assert.equal(item.type, 'text/plain')
+  assert.equal(item.size, 5)
+  assert.equal(await item.slice(-3).text(), '雪')
+  assert.equal(await item.text(), 'A\n雪')
+  const expected = [65, 10, 233, 155, 170]
+  assert.deepEqual([...new Uint8Array(await item.arrayBuffer())], expected)
+  assert.deepEqual([...await item.bytes()], expected)
+  const bytes = []
+  for await (const chunk of item.stream()) bytes.push(...chunk)
+  assert.deepEqual(bytes, expected)
+  let text = ''
+  for await (const chunk of item.textStream()) text += chunk
+  assert.equal(text, 'A\n雪')
+  const description = item[Symbol.for('nodejs.util.inspect.custom')](2, {})
+  assert.ok(description.startsWith(name + ' {'))
+  assert.ok(description.includes("type: 'text/plain'"))
+  assert.throws(() => item.slice(1n), { code: 'ERR_INVALID_ARG_TYPE', message: 'start is a BigInt and cannot be converted to a number.' })
+  assert.throws(() => item.slice(0, Symbol()), { code: 'ERR_INVALID_ARG_TYPE', message: 'end is a Symbol and cannot be converted to a number.' })
+  if (!file) {
+    assert.throws(() => new Blob([Symbol()], 1), { code: 'ERR_INVALID_ARG_TYPE', message: 'Value[0] is a Symbol and cannot be converted to a string.' })
+    assert.throws(() => new Blob([], 1), { code: 'ERR_INVALID_ARG_TYPE', message: 'The "options" argument must be a dictionary. Received type number (1)' })
+    assert.throws(() => new Blob([], { endings: 'bad' }), { code: 'ERR_INVALID_ARG_VALUE', message: "The property 'options.endings' is invalid. Received 'bad'" })
+  }
+  return 'ok'
+}
+
+function bufferCases() {
+  return [
+    review('buffer-allocations', 'node:buffer', checkAllocations, {
+      value: ['Buffer.poolSize', 'constants', 'constants.MAX_LENGTH', 'constants.MAX_STRING_LENGTH', 'kMaxLength', 'kStringMaxLength'],
+      setter: ['INSPECT_MAX_BYTES'],
+      call: ['byteLength', 'copyBytesFrom', 'isBuffer', 'isEncoding', 'stringLength', 'compare', 'concat',
+        'alloc', 'allocUnsafe', 'allocUnsafeSlow'].map(key => 'Buffer.' + key),
+    }),
+    ...['Buffer', 'SlowBuffer'].map(name => review(name.toLowerCase() + '-views', 'node:buffer', checkTypedArrays, {
+      constructor: [name],
+      getter: [name + '[Symbol.species]', name + '.prototype[Symbol.toStringTag]',
+        ...members(name, ['buffer', 'byteLength', 'byteOffset', 'length'])],
+      value: [name + '.BYTES_PER_ELEMENT', name + '.prototype.BYTES_PER_ELEMENT'],
+      call: [name + '.from', name + '.of', name + '.prototype[Symbol.iterator]',
+        ...members(name, ['entries', 'keys', 'values', 'at', 'copyWithin', 'every', 'fill', 'filter', 'find', 'findIndex',
+          'findLast', 'findLastIndex', 'forEach', 'includes', 'indexOf', 'join', 'lastIndexOf', 'map', 'reverse', 'reduce',
+          'reduceRight', 'set', 'slice', 'some', 'sort', 'subarray', 'toReversed', 'toSorted', 'with', 'toLocaleString', 'toString'])],
+    }, name)),
+    review('buffer-operations', 'node:buffer', checkBufferOperations, {
+      getter: members('Buffer', ['offset', 'parent']),
+      call: ['Buffer.prototype' + inspectKey, ...members('Buffer', ['copy', 'compare', 'write', 'equals', 'inspect',
+        'toJSON', 'swap16', 'swap32', 'swap64'])],
+    }),
+    review('buffer-codecs', 'node:buffer', checkCodecs, {
+      call: ['transcode', 'isUtf8', 'isAscii', 'btoa', 'atob'],
+    }),
+    ...['Blob', 'File'].map(name => review('buffer-' + name.toLowerCase(), 'node:buffer', checkBytes, {
+      constructor: [name],
+      getter: members(name, name === 'File' ? ['type', 'size', 'name', 'lastModified'] : ['type', 'size']),
+      value: [name + '.prototype[Symbol.toStringTag]'],
+      call: [name + '.prototype' + inspectKey, ...members(name, ['slice', 'arrayBuffer', 'text', 'bytes', 'stream', 'textStream'])],
+    }, name)),
+  ]
+}
+
 export function textReviewCases() {
   const calls = ['resolve', 'normalize', 'isAbsolute', 'join', 'relative', 'toNamespacedPath', 'dirname',
     'basename', 'extname', 'format', 'parse', 'matchesGlob']
@@ -425,6 +676,7 @@ export function textReviewCases() {
   return [
     ...urlCases(),
     ...numberCases(),
+    ...bufferCases(),
     ...paths.map(entry => {
       const [module, key] = entry.split('.')
       const qualify = name => key ? key + '.' + name : name

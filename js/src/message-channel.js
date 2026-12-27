@@ -121,7 +121,11 @@ function messageAttributes(prototype) {
 class MessagePortCloseEvent extends Event {}
 
 // 消息队列属于当前 isolate，不与宿主命名端口共享数据或权限。
-export class MessagePort extends NodeEventTarget {
+function illegalPort() {
+  throw Object.assign(new TypeError('Constructor cannot be called'), { code: 'ERR_CONSTRUCT_CALL_INVALID' })
+}
+
+class MessagePort extends NodeEventTarget {
   #resource = new ResourceReference('MessagePort')
   #queue = []
   #started = false
@@ -142,7 +146,7 @@ export class MessagePort extends NodeEventTarget {
 
   constructor(token = undefined) {
     super()
-    if (token !== permission) throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
+    if (token !== permission) illegalPort()
     collected.register(this, this.#resource, this)
     portTransfers.set(this, () => this.#prepareTransfer())
     super.addEventListener('newListener', this.#activate)
@@ -350,6 +354,10 @@ export class BroadcastChannel extends EventTarget {
 }
 
 constructorNames({ NodeEventTarget, MessagePort, MessagePortCloseEvent, MessageChannel, BroadcastChannel })
+// 直接调用和 new 都由公开构造入口拒绝，只有 MessageChannel 或端口转移能创建有效实例。
+const publicPort = new Proxy(MessagePort, { apply: illegalPort })
+MessagePort.prototype.constructor = publicPort
+export { publicPort as MessagePort }
 Object.defineProperty(MessagePort.prototype, inspect.custom, { writable: false, configurable: false })
 for (const Type of [MessagePort, BroadcastChannel]) messageAttributes(Type.prototype)
 for (const [tag, Type] of Object.entries({ NodeEventTarget, MessagePort, MessageChannel, BroadcastChannel })) {

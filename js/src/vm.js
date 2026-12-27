@@ -89,10 +89,21 @@ function parseScript(source) {
   return parsed
 }
 
-class Script {
+// Node 从脚本基类继承缓存导出方法。这里仍使用当前会话的解析记录。
+class ContextifyScript {
+  createCachedData() {
+    const program = programs.get(this)
+    if (!program) invalidArgumentType('this', 'an instance of vm.Script', this)
+    return cacheBytes(program.parsed)
+  }
+}
+Object.defineProperty(ContextifyScript.prototype, 'createCachedData', { enumerable: true })
+
+class Script extends ContextifyScript {
   #source
 
   constructor(code, options = {}) {
+    super()
     const source = `${code}`
     if (typeof options === 'string') options = { filename: options }
     object(options, 'options')
@@ -127,12 +138,6 @@ class Script {
     })
   }
 
-  createCachedData() {
-    const program = programs.get(this)
-    if (!program) invalidArgumentType('this', 'an instance of vm.Script', this)
-    return cacheBytes(program.parsed)
-  }
-
   runInThisContext(options) {
     runOptions(options)
     if (options?.timeout !== undefined) unsupported('per-script interruption')
@@ -150,7 +155,7 @@ class Script {
     return evaluate(this.#source)
   }
 }
-constructorNames({ Script })
+constructorNames({ ContextifyScript, Script })
 
 const callables = new WeakSet()
 export const isContextFunction = value => callables.has(value)

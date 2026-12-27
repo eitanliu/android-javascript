@@ -160,5 +160,280 @@ export function globalReviewCases() {
       ...paths('constructor', 'URLSearchParams URL URLPattern Blob File FormData Headers Request Response'),
       ...paths('call', 'fetch'),
     }),
+    review('global-streams', globalStreams, {
+      ...paths('constructor', `
+        ByteLengthQueuingStrategy CountQueuingStrategy ReadableStream ReadableStreamDefaultReader
+        ReadableStreamBYOBReader WritableStream WritableStreamDefaultWriter TransformStream
+        TextDecoder TextEncoder TextDecoderStream TextEncoderStream CompressionStream DecompressionStream
+      `),
+      ...paths('value', `
+        ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest
+        WritableStreamDefaultController TransformStreamDefaultController
+      `),
+    }),
+    review('global-performance', globalPerformance, {
+      ...paths('constructor', 'PerformanceMark PerformanceObserver'),
+      ...paths('value', 'performance Performance PerformanceEntry PerformanceMeasure PerformanceObserverEntryList PerformanceResourceTiming'),
+    }),
+    review('executable-assets', executableAssets, {
+      ...paths('call', 'isSea', 'node:sea'),
+      ...paths('error', 'getAsset getRawAsset getAssetAsBlob getAssetKeys', 'node:sea'),
+    }),
+    review('serialization', serialization, serializationTypes()),
+    review('engine-empty-flags', emptyFlags, paths('call', 'setFlagsFromString', 'node:v8')),
+    review('current-context', currentContext, {
+      ...paths('value', 'constants', 'node:vm'),
+      ...paths('call', 'runInThisContext Script.prototype.runInThisContext Script.prototype.createCachedData', 'node:vm'),
+    }),
+    review('wasi-memory', wasiMemory, paths('call', 'finalizeBindings start', 'node:wasi.WASI.prototype')),
   ]
+}
+
+// 从公开流回调中获取控制器，按实例身份验证不可直接构造的对象。
+async function globalStreams(require) {
+  const assert = require('node:assert/strict')
+  const g = globalThis
+  const count = new g.CountQueuingStrategy({ highWaterMark: 2 })
+  const bytes = new g.ByteLengthQueuingStrategy({ highWaterMark: 16 })
+  assert.equal(count.size('item'), 1)
+  assert.equal(bytes.size(new Uint8Array(7)), 7)
+  let reason
+  const stream = new g.ReadableStream({
+    start(controller) {
+      assert.ok(controller instanceof g.ReadableStreamDefaultController)
+      controller.enqueue(3)
+    },
+    cancel(value) { reason = value },
+  }, count)
+  const reader = new g.ReadableStreamDefaultReader(stream)
+  assert.throws(() => new g.ReadableStreamDefaultReader(stream), TypeError)
+  assert.deepEqual(await reader.read(), { value: 3, done: false })
+  await reader.cancel('complete')
+  assert.equal(reason, 'complete')
+  reader.releaseLock()
+  const byob = new g.ReadableStream({
+    type: 'bytes',
+    pull(controller) {
+      assert.ok(controller instanceof g.ReadableByteStreamController)
+      const request = controller.byobRequest
+      assert.ok(request instanceof g.ReadableStreamBYOBRequest)
+      request.view.set([4, 5])
+      request.respond(2)
+      controller.close()
+    },
+  })
+  const byteReader = new g.ReadableStreamBYOBReader(byob)
+  assert.deepEqual((await byteReader.read(new Uint8Array(4))).value, Uint8Array.of(4, 5))
+  await byteReader.closed
+  byteReader.releaseLock()
+  const writes = []
+  const output = new g.WritableStream({
+    write(value, controller) {
+      assert.ok(controller instanceof g.WritableStreamDefaultController)
+      writes.push(...value)
+    },
+    close() { writes.push('closed') },
+  }, bytes)
+  const writer = new g.WritableStreamDefaultWriter(output)
+  assert.throws(() => new g.WritableStreamDefaultWriter(output), TypeError)
+  await writer.write(Uint8Array.of(7, 8))
+  await writer.close()
+  writer.releaseLock()
+  assert.deepEqual(writes, [7, 8, 'closed'])
+  const text = '编码✓'
+  const encoded = new g.TextEncoder().encode(text)
+  assert.equal(new g.TextDecoder().decode(encoded), text)
+  const transform = new g.TransformStream({
+    transform(chunk, controller) {
+      assert.ok(controller instanceof g.TransformStreamDefaultController)
+      controller.enqueue(chunk + '!')
+    },
+  })
+  const source = new g.ReadableStream({
+    start(controller) {
+      controller.enqueue(encoded.slice(0, 1))
+      controller.enqueue(encoded.slice(1))
+      controller.close()
+    },
+  })
+  const result = source.pipeThrough(new g.TextDecoderStream())
+    .pipeThrough(transform)
+    .pipeThrough(new g.TextEncoderStream())
+    .pipeThrough(new g.CompressionStream('gzip'))
+    .pipeThrough(new g.DecompressionStream('gzip'))
+  assert.equal(await new g.Response(result).text(), text + '!')
+  assert.throws(() => new g.CompressionStream('GZIP'), { code: 'ERR_INVALID_ARG_VALUE' })
+  return 'ok'
+}
+
+async function globalPerformance(require) {
+  const assert = require('node:assert/strict')
+  const g = globalThis
+  const perf = g.performance
+  assert.ok(perf instanceof g.Performance)
+  assert.ok(perf.now() >= 0)
+  const first = new g.PerformanceMark('review-direct', { startTime: 1 })
+  assert.ok(first instanceof g.PerformanceEntry)
+  let deliver
+  const pending = new Promise(resolve => { deliver = resolve })
+  const observer = new g.PerformanceObserver(list => deliver(list))
+  observer.observe({ type: 'measure' })
+  const url = 'https://example.invalid/global'
+  try {
+    const measure = perf.measure('review-time', { start: first.name, duration: 6 })
+    assert.ok(measure instanceof g.PerformanceMeasure)
+    assert.equal(measure.duration, 6)
+    const list = await pending
+    assert.ok(list instanceof g.PerformanceObserverEntryList)
+    assert.equal(list.getEntriesByName('review-time')[0], measure)
+    const resource = perf.markResourceTiming({ startTime: 1, endTime: 3 }, url, 'fetch', g, '', {}, 200)
+    assert.ok(resource instanceof g.PerformanceResourceTiming)
+    assert.equal(resource.duration, 2)
+  } finally {
+    observer.disconnect()
+    perf.clearResourceTimings(url)
+    perf.clearMeasures('review-time')
+    perf.clearMarks(first.name)
+  }
+  return 'ok'
+}
+
+// 普通 Node 进程和运行库均没有单文件可执行应用的内嵌资源。
+async function executableAssets(require) {
+  const assert = require('node:assert/strict')
+  const sea = require('node:sea')
+  const absent = { code: 'ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION' }
+  assert.equal(sea.isSea(), false)
+  assert.throws(() => sea.getAssetKeys(), absent)
+  for (const method of ['getAsset', 'getRawAsset', 'getAssetAsBlob']) {
+    assert.throws(() => sea[method]('sample.txt'), absent)
+    assert.throws(() => sea[method](null), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  assert.throws(() => sea.getAsset('sample.txt', 1), { code: 'ERR_INVALID_ARG_TYPE' })
+  return 'ok'
+}
+
+// 两组序列化器各自产生和读取自己的线格式。只使用当前脚本构造的值和缓冲区。
+async function serialization(require) {
+  const assert = require('node:assert/strict')
+  const v8 = require('node:v8')
+  for (const [Writer, Reader] of [
+    [v8.Serializer, v8.Deserializer], [v8.DefaultSerializer, v8.DefaultDeserializer],
+  ]) {
+    const source = Uint8Array.of(1, 2).buffer
+    const receiver = Uint8Array.of(3, 4).buffer
+    const writer = new Writer()
+    writer.writeHeader()
+    writer.writeUint32(300)
+    writer.writeUint64(0x12345678, 0x9abcdef0)
+    writer.writeDouble(-1.25)
+    writer.writeRawBytes(Uint8Array.of(7, 8))
+    writer.transferArrayBuffer(9, source)
+    assert.equal(writer.writeValue(source), true)
+    const wire = writer.releaseBuffer()
+    assert.equal(Buffer.isBuffer(wire), true)
+    const reader = new Reader(wire)
+    assert.equal(reader.readHeader(), true)
+    assert.equal(reader.getWireFormatVersion(), 15)
+    assert.equal(reader.readUint32(), 300)
+    assert.deepEqual(reader.readUint64(), [0x12345678, 0x9abcdef0])
+    assert.equal(reader.readDouble(), -1.25)
+    assert.deepEqual([...reader.readRawBytes(2)], [7, 8])
+    reader.transferArrayBuffer(9, receiver)
+    assert.equal(reader.readValue(), receiver)
+    assert.throws(() => reader.readDouble(), /ReadDouble/)
+    assert.throws(() => new Writer().transferArrayBuffer(1, null), { code: 'ERR_INVALID_ARG_TYPE' })
+    assert.throws(() => new Reader(wire).transferArrayBuffer(1, null), { code: 'ERR_INVALID_ARG_TYPE' })
+  }
+  const original = { text: '测试', id: 12n, items: new Map([[1, 'value']]) }
+  original.self = original
+  const result = v8.deserialize(v8.serialize(original))
+  assert.equal(result.self, result)
+  assert.equal(result.text, original.text)
+  assert.equal(result.id, 12n)
+  assert.equal(result.items.get(1), 'value')
+  assert.throws(() => v8.serialize(() => {}), /could not be cloned/)
+  return 'ok'
+}
+
+// 空字符串不请求变更任何引擎设置。其他输入仅走参数校验。
+async function emptyFlags(require) {
+  const assert = require('node:assert/strict')
+  const v8 = require('node:v8')
+  assert.equal(v8.setFlagsFromString(''), undefined)
+  for (const value of [undefined, null, false, 1, {}]) {
+    assert.throws(() => v8.setFlagsFromString(value), { code: 'ERR_INVALID_ARG_TYPE', name: 'TypeError' })
+  }
+  return 'ok'
+}
+
+// 只使用常量算术，检验当前引擎会话对相同源码复用缓存。各端缓存格式不互通。
+async function currentContext(require) {
+  const assert = require('node:assert/strict')
+  const vm = require('node:vm')
+  assert.ok(Object.isFrozen(vm.constants))
+  assert.equal(Object.getPrototypeOf(vm.constants), null)
+  assert.equal(vm.constants.DONT_CONTEXTIFY.description, 'vm_context_no_contextify')
+  assert.equal(vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER.description, 'vm_dynamic_import_main_context_default')
+  const source = '7 * (2 + 4)'
+  const original = new vm.Script(source)
+  const base = Object.getPrototypeOf(vm.Script.prototype)
+  assert.equal(base.constructor.name, 'ContextifyScript')
+  assert.equal(Object.hasOwn(vm.Script.prototype, 'createCachedData'), false)
+  const descriptor = Object.getOwnPropertyDescriptor(base, 'createCachedData')
+  assert.equal(descriptor.value, original.createCachedData)
+  assert.equal(descriptor.enumerable, true)
+  assert.equal(descriptor.writable, true)
+  assert.equal(descriptor.configurable, true)
+  assert.equal(descriptor.value.length, 0)
+  const data = original.createCachedData()
+  assert.ok(Buffer.isBuffer(data) && data.length > 0)
+  const reused = new vm.Script(source, { cachedData: data })
+  assert.equal(reused.cachedDataRejected, false)
+  assert.equal(reused.runInThisContext(), 42)
+  assert.equal(vm.runInThisContext('45 - 3'), 42)
+  assert.throws(() => vm.runInThisContext('1 +'), SyntaxError)
+  assert.throws(() => reused.runInThisContext({ timeout: 0 }), { code: 'ERR_OUT_OF_RANGE' })
+  return 'ok'
+}
+
+// 模块只有一页内存和 _start。启动后将 42 写入首个字，不导入宿主函数。
+async function wasiMemory(require) {
+  const assert = require('node:assert/strict')
+  const { WASI } = require('node:wasi')
+  const wasm = new WebAssembly.Module(Uint8Array.of(
+    0, 97, 115, 109, 1, 0, 0, 0,
+    1, 4, 1, 96, 0, 0,
+    3, 2, 1, 0,
+    5, 3, 1, 0, 1,
+    7, 19, 2, 6, 109, 101, 109, 111, 114, 121, 2, 0, 6, 95, 115, 116, 97, 114, 116, 0, 0,
+    10, 11, 1, 9, 0, 65, 0, 65, 42, 54, 2, 0, 11,
+  ))
+  for (const method of ['finalizeBindings', 'start']) {
+    const host = new WASI({ version: 'preview1', args: ['a', 'b'], returnOnExit: true })
+    const instance = new WebAssembly.Instance(wasm)
+    const memory = new DataView(instance.exports.memory.buffer)
+    assert.equal(host[method](instance), method === 'start' ? 0 : undefined)
+    assert.equal(memory.getUint32(0, true), method === 'start' ? 42 : 0)
+    assert.equal(host.wasiImport.args_sizes_get(4, 8), 0)
+    assert.equal(memory.getUint32(4, true), 2)
+    assert.equal(memory.getUint32(8, true), 4)
+    assert.throws(() => host[method](instance), { code: 'ERR_WASI_ALREADY_STARTED' })
+  }
+  return 'ok'
+}
+
+function serializationTypes() {
+  const types = paths('call', 'serialize deserialize', 'node:v8')
+  for (const prefix of ['node:v8.', 'node:v8.Default']) {
+    types[prefix + 'Serializer'] = 'constructor'
+    types[prefix + 'Deserializer'] = 'constructor'
+    Object.assign(types, paths('call', `
+      writeHeader writeUint32 writeUint64 writeDouble writeRawBytes transferArrayBuffer writeValue releaseBuffer
+    `, prefix + 'Serializer.prototype'))
+    Object.assign(types, paths('call', `
+      readHeader getWireFormatVersion readUint32 readUint64 readDouble readRawBytes transferArrayBuffer readValue
+    `, prefix + 'Deserializer.prototype'))
+  }
+  return types
 }

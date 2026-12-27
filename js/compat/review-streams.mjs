@@ -13,12 +13,12 @@ function sample(name, run, args, entries, modules = ['node:stream']) {
 }
 
 // 即使继承的是同一个方法，每种接收者也要独立完成监听、分发、一次性监听清理和主动移除。
-function listeners(require, [moduleId, names]) {
+function listeners(require, [moduleId, names, constructorArgs]) {
   const assert = require('node:assert/strict')
   const streams = require(moduleId)
   for (const name of names) {
     const Type = name ? streams[name] : streams
-    const target = new Type()
+    const target = new Type(...(constructorArgs[name] ?? []))
     const key = Symbol('sample')
     const trace = []
     const record = id => function (value) {
@@ -142,11 +142,11 @@ function paths(names, members, type = 'call', prefix = '.', moduleId) {
   return names.flatMap(name => members.split(' ').map(key => [nameOf(name, moduleId) + prefix + key, type]))
 }
 
-export function streamAliasCases(moduleId, names) {
+export function streamAliasCases(moduleId, names, constructorArgs = {}) {
   const base = moduleId === 'node:stream'
   const emitters = base ? [...names, 'EventEmitter'] : names
   const batch = (id, run, names, entries) => sample((base ? '' : moduleId.slice(5) + '-') + id, run,
-    [moduleId, names], entries, [moduleId])
+    id === 'listeners' ? [moduleId, names, constructorArgs] : [moduleId, names], entries, [moduleId])
   const shared = (keys, kind, prefix) => paths(emitters, keys, kind, prefix, moduleId)
   return [
     batch('listeners', listeners, emitters, [
@@ -533,20 +533,255 @@ function instance(names, calls, getters, symbols = []) {
   ]
 }
 
+async function webReaders(require, web, check) {
+  const assert = require('node:assert/strict')
+  let controller
+  const source = new web.ReadableStream({ start(c) { controller = c } })
+  check(source, 'ReadableStream')
+  check(controller, 'ReadableStreamDefaultController')
+  assert.equal(controller.desiredSize, 1)
+  controller.enqueue('one')
+  assert.equal(controller.desiredSize, 0)
+  controller.close()
+  const reader = new web.ReadableStreamDefaultReader(source)
+  check(reader, 'ReadableStreamDefaultReader')
+  assert.equal(source.locked, true)
+  assert.deepEqual(await reader.read(), { value: 'one', done: false })
+  assert.equal((await reader.read()).done, true)
+  assert.equal(await reader.closed, undefined)
+  reader.releaseLock()
+  assert.equal(source.locked, false)
+  const reasons = []
+  const create = () => new web.ReadableStream({ cancel(reason) { reasons.push(reason) } })
+  const second = create().getReader()
+  assert.equal(await second.cancel('reader'), undefined)
+  assert.equal(await create().cancel('stream'), undefined)
+  assert.deepEqual(reasons, ['reader', 'stream'])
+  const failure = Error('unreadable')
+  const failed = new web.ReadableStream({ start(c) { c.error(failure) } })
+  await assert.rejects(failed.getReader().read(), error => error === failure)
+  const input = () => web.ReadableStream.from(['a', 'b'])
+  const [a, b] = input().tee()
+  assert.deepEqual(await Array.fromAsync(a.values()), ['a', 'b'])
+  assert.deepEqual(await Array.fromAsync(b[Symbol.asyncIterator]()), ['a', 'b'])
+  const branches = web.ReadableStreamTee(input(), true)
+  for (const branch of branches) assert.deepEqual(await Array.fromAsync(branch), ['a', 'b'])
+  const output = []
+  const upper = input().pipeThrough(new web.TransformStream({ transform(v, c) { c.enqueue(v.toUpperCase()) } }))
+  assert.equal(await upper.pipeTo(new web.WritableStream({ write(value) { output.push(value) } })), undefined)
+  assert.deepEqual(output, ['A', 'B'])
+}
+
+async function webBytes(require, web, check) {
+  const assert = require('node:assert/strict')
+  let controller
+  const source = new web.ReadableStream({ type: 'bytes', start(c) { controller = c } })
+  check(controller, 'ReadableByteStreamController')
+  assert.equal(controller.desiredSize, 0)
+  const reader = new web.ReadableStreamBYOBReader(source)
+  check(reader, 'ReadableStreamBYOBReader')
+  const first = reader.read(new Uint8Array(4))
+  const request = controller.byobRequest
+  check(request, 'ReadableStreamBYOBRequest')
+  request.view.set([2, 3])
+  request.respond(2)
+  assert.deepEqual([...(await first).value], [2, 3])
+  assert.equal(request.view, null)
+  const pending = reader.read(new Uint8Array(3))
+  const next = controller.byobRequest
+  const view = next.view.subarray(0, 2)
+  view.set([4, 5])
+  next.respondWithNewView(view)
+  assert.deepEqual([...(await pending).value], [4, 5])
+  controller.enqueue(Uint8Array.of(6))
+  assert.deepEqual([...(await reader.read(new Uint8Array(1))).value], [6])
+  controller.close()
+  assert.equal(await reader.closed, undefined)
+  reader.releaseLock()
+  assert.equal(source.locked, false)
+  let reason
+  const stop = new web.ReadableStream({ type: 'bytes', cancel(value) { reason = value } })
+  assert.equal(await new web.ReadableStreamBYOBReader(stop).cancel('done'), undefined)
+  assert.equal(reason, 'done')
+  const failure = Error('byte stream')
+  const failed = new web.ReadableStream({ type: 'bytes', start(c) { c.error(failure) } })
+  await assert.rejects(failed.getReader().read(), error => error === failure)
+}
+
+async function webWriters(require, web, check) {
+  const assert = require('node:assert/strict')
+  const entries = []
+  let controller
+  const output = new web.WritableStream({
+    start(c) { controller = c },
+    write(value) { entries.push(value) },
+    close() { entries.push('closed') },
+  })
+  check(output, 'WritableStream')
+  check(controller, 'WritableStreamDefaultController')
+  const writer = new web.WritableStreamDefaultWriter(output)
+  check(writer, 'WritableStreamDefaultWriter')
+  assert.equal(output.locked, true)
+  assert.equal(writer.desiredSize, 1)
+  assert.equal(await writer.ready, undefined)
+  assert.equal(await writer.write('value'), undefined)
+  assert.equal(await writer.close(), undefined)
+  assert.equal(await writer.closed, undefined)
+  writer.releaseLock()
+  assert.equal(output.locked, false)
+  assert.deepEqual(entries, ['value', 'closed'])
+  const writable = () => new web.WritableStream({
+    start(c) { controller = c },
+    abort(reason) { entries.push(reason) },
+    close() { entries.push('close') },
+  })
+  const aborted = writable()
+  const signal = controller.signal
+  assert.equal(signal.aborted, false)
+  await aborted.getWriter().abort('writer')
+  assert.equal(signal.aborted, true)
+  assert.equal(signal.reason, 'writer')
+  await writable().abort('stream')
+  await writable().close()
+  assert.deepEqual(entries.slice(2), ['writer', 'stream', 'close'])
+  const failure = new Error('failed write')
+  const failed = writable().getWriter()
+  controller.error(failure)
+  await assert.rejects(failed.closed, error => error === failure)
+}
+
+async function webTransforms(require, web, check) {
+  const assert = require('node:assert/strict')
+  let controller
+  const create = () => new web.TransformStream({ start(c) { controller = c } })
+  const stream = create()
+  check(stream, 'TransformStream')
+  check(controller, 'TransformStreamDefaultController')
+  assert.equal(controller.desiredSize, 0)
+  const reader = stream.readable.getReader()
+  const writer = stream.writable.getWriter()
+  controller.enqueue('first')
+  assert.equal((await reader.read()).value, 'first')
+  controller.terminate()
+  assert.equal((await reader.read()).done, true)
+  await assert.rejects(writer.closed, TypeError)
+  const failure = new Error('failed transform')
+  const failed = create()
+  controller.error(failure)
+  await assert.rejects(failed.readable.getReader().read(), error => error === failure)
+  await assert.rejects(failed.writable.getWriter().closed, error => error === failure)
+  const bytes = new web.ByteLengthQueuingStrategy({ highWaterMark: 7 })
+  const count = new web.CountQueuingStrategy({ highWaterMark: 3 })
+  check(bytes, 'ByteLengthQueuingStrategy')
+  check(count, 'CountQueuingStrategy')
+  assert.equal(bytes.highWaterMark, 7)
+  assert.equal(count.highWaterMark, 3)
+  assert.equal(bytes.size(new Uint16Array(3)), 6)
+  assert.equal(count.size(new Uint16Array(3)), 1)
+}
+
+async function webCodecs(require, web, check) {
+  const assert = require('node:assert/strict')
+  const encoder = new web.TextEncoderStream()
+  const decoder = new web.TextDecoderStream('utf-8', { fatal: true, ignoreBOM: true })
+  const zip = new web.CompressionStream('gzip')
+  const unzip = new web.DecompressionStream('gzip')
+  check(encoder, 'TextEncoderStream')
+  check(decoder, 'TextDecoderStream')
+  check(zip, 'CompressionStream')
+  check(unzip, 'DecompressionStream')
+  assert.equal(encoder.encoding, 'utf-8')
+  assert.equal(decoder.encoding, 'utf-8')
+  assert.equal(decoder.fatal, true)
+  assert.equal(decoder.ignoreBOM, true)
+  let source = web.ReadableStream.from(['a', '好'])
+  for (const pair of [encoder, zip, unzip, decoder]) {
+    source = source.pipeThrough({ readable: pair.readable, writable: pair.writable })
+  }
+  assert.equal((await Array.fromAsync(source)).join(''), 'a好')
+}
+
+function webCase(name, run, descriptions) {
+  const entries = []
+  for (const [type, calls, getters] of descriptions) {
+    const api = 'node:stream/web.' + type
+    entries.push([api, /Controller|Request/.test(type) ? 'error' : 'constructor'])
+    for (const [names, kind] of [[calls, 'call'], [getters, 'getter']]) {
+      if (names) for (const key of names.split(' ')) entries.push([api + '.prototype.' + key, kind])
+    }
+    if (!type.startsWith('Text')) entries.push([api + '.prototype[Symbol.toStringTag]', 'value'])
+    entries.push([api + '.prototype[Symbol.for("nodejs.util.inspect.custom")]', 'call'])
+  }
+  if (name === 'readers') {
+    entries.push(['node:stream/web.ReadableStreamTee', 'call'], ['node:stream/web.ReadableStream.prototype[Symbol.asyncIterator]', 'call'])
+  }
+  const test = sample('web-' + name, run, null, entries, ['node:stream/web'])
+  test.source = `
+    const web = require('node:stream/web')
+    const assert = require('node:assert/strict')
+    function check(instance, name) {
+      const Type = web[name]
+      assert.ok(instance instanceof Type)
+      assert.equal(instance.constructor, Type)
+      if (/Controller|Request/.test(name)) {
+        assert.throws(() => new Type(), { name: 'TypeError', message: 'Illegal constructor', code: 'ERR_ILLEGAL_CONSTRUCTOR' })
+      }
+      if (!name.startsWith('Text')) assert.equal(instance[Symbol.toStringTag], name)
+      const text = instance[Symbol.for('nodejs.util.inspect.custom')](2, {})
+      assert.ok(text.startsWith(name + ' '), text)
+    }
+    await (${run.toString()})(require, web, check)
+    return 'ok'
+  `
+  return test
+}
+
+export function streamStaticCase(moduleId, names) {
+  const id = moduleId === 'node:stream' ? 'static' : moduleId.slice(5) + '-static'
+  return sample(id, streamStatics, [moduleId, names], [
+    ...paths(names, 'duplexPair isReadable isWritable isDisturbed isDestroyed isErrored destroy addAbortSignal finished compose setDefaultHighWaterMark getDefaultHighWaterMark', 'call', '.', moduleId),
+    ...paths(names, 'promises', 'getter', '.', moduleId),
+  ], [moduleId])
+}
+
 export function streamReviewCases() {
   const consumers = ['arrayBuffer', 'buffer', 'blob', 'bytes', 'text', 'json']
   const readers = types.filter(name => name !== 'Writable')
   const writers = types.filter(name => name !== 'Readable')
   return [
     ...streamAliasCases('node:stream', owners),
+    webCase('readers', webReaders, [
+      ['ReadableStream', 'cancel getReader pipeThrough pipeTo tee values', 'locked'],
+      ['ReadableStreamDefaultReader', 'read releaseLock cancel', 'closed'],
+      ['ReadableStreamDefaultController', 'enqueue close error', 'desiredSize'],
+    ]),
+    webCase('bytes', webBytes, [
+      ['ReadableStreamBYOBReader', 'read releaseLock cancel', 'closed'],
+      ['ReadableStreamBYOBRequest', 'respond respondWithNewView', 'view'],
+      ['ReadableByteStreamController', 'enqueue close error', 'byobRequest desiredSize'],
+    ]),
+    webCase('writers', webWriters, [
+      ['WritableStream', 'abort close getWriter', 'locked'],
+      ['WritableStreamDefaultWriter', 'abort close releaseLock write', 'closed desiredSize ready'],
+      ['WritableStreamDefaultController', 'error', 'signal'],
+    ]),
+    webCase('transforms', webTransforms, [
+      ['TransformStream', '', 'readable writable'],
+      ['TransformStreamDefaultController', 'enqueue error terminate', 'desiredSize'],
+      ['ByteLengthQueuingStrategy', '', 'highWaterMark size'],
+      ['CountQueuingStrategy', '', 'highWaterMark size'],
+    ]),
+    webCase('codecs', webCodecs, [
+      ['TextEncoderStream', '', 'encoding readable writable'],
+      ['TextDecoderStream', '', 'encoding fatal ignoreBOM readable writable'],
+      ['CompressionStream', '', 'readable writable'],
+      ['DecompressionStream', '', 'readable writable'],
+    ]),
     sample('unsupported-reads', unsupportedReads, readers, [
       ...readers.map(name => [nameOf(name) + '.prototype[Symbol.for("Stream.toAsyncStreamable")]', 'error']),
       ['node:stream.Writable.prototype.pipe', 'error'],
     ]),
-    sample('static', streamStatics, ['node:stream', owners], [
-      ...paths(owners, 'duplexPair isReadable isWritable isDisturbed isDestroyed isErrored destroy addAbortSignal finished compose setDefaultHighWaterMark getDefaultHighWaterMark'),
-      ...paths(owners, 'promises', 'getter'),
-    ]),
+    streamStaticCase('node:stream', owners),
     sample('factories', streamFactories, types, [
       ...paths(readers, 'wrap from'),
       ...paths(readers, 'ReadableState', 'constructor'),

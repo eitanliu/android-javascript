@@ -3,7 +3,7 @@ import { inspect } from 'node-inspect-extracted'
 import * as web from 'web-streams-polyfill'
 import { installBuffer } from './binary'
 import { MemoryBlob, MemoryFile } from './blob'
-import { compressionStream, installWebAdapters, ReadableStreamTee } from './stream-web'
+import { compressionStream, installControllerTypes, installWebAdapters, ReadableStreamTee } from './stream-web'
 import { constructorNames } from './properties'
 import { invalidArgumentType } from './platform-operations'
 import EventEmitter from './events'
@@ -386,6 +386,7 @@ export function streamModules(bufferModule, zlib) {
   globalThis.DecompressionStream ??= compressionStream(stream, zlib, true)
   constructorNames({ CompressionStream, DecompressionStream }, true)
   const webStreams = { ...web, ReadableStreamTee, TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream }
+  installControllerTypes(webStreams)
   installStreamInspection(webStreams)
   return {
     stream,

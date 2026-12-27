@@ -437,6 +437,106 @@ async function readTools(require) {
   return 'ok'
 }
 
+// HTTP/1 在公开消息缓冲区中投递数据，HTTP/2 正文走已握手的双工流。每个消费方法都从独立请求开始。
+async function reads(require, framed) {
+  const assert = require('node:assert/strict')
+  const http = require('node:http')
+  const h2 = require('node:http2')
+  const { duplexPair, PassThrough } = require('node:stream')
+  const { once } = require('node:events')
+  let server, client
+  if (framed) {
+    const [left, right] = duplexPair()
+    server = h2.performServerHandshake(right)
+    client = h2.connect('http://local.test', { createConnection: () => left })
+  }
+  async function source(feed = true) {
+    let req
+    if (framed) {
+      const arrived = once(server, 'stream')
+      const output = client.request({ ':method': 'POST', ':path': '/read' })
+      const [stream, fields, , raw] = await arrived
+      req = new h2.Http2ServerRequest(stream, fields, {}, raw)
+      if (feed) output.end('abc')
+    } else {
+      req = new http.IncomingMessage(null)
+      if (feed) {
+        req.push(Buffer.from('abc'))
+        req.push(null)
+      }
+    }
+    assert.equal(req.setEncoding('utf8'), req)
+    return req
+  }
+  try {
+    assert.deepEqual(await (await source()).toArray(), ['abc'])
+    assert.deepEqual(await (await source()).map(text => text.toUpperCase()).toArray(), ['ABC'])
+    assert.deepEqual(await (await source()).filter(text => text === 'abc').toArray(), ['abc'])
+    assert.deepEqual(await (await source()).flatMap(text => [text, text.length]).toArray(), ['abc', 3])
+    assert.deepEqual(await (await source()).drop(1).toArray(), [])
+    assert.deepEqual(await (await source()).take(1).toArray(), ['abc'])
+    assert.equal(await (await source()).every(item => item.length === 3), true)
+    assert.equal(await (await source()).some(item => item.startsWith('a')), true)
+    assert.equal(await (await source()).find(item => item.endsWith('c')), 'abc')
+    assert.equal(await (await source()).reduce((total, item) => total + item.length, 2), 5)
+    const collected = []
+    await (await source()).forEach(item => collected.push(item))
+    assert.deepEqual(collected, ['abc'])
+    const iterator = (await source()).iterator()
+    assert.deepEqual(await iterator.next(), { value: 'abc', done: false })
+    assert.equal((await iterator.next()).done, true)
+    const iterable = await source()
+    let value = ''
+    for await (const chunk of iterable) value += chunk
+    assert.equal(value, 'abc')
+    assert.equal(iterable.readableEnded, true)
+
+    const req = await source(false)
+    assert.equal(req.readable, true)
+    assert.equal(req.readableDidRead, false)
+    assert.equal(req.readableAborted, false)
+    assert.equal(req.readableObjectMode, false)
+    assert.equal(req.readableEncoding, 'utf8')
+    assert.equal(req.closed, false)
+    assert.equal(req.errored, null)
+    assert.ok(req.readableHighWaterMark > 0)
+    assert.equal(req.pause(), req)
+    assert.equal(req.isPaused(), true)
+    assert.equal(req.readableFlowing, false)
+    assert.equal(req.push('bc'), true)
+    assert.equal(req.unshift('a'), true)
+    assert.equal(req.readableLength, 3)
+    assert.deepEqual(req.readableBuffer, ['a', 'bc'])
+    assert.equal(req.read(2), 'ab')
+    assert.equal(req.readableDidRead, true)
+    assert.equal(req.readableLength, 1)
+    const sink = new PassThrough()
+    const received = once(sink, 'data')
+    assert.equal(req.pipe(sink), sink)
+    assert.equal(req.resume(), req)
+    assert.equal((await received)[0].toString(), 'c')
+    assert.equal(req.unpipe(sink), req)
+    sink.destroy()
+    req.destroy()
+    assert.equal(req.destroyed, true)
+    const wrapped = await source(false)
+    const inlet = new PassThrough()
+    assert.equal(wrapped.wrap(inlet), wrapped)
+    const data = once(wrapped, 'data')
+    inlet.end('direct')
+    assert.equal((await data)[0], 'direct')
+    wrapped.destroy()
+    const disposable = await source(false)
+    await disposable[Symbol.asyncDispose]()
+    assert.equal(disposable.destroyed, true)
+    assert.equal(disposable.readableAborted, true)
+  } finally {
+    client?.destroy()
+    server?.destroy()
+  }
+  return 'ok'
+}
+
 function evidence(target, name, type, keys) {
   for (const key of keys.split(' ')) target[name + '.' + key] = type
 }
@@ -518,6 +618,16 @@ export function httpReviewCases() {
     evidence(readers, type, 'constructor', 'ReadableState')
     evidence(readers, type, 'call', 'from fromWeb toWeb wrap')
   }
+  const readCases = roots.map((type, index) => {
+    const target = {}
+    const name = type + '.prototype'
+    evidence(target, name, 'call', 'toArray map filter flatMap drop take every some find reduce forEach iterator')
+    evidence(target, name, 'call', 'destroy pause resume pipe unpipe read push unshift setEncoding isPaused wrap')
+    evidence(target, name, 'getter', 'readable readableDidRead readableAborted readableObjectMode readableBuffer readableLength readableEncoding readableEnded readableHighWaterMark readableFlowing closed errored destroyed')
+    target[name + '[Symbol.asyncIterator]'] = 'call'
+    target[name + '[Symbol.asyncDispose]'] = 'call'
+    return review(index ? 'read-frames' : 'read-messages', target, reads, index === 1)
+  })
   return [
     review('messages', events, messages, listeners),
     review('headers', plain, httpMessages, listeners, fields),
@@ -525,5 +635,6 @@ export function httpReviewCases() {
     review('event-defaults', inherited, defaults),
     review('stream-tools', streams, streamTools),
     review('read-tools', readers, readTools),
+    ...readCases,
   ]
 }
