@@ -6,13 +6,12 @@ assert.ok(descriptor.configurable && descriptor.writable && !descriptor.enumerab
 assert.equal(descriptor.value.length, 3)
 assert.equal(descriptor.value.name, '[nodejs.internal.kHybridDispatch]')
 
-// 只初始化 EventTarget 的状态和 WebSocket 的原型链，不创建连接。
-const socket = Reflect.construct(EventTarget, [], WebSocket)
+// WebSocket 在独立的回环握手样本中使用真实连接验证。
 const broadcast = new BroadcastChannel('hybrid-events')
 const { port1, port2 } = new MessageChannel()
 try {
   const data = { count: 12 }
-  for (const target of [new EventTarget(), performance, socket, broadcast, port1]) {
+  for (const target of [new EventTarget(), performance, broadcast, port1]) {
     assert.equal(target[hybrid], descriptor.value)
     const unused = new Event('idle')
     assert.equal(target[hybrid](data, 'idle', unused), true)

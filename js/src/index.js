@@ -28,7 +28,7 @@ import { attachMemory } from './memory-storage'
 import { fileSystem, memoryFiles } from './files'
 import { createFetch, Headers, Request, Response } from './fetch'
 import { FormData } from './form-data'
-import { httpClient } from './http'
+import { httpClients } from './http'
 import { installProxy } from './proxy'
 import { httpServer } from './http-server'
 import { http2 } from './http2-settings'
@@ -214,8 +214,8 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   })
   globalThis.MessageChannel ??= MessageChannel
   globalThis.MessagePort ??= MessagePort
-  const http = Object.assign(httpClient('http:', request), httpServer(sockets.net, false), webSocket)
-  const https = Object.assign(httpClient('https:', request), httpServer(sockets.tls, true))
+  const { http, https } = httpClients(request, httpServer(sockets.tls, true))
+  Object.assign(http, httpServer(sockets.net, false), webSocket)
   accessors(http, ['WebSocket', 'CloseEvent', 'MessageEvent', 'maxHeaderSize'])
   accessors(http, ['globalAgent'], { writable: true })
   installProxy(http, https)

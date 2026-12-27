@@ -1,6 +1,41 @@
 const assert = require('node:assert/strict')
 const { once } = require('node:events')
 for (const api of [require('node:http'), require('node:https')]) {
+  // 无效信号必须在连接器运行前被拒绝。已取消的请求和不可阻断的内部监听都保留取消原因。
+  let opened = false
+  assert.throws(() => api.request({ signal: {}, createConnection() { opened = true } }), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.equal(opened, false)
+  for (const preAborted of [true, false]) {
+    const controller = new AbortController()
+    const reason = new Error('stop')
+    if (preAborted) controller.abort(reason)
+    else controller.signal.addEventListener('abort', event => event.stopImmediatePropagation(), { once: true })
+    const order = []
+    const request = api.request({
+      signal: controller.signal,
+      createConnection(options) {
+        assert.equal(Object.hasOwn(options, 'signal'), false)
+        order.push('connect')
+        return new (require('node:net').Socket)()
+      },
+    })
+    assert.equal(request.destroyed, preAborted)
+    assert.equal(request.socket, null)
+    const closed = new Promise(resolve => request.once('close', resolve))
+    request.on('socket', () => order.push('socket'))
+    request.on('error', error => {
+      assert.equal(error.name, 'AbortError')
+      assert.equal(error.code, 'ABORT_ERR')
+      assert.equal(error.cause, reason)
+      order.push('error')
+    })
+    controller.abort(reason)
+    assert.equal(request.destroyed, true)
+    await closed
+    assert.equal(request.socket, null)
+    assert.deepEqual(order, ['connect', 'error'])
+    assert.equal(require('node:events').getEventListeners(controller.signal, 'abort').length, 0)
+  }
   for (const mode of ['throw', 'callback', 'delayed', 'agent']) {
     const events = []
     const cause = Object.assign(new Error('connection failure'), { code: 'EACCES' })

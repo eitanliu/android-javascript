@@ -96,7 +96,10 @@ export async function exchangeHttp(request, outgoing, target, body, policy, acti
       detach()
       if (error) {
         if (!delivered) reject(error)
-        else response.destroy(Object.assign(new Error('aborted', { cause: error }), { code: 'ECONNRESET' }))
+        else if (!outgoing.destroyed) {
+          // 主动取消时请求会在套接字关闭后通知响应。这里只负责仍在读取的协议错误。
+          response.destroy(Object.assign(new Error('aborted', { cause: error }), { code: 'ECONNRESET' }))
+        }
       } else {
         response.complete = true
         response.push(null)

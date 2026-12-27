@@ -1,6 +1,24 @@
 const assert = require('node:assert/strict')
 const events = require('node:events')
 const timers = require('node:timers/promises')
+assert.deepEqual(Object.keys(AbortController.prototype), ['signal', 'abort'])
+assert.deepEqual(Object.keys(AbortSignal.prototype), ['aborted', 'onabort'])
+assert.equal(AbortController.prototype.abort.length, 0)
+assert.equal(AbortSignal.abort.length, 0)
+for (const Type of [AbortController, AbortSignal]) {
+  assert.deepEqual(Object.getOwnPropertyDescriptor(Type.prototype, Symbol.toStringTag), {
+    value: Type.name, enumerable: false, writable: false, configurable: true,
+  })
+}
+const controller = new AbortController()
+assert.equal(Object.prototype.toString.call(controller), '[object AbortController]')
+assert.equal(Object.prototype.toString.call(controller.signal), '[object AbortSignal]')
+assert.equal(controller.signal.aborted, false)
+controller.abort()
+assert.equal(controller.signal.aborted, true)
+assert.equal(controller.signal.reason.name, 'AbortError')
+assert.equal(AbortSignal.abort().reason.name, 'AbortError')
+assert.equal(AbortSignal.abort(null).reason, null)
 assert.throws(() => new AbortSignal(), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
 assert.throws(() => AbortSignal.timeout(-1), { code: 'ERR_OUT_OF_RANGE' })
 assert.throws(() => AbortSignal.timeout('1'), { code: 'ERR_INVALID_ARG_TYPE' })

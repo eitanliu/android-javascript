@@ -1,6 +1,6 @@
 import { inspect } from 'node-inspect-extracted'
 import {
-  clearTargetListeners, CustomEvent, Event, EventTarget, nodeEventValues, nodeListener, nodeOnceListener,
+  checkEventTarget, clearTargetListeners, CustomEvent, Event, EventTarget, nodeEventValues, nodeListener, nodeOnceListener,
   targetEventNames, targetListenerChanges, targetListeners,
 } from './event-target'
 import EventEmitter, { nodeTargetLimits } from './events'
@@ -33,7 +33,7 @@ class NodeEventTarget extends EventTarget {
     EventEmitter.setMaxListeners(n, this)
   }
   getMaxListeners() {
-    return nodeTargetLimits.get(this)
+    return this[EventEmitter.kMaxEventTargetListeners] ?? nodeTargetLimits.get(this)
   }
   eventNames() {
     return targetEventNames(this)
@@ -96,9 +96,11 @@ function messageAttributes(prototype) {
     Object.defineProperty(prototype, 'on' + name, {
       enumerable: true, configurable: true,
       get() {
+        checkEventTarget(this)
         return handlers.get(this)?.handler ?? null
       },
       set(value) {
+        checkEventTarget(this)
         let entry = handlers.get(this)
         if (typeof value !== 'function') {
           if (entry) this.removeEventListener(name, entry)
@@ -126,6 +128,9 @@ function illegalPort() {
 }
 
 class MessagePort extends NodeEventTarget {
+  static #check(value) {
+    if (!(#closed in Object(value))) throw new TypeError('Illegal invocation')
+  }
   #resource = new ResourceReference('MessagePort')
   #queue = []
   #started = false
@@ -193,22 +198,27 @@ class MessagePort extends NodeEventTarget {
     return result
   }
   start() {
+    MessagePort.#check(this)
     this.#started = true
     this.#drain()
   }
   ref() {
+    MessagePort.#check(this)
     if (this.#closed) return
     this.#ref = true
     this.#resource.start()
   }
   unref() {
+    MessagePort.#check(this)
     this.#ref = false
     this.#resource.stop()
   }
   hasRef() {
+    MessagePort.#check(this)
     return this.#ref
   }
   postMessage(value = undefined, transfer = undefined) {
+    MessagePort.#check(this)
     if (!arguments.length) {
       throw Object.assign(new TypeError('Not enough arguments to MessagePort.postMessage'), { code: 'ERR_MISSING_ARGS' })
     }
@@ -246,6 +256,7 @@ class MessagePort extends NodeEventTarget {
     })
   }
   close(callback) {
+    MessagePort.#check(this)
     if (this.#closed) return
     if (typeof callback === 'function') this.once('close', callback)
     if (this.#closing) return

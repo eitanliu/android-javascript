@@ -13,7 +13,32 @@ setWarningHandler(({ code, message, args }) => {
 })
 
 const registrations = new WeakMap()
+const eventReceivers = new WeakSet()
 export const targetListenerChanges = new WeakMap()
+export const listenerLimit = Symbol('events.maxEventTargetListeners')
+export const listenerWarned = Symbol('events.maxEventTargetListenersWarned')
+let defaultLimit
+
+// 仅由会话内的 node:events 安装，目标创建时保存默认值；不修改平台原有的 EventTarget。
+export function installTargetLimits(readDefault) {
+  defaultLimit = readDefault
+}
+
+function checkListenerCount(target, type, count) {
+  const max = target[listenerLimit]
+  // onabort 由底层事件属性维护，不在 addEventListener 的去重表中。
+  if (type === 'abort' && states.has(target) && typeof getEventAttributeValue(target, type) === 'function') count++
+  if (!(max > 0 && count > max) || target[listenerWarned]) return
+  target[listenerWarned] = true
+  const message = 'Possible EventTarget memory leak detected. ' + count + ' ' + type +
+    ' listeners added to ' + inspect(target, { depth: -1 }) + '. MaxListeners is ' + max +
+    '. Use events.setMaxListeners() to increase limit'
+  const warning = Object.assign(new Error(message), {
+    name: 'MaxListenersExceededWarning', target, type, count,
+  })
+  globalThis.process?.emitWarning(warning)
+}
+
 const hybridDispatch = Symbol.for('nodejs.internal.kHybridDispatch')
 const routes = new WeakMap()
 const dispatched = new WeakSet()
@@ -195,7 +220,23 @@ export function targetListeners(target, type) {
   return registrations.get(target)?.get(String(type))?.map(item => item.listener) ?? []
 }
 
+function invalidReceiver(name) {
+  throw Object.assign(new TypeError('Value of "this" must be of type ' + name), { code: 'ERR_INVALID_THIS' })
+}
+
+export function checkEventTarget(target) {
+  if (!eventReceivers.has(target)) invalidReceiver('EventTarget')
+}
+
 export class EventTarget extends Base {
+  constructor(...args) {
+    super(...args)
+    eventReceivers.add(this)
+    if (defaultLimit) {
+      this[listenerLimit] = defaultLimit()
+      this[listenerWarned] = false
+    }
+  }
   [inspect.custom](depth, options) {
     return depth < 0 ? this.constructor.name : inspectFields(this, {}, options)
   }
@@ -249,6 +290,7 @@ export class EventTarget extends Base {
     if (signal) item.aborts = [addAbortListener(signal, remove)]
     list.push(item)
     super.addEventListener(name, invoke, { capture: useCapture, passive })
+    checkListenerCount(this, name, list.length)
     targetListenerChanges.get(this)?.(name, list.length, true)
     if (name === 'abort') retain(this)
   }
@@ -373,28 +415,33 @@ function abort(signal, reason = failure('This operation was aborted', 'AbortErro
   for (const target of changed) target.dispatchEvent(new Event('abort'))
 }
 
+function signalState(signal) {
+  const state = states.get(signal)
+  if (!state) invalidReceiver('AbortSignal')
+  return state
+}
+
 export class AbortSignal extends EventTarget {
   constructor(token = undefined) {
     super()
     if (token !== createSignal) throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
+    if (defaultLimit) this[listenerLimit] = 0
     states.set(this, { aborted: false, dependents: new Set(), observed: new Set() })
   }
-  get [Symbol.toStringTag]() {
-    return 'AbortSignal'
-  }
   get aborted() {
-    return states.get(this).aborted
+    return signalState(this).aborted
   }
   get reason() {
-    return states.get(this).reason
+    return signalState(this).reason
   }
   [inspect.custom](depth, options) {
     return depth < 0 ? this : inspectFields(this, { aborted: this.aborted }, options)
   }
   throwIfAborted() {
-    if (this.aborted) throw this.reason
+    const state = signalState(this)
+    if (state.aborted) throw state.reason
   }
-  static abort(reason) {
+  static abort(reason = undefined) {
     const signal = new AbortSignal(createSignal)
     abort(signal, reason)
     return signal
@@ -437,28 +484,35 @@ export class AbortSignal extends EventTarget {
   }
 }
 
+Object.defineProperty(AbortSignal.prototype, 'aborted', { enumerable: true })
 Object.defineProperty(AbortSignal.prototype, 'onabort', {
   configurable: true,
   enumerable: true,
-  get() { return getEventAttributeValue(this, 'abort') },
+  get() {
+    checkEventTarget(this)
+    return getEventAttributeValue(this, 'abort')
+  },
   set(value) {
+    checkEventTarget(this)
     setEventAttributeValue(this, 'abort', value)
+    if (typeof value === 'function') checkListenerCount(this, 'abort', registrations.get(this)?.get('abort')?.length ?? 0)
     retain(this)
   },
 })
 
 export class AbortController {
   #signal = new AbortSignal(createSignal)
-  get [Symbol.toStringTag]() {
-    return 'AbortController'
-  }
   get signal() {
     return this.#signal
   }
   [inspect.custom](depth, options) {
     return depth < 0 ? this : inspectFields(this, { signal: this.signal }, options)
   }
-  abort(reason) {
+  abort(reason = undefined) {
     abort(this.#signal, reason)
   }
 }
+Object.defineProperties(AbortController.prototype, {
+  signal: { enumerable: true },
+  abort: { enumerable: true },
+})

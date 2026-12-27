@@ -104,7 +104,9 @@ function listenOptions(args, pipes) {
   return { host, port, backlog, signal: options.signal, callback }
 }
 
-export function createServerTypes(call, Socket, TLSSocket, reservations = [], pipes = false) {
+export function createServerTypes(call, Socket, TLSSocket, attachSocket, reservations = [], pipes = false) {
+  let prepareHandshake
+  let checkServerContext
   const policies = new WeakMap()
   const tickets = new WeakMap()
   const renewable = new WeakMap()
@@ -272,7 +274,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = [], pi
         }
         const socket = this.secure ? new TLSSocket(this) : new Socket(this)
         socket.server = this
-        socket.attach(peer)
+        attachSocket(socket, peer)
         this.#connections.add(socket)
         socket.once('close', () => {
           this.#connections.delete(socket)
@@ -285,13 +287,13 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = [], pi
 
     async #handshake(socket) {
       try {
-        const policy = await this.prepareHandshake(socket)
+        const policy = await prepareHandshake(this, socket)
         if (socket.destroyed) return
         socket.peer.tls = await call('handshake', socket.peer.id, policy)
         socket.authorized = !!policy.requestCert && !!socket.peer.tls.certificate
         socket.servername = socket.peer.tls.servername ?? socket.servername ?? false
         socket.alpnProtocol = socket.peer.tls.alpnProtocol || false
-        this.checkServerContext(socket)
+        checkServerContext(this, socket)
       } catch (failure) {
         socket.destroy()
         this.emit('tlsClientError', failure, socket)
@@ -370,6 +372,11 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = [], pi
   ])
 
   const tls = serverApi(class Server extends net.Server {
+    // 监听器复用父类的连接循环。握手策略只经本会话的私有方法传递。
+    static {
+      prepareHandshake = (server, socket) => server.#prepareHandshake(socket)
+      checkServerContext = (server, socket) => server.#checkServerContext(socket)
+    }
     #contexts = new Map()
     #alpn
     #sni
@@ -424,7 +431,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = [], pi
       const name = hostname.toLowerCase()
       return this.#contexts.get(name) ?? this.#contexts.get('*.' + name.split('.').slice(1).join('.'))
     }
-    async prepareHandshake(socket) {
+    async #prepareHandshake(socket) {
       const policy = { ...policies.get(this), requestCert: this.requestCert }
       const selection = tickets.get(this)
       policy.ticketSelector = selection.selector()
@@ -448,7 +455,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = [], pi
       applyIdentity(socket, policy)
       return policy
     }
-    checkServerContext(socket) {
+    #checkServerContext(socket) {
       if (!this.#contexts.size || !socket.servername) return
       const context = this.#find(socket.servername)
       if (!context) return

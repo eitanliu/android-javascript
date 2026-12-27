@@ -43,7 +43,14 @@ const request = http.request({
 try {
   const closed = new Promise(resolve => request.once('close', resolve))
   const released = new Promise(resolve => socket.once('close', resolve))
-  request.on('error', error => errors.push(error))
+  request.on('error', error => {
+    if (action === 'timeout') events.push('error')
+    errors.push(error)
+  })
+  if (action === 'timeout') {
+    socket.once('close', () => events.push('socket-close'))
+    request.once('close', () => events.push('request-close'))
+  }
   request.on(event, () => events.push(event))
   if (action === 'timeout') {
     request.setTimeout(50, () => {
@@ -58,8 +65,12 @@ try {
   // 超时取消时，解析器先观察到套接字关闭，随后才释放 Agent 中的活动请求。
   await new Promise(resolve => setImmediate(resolve))
   const opening = action === 'opening'
-  assert.deepEqual(events, opening ? [] : [action === 'timeout' ? 'timeout' : 'removed'])
+  assert.deepEqual(events, action === 'timeout'
+    ? ['timeout', 'socket-close', 'error', 'request-close'] : opening ? [] : ['removed'])
   if (action === 'throw') assert.deepEqual(errors, [sentinel])
+  else if (action === 'timeout') {
+    assert.deepEqual(errors.map(error => [error.name, error.code, error.message]), [['Error', 'ECONNRESET', 'socket hang up']])
+  }
   else if (action === 'signal' || opening) assert.deepEqual(errors.map(error => error.code), ['ABORT_ERR'])
   else assert.deepEqual(errors, [])
   for (const name of ['connect', 'secureConnect', 'error', 'close', 'agentRemove']) {

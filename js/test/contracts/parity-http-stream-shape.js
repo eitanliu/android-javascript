@@ -4,6 +4,58 @@ const https = require('node:https')
 const { Stream, Readable, Writable, PassThrough } = require('node:stream')
 const { EventEmitter, once, errorMonitor } = require('node:events')
 
+// HTTPS 只导出自己的入口。请求和响应沿用 HTTP 类型，默认代理和端口则按协议区分。
+const secureExports = ['Agent', 'globalAgent', 'Server', 'createServer', 'get', 'request']
+assert.deepEqual(Object.getOwnPropertyNames(https), secureExports)
+assert.equal(require('https'), https)
+const secureNamespace = await import('node:https')
+assert.equal(secureNamespace.default, https)
+assert.deepEqual(Object.keys(secureNamespace), [...secureExports, 'default'].sort())
+for (const key of secureExports) assert.equal(secureNamespace[key], https[key])
+assert.equal(https.request.length, 0)
+assert.equal(http.request.length, 3)
+assert.equal(http.ClientRequest.length, 3)
+for (const [api, protocol, port] of [[http, 'http:', 80], [https, 'https:', 443]]) {
+  const original = api.globalAgent
+  assert.ok(original instanceof api.Agent)
+  assert.equal(original.defaultPort, port)
+  assert.equal(original.protocol, protocol)
+  assert.equal(original.keepAlive, true)
+  assert.equal(api.createServer.name, 'createServer')
+  assert.equal(api.createServer.length, 2)
+  assert.equal(api.get.length, 3)
+  const agent = new api.Agent()
+  try {
+    api.globalAgent = agent
+    for (const method of ['request', 'get']) {
+      let connect
+      let options
+      agent.createConnection = (settings, callback) => {
+        connect = callback
+        options = settings
+      }
+      assert.equal(api[method].name, method)
+      const request = api[method]({ host: 'unit.invalid', path: '/local' })
+      assert.equal(Object.getPrototypeOf(request), http.ClientRequest.prototype)
+      assert.equal(request.constructor, http.ClientRequest)
+      assert.ok(request instanceof http.OutgoingMessage)
+      assert.equal(request.agent, agent)
+      assert.equal(request.protocol, protocol)
+      assert.equal(request.writableEnded, method === 'get')
+      assert.equal(options.host, 'unit.invalid')
+      assert.equal(options.port, port)
+      const stopped = new Error('test connection stopped')
+      const failure = once(request, 'error')
+      connect(stopped)
+      assert.equal((await failure)[0], stopped)
+      request.destroy()
+    }
+  } finally {
+    api.globalAgent = original
+    agent.destroy()
+  }
+}
+
 // 输出消息是可写的 HTTP 流，不能把它当成通用 Writable 创建或读取。
 for (const [Type, Base] of [
   [http.Agent, EventEmitter],

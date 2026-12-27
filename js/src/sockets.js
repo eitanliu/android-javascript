@@ -76,6 +76,27 @@ export function socketModules(request, system, channel = 'socket', pipes) {
   const announced = new WeakMap()
   const readers = new WeakMap()
 
+  // 用当前会话的闭包提交操作，读写和超时处理不能派发到脚本自定义的同名方法。
+  async function socketOperation(socket, method, ...args) {
+    if (!socket.pendingConnection) throw new Error('Socket not connected')
+    const peer = await socket.pendingConnection
+    if (method === 'write' && request.volume && request.beforeFile) await request.beforeFile()
+    if (method === 'write' && request.flushMemory) await request.flushMemory()
+    if (socket.destroyed) throw new Error('Socket closed')
+    return call(method, peer.id, ...args)
+  }
+
+  function touchSocket(socket) {
+    clearTimeout(socket.idleTimer)
+    if (socket.timeout) socket.idleTimer = setTimeout(() => socket.emit('timeout'), socket.timeout)
+  }
+
+  function socketOption(socket, key, value) {
+    socket.options.set(key, value)
+    if (socket.peer) socketOperation(socket, 'option', key, value).catch(error => socket.destroy(error))
+    return socket
+  }
+
   // onread 使用调用者的字节视图，宿主一次读出的块可能比视图更大。
   // 暂停时保留尚未交付的后缀，恢复后先消费该后缀，避免重复发起宿主读取。
   function readInto(socket, state) {
@@ -84,9 +105,9 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     async function pump() {
       while (!socket.destroyed && !state.paused) {
         if (!state.chunk?.length) {
-          const data = await socket.operation('read')
+          const data = await socketOperation(socket, 'read')
           if (socket.destroyed) return
-          socket.touch()
+          touchSocket(socket)
           if (data === null) {
             state.ended = true
             socket.push(null)
@@ -131,14 +152,18 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       return
     }
     // TLS 1.3 的票据在握手之后才到达。让系统读取记录，即使脚本正在等 session 才发送业务数据。
-    const pending = socket.operation('sessionTickets').then(tickets => deliverTickets(socket, tickets)).catch(error => {
+    const pending = socketOperation(socket, 'sessionTickets').then(tickets => deliverTickets(socket, tickets)).catch(error => {
       if (!socket.destroyed) socket.destroy(error)
     })
     notifications.set(socket, pending)
     socket.read(0)
   }
 
+  let attachSocket
   class Socket extends Stream.Duplex {
+    static {
+      attachSocket = (socket, peer) => socket.#attach(peer)
+    }
     #bound
     #resource = new ResourceReference('TCPSocketWrap')
     #read = 0
@@ -220,7 +245,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
           return
         }
         this.#bound = undefined
-        this.attach(peer)
+        this.#attach(peer)
         if (this.encrypted) {
           this.authorized = true
           this.servername = servername ?? null
@@ -241,13 +266,13 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       return this
     }
 
-    attach(peer) {
+    #attach(peer) {
       this.connecting = false
       this.pendingConnection = Promise.resolve(peer)
       this.peer = peer
       this.#resource.start()
-      this.touch()
-      for (const [key, value] of this.options) this.option(key, value)
+      touchSocket(this)
+      for (const [key, value] of this.options) socketOption(this, key, value)
     }
 
     get bytesRead() {
@@ -314,13 +339,8 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       if (this.readable) return this.writable ? 'open' : 'readOnly'
       return this.writable ? 'writeOnly' : 'closed'
     }
-    option(key, value) {
-      this.options.set(key, value)
-      if (this.peer) this.operation('option', key, value).catch(error => this.destroy(error))
-      return this
-    }
     setNoDelay(value) {
-      return this.option('noDelay', value === undefined || !!value)
+      return socketOption(this, 'noDelay', value === undefined || !!value)
     }
     setKeepAlive(value, initialDelay, interval, count) {
       if (value !== null && typeof value === 'object') {
@@ -333,19 +353,15 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       // Node 在尚未连接时也转换时间参数。系统套接字仅支持开启或关闭保活。
       Math.trunc(initialDelay / 1000)
       if (interval !== undefined) Math.trunc(interval / 1000)
-      return this.option('keepAlive', !!value)
+      return socketOption(this, 'keepAlive', !!value)
     }
     setTypeOfService(value) {
       if (Number.isNaN(value)) invalidArgumentType('tos', 'of type number', value)
       checkSocketInteger('tos', value, 255)
-      return this.option('trafficClass', value)
+      return socketOption(this, 'trafficClass', value)
     }
     getTypeOfService() {
       return this.options.get('trafficClass') ?? 0
-    }
-    touch() {
-      clearTimeout(this.idleTimer)
-      if (this.timeout) this.idleTimer = setTimeout(() => this.emit('timeout'), this.timeout)
     }
     setTimeout(delay, listener) {
       if (this.destroyed) return this
@@ -356,7 +372,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
         })
       }
       this.timeout = delay
-      this.touch()
+      touchSocket(this)
       if (listener !== undefined) {
         if (typeof listener !== 'function') invalidArgumentType('callback', 'of type function', listener)
         if (delay) this.once('timeout', listener)
@@ -401,15 +417,6 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       return this.peer ? { address: this.localAddress, port: this.localPort, family: this.remoteFamily } : {}
     }
 
-    async operation(method, ...args) {
-      if (!this.pendingConnection) throw new Error('Socket not connected')
-      const peer = await this.pendingConnection
-      if (method === 'write' && request.volume && request.beforeFile) await request.beforeFile()
-      if (method === 'write' && request.flushMemory) await request.flushMemory()
-      if (this.destroyed) throw new Error('Socket closed')
-      return call(method, peer.id, ...args)
-    }
-
     _read(size) {
       if (this.destroyed) return
       if (!this.peer) {
@@ -421,7 +428,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
         readInto(this, reader)
         return
       }
-      this.operation('read').then(async data => {
+      socketOperation(this, 'read').then(async data => {
         const waiting = notifications.get(this)
         if (waiting) await waiting
         if (this.destroyed) return
@@ -429,7 +436,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
           deliverTickets(this, data.tickets)
           data = data.data
         }
-        this.touch()
+        touchSocket(this)
         const chunk = data === null ? null : Buffer.from(data, 'base64')
         this.#read += chunk?.length ?? 0
         this.push(chunk)
@@ -445,10 +452,10 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       }
       const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding)
       this.#writing = data.length
-      this.operation('write', data.toString('base64')).then(size => {
+      socketOperation(this, 'write', data.toString('base64')).then(size => {
         this.#writing = 0
         this.#written += size
-        this.touch()
+        touchSocket(this)
         done()
       }, error => {
         this.#writing = 0
@@ -465,7 +472,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
         done()
         return
       }
-      this.operation('end').then(() => done(), done)
+      socketOperation(this, 'end').then(() => done(), done)
     }
 
     _destroy(error, done) {
@@ -524,7 +531,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       write()
     }
     disableRenegotiation() {
-      this.option('disableRenegotiation', true)
+      socketOption(this, 'disableRenegotiation', true)
     }
     renegotiate(options, callback) {
       if (!options || typeof options !== 'object' || Array.isArray(options) ||
@@ -544,7 +551,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       if (this.options.has('disableRenegotiation')) return reject('ERR_TLS_RENEGOTIATION_DISABLED')
       if (options.rejectUnauthorized === false) return reject('ERR_INVALID_ARG_VALUE')
       const requestCert = options.requestCert === undefined ? undefined : !!options.requestCert
-      this.operation('renegotiate', requestCert).then(details => {
+      socketOperation(this, 'renegotiate', requestCert).then(details => {
         this.peer.tls = details
         this.emit('secure')
         callback?.(null)
@@ -556,7 +563,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     }
     enableTrace() {
       if (this.destroyed) return null
-      this.option('trace', true)
+      socketOption(this, 'trace', true)
     }
     setKeyCert(context) {
       if (this.destroyed) return
@@ -664,7 +671,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     }
     const data = context === undefined ? null : Buffer.from(context.buffer, context.byteOffset, context.byteLength).toString('base64')
     try {
-      const result = await this.operation('exportKeyingMaterial', length, label, data)
+      const result = await socketOperation(this, 'exportKeyingMaterial', length, label, data)
       return Buffer.from(result, 'base64')
     } catch (error) {
       if (/^E[A-Z_]+$/.test(error.message)) error.code = error.message
@@ -724,7 +731,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
         this.peer = peer
         this.binding = { localAddress: peer.localAddress, localPort: peer.localPort }
         this.emit('listening')
-        this.receive(peer)
+        receiveDatagrams(this, peer)
       }, error => {
         this.bound = false
         this.pending = undefined
@@ -749,21 +756,6 @@ export function socketModules(request, system, channel = 'socket', pipes) {
         if (callback) this.off('connect', callback)
         this.emit('error', error)
       })
-    }
-
-    async receive(peer) {
-      while (!this.closed && this.peer === peer) {
-        try {
-          const data = await call('read', peer.id)
-          if (this.closed || this.peer !== peer) return
-          const message = Buffer.from(data.data, 'base64')
-          const { address, family, port } = data
-          this.emit('message', message, { address, family, port, size: message.length })
-        } catch (error) {
-          if (!this.closed && this.peer === peer) this.emit('error', error)
-          return
-        }
-      }
     }
 
     send(data, ...args) {
@@ -807,7 +799,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     getSendQueueSize() {
       return this.queuedBytes
     }
-    setOption(key, value) {
+    #setOption(key, value) {
       const peer = this.peer
       if (!peer) throw Object.assign(new Error('Socket not bound'), { code: 'EBADF' })
       peer[key] = value
@@ -816,7 +808,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       }, error => this.emit('error', error))
     }
     setBroadcast(enabled) {
-      this.setOption('broadcast', !!enabled)
+      this.#setOption('broadcast', !!enabled)
     }
     setTTL(value) {
       return this.#ttl('ttl', value, 1)
@@ -830,19 +822,19 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       if (!Number.isFinite(value) || Math.trunc(value) < minimum || Math.trunc(value) > 255) {
         throw Object.assign(new Error('Invalid TTL'), { code: 'EINVAL' })
       }
-      this.setOption(key, Math.trunc(value))
+      this.#setOption(key, Math.trunc(value))
       return value
     }
     setMulticastLoopback(enabled) {
       if (!this.peer) throw Object.assign(new Error('Socket is not bound'), { code: 'EBADF' })
-      this.setOption('multicastLoopback', !!enabled)
+      this.#setOption('multicastLoopback', !!enabled)
       return enabled
     }
     setMulticastInterface(address) {
       if (typeof address !== 'string') throw Object.assign(new TypeError('Invalid interface'), { code: 'ERR_INVALID_ARG_TYPE' })
       if (!this.peer) throw Object.assign(new Error('Socket is not bound'), { code: 'EBADF' })
       if (isIP(address) !== (this.type === 'udp4' ? 4 : 6)) throw Object.assign(new Error('Invalid interface'), { code: 'EINVAL' })
-      this.setOption('multicastInterface', address)
+      this.#setOption('multicastInterface', address)
     }
     setRecvBufferSize(size) {
       this.#bufferSize('recvBufferSize', size)
@@ -857,7 +849,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       if (!this.peer || size > 0x7fffffff) {
         throw Object.assign(new Error('Cannot set socket buffer size'), { code: 'ERR_SOCKET_BUFFER_SIZE' })
       }
-      if (size) this.setOption(name, size)
+      if (size) this.#setOption(name, size)
     }
     getRecvBufferSize() {
       if (!this.peer) throw Object.assign(new Error('Socket not bound'), { code: 'ERR_SOCKET_BUFFER_SIZE' })
@@ -915,6 +907,21 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     }
   }
 
+  async function receiveDatagrams(socket, peer) {
+    while (!socket.closed && socket.peer === peer) {
+      try {
+        const data = await call('read', peer.id)
+        if (socket.closed || socket.peer !== peer) return
+        const message = Buffer.from(data.data, 'base64')
+        const { address, family, port } = data
+        socket.emit('message', message, { address, family, port, size: message.length })
+      } catch (error) {
+        if (!socket.closed && socket.peer === peer) socket.emit('error', error)
+        return
+      }
+    }
+  }
+
   async function datagramReady(socket, port, address, bind, resolveHost = false) {
     const family = socket.type === 'udp4' ? 4 : 6
     const host = address || (family === 4 ? '127.0.0.1' : '::1')
@@ -954,7 +961,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
         if (socket.closed || socket.peer !== peer) return
         if (!previous) socket.emit('listening')
         if (!bind) socket.emit('connect')
-        if (!previous) socket.receive(peer)
+        if (!previous) receiveDatagrams(socket, peer)
       })
       if (bind) return socket.address()
     } catch (error) {
@@ -1029,7 +1036,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     'getX509Certificate', 'setKeyCert', 'getCipher', 'getSharedSigalgs', 'getEphemeralKeyInfo',
     'getProtocol', 'getFinished', 'getPeerFinished', 'getTLSTicket', 'isSessionReused', 'enableTrace'])
   const connect = (...args) => new Socket(typeof args[0] === 'object' ? args[0] : {}).connect(...args)
-  const servers = createServerTypes(call, Socket, TLSSocket, system.boundSockets, !!pipes)
+  const servers = createServerTypes(call, Socket, TLSSocket, attachSocket, system.boundSockets, !!pipes)
   return {
     net: {
       ...servers.net, ...familyDefaults, isIP, isIPv4, isIPv6, Socket, Stream: Socket,

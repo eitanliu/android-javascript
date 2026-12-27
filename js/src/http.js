@@ -1,4 +1,5 @@
 import EventEmitter from './events'
+import { addAbortListener } from './event-target'
 import { enumerableMethods } from './server'
 import { constructorNames } from './properties'
 import { IncomingMessage, OutgoingMessage, addHttpFields, httpInteger, maxHeaders, validateHeaderName } from './http-server'
@@ -13,12 +14,35 @@ import { invalidArgumentType } from './platform-operations'
 
 const sessionIds = new WeakMap()
 let nextSessionId = 1
+let acquireAgentSocket
+
+// 仅接收仍未交付、未传输数据的自定义连接。宿主端口不能同步探测内核待读字节，
+// 已提交宿主 I/O 的连接交由原传输层管理，不能凭 JS 队列为空将其交给另一请求。
+function unusedSocket(socket) {
+  return socket.pending === true && !socket.pendingConnection && !socket.peer &&
+    socket.readable && socket.writable && !socket.destroyed && !socket.errored &&
+    !socket.readableEnded && !socket.writableEnded &&
+    socket.bytesRead === 0 && socket.bytesWritten === 0 &&
+    socket.readableLength === 0 && socket.writableLength === 0
+}
 
 // 默认请求由宿主 HTTP 客户端建连，显式套接字额外校验目标与证书策略。
 class Agent extends EventEmitter {
   static defaultMaxSockets = Infinity
   #active = new Set()
   #queue = []
+  #tracked = new WeakMap()
+
+  static {
+    // createSocket 仍表示创建新连接。只有请求分配入口才查找未交付的连接。
+    acquireAgentSocket = (agent, request, options, callback) => {
+      if (#tracked in agent && agent.keepAlive) {
+        const socket = agent.#takeSocket(request, options)
+        if (socket) return callback(null, socket)
+      }
+      agent.createSocket(request, options, callback)
+    }
+  }
 
   constructor(options) {
     super()
@@ -54,7 +78,63 @@ class Agent extends EventEmitter {
       else if (item.socket) active.add(item.socket)
     }
     for (const group of Object.values(this.sockets)) for (const socket of group) active.add(socket)
+    for (const group of Object.values(this.freeSockets)) for (const socket of group) active.add(socket)
     this.totalSocketCount = active.size
+  }
+
+  #takeSocket(request, options) {
+    if (!Object.keys(this.freeSockets).length) return
+    const settings = { ...options, ...this.options }
+    const key = this.getName(settings)
+    const group = this.freeSockets[key]
+    while (group?.length) {
+      const socket = this.scheduling === 'fifo' ? group.shift() : group.pop()
+      if (!group.length) delete this.freeSockets[key]
+      const record = this.#tracked.get(socket)
+      if (!record?.idle || record.key !== key) continue
+      record.stop()
+      if (!unusedSocket(socket) || record.provider !== this.createConnection || record.factory !== this.createSocket ||
+          record.host !== options.host || record.port !== options.port ||
+          record.servername !== settings.servername || record.validator !== settings.checkServerIdentity) {
+        socket.destroy()
+        continue
+      }
+      record.request = request
+      this.reuseSocket(socket, request)
+      const active = this.sockets[key] ??= []
+      active.push(socket)
+      this.#updateCount()
+      return socket
+    }
+    if (group) this.#updateCount()
+  }
+
+  #returnSocket(socket, settings) {
+    const record = this.#tracked.get(socket)
+    if (!record || record.idle) return
+    const { key, request } = record
+    const idle = this.freeSockets[key]?.length ?? 0
+    const active = this.sockets[key]
+    const index = active?.indexOf(socket) ?? -1
+    if (index < 0 || !this.keepAlive || !request?.shouldKeepAlive || !request.destroyed || request.socket ||
+        socket._httpMessage !== request || !unusedSocket(socket) || privateSockets.has(socket) ||
+        (this.protocol === 'https:') !== !!socket.encrypted ||
+        (settings.checkServerIdentity && settings.checkServerIdentity !== checkServerIdentity &&
+          settings.checkServerIdentity !== this.options.checkServerIdentity) ||
+        this.totalSocketCount > this.maxTotalSockets || idle + active.length > this.maxSockets ||
+        idle >= this.maxFreeSockets || !this.keepSocketAlive(socket)) {
+      process.nextTick(() => socket.destroy())
+    } else {
+      active.splice(index, 1)
+      if (!active.length) delete this.sockets[key]
+      socket._httpMessage = null
+      record.request = null
+      record.idle = true
+      const pool = this.freeSockets[key] ??= []
+      pool.push(socket)
+      for (const name of ['error', 'readable', 'end', 'timeout']) socket.once(name, record.discard)
+    }
+    this.emit('free', socket, settings)
   }
 
   createConnection(...args) {
@@ -65,6 +145,7 @@ class Agent extends EventEmitter {
   createSocket(request, options, callback) {
     const settings = { ...options, ...this.options }
     const key = this.getName(settings)
+    const provider = this.createConnection
     let completed = false
     const created = (error, socket) => {
       if (completed) return
@@ -73,16 +154,33 @@ class Agent extends EventEmitter {
       const group = this.sockets[key] ??= []
       group.push(socket)
       this.#updateCount()
+      const free = () => this.#returnSocket(socket, settings)
+      const record = {
+        key, request, provider, factory: this.createSocket, host: options.host, port: options.port,
+        servername: settings.servername, validator: settings.checkServerIdentity,
+        idle: false,
+        discard: () => socket.destroy(),
+        stop() {
+          if (!this.idle) return
+          this.idle = false
+          for (const name of ['error', 'readable', 'end', 'timeout']) socket.off(name, this.discard)
+        },
+      }
+      this.#tracked.set(socket, record)
       const release = () => {
+        record.stop()
+        this.#tracked.delete(socket)
+        socket.off('free', free)
         socket.off('close', release)
         socket.off('agentRemove', release)
         this.removeSocket(socket, settings)
       }
+      socket.on('free', free)
       socket.once('close', release)
       socket.once('agentRemove', release)
       callback(null, socket)
     }
-    const socket = this.createConnection(settings, created)
+    const socket = provider.call(this, settings, created)
     if (socket) created(null, socket)
   }
 
@@ -164,7 +262,7 @@ class Agent extends EventEmitter {
       }
       if (item.external) {
         try {
-          this.createSocket(item.request, item.options, (error, socket) => {
+          acquireAgentSocket(this, item.request, item.options, (error, socket) => {
             if (error) {
               release(true)
               item.request.onSocket(undefined, error)
@@ -172,7 +270,15 @@ class Agent extends EventEmitter {
             }
             item.socket = socket
             this.#updateCount()
-            socket.once('close', () => release())
+            const complete = () => {
+              socket.off('free', complete)
+              socket.off('close', complete)
+              socket.off('agentRemove', complete)
+              release()
+            }
+            socket.once('free', complete)
+            socket.once('close', complete)
+            socket.once('agentRemove', complete)
             item.request.onSocket(socket)
             const timeout = item.request.timeout
             if (timeout !== undefined && timeout !== (this.options.timeout ?? 0)) socket.setTimeout(timeout)
@@ -273,9 +379,9 @@ function parseOptions(protocol, input, options) {
   return { url, options }
 }
 
-export function httpClient(protocol, hostRequest) {
-  const Type = protocol === 'https:' ? SecureAgent : Agent
-  const globalAgent = new Type({ keepAlive: true })
+// 两个模块共用 ClientRequest 和生命周期，仅入口选择默认协议、代理及 TLS 策略。
+export function httpClients(hostRequest, secureServer) {
+  const secureOrigin = Symbol('https')
   const fetch = createFetch(hostRequest)
   class ClientRequest extends OutgoingMessage {
     #controller = new AbortController()
@@ -293,11 +399,18 @@ export function httpClient(protocol, hostRequest) {
     #options = {}
     #pool
     #transferred = false
-    #socketError = failure => this.destroy(failure)
+    #pendingClose
+    #reportedError = false
+    #connectionClosed = false
+    #socketError
     #socketClosed
 
-    constructor(input, options, callback) {
+    constructor(input, options, callback, origin = undefined) {
       super({ autoDestroy: false })
+      const secure = origin === secureOrigin
+      const protocol = secure ? 'https:' : 'http:'
+      const Type = secure ? SecureAgent : Agent
+      const api = secure ? https : http
       if (typeof options === 'function') {
         callback = options
         options = undefined
@@ -324,19 +437,33 @@ export function httpClient(protocol, hostRequest) {
       this.reusedSocket = false
       const direct = options.agent == null && typeof options.createConnection === 'function'
       this.agent = options.agent === false ? new Type() : direct ? options.agent : options.agent ?? api.globalAgent
+      this.shouldKeepAlive = !!this.agent && (this.agent.keepAlive || Number.isFinite(this.agent.maxSockets))
       if (this.agent && this.agent.protocol !== protocol) throw new TypeError('Incorrect agent protocol')
-      if (protocol === 'https:') {
+      if (secure) {
         this.#pool = { ...this.agent?.options, ...options }
         this.#tls = tlsPolicy(this.#pool)
       }
       for (const [name, value] of Object.entries(options.headers ?? {})) this.setHeader(name, value)
-      if (direct || this.agent.createConnection !== Type.prototype.createConnection ||
-          this.agent.createSocket !== Agent.prototype.createSocket) {
-        this.#connecting = true
+      this.#connecting = direct || this.agent.createConnection !== Type.prototype.createConnection ||
+        this.agent.createSocket !== Agent.prototype.createSocket
+      const signal = options.signal
+      if (signal) {
+        const abort = () => this.destroy(Object.assign(new Error('The operation was aborted', { cause: signal.reason }), {
+          code: 'ABORT_ERR', name: 'AbortError',
+        }))
+        if (signal.aborted === true) abort()
+        else {
+          const registration = addAbortListener(signal, abort)
+          this.once('close', registration[Symbol.dispose])
+        }
+      }
+      if (this.#connecting) {
         const connection = {
           ...options, host: this.host, port: Number(url.port || this.agent?.defaultPort || api.globalAgent.defaultPort),
           path: direct ? undefined : null,
         }
+        // 取消由请求独占处理。传给自定义连接器会让套接字重复响应同一个信号。
+        delete connection.signal
         let received = false
         const attach = (error, peer) => {
           if (received) return
@@ -354,19 +481,13 @@ export function httpClient(protocol, hostRequest) {
           if (direct) {
             const peer = options.createConnection(connection, attach)
             if (peer) attach(null, peer)
-          } else this.agent.createSocket(this, connection, attach)
+          } else acquireAgentSocket(this.agent, this, connection, attach)
         } catch (error) {
           attach(error)
         }
       }
       if (callback) this.once('response', callback)
       if (options.timeout) this.setTimeout(options.timeout)
-      if (options.signal) {
-        const abort = () => this.destroy(Object.assign(new Error('The operation was aborted'), { code: 'ABORT_ERR', name: 'AbortError' }))
-        if (options.signal.aborted) queueMicrotask(abort)
-        else options.signal.addEventListener('abort', abort, { once: true })
-        this.once('close', () => options.signal.removeEventListener('abort', abort))
-      }
     }
 
     get path() {
@@ -382,24 +503,72 @@ export function httpClient(protocol, hostRequest) {
       this.#url.search = query < 0 ? '' : this.#path.slice(query)
     }
     onSocket(socket, error) {
-      if (error) {
-        queueMicrotask(() => this.destroy(error))
-        return
+      // 错误监听须立即就绪，但请求只在下一轮确认未取消后才公开套接字。
+      if (!this.#started) this.#connecting = true
+      if (socket && !error) {
+        socket._httpMessage = this
+        this.#socketError = failure => {
+          // 读取端因截断销毁响应时不向请求再次递交同一个错误。
+          if (this.res?.aborted && !this.#pendingClose) return
+          this.#reportedError = true
+          this.emit('error', failure)
+          socket.destroy()
+        }
+        socket.once('error', this.#socketError)
       }
-      this.socket = socket
-      this.#socketClosed = () => socket.off('error', this.#socketError)
-      socket.once('error', this.#socketError)
-      socket.once('close', this.#socketClosed)
-      queueMicrotask(() => {
-        if (this.destroyed) return socket.destroy()
+      process.nextTick(() => {
+        if (error || this.destroyed) {
+          if (!this.destroyed) this.destroy(error)
+          const reason = error || this.#pendingClose?.error
+          if (!socket) return this.#finishClose(reason)
+          if (!error && this.agent && !socket.destroyed) {
+            if (!socket.emit('free')) socket.destroy()
+            socket.off('error', this.#socketError)
+            return this.#finishClose(reason)
+          }
+          const close = () => {
+            if (this.#socketError) socket.off('error', this.#socketError)
+            this.#finishClose(reason)
+          }
+          if (socket.closed) return close()
+          socket.once('close', close)
+          if (error) socket.once('error', failure => this.#finishClose(failure))
+          socket.destroy(reason)
+          return
+        }
+        this.socket = socket
+        this.#socketClosed = () => {
+          this.#connectionClosed = true
+          socket.off('error', this.#socketError)
+          if (!this.#started && !this.destroyed) this.destroy()
+          this.#finishClose()
+        }
+        socket.once('close', this.#socketClosed)
+        this.#connecting = false
         if (this.#options.noDelay != null) socket.setNoDelay(this.#options.noDelay)
         if (this.#options.keepAlive != null) socket.setKeepAlive(this.#options.keepAlive, this.#options.initialDelay)
         this.emit('socket', socket)
-        this.#connecting = false
         const resume = this.#resume
         this.#resume = undefined
         if (!this.destroyed) resume?.()
       })
+    }
+    #finishClose(error) {
+      const pending = this.#pendingClose
+      if (!pending) return
+      this.#pendingClose = undefined
+      // 未交付的连接被 abort 取消时只发 close。连接已交付后失去响应仍是 ECONNRESET。
+      if (!this.#reportedError) {
+        const failure = error || pending.error
+        if (failure) this.emit('error', failure)
+        else if (!this.res && (!this.aborted || this.socket)) {
+          this.emit('error', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }))
+        }
+      }
+      if (this.res && !this.res.complete && !this.res.destroyed) {
+        this.res.destroy(Object.assign(new Error('aborted', { cause: pending.error ?? undefined }), { code: 'ECONNRESET' }))
+      }
+      pending.done()
     }
     setNoDelay(value) {
       if (value === undefined) value = true
@@ -449,7 +618,7 @@ export function httpClient(protocol, hostRequest) {
     abort() {
       if (this.aborted) return
       this.aborted = true
-      queueMicrotask(() => this.emit('abort'))
+      process.nextTick(() => this.emit('abort'))
       this.destroy()
     }
 
@@ -462,6 +631,13 @@ export function httpClient(protocol, hostRequest) {
       this.#resume = undefined
       this.#controller.abort()
       this.#writer?.abort(error).catch(() => {})
+      if (this.#connecting || this.socket && this.#socketClosed && !this.res?.upgrade) {
+        // 连接可能晚于取消交付。已交付且仍归 HTTP 所有的连接先关闭套接字，再完成请求和未读完的响应。
+        this.#pendingClose = { error, done }
+        if (this.#connectionClosed) this.#finishClose()
+        else this.socket?.destroy(error)
+        return
+      }
       if (!this.#transferred) this.socket?.destroy()
       if (this.res && !this.res.complete && !this.res.destroyed) {
         this.res.destroy(Object.assign(new Error('aborted'), { code: 'ECONNRESET' }))
@@ -604,7 +780,14 @@ export function httpClient(protocol, hostRequest) {
         // Agent 只有在消息结束或关闭后才可分配下一个请求。
         await closed
       } catch (error) {
-        if (!this.destroyed) this.destroy(error)
+        if (!this.destroyed) {
+          // 对端在响应头到达前正常送出 EOF 时，连接本身无错误。只向请求报告响应丢失。
+          if (!this.res && !this.#reportedError && error.code === 'ECONNRESET' && this.socket?.readableEnded) {
+            this.#reportedError = true
+            this.emit('error', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }))
+            this.destroy()
+          } else this.destroy(error)
+        }
       } finally {
         clearTimeout(this.#timeout)
         this.#chunks = []
@@ -620,6 +803,18 @@ export function httpClient(protocol, hostRequest) {
   function get(input, options, callback) {
     return request(input, options, callback).end()
   }
-  const api = { Agent: Type, ClientRequest, globalAgent, request: protocol === 'https:' ? (...args) => request(...args) : request, get }
-  return api
+  constructorNames({ request, get })
+  const http = { Agent, ClientRequest, globalAgent: new Agent({ keepAlive: true }), request, get }
+  const https = {
+    Agent: SecureAgent,
+    globalAgent: new SecureAgent({ keepAlive: true }),
+    ...secureServer,
+    get: function get(input, options, callback) {
+      return new ClientRequest(input, options, callback, secureOrigin).end()
+    },
+    request: function request(...args) {
+      return new ClientRequest(args[0], args[1], args[2], secureOrigin)
+    },
+  }
+  return { http, https }
 }

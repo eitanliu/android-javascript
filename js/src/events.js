@@ -1,7 +1,9 @@
 import Base from '@jspm/core/nodelibs/events'
 import { inspect } from 'node-inspect-extracted'
 import { AsyncResource } from './async-hooks'
-import { addAbortListener, targetListeners } from './event-target'
+import {
+  addAbortListener, EventTarget as SessionTarget, installTargetLimits, listenerLimit, listenerWarned, targetListeners,
+} from './event-target'
 import { invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 
@@ -84,10 +86,11 @@ const EventEmitter = new Proxy(Base, {
 Object.defineProperties(EventEmitter, {
   name: { value: 'EventEmitter' },
   length: { value: 1 },
-  kMaxEventTargetListeners: { value: Symbol('events.maxEventTargetListeners') },
-  kMaxEventTargetListenersWarned: { value: Symbol('events.maxEventTargetListenersWarned') },
+  kMaxEventTargetListeners: { value: listenerLimit },
+  kMaxEventTargetListenersWarned: { value: listenerWarned },
 })
 EventEmitter.prototype.constructor = EventEmitter
+installTargetLimits(() => EventEmitter.defaultMaxListeners)
 
 class EventEmitterReferencingAsyncResource extends AsyncResource {
   #emitter
@@ -160,16 +163,22 @@ Object.assign(EventEmitter, {
     invalidArgumentType('emitter', 'an instance of EventEmitter or EventTarget', emitter)
   },
   getMaxListeners(emitter) {
-    if (emitter instanceof EventTarget) return limits.get(emitter) ?? (emitter instanceof AbortSignal ? 0 : EventEmitter.defaultMaxListeners)
     if (typeof emitter?.getMaxListeners === 'function') return getMaxListeners.call(emitter)
+    if (typeof emitter?.[listenerLimit] === 'number') return emitter[listenerLimit]
+    if (emitter instanceof EventTarget && !(emitter instanceof SessionTarget)) {
+      return limits.get(emitter) ?? (emitter instanceof AbortSignal ? 0 : EventEmitter.defaultMaxListeners)
+    }
     invalidArgumentType('emitter', 'an instance of EventEmitter or EventTarget', emitter)
   },
   setMaxListeners(value = EventEmitter.defaultMaxListeners, ...targets) {
     checkLimit(value)
     if (!targets.length) EventEmitter.defaultMaxListeners = value
     for (const target of targets) {
-      if (nodeTargetLimits.has(target)) nodeTargetLimits.set(target, value)
-      else if (target instanceof EventTarget) limits.set(target, value)
+      if (target instanceof SessionTarget) {
+        target[listenerLimit] = value
+        target[listenerWarned] = false
+        if (nodeTargetLimits.has(target)) nodeTargetLimits.set(target, value)
+      } else if (target instanceof EventTarget) limits.set(target, value)
       else if (typeof target.setMaxListeners === 'function') target.setMaxListeners(value)
       else invalidArgumentType('eventTargets', 'an instance of EventEmitter or EventTarget', target)
     }

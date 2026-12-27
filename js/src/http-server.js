@@ -933,27 +933,27 @@ export function httpServer(base, secure) {
       return this
     }
   })
+  constructorNames({ createServer: api.createServer })
   enumerableMethods(api.Server, ['close', 'closeAllConnections', 'closeIdleConnections', 'setTimeout', Symbol.asyncDispose])
+  if (secure) return api
   // HTTPS 沿用 TLS 的拒绝处理。HTTP 只有在响应尚未提交时才允许改写成 500。
-  if (!secure) {
-    const rejection = Symbol.for('nodejs.rejection')
-    api.Server.prototype[rejection] = function (failure, event, ...args) {
-      if (event !== 'request') {
-        base.Server.prototype[rejection].call(this, failure, event, ...args)
-        return
-      }
-      const response = args[1]
-      if (response.headersSent || response.writableEnded) {
-        response.destroy()
-        return
-      }
-      for (const name of response.getHeaderNames()) response.removeHeader(name)
-      response.statusCode = 500
-      response.end(STATUS_CODES[500])
+  const rejection = Symbol.for('nodejs.rejection')
+  api.Server.prototype[rejection] = function (failure, event, ...args) {
+    if (event !== 'request') {
+      base.Server.prototype[rejection].call(this, failure, event, ...args)
+      return
     }
+    const response = args[1]
+    if (response.headersSent || response.writableEnded) {
+      response.destroy()
+      return
+    }
+    for (const name of response.getHeaderNames()) response.removeHeader(name)
+    response.statusCode = 500
+    response.end(STATUS_CODES[500])
   }
   return {
-    ...api, createServer: (options, listener) => new api.Server(options, listener),
+    ...api,
     IncomingMessage, ServerResponse, OutgoingMessage, STATUS_CODES, METHODS: methods.slice(),
     isValidHeaderName, isValidHeaderValue, validateHeaderName, validateHeaderValue, maxHeaderSize: maxHeaders,
     setMaxIdleHTTPParsers,
