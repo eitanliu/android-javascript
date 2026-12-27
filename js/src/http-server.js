@@ -870,7 +870,8 @@ enumerableMethods(OutgoingMessage, ['headersSent', '_implicitHeader', 'cork', 'u
   'hasHeader', 'removeHeader', 'write', 'addTrailers', 'end', 'flushHeaders', 'pipe', Symbol.for('nodejs.rejection')])
 enumerableMethods(ServerResponse, ['assignSocket', 'detachSocket', 'writeInformation', 'writeContinue',
   'writeProcessing', 'writeEarlyHints', 'writeHead'])
-const processing = new WeakSet()
+// 已建立但尚未收到首条请求的连接仍处于等待报头阶段。只有响应完成、等待复用的连接才是空闲连接。
+const idleConnections = new WeakSet()
 const upgraded = new WeakSet()
 
 function handleConnection(server, socket) {
@@ -906,7 +907,7 @@ function handleConnection(server, socket) {
   }
   function waitForNext() {
     if (!done || current || upgrade || socket.destroyed || socket.writableEnded) return
-    processing.delete(socket)
+    idleConnections.add(socket)
     if (closingServers.has(server) || socket.readableEnded) {
       socket.end()
       return
@@ -987,7 +988,6 @@ function handleConnection(server, socket) {
     }
     checkHeaderCount(info.headers, maximum)
     request = new IncomingMessage(socket, info, server.joinDuplicateHeaders)
-    processing.add(socket)
     const tunnel = request.method === 'CONNECT'
     request.upgrade = tunnel || info.upgrade && (
       server.shouldUpgradeCallback ? server.shouldUpgradeCallback(request) : server.listenerCount('upgrade') > 0
@@ -1072,7 +1072,7 @@ function handleConnection(server, socket) {
         }
         if (socket.writableEnded) return
         if (done) begin()
-        processing.add(socket)
+        idleConnections.delete(socket)
         previousBytes = received
         received += chunk.length
         const result = parser.execute(chunk)
@@ -1159,7 +1159,7 @@ export function httpServer(base, secure) {
       this._destroyConnections(socket => !upgraded.has(socket))
     }
     closeIdleConnections() {
-      this._destroyConnections(socket => !processing.has(socket))
+      this._destroyConnections(socket => idleConnections.has(socket))
     }
     setTimeout(delay, callback) {
       this.timeout = delay

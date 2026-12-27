@@ -21,6 +21,25 @@ async function run(server, observe) {
 }
 const get = name => 'GET /' + name + ' HTTP/1.1\r\nHost: sample.test\r\n\r\n'
 try {
+  // 尚未收到首条请求时先关闭监听器。已接收的连接仍应完成第一条请求并交付正文。
+  const starting = http.createServer((req, res) => res.end('first'))
+  const connected = once(starting, 'connection')
+  await run(starting, async client => {
+    const [peer] = await connected
+    const ended = once(client, 'end')
+    const chunks = []
+    client.on('data', chunk => chunks.push(chunk))
+    starting.closeIdleConnections()
+    assert.equal(peer.destroyed, false)
+    const closed = once(starting, 'close')
+    starting.close()
+    assert.equal(peer.destroyed, false)
+    client.write('GET /first HTTP/1.1\r\nHost: sample.test\r\nConnection: close\r\n\r\n')
+    await ended
+    await closed
+    assert.ok(Buffer.concat(chunks).toString().endsWith('\r\n\r\nfirst'))
+  })
+
   // 响应完整且没有新请求时由实际空闲计时器收回连接。
   const finished = Promise.withResolvers()
   const server = http.createServer({ keepAliveTimeout: 65, keepAliveTimeoutBuffer: 30 }, (req, res) => {

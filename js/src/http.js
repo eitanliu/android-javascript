@@ -55,8 +55,8 @@ class Agent extends EventEmitter {
     options = this.options
     if (options.noDelay === undefined) options.noDelay = true
     options.path = null
-    this.protocol = 'http:'
-    this.defaultPort = 80
+    this.defaultPort = options.defaultPort || 80
+    this.protocol = options.protocol || 'http:'
     this.keepAlive = options.keepAlive || false
     this.keepAliveMsecs = options.keepAliveMsecs || 1000
     const buffer = options.agentKeepAliveTimeoutBuffer
@@ -325,10 +325,11 @@ let nextPolicy = 1
 
 class SecureAgent extends Agent {
   constructor(options) {
+    options = { __proto__: null, ...options }
+    options.defaultPort ??= 443
+    options.protocol ??= 'https:'
     super(options)
-    this.protocol = 'https:'
-    this.defaultPort = 443
-    this.maxCachedSessions = options?.maxCachedSessions === undefined ? 100 : options.maxCachedSessions
+    this.maxCachedSessions = options.maxCachedSessions === undefined ? 100 : options.maxCachedSessions
     sessionIds.set(this, nextSessionId++)
   }
 
@@ -337,7 +338,8 @@ class SecureAgent extends Agent {
     const options = { ...supplied }
     if (typeof args[0] === 'number') options.port = args[0]
     if (typeof args[1] === 'string') options.host = args[1]
-    const socket = super.createConnection(options)
+    // 协议名可由调用方配置，HTTPS Agent 的实际传输始终使用 TLS。
+    const socket = sessionBuiltin('node:tls').connect(options)
     if (options[individualPolicy] && socket) privateSockets.add(socket)
     return socket
   }
