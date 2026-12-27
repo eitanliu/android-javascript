@@ -54,8 +54,8 @@ function snapshot(buffer) {
 // 同步调用只读写当前求值的视图。跨会话只合并实际改动的键，覆盖时先释放缩短的数据再增加新值。
 export function storageFile(request) {
   const state = { values: new Map(), used: 0 }
-  let original = state.values
-  let changed = new Set()
+  let original = { values: new Map(), used: 0 }
+  const changed = new Set()
   let cleared = false
   let pending
   state.update = name => {
@@ -64,27 +64,56 @@ export function storageFile(request) {
       changed.clear()
     } else changed.add(name)
   }
+  // 等待端口时定时器和消息回调仍可修改存储。仅重放这段时间触及的键，clear 后的视图直接保留。
+  function merge(next) {
+    original = next
+    if (cleared) return
+    const values = new Map(next.values)
+    let used = next.used
+    for (const key of changed) {
+      const previous = values.get(key)
+      const value = state.values.get(key)
+      if (previous === value) continue
+      if (previous !== undefined) used -= 2 * (key.length + previous.length)
+      if (value === undefined) values.delete(key)
+      else {
+        values.set(key, value)
+        used += 2 * (key.length + value.length)
+      }
+    }
+    state.values = values
+    state.used = used
+    state.ordered = undefined
+  }
   async function flush() {
     if (pending) await pending
     if (!cleared && !changed.size) return
     const before = []
     const after = []
     for (const key of changed) {
-      const previous = cleared ? undefined : original.get(key)
+      const previous = cleared ? undefined : original.values.get(key)
       const value = state.values.get(key)
       if (value === previous) continue
       if (value === undefined || previous !== undefined && value.length <= previous.length) before.push([key, value])
       else after.push([key, value])
     }
     const clear = cleared
+    if (!clear && !before.length && !after.length) {
+      changed.clear()
+      return
+    }
+    const buffers = before.length || after.length ? [changesBuffer(before.concat(after))] : undefined
+    const submitted = { values: new Map(state.values), used: state.used }
     cleared = false
     changed.clear()
-    if (!clear && !before.length && !after.length) return
-    const buffers = before.length || after.length ? [changesBuffer(before.concat(after))] : undefined
-    original = new Map(state.values)
-    pending = request('localStorage', ['commit', clear], buffers).promise
     try {
+      pending = request('localStorage', ['commit', clear], buffers).promise
       await pending
+      original = submitted
+    } catch (error) {
+      // 回滚失败的批次，保留提交请求发出后新到的回调写入。
+      merge(original)
+      throw error
     } finally {
       pending = undefined
     }
@@ -92,11 +121,7 @@ export function storageFile(request) {
   async function refresh() {
     if (pending || changed.size || cleared) await flush()
     const result = await request('localStorage', ['load']).promise
-    const next = snapshot(result.buffers?.[0])
-    state.values = next.values
-    state.used = next.used
-    state.ordered = undefined
-    original = new Map(next.values)
+    merge(snapshot(result.buffers?.[0]))
   }
   return { state, refresh, flush }
 }

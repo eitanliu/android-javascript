@@ -2,8 +2,13 @@ package com.eitanliu.javascript
 
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonNull
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -14,6 +19,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.util.concurrent.atomic.AtomicInteger
 
 class WebStorageTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -138,6 +144,34 @@ class WebStorageTest {
                 peer.execute("localStorage.removeItem('own')")
                 assertEquals("undefined", session.execute("view.own"))
             }
+        }
+    }
+
+    // 两个独立会话首次写同一文件，先同时完成空快照读取，再并发提交不同的键。
+    @Test
+    fun concurrentFirstCommit() = withFixture { runtime, file ->
+        val ready = AtomicInteger()
+        val both = CompletableDeferred<Unit>()
+        val access = options(file).copy(functions = mapOf(
+            "barrier" to {
+                if (ready.incrementAndGet() == 2) both.complete(Unit)
+                both.await()
+                JsonNull
+            },
+        ))
+        withTimeout(15000) {
+            coroutineScope {
+                listOf("one", "two").map { key ->
+                    async {
+                        runtime.openSession(access).use { session ->
+                            session.execute("await host.barrier(); localStorage.setItem('$key', 'saved')")
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+        runtime.openSession(options(file)).use { session ->
+            assertEquals("""["saved","saved"]""", session.execute("return [localStorage.one, localStorage.two]"))
         }
     }
 

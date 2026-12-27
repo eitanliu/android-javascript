@@ -40,23 +40,9 @@ class WebStorageFile(private val file: File) {
         val preserve = DatabaseErrorHandler { throw Failure("Invalid localStorage file") }
         try {
             SQLiteDatabase.openDatabase(file.absolutePath, null, flags, preserve).use { database ->
-                val table = DatabaseUtils.longForQuery(
-                    database,
-                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='nodejs_webstorage_state'",
-                    null,
-                )
-                if (table == 0L) {
-                    val other = DatabaseUtils.longForQuery(
-                        database,
-                        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'android_metadata'",
-                        null,
-                    )
-                    if (other != 0L) throw Failure("Invalid localStorage file")
-                    database.execSQL("PRAGMA encoding = 'UTF-16le'")
-                }
                 database.beginTransaction()
                 try {
-                    if (table == 0L) createTables(database)
+                    ensureSchema(database)
                     val version = DatabaseUtils.longForQuery(database, "SELECT schema_version FROM nodejs_webstorage_state", null)
                     if (version > 1) throw Failure("localStorage was created with a newer version of Node.js")
                     if (version != 1L) throw Failure("Unsupported localStorage version")
@@ -90,8 +76,22 @@ class WebStorageFile(private val file: File) {
         }
     }
 
-    // 与 Node 的版本 1 格式共用两张表和三个配额触发器。BLOB 的 length 即字节数，兼容没有 octet_length 的系统。
-    private fun createTables(database: SQLiteDatabase) {
+    // 查询和初始化在同一事务内，避免两个会话同时首次提交时把对方刚创建的表误判为无关文件。
+    private fun ensureSchema(database: SQLiteDatabase) {
+        val table = DatabaseUtils.longForQuery(
+            database,
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='nodejs_webstorage_state'",
+            null,
+        )
+        if (table != 0L) return
+        val other = DatabaseUtils.longForQuery(
+            database,
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'android_metadata'",
+            null,
+        )
+        if (other != 0L) throw Failure("Invalid localStorage file")
+        database.execSQL("PRAGMA encoding = 'UTF-16le'")
+        // 与 Node 的版本 1 格式共用两张表和三个配额触发器。BLOB 的 length 即字节数，兼容没有 octet_length 的系统。
         val version = DatabaseUtils.stringForQuery(database, "SELECT sqlite_version()", null).split('.')
         val strict = if (version[0].toInt() > 3 || version[1].toInt() >= 37) " STRICT" else ""
         database.execSQL(
