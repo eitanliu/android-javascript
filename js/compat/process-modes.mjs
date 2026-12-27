@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 // 使用显式发行信息、独立脚本命令或本应用资源授权。选项用例不修改默认会话的反射快照。
 const releaseMetadata = `
   const assert = require('node:assert/strict')
@@ -414,7 +416,15 @@ function usageCase(method) {
 }
 
 export function processModeCases() {
+  const identity = ['setuid', 'seteuid', 'setgid', 'setegid'].map(name => 'node:process.' + name)
+  const source = readFileSync(new URL('../../runtime/src/androidTest/assets/system-only/process-current-identity.js', import.meta.url), 'utf8')
   return [
+    {
+      ...example('process-current-identity', 'app-current-identity',
+        Object.fromEntries(identity.map(name => [name, 'call'])), source),
+      verifiedBranches: Object.fromEntries(identity.map(name => [name, 'same-identity'])),
+      measurement: { node: '独立进程自身原值', android: '测试 APK 自身原值，匹配时不进入身份设置系统调用' },
+    },
     {
       ...example('process-esm-to-commonjs', 'memory', {
         'node:process.mainModule': 'value', 'node:module.runMain': 'call', 'node:module.syncBuiltinESMExports': 'call',

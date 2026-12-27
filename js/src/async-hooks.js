@@ -1,3 +1,5 @@
+import { invalidArgumentType } from './platform-operations'
+
 // 只跟踪当前会话创建的资源。系统引擎不暴露内部 Promise 和原生线程的生命周期。
 let sequence = 1
 let current = { id: sequence, trigger: 0, owner: {}, stores: new Map() }
@@ -59,9 +61,7 @@ class AsyncHook {
 export class AsyncResource {
   #frame
   constructor(type, options = {}) {
-    if (typeof type !== 'string') {
-      throw Object.assign(new TypeError('Expected a resource type'), { code: 'ERR_INVALID_ARG_TYPE' })
-    }
+    if (typeof type !== 'string') invalidArgumentType('type', 'of type string', type)
     if (!type && [...hooks].some(hook => hook.init)) {
       throw Object.assign(new TypeError('Invalid name for async "type": ' + type), { code: 'ERR_ASYNC_TYPE' })
     }
@@ -121,33 +121,47 @@ export function ownedResource(type, owner) {
   return new AsyncResource(type, { [ownerKey]: owner, requireManualDestroy: true })
 }
 
-// 系统 isolate 没有 Promise 钩子。可识别的异步函数每次暂停时保存当时的存储，
-// 仅在恢复这段 JavaScript 时切回，离开该段后立即还原调用者，避免并行任务串用上下文。
-export function resumeContext(iterator) {
-  return new Promise((resolve, reject) => {
-    let frame = current
-    function step(method, value) {
-      const parent = current
-      setFrame(frame)
-      try {
-        const result = iterator[method](value)
-        if (result.done) {
-          resolve(result.value)
-          return
-        }
-        frame = { ...current }
-        Promise.resolve(result.value).then(
-          result => step('next', result),
-          error => step('throw', error),
-        )
-      } catch (error) {
-        reject(error)
-      } finally {
-        setFrame(parent)
+// 系统 isolate 没有 Promise 钩子。让引擎调度原来的 await，只在暂停与继续两端切换存储。
+export function resumeContext() {
+  let frame
+  let parent
+  function leave() {
+    if (!parent) return
+    setFrame(parent)
+    parent = undefined
+  }
+  return {
+    pause(value) {
+      frame = { ...current }
+      leave()
+      return value
+    },
+    resume(value) {
+      if (frame) {
+        parent = current
+        setFrame(frame)
+        frame = undefined
       }
+      return value
+    },
+    leave,
+  }
+}
+
+// 沿用已有的调用点识别，只对内建 Promise 方法在登记时捕获存储，不向队列额外添加任务。
+let storageCreated = false
+export function bindReaction(listener) {
+  if (!storageCreated || typeof listener !== 'function') return listener
+  const frame = { ...current }
+  return (...args) => {
+    const parent = current
+    setFrame(frame)
+    try {
+      return Reflect.apply(listener, undefined, args)
+    } finally {
+      setFrame(parent)
     }
-    step('next')
-  })
+  }
 }
 
 class AsyncLocalStorage {
@@ -155,6 +169,7 @@ class AsyncLocalStorage {
   #name
   #fallback
   constructor({ name = '', defaultValue } = {}) {
+    storageCreated = true
     this.#name = String(name)
     this.#fallback = defaultValue
   }

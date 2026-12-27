@@ -84,17 +84,52 @@ class NodeCompatibilityTest {
         }
     }
 
+    // 只执行 APK 内置的固定原值脚本。控制端不提供代码、目标身份、模块或环境变量。
+    private suspend fun currentIdentity(runtime: JavaScriptRuntime): JsonObject {
+        val access = ProcessAccess(identity = true, changeIdentity = true)
+        val before = access.identitySnapshot()
+        val uid = before.getValue("uid").jsonPrimitive.int
+        val gid = before.getValue("gid").jsonPrimitive.int
+        if (uid <= 0 || gid <= 0 || uid != before.getValue("euid").jsonPrimitive.int ||
+            gid != before.getValue("egid").jsonPrimitive.int
+        ) {
+            return buildJsonObject {
+                put("status", "skip")
+                put("reason", "Expected matching non-root credentials")
+            }
+        }
+        val source = context.assets.open("system-only/process-current-identity.js").bufferedReader().use { it.readText() }
+        val result = try {
+            runtime.openSession(SessionOptions(processAccess = access)).use { it.execute(source) }
+        } finally {
+            check(access.identitySnapshot() == before) { "Application credentials changed" }
+        }
+        check(result == "ok") { "Incomplete identity verification" }
+        return buildJsonObject {
+            put("status", "pass")
+            put("returnType", "string")
+            put("value", result)
+            put("exitCode", 0)
+            put("stdout", "")
+            put("stderr", "")
+        }
+    }
+
     private suspend fun runCase(runtime: JavaScriptRuntime, test: JsonObject): JsonObject {
         val directory = Files.createTempDirectory(context.cacheDir.toPath(), "node-case").toFile()
         try {
             val fixtures = test["fixtures"]?.jsonArray.orEmpty()
+            val mode = test.getValue("mode").jsonPrimitive.content
+            if (mode == "app-current-identity") {
+                check(test.getValue("id").jsonPrimitive.content == "behavior/process-current-identity" && fixtures.isEmpty())
+                return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) { currentIdentity(runtime) }
+            }
             for (entry in fixtures) {
                 val file = directory.resolve(entry.jsonObject.getValue("path").jsonPrimitive.content).canonicalFile
                 check(file.startsWith(directory.canonicalFile))
                 file.parentFile?.mkdirs()
                 file.writeBytes(Base64.decode(entry.jsonObject.getValue("base64").jsonPrimitive.content, Base64.DEFAULT))
             }
-            val mode = test.getValue("mode").jsonPrimitive.content
             if (mode == "certificate-exchange") {
                 check(test.getValue("id").jsonPrimitive.content == "behavior/crypto-rsa-exchange" && fixtures.isEmpty())
                 return withTimeout(test.getValue("timeoutMs").jsonPrimitive.long) {

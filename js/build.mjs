@@ -56,15 +56,62 @@ const result = await build({
         // readableBuffer 的原型访问器不可重定义。构建时将实际读队列和公开数组一起接入，避免维护两份缓存。
         const queue = 'new BufferList()'
         const getter = 'return (this || _global$2)._readableState && (this || _global$2)._readableState.buffer;'
+        // 依赖的 _final 重入分支将错误类当作普通函数调用，遮蔽了真正的重复回调错误。
+        const edits = [
+          [queue, 'new ReadableQueue()'],
+          [getter, getter.slice(0, -1) + '.chunks;'],
+          ['? err : ERR_MULTIPLE_CALLBACK()', '? err : new ERR_MULTIPLE_CALLBACK()'],
+          ['onfinishCallbacks[i]();', 'onfinishCallbacks[i](null);'],
+          ['let j = 1; j < streamKeys.length;', 'let j = 0; j < streamKeys.length;'],
+          // 同步 EOF 尚无人读取时暂存一次通知。非零 read 消费该通知，迟到的监听器则先于 end 收到 readable。
+          ['state.ended = true;\n    if (state.sync) {', [
+            'state.ended = true;',
+            'if (state.sync && !state.flowing && !state.needReadable && !stream._events?.readable) {',
+            '  deferredEOF.add(state);',
+            '  return;',
+            '}',
+            'if (state.sync) {',
+          ].join('\n')],
+          ['if (n !== 0) state.state &= ~kEmittedReadable;', [
+            'if (n !== 0) {',
+            '  deferredEOF.delete(state);',
+            '  state.state &= ~kEmittedReadable;',
+            '}',
+          ].join('\n')],
+          ['} else if (!state.reading) {\n          process$1.nextTick(nReadingNextTick, this || _global$2);', [
+            '} else {',
+            '  if (deferredEOF.delete(state)) emitReadable(this || _global$2);',
+            '  if (!state.reading) process$1.nextTick(nReadingNextTick, this || _global$2);',
+          ].join('\n')],
+        ]
         if (pkg.name !== '@jspm/core' || pkg.version !== '2.1.0' ||
-            contents.split(queue).length !== 2 || contents.split(getter).length !== 2) {
-          throw Error('Unexpected stream buffer implementation')
+            edits.some(([before]) => contents.split(before).length !== 2)) {
+          throw Error('Unexpected stream implementation')
         }
         const module = JSON.stringify(join(process.cwd(), 'src/readable-queue.js'))
         return {
           contents: 'import { ReadableQueue } from ' + module + '\n' +
-            contents.replace(queue, 'new ReadableQueue()').replace(getter, getter.slice(0, -1) + '.chunks;') +
+            'const deferredEOF = new WeakSet()\n' +
+            edits.reduce((text, [before, after]) => text.replace(before, () => after), contents) +
             '\nexport { process as streamScheduler }\n',
+        }
+      })
+    },
+  }, {
+    // 取消时转换控制器会先清空算法，已解除背压的在途写入仍可能抵达。与 Node 的转换步骤一致，
+    // 直接完成这次写入，交由原有取消流程决定 writable 的最终错误。
+    name: 'transform-stream-cancellation',
+    setup(builder) {
+      builder.onLoad({ filter: /[\\/]web-streams-polyfill[\\/]dist[\\/]ponyfill\.mjs$/ }, async ({ path }) => {
+        const contents = await readFile(path, 'utf8')
+        const pkg = JSON.parse(await readFile(join(path, '../../package.json'), 'utf8'))
+        const start = 'let n=e._transformRejectCallback;'
+        if (pkg.version !== '4.5.1' || contents.split(start).length !== 2) {
+          throw Error('Unexpected TransformStream implementation')
+        }
+        return {
+          contents: 'const completedTransform = Promise.resolve()\n' +
+            contents.replace(start, 'if (e._transformAlgorithm === undefined) return completedTransform;' + start),
         }
       })
     },
@@ -82,6 +129,8 @@ const result = await build({
     'node:url': 'whatwg-url',
   },
   target: 'es2020',
+  // AndroidX 系统沙箱最低为 WebView 104。保留 V8 私有字段的接收者校验，旧版页面入口仍按 ES2020 转换。
+  supported: page ? {} : { 'class-private-field': true },
   define: {
     global: 'globalThis',
     'import.meta.url': '""',

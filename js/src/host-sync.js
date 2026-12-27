@@ -1,6 +1,6 @@
 import { fileData } from './file-writers'
 import { bufferedHostRead, checkEmptyLookup, directoryError, emptyPath, validateFileCall } from './file-api'
-import { resumeContext } from './async-hooks'
+import { bindReaction, resumeContext } from './async-hooks'
 
 // 默认模式的同步调用只能由编译后的调用点进入。未转换的代码在发起 I/O 前失败。
 const entry = Object.freeze({})
@@ -62,7 +62,13 @@ operationTarget.scheduled = receiver => receiver == null ? receiver : new Proxy(
       return (...args) => Reflect.apply(method, operationTarget.awaited(receiver), args)
     }
     if (method === Reflect.apply) return (fn, self, args) => Reflect.apply(operationTarget.awaited(fn), self, args)
-    return (...args) => Reflect.apply(task, receiver, reactions.has(method) ? args.map(operationTarget.awaited) : args)
+    return (...args) => {
+      if (reactions.has(method)) {
+        const count = method === Promise.prototype.then ? 2 : 1
+        for (let i = 0; i < Math.min(args.length, count); i++) args[i] = bindReaction(operationTarget.awaited(args[i]))
+      }
+      return Reflect.apply(task, receiver, args)
+    }
   },
 })
 

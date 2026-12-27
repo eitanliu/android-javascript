@@ -189,8 +189,9 @@ function eventCases() {
     const prototype = name + '.prototype'
     return review(label(module, name) + '-events', module, events, {
       constructor: [name, name + '.EventEmitterAsyncResource'],
-      value: members(name, ['EventEmitter', 'usingDomains', 'captureRejectionSymbol', 'captureRejections', 'errorMonitor',
-        'defaultMaxListeners', 'kMaxEventTargetListeners', 'kMaxEventTargetListenersWarned']),
+      getter: members(name, ['captureRejections', 'defaultMaxListeners']),
+      value: members(name, ['EventEmitter', 'usingDomains', 'captureRejectionSymbol', 'errorMonitor',
+        'kMaxEventTargetListeners', 'kMaxEventTargetListenersWarned']),
       call: [
         ...members(name, ['getEventListeners', 'getMaxListeners', 'listenerCount', 'setMaxListeners', 'init']),
         ...members(prototype, ['getMaxListeners', 'setMaxListeners', 'removeListener', 'off', 'removeAllListeners',
@@ -500,6 +501,19 @@ async function secureConnection(require) {
     assert.equal(client.authorized, true)
     assert.equal(client.getProtocol(), version)
     assert.equal(client.remotePort, server.port)
+    // 两端的临时证书和协商套件由各自的提供程序选择。仅比较同一连接的公开状态，不输出证书。
+    const cipher = client.getCipher()
+    assert.ok(typeof cipher?.name === 'string' && cipher.name.length > 0)
+    assert.ok(cipher.standardName.startsWith('TLS_'))
+    assert.ok(typeof cipher.version === 'string' && cipher.version.length > 0)
+    const peer = client.getPeerCertificate()
+    const x509 = client.getPeerX509Certificate()
+    assert.ok(typeof peer.subject.CN === 'string' && peer.subject.CN.length > 0)
+    assert.ok(x509.subject.includes('CN=' + peer.subject.CN))
+    // 这是单向认证，客户端没有提供本地证书，也没有传入恢复会话。
+    assert.ok(Object.keys(client.getCertificate()).length === 0)
+    assert.ok(client.getX509Certificate() === undefined)
+    assert.equal(client.isSessionReused(), false)
     await server.peerState()
     return 'ok'
   } finally {
@@ -512,7 +526,11 @@ function secureCases() {
   const contract = readFileSync(new URL('../test/contracts/parity-tls.js', import.meta.url), 'utf8')
   const id = 'integration/review-tls-connect'
   const dial = review('tls-connect', 'node:tls', secureConnection, {
-    call: ['connect', 'TLSSocket.prototype.connect', 'Server.prototype.listen'],
+    call: ['connect', 'Server.prototype.listen', ...members('TLSSocket.prototype', [
+      'connect', 'getProtocol', 'getCipher', 'getPeerCertificate', 'getPeerX509Certificate',
+      'getCertificate', 'getX509Certificate', 'isSessionReused',
+    ])],
+    getter: ['TLSSocket.prototype.remotePort'],
   })
   return [
     { ...dial, id, filename: id + '.cjs', category: 'integration', mode: 'tls-loopback' },
@@ -721,7 +739,7 @@ function streamCases() {
         call: members(name, ['fromWeb', 'toWeb', 'from', 'wrap', 'isDestroyed', 'isDisturbed', 'isErrored',
           'isReadable', 'isWritable', 'duplexPair', 'pipeline', 'addAbortSignal', 'finished', 'destroy', 'compose',
           'getDefaultHighWaterMark', 'setDefaultHighWaterMark']),
-        value: [name + '.promises'],
+        getter: [name + '.promises'],
       }, module, name),
       review(prefix + '-readers', module, socketReaders, {
         call: members(prototype, ['compose', 'drop', 'filter', 'flatMap', 'map', 'take', 'every', 'forEach', 'reduce',

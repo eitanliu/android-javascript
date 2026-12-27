@@ -1,7 +1,6 @@
 import { parse } from 'acorn'
 
-// 沿用调用点转换后的源码，按函数边界处理显式读取异步存储的函数。
-// 保留原参数、词法作用域与接收者。生成器、for await、super 等无法原样迁移的语义留给引擎。
+// 只处理显式使用异步存储的源码。保留原生 async 函数、作用域和微任务顺序，跳过无法逐次恢复的异步迭代。
 export function prepareContexts(source, helper, module) {
   if (!/\b(?:async_hooks|AsyncLocalStorage)\b/.test(source)) return
   let name = helper
@@ -9,7 +8,7 @@ export function prepareContexts(source, helper, module) {
     name = '__asyncContext'
     while (source.includes(name)) name += '_'
   }
-  const options = { ecmaVersion: 'latest', allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true }
+  const options = { ecmaVersion: 'latest', allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, preserveParens: true }
   let program
   try {
     program = parse(source, { ...options, sourceType: module ? 'module' : 'script' })
@@ -18,58 +17,74 @@ export function prepareContexts(source, helper, module) {
     program = parse(source, { ...options, sourceType: 'module' })
   }
   const frames = []
-  const statements = new Set()
-  function visit(node, frame, outer = []) {
+  const edits = []
+  const readers = new Set()
+  const callbacks = new Set()
+  function visit(node, parent, frame, depth = 1) {
     if (!node?.type) return
     if (['FunctionExpression', 'FunctionDeclaration', 'ArrowFunctionExpression'].includes(node.type)) {
-      // 箭头函数沿用外层的 arguments、super 和 new.target，不能在其间插入普通函数。
-      if (node.type !== 'ArrowFunctionExpression') outer = []
-      else if (frame) outer = [...outer, frame]
-      if (node.async && !node.generator && node.body.type === 'BlockStatement') {
-        frame = { body: node.body, points: [] }
-        frames.push(frame)
-      } else frame = undefined
+      const binding = node.id?.name ?? (parent.type === 'VariableDeclarator' ? parent.id.name : undefined)
+      const handler = parent.type === 'CallExpression' && parent.arguments.includes(node) &&
+        ['run', 'exit', 'then', 'catch', 'finally'].includes(parent.callee.property?.name)
+      frame = { binding, handler, body: node.body, depth, points: [], recovery: [], calls: new Set() }
+      if (node.async && !node.generator) frames.push(frame)
     }
-    if (node.type === 'Super' || node.type === 'MetaProperty' ||
-        node.type === 'Identifier' && ['arguments', 'eval'].includes(node.name)) {
-      for (const parent of outer) parent.blocked = true
-      if (frame) frame.blocked = true
+    if (node.type === 'CallExpression') {
+      const member = node.callee
+      const key = member.computed ? member.property?.value : member.property?.name
+      if (frame && key === 'getStore') {
+        frame.reads = true
+        if (frame.binding) readers.add(frame.binding)
+      }
+      if (frame && member.type === 'Identifier') frame.calls.add(member.name)
+      if (key === 'run' || key === 'exit') {
+        const fn = node.arguments[key === 'run' ? 1 : 0]
+        if (fn?.type === 'Identifier') callbacks.add(fn.name)
+      }
     }
     if (frame) {
-      if (node.type === 'BlockStatement' || node.type === 'SwitchCase') {
-        for (const item of node.body ?? node.consequent) {
-          if (item.type === 'ExpressionStatement') statements.add(item.start)
-        }
+      if (node.type === 'AwaitExpression') frame.points.push([node, depth])
+      if (node.type === 'TryStatement') {
+        if (node.handler?.param && node.handler.param.type !== 'Identifier') frame.blocked = true
+        if (node.handler) frame.recovery.push(node.handler.body)
+        if (node.finalizer) frame.recovery.push(node.finalizer)
       }
-      if (node.type === 'AwaitExpression') frame.points.push(node)
-      if (node.type === 'CallExpression' && node.callee.property?.name === 'getStore') frame.reads = true
-      if (node.type === 'ForOfStatement' && node.await ||
-          node.type === 'VariableDeclaration' && node.kind === 'var' ||
-          node.type === 'Identifier' && node.name === 'yield') frame.blocked = true
+      if (node.type === 'ForOfStatement' && node.await || node.type === 'WithStatement' ||
+          node.type === 'Identifier' && node.name === 'eval') frame.blocked = true
     }
     for (const child of Object.values(node)) {
       if (Array.isArray(child)) {
-        for (const item of child) visit(item, frame, outer)
-      } else if (child?.type) visit(child, frame, outer)
+        for (const item of child) visit(item, node, frame, depth + 1)
+      } else if (child?.type) visit(child, node, frame, depth + 1)
     }
   }
   visit(program)
-  const edits = []
+  let slot = name + '_scope'
+  while (source.includes(slot)) slot += '_'
   for (const frame of frames) {
-    if (!frame.reads || frame.blocked || !frame.points.length) continue
-    const { body, points } = frame
-    const start = body.body.find(statement => !statement.directive).start
-    edits.push([start, start, ';return ' + name + '.context((function*(){'])
-    for (const point of points) {
-      const prefix = statements.has(point.start) ? ';(yield (' : '(yield ('
-      edits.push([point.start, point.start + 5, prefix], [point.end, point.end, '))'])
+    if (frame.blocked || !frame.points.length) continue
+    if (!frame.reads && !frame.handler && !callbacks.has(frame.binding) &&
+        ![...frame.calls].some(key => readers.has(key))) continue
+    const { body, points, depth } = frame
+    const block = body.type === 'BlockStatement'
+    const start = block ? body.body.find(statement => !statement.directive).start : body.start
+    const end = block ? body.end - 1 : body.end
+    const open = (block ? ';' : '{') + 'const ' + slot + '=' + name + '.context();try{' + (block ? '' : 'return ')
+    const close = '\n}finally{' + slot + '.leave()}' + (block ? '' : '}')
+    edits.push([start, start, open, depth], [end, end, close, -depth])
+    for (const [point, rank] of points) {
+      edits.push([point.start, point.start + 5, slot + '.resume(await ' + slot + '.pause(', rank])
+      edits.push([point.end, point.end, '))', -rank])
     }
-    edits.push([body.end - 1, body.end - 1, '\n}).call(this))'])
+    // await 拒绝时会直接跳转到用户的 catch 或 finally，正常路径再次调用 resume 不改变帧。
+    for (const item of frame.recovery) {
+      edits.push([item.start + 1, item.start + 1, slot + '.resume();', depth])
+    }
   }
   if (!edits.length) return
   const parts = []
   let cursor = 0
-  for (const [start, end, text] of edits.sort((a, b) => a[0] - b[0])) {
+  for (const [start, end, text] of edits.sort((a, b) => a[0] - b[0] || a[3] - b[3])) {
     parts.push(source.slice(cursor, start), text)
     cursor = end
   }

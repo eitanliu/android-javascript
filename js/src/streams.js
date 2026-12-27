@@ -6,7 +6,7 @@ import { MemoryBlob, MemoryFile } from './blob'
 import { compressionStream, installControllerTypes, installWebAdapters, ReadableStreamTee } from './stream-web'
 import { constructorNames } from './properties'
 import { invalidArgumentType } from './platform-operations'
-import EventEmitter from './events'
+import EventEmitter, { initStreamEvents } from './events'
 import { installStreamInspection } from './inspect-streams'
 import { batchIterator } from './stream-iter'
 
@@ -48,7 +48,7 @@ function installDefaultEncoding() {
       options = checked(options)
       const value = new.target ? Reflect.construct(Base, [options], new.target) : Base.call(this, options)
       // 依赖内部的事件构造器没有转发选项。沿用通用拒绝处理，交由流自己的拒绝钩子销毁实例。
-      EventEmitter.init.call(value ?? this, options)
+      initStreamEvents(value ?? this, options)
       return value
     }
     const descriptors = Object.getOwnPropertyDescriptors(Base)
@@ -74,7 +74,7 @@ function installDefaultEncoding() {
   stream.Readable.from = (iterable, options) => {
     const settings = { ...options }
     const value = from(iterable, checked(settings))
-    EventEmitter.init.call(value, settings)
+    initStreamEvents(value, settings)
     return value
   }
   for (const State of [stream.Readable.ReadableState, stream.Writable.WritableState]) {

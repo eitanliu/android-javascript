@@ -1,6 +1,11 @@
 const assert = require('node:assert/strict')
 const { EventEmitter, EventEmitterAsyncResource: Resource } = require('node:events')
-assert.throws(() => new Resource(), { code: 'ERR_INVALID_ARG_TYPE' })
+assert.throws(() => new Resource(), {
+  code: 'ERR_INVALID_ARG_TYPE', message: 'The "options.name" property must be of type string. Received undefined',
+})
+assert.throws(() => new Resource({ name: 7 }), {
+  code: 'ERR_INVALID_ARG_TYPE', message: 'The "options.name" property must be of type string. Received type number (7)',
+})
 assert.throws(() => new Resource({ name: 'x', triggerAsyncId: -3 }), { code: 'ERR_INVALID_ASYNC_ID' })
 const emitter = new Resource({ name: 'parent', triggerAsyncId: 42, requireManualDestroy: true })
 assert.ok(emitter instanceof EventEmitter)
@@ -25,10 +30,30 @@ assert.throws(() => child.asyncResource.runInAsyncScope(() => { throw Error('tes
 assert.notEqual(new Resource('after').triggerAsyncId, child.asyncId)
 class Named extends Resource {}
 assert.ok(new Named().asyncId > 0)
+assert.throws(() => new Named({ name: 7 }), {
+  code: 'ERR_INVALID_ARG_TYPE', message: 'The "type" argument must be of type string. Received type number (7)',
+})
 assert.equal(emitter.emitDestroy(), undefined)
 assert.equal(child.asyncResource.emitDestroy(), child.asyncResource)
 const hooks = require('node:async_hooks')
 assert.ok(child.asyncResource instanceof hooks.AsyncResource)
+assert.equal(child.asyncResource.constructor.name, 'EventEmitterReferencingAsyncResource')
+const resourceNames = new Map()
+const namesHook = hooks.createHook({
+  init(id, name) { resourceNames.set(id, name) },
+}).enable()
+try {
+  for (const [item, expected] of [
+    [new Named({ name: '' }), 'Named'],
+    [new Named('explicit'), 'explicit'],
+    [new Resource({ name: '' }), 'EventEmitterAsyncResource'],
+  ]) {
+    assert.equal(resourceNames.get(item.asyncId), expected)
+    item.emitDestroy()
+  }
+} finally {
+  namesHook.disable()
+}
 assert.throws(() => hooks.createHook({ init: true }), { code: 'ERR_ASYNC_CALLBACK' })
 assert.throws(() => new hooks.AsyncResource('x', -2), { code: 'ERR_INVALID_ASYNC_ID' })
 const store = new hooks.AsyncLocalStorage({ defaultValue: 'outside', name: 'request' })

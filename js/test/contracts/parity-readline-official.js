@@ -101,4 +101,47 @@ assert.throws(() => batch.moveCursor('left', 2), { code: 'ERR_INVALID_ARG_TYPE' 
 assert.throws(() => new promises.Readline({}), { code: 'ERR_INVALID_ARG_TYPE' })
 source.destroy()
 output.destroy()
+
+// 多行历史存成单条，回看时恢复输入顺序，逐行移动到边界后才切换到下一条历史。
+for (const removeHistoryDuplicates of [false, true]) {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const active = rl.createInterface({ input, output, terminal: true, removeHistoryDuplicates })
+  const commands = []
+  const entries = []
+  active.on('line', value => commands.push(value))
+  active.on('history', list => entries.push([...list]))
+  const issue = value => {
+    active.line = value
+    active.cursor = value.length
+    active.write(null, { name: 'enter' })
+  }
+  try {
+    const pair = 'one\ntwo'
+    const stored = 'two\rone'
+    for (const line of [pair, 'other', pair, pair]) issue(line)
+    assert.deepEqual(active.history, removeHistoryDuplicates ? [stored, 'other'] : [stored, 'other', stored])
+    assert.equal(entries.length, 4)
+    assert.deepEqual(commands, [stored, 'other', stored, stored])
+    active.write(null, { name: 'up' })
+    assert.equal(active.line, pair)
+    active.write(null, { name: 'up' })
+    assert.equal(active.historyIndex, 0)
+    assert.equal(active.cursor, 3)
+    active.write(null, { name: 'up' })
+    assert.equal(active.line, 'other')
+    active.write(null, { name: 'down' })
+    assert.equal(active.line, pair)
+    active.write(null, { name: 'enter' })
+    assert.equal(commands.at(-1), 'one\rtwo')
+    active.once('history', list => list.shift())
+    issue('removed\nentry')
+    assert.equal(commands.at(-1), 'entry\rremoved')
+    assert.equal(active.history.includes('entry\rremoved'), false)
+  } finally {
+    active.close()
+    input.destroy()
+    output.destroy()
+  }
+}
 'ok'

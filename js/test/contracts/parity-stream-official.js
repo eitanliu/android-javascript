@@ -87,6 +87,71 @@ const pending = new Promise(resolve => corked.write('held', resolve))
 corked.destroy()
 assert.equal((await pending).code, 'ERR_STREAM_DESTROYED')
 
+// 常用槽位先于后加入的事件。单条移除保留槽位，全部清空后按重新注册顺序排列。
+for (const [Type, slot] of [[Readable, 'end'], [Writable, 'drain'], [Duplex, 'finish']]) {
+  const item = new Type()
+  const key = Symbol('private')
+  const callback = () => {}
+  assert.deepEqual(item.eventNames(), [])
+  item.on('custom', callback).on(key, callback).on(slot, callback).on('error', callback)
+  assert.deepEqual(item.eventNames(), ['error', slot, 'custom', key])
+  item.off('error', callback)
+  assert.deepEqual(item.eventNames(), [slot, 'custom', key])
+  item.on('error', callback)
+  assert.deepEqual(item.eventNames(), ['error', slot, 'custom', key])
+  item.removeAllListeners()
+  item.on('custom', callback).on('error', callback)
+  assert.deepEqual(item.eventNames(), ['custom', 'error'])
+  item.destroy()
+}
+
+// 重复结束只生成一次 finish；第二次回调传入的原始错误优先于默认的重复回调错误。
+for (const failure of [undefined, new Error('second')]) {
+  const item = new Writable({
+    write(chunk, encoding, next) { next() },
+    final(next) {
+      process.nextTick(next)
+      process.nextTick(next, failure)
+    },
+  })
+  const events = []
+  item.on('finish', () => events.push('finish'))
+  item.on('error', error => events.push(error))
+  const closed = new Promise(resolve => item.once('close', resolve))
+  item.end('value')
+  await closed
+  assert.equal(events.length, 2)
+  assert.equal(events[0], 'finish')
+  if (failure) assert.equal(events[1], failure)
+  else {
+    assert.equal(events[1].code, 'ERR_MULTIPLE_CALLBACK')
+    assert.equal(events[1].message, 'Callback called multiple times')
+  }
+}
+
+// 首个自有方法保持其接收者，不覆盖已有的流方法。
+const legacy = {
+  first() { return this },
+  on() { return this },
+  pause() {},
+}
+const wrapped = new Readable().wrap(legacy)
+assert.equal(wrapped.first(), legacy)
+assert.equal(wrapped.pause, Readable.prototype.pause)
+wrapped.destroy()
+const endStatus = await new Promise(resolve => new Writer().end('ok', resolve))
+assert.equal(endStatus, null)
+
+// 无监听器时到达 EOF 不丢失稍后订阅的 readable，也不重复通知已读完的空流。
+const empty = new Readable({ read() {} })
+empty.push(null)
+await new Promise(resolve => setImmediate(resolve))
+const notified = []
+const ended = new Promise(resolve => empty.once('end', resolve))
+empty.on('readable', () => { notified.push(empty.read()) })
+await ended
+assert.deepEqual(notified, [null])
+
 // 迭代器按当前排序位置继续读取，外部修改返回的键值对不会篡改原始字段。
 const headers = new Headers([['B', '2'], ['A', '1']])
 const iterator = headers.entries()

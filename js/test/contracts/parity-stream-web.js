@@ -211,4 +211,41 @@ const broken = Writable.fromWeb(new WritableStream({ write() { throw failure } }
 const rejected = finished(broken)
 broken.end('data')
 await assert.rejects(rejected, error => error === failure)
+
+// 取消会同步撤销转换算法。此时已解除背压的写入完成但不再转换，关闭原因仍由取消回调决定。
+for (const rejectCancel of [false, true]) {
+  const stopped = new Error('cancelled')
+  const failed = new Error('cancel callback')
+  let transforms = 0
+  let resume
+  const gate = new Promise(resolve => { resume = resolve })
+  const pair = new TransformStream({
+    transform(chunk, controller) {
+      transforms++
+      controller.enqueue(chunk)
+    },
+    async cancel(reason) {
+      assert.equal(reason, stopped)
+      await gate
+      if (rejectCancel) throw failed
+    },
+  })
+  const reader = pair.readable.getReader()
+  const writer = pair.writable.getWriter()
+  await writer.ready
+  await new Promise(resolve => setImmediate(resolve))
+  const read = reader.read()
+  const cancellation = reader.cancel(stopped)
+  const late = writer.write('late')
+  const settled = Promise.allSettled([read, cancellation, late, writer.closed])
+  resume()
+  const [item, cancel, write, closed] = await settled
+  assert.deepEqual(item, { status: 'fulfilled', value: { done: true, value: undefined } })
+  assert.equal(cancel.status, rejectCancel ? 'rejected' : 'fulfilled')
+  if (rejectCancel) assert.equal(cancel.reason, failed)
+  assert.deepEqual(write, { status: 'fulfilled', value: undefined })
+  assert.equal(closed.status, 'rejected')
+  assert.equal(closed.reason, rejectCancel ? failed : stopped)
+  assert.equal(transforms, 0)
+}
 'ok'

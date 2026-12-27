@@ -56,4 +56,84 @@ class Child extends Parent {
 }
 assert.deepEqual(await storage.run('args', withArgument, 42), [42, 'args'])
 assert.deepEqual(await storage.run('method', () => new Child().read()), [13, 'method'])
+
+// 完成者和登记者使用不同的存储。原生 await 继续执行后，观察它的 then 必须排在后一个 finally 之前。
+const read = () => storage.getStore()
+const trace = []
+const note = label => { trace.push([label, read()]) }
+const opened = Promise.withResolvers()
+const failed = Promise.withResolvers()
+const callbacks = storage.run('registered', () => [
+  opened.promise.then(read),
+  failed.promise.catch(read),
+  Promise.resolve().then(() => note('first')).then(() => note('second')).finally(() => note('finally')),
+  Promise.all([1, 2]).then(read),
+])
+const plain = storage.run('plain', async () => {
+  note('start')
+  await Promise.resolve()
+  note('continued')
+  return storage.getStore()
+})
+const closure = storage.run('closure', async () => {
+  await opened.promise
+  note('opened')
+  return read()
+})
+const expression = storage.run('expression', async () => ({ value: await opened.promise, context: read() }))
+const aggregate = storage.run('all', async () => {
+  const values = await Promise.all([opened.promise, plain])
+  return [values, read()]
+})
+const observer = storage.run('observer', () => plain.then(() => note('observed')))
+storage.run('settler', () => {
+  opened.resolve(3)
+  failed.reject(Error('rejected'))
+  note('settled')
+})
+note('outside')
+assert.deepEqual(await Promise.all([...callbacks, plain, closure, expression, aggregate, observer]), [
+  'registered', 'registered', undefined, 'registered', 'plain', 'closure',
+  { value: 3, context: 'expression' }, [[3, 'plain'], 'all'], undefined,
+])
+assert.deepEqual(trace, [
+  ['start', 'plain'], ['settled', 'settler'], ['outside', undefined], ['first', 'registered'],
+  ['continued', 'plain'], ['opened', 'closure'], ['second', 'registered'],
+  ['observed', 'observer'], ['finally', 'registered'],
+])
+
+// 嵌套 await 的拒绝直接进入 catch。离开 finally 时恢复外层，定时器内的闭包继续使用原始存储。
+const seen = []
+async function nested(wait) {
+  try {
+    await Promise.resolve(await wait)
+  } catch (error) {
+    seen.push([error.message, read()])
+    await Promise.resolve()
+    seen.push(['catch', read()])
+  } finally {
+    seen.push(['finally', read()])
+    await Promise.resolve()
+    seen.push(['done', read()])
+  }
+}
+await storage.run('nested', nested, Promise.reject(Error('stop')))
+assert.deepEqual(seen, [['stop', 'nested'], ['catch', 'nested'], ['finally', 'nested'], ['done', 'nested']])
+const delayed = storage.run('timer', () => new Promise(resolve => setTimeout(async () => {
+  await Promise.resolve()
+  resolve(read())
+}, 1)))
+assert.equal(await delayed, 'timer')
+assert.equal(read(), undefined)
+
+// 同名普通方法保留原接收者和原始回调身份，不修改 Promise 本身。
+const thenable = {
+  then(fn) {
+    assert.equal(this, thenable)
+    assert.equal(fn, read)
+    return fn()
+  },
+}
+assert.equal(storage.run('custom', () => thenable.then(read)), 'custom')
+assert.equal(read(), undefined)
 'ok'

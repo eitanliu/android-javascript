@@ -12,6 +12,18 @@ const limits = new WeakMap()
 // MessagePort 的实例上限与 events.getMaxListeners(port) 所读取的默认上限独立。
 export const nodeTargetLimits = new WeakMap()
 const baseListenerCount = Base.listenerCount
+const streamTables = new WeakSet()
+
+// 流的常用事件先占用属性位置。单独移除监听器会保留该位置，整组移除后恢复普通插入顺序。
+export function initStreamEvents(stream, options) {
+  EventEmitter.init.call(stream, options)
+  if (streamTables.has(stream._events)) return
+  const events = { __proto__: null, close: undefined, error: undefined }
+  if (stream._writableState) Object.assign(events, { prefinish: undefined, finish: undefined, drain: undefined })
+  if (stream._readableState) Object.assign(events, { data: undefined, end: undefined, readable: undefined })
+  stream._events = Object.assign(events, stream._events)
+  streamTables.add(events)
+}
 
 function listenerCount(emitter, name) {
   if (typeof emitter.listenerCount === 'function') return emitter.listenerCount(name)
@@ -91,12 +103,19 @@ class EventEmitterReferencingAsyncResource extends AsyncResource {
 class EventEmitterAsyncResource extends EventEmitter {
   #resource
   constructor(options = undefined) {
-    if (typeof options === 'string') options = { name: options }
-    if (new.target === EventEmitterAsyncResource && typeof options?.name !== 'string') {
-      throw Object.assign(new TypeError('Expected a resource name'), { code: 'ERR_INVALID_ARG_TYPE' })
+    let name
+    if (typeof options === 'string') {
+      name = options
+      options = undefined
+    } else {
+      if (new.target === EventEmitterAsyncResource) {
+        const value = options?.name
+        if (typeof value !== 'string') invalidArgumentType('options.name', 'of type string', value)
+      }
+      name = options?.name || new.target.name
     }
     super(options)
-    this.#resource = new EventEmitterReferencingAsyncResource(this, options?.name ?? new.target.name, options)
+    this.#resource = new EventEmitterReferencingAsyncResource(this, name, options)
   }
   get asyncResource() {
     return this.#resource
@@ -115,7 +134,7 @@ class EventEmitterAsyncResource extends EventEmitter {
   }
 }
 
-constructorNames({ EventEmitterAsyncResource })
+constructorNames({ EventEmitterAsyncResource, EventEmitterReferencingAsyncResource })
 Object.defineProperty(EventEmitter, 'EventEmitterAsyncResource', {
   configurable: true, enumerable: true, get: () => EventEmitterAsyncResource,
 })
@@ -223,11 +242,21 @@ for (const key of ['once', 'prependOnceListener', 'removeListener']) {
   const original = EventEmitter.prototype[key]
   EventEmitter.prototype[key] = function (type, listener) {
     validateListener(listener)
+    if (key === 'removeListener' && streamTables.has(this._events)) {
+      const current = this._events[type]
+      if (current === listener || current?.listener === listener) {
+        this._eventsCount--
+        this._events[type] = undefined
+        if (this._events.removeListener !== undefined) this.emit('removeListener', type, current.listener ?? listener)
+        return this
+      }
+    }
     return original.call(this, type, listener)
   }
 }
 EventEmitter.prototype.off = EventEmitter.prototype.removeListener
 EventEmitter.prototype.removeAllListeners = function (name) {
+  if (!this._events?.removeListener) streamTables.delete(this._events)
   if (arguments.length) return removeAllListeners.call(this, name)
   if (this._events?.removeListener) {
     for (const key of Reflect.ownKeys(this._events)) {

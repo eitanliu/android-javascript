@@ -346,6 +346,9 @@ class LineReader extends InterfaceConstructor {
   #pending
   #lastCR
   #lastTab = false
+  #historyPrefix
+  #historyColumn
+  #multiline = false
   #buffer = ''
   #decoder = new stringDecoder.StringDecoder('utf8')
 
@@ -464,6 +467,9 @@ class LineReader extends InterfaceConstructor {
     this.output?.write('\r\n')
     this.line = ''
     this.cursor = 0
+    this.#multiline = false
+    this.#historyPrefix = undefined
+    this.#historyColumn = undefined
   }
   [Symbol.asyncIterator]() {
     return this.#iterator ??= lineIterator(this)
@@ -509,17 +515,48 @@ class LineReader extends InterfaceConstructor {
     for (const value of parts) this.#line(value)
   }
   #accept() {
-    const line = this.line
-    if (line.trim() && this.historySize && this.history[0] !== line) {
-      const old = this.history.indexOf(line)
-      if (this.removeHistoryDuplicates && old >= 0) this.history.splice(old, 1)
-      this.history.unshift(line)
-      if (this.history.length > this.historySize) this.history.pop()
+    let line = this.line
+    if (line.trim() && this.historySize) {
+      // 一条多行记录在历史中占一行，按新行在前的顺序存放。去重与截断均针对存储后的值。
+      const entry = line.split('\n').reverse().join('\r')
+      if (this.history[0] !== entry) {
+        const old = this.removeHistoryDuplicates ? this.history.indexOf(entry) : -1
+        if (old >= 0) this.history.splice(old, 1)
+        this.history.unshift(entry)
+        if (this.history.length > this.historySize) this.history.pop()
+      }
+      // history 监听器可以删掉刚加的记录，当前提交的值必须在通知前确定。
+      line = this.#multiline ? entry.split('\r').reverse().join('\r') : entry
+      this.historyIndex = -1
       this.emit('history', this.history)
     }
-    this.historyIndex = -1
     this.clearLine()
     this.#line(line)
+  }
+  #navigate(delta, arrows) {
+    if (arrows && this.#multiline) {
+      const lines = this.line.split('\n')
+      const row = this.line.slice(0, this.cursor).split('\n').length - 1
+      const target = row - delta
+      if (target >= 0 && target < lines.length) {
+        const start = index => lines.slice(0, index).reduce((length, line) => length + line.length + 1, 0)
+        this.#historyColumn ??= this.cursor - start(row)
+        this.cursor = start(target) + Math.min(this.#historyColumn, lines[target].length)
+        this.#refresh()
+        return
+      }
+    }
+    this.#historyColumn = undefined
+    if (!this.history.length || this.historyIndex === (delta > 0 ? this.history.length : -1)) return
+    const prefix = this.#historyPrefix ?? ''
+    let index = this.historyIndex + delta
+    while (index >= 0 && index < this.history.length &&
+        (!this.history[index].startsWith(prefix) || this.history[index] === this.line)) index += delta
+    this.historyIndex = index
+    this.line = this.history[index]?.split('\r').reverse().join('\n') ?? prefix
+    this.#multiline = this.line.includes('\n')
+    this.cursor = this.line.length
+    this.#refresh()
   }
   #complete(repeat) {
     const before = this.line.slice(0, this.cursor)
@@ -556,6 +593,14 @@ class LineReader extends InterfaceConstructor {
     this.#lastTab = name === 'tab'
     const left = this.line.slice(0, this.cursor)
     const right = this.line.slice(this.cursor)
+    const arrows = name === 'up' || name === 'down'
+    if (arrows && !key.ctrl && !key.meta && !key.shift) {
+      if (!this.#multiline) this.#historyPrefix ??= left
+    } else {
+      this.#historyColumn = undefined
+      this.#historyPrefix = undefined
+      if (this.historyIndex === this.history.length) this.historyIndex = -1
+    }
     const back = () => /(?:\w+|[^\w\s]+)\s*$/.exec(left)?.[0].length ?? left.length
     const small = left.length ? left.codePointAt(left.length - 2) > 0xffff ? 2 : 1 : 0
     const next = String.fromCodePoint(right.codePointAt(0) ?? 0).length
@@ -588,12 +633,8 @@ class LineReader extends InterfaceConstructor {
     else if (name === 'delete' || key.ctrl && name === 'd') remove(this.cursor, this.cursor + next)
     else if (name === 'home' || key.ctrl && name === 'a') move(0)
     else if (name === 'end' || key.ctrl && name === 'e') move(this.line.length)
-    else if (name === 'up' || name === 'down' || key.ctrl && (name === 'p' || name === 'n')) {
-      const delta = name === 'up' || name === 'p' ? 1 : -1
-      this.historyIndex = Math.max(-1, Math.min(this.historyIndex + delta, this.history.length - 1))
-      this.line = this.history[this.historyIndex] ?? ''
-      this.cursor = this.line.length
-      this.#refresh()
+    else if (arrows || key.ctrl && (name === 'p' || name === 'n')) {
+      this.#navigate(name === 'up' || name === 'p' ? 1 : -1, arrows)
     } else if (name === 'tab' && this.completer && this.isCompletionEnabled) this.#complete(repeat)
     else if (name === 'return' || name === 'enter') {
       const now = Date.now()
