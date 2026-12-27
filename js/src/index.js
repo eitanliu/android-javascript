@@ -24,6 +24,7 @@ import { createLoader } from './modules'
 import { installTestIsolation } from './test-isolation'
 import { installModuleData } from './module-data'
 import { diskVolumes, mountDirectory } from './file-mount'
+import { attachMemory } from './memory-storage'
 import { fileSystem, memoryFiles } from './files'
 import { createFetch, Headers, Request, Response } from './fetch'
 import { FormData } from './form-data'
@@ -160,6 +161,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   if (process.chdir.length !== 1) Object.defineProperty(process.chdir, 'length', { value: 1 })
   const moduleData = installModuleData(fs, request, system)
   for (const volume of volumes) mountDirectory(fs, volume, moduleData)
+  if (system.memoryMounts?.length) await attachMemory(request, fs, system)
   for (const [name, value] of Object.entries(constants)) {
     // fs.constants 只包含 Node 公开的打开方式、文件类型和读写执行权限。
     // Android 的描述符控制位和 setuid 等特殊位仍保留在系统常量表中。
@@ -279,6 +281,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
         if (pending) await pending
         if (!hasExited() && sqlite.flush) await sqlite.flush()
         if (!hasExited() && coverage) await coverage.flush()
+        if (!hasExited() && request.flushMemory) await request.flushMemory()
       } finally {
         endTurn()
       }

@@ -64,11 +64,22 @@ class HostBridge(
     val resourcePaths: Set<String> get() = binaryFiles.keys
     private val random = SecureRandom()
     private val nextFile = AtomicInteger(3)
-    private val handles = options.fileAccess?.Handles(options.processAccess.identity, nextFile)
-    private val watches = options.fileAccess?.watches()
-    private val mounts = options.fileMounts.mapValues { (_, access) ->
+    private val disk = options.fileAccess as? FileAccess
+    private val handles = disk?.Handles(options.processAccess.identity, nextFile)
+    private val watches = disk?.watches()
+    private val mounts = options.fileMounts.filterValues { it is FileAccess }.mapValues { (_, directory) ->
+        val access = directory as FileAccess
         Triple(access, access.Handles(options.processAccess.identity, nextFile), access.watches())
     }
+    private val memory = buildMap {
+        val root = options.fileAccess
+        if (root is NodeStorage.MemoryDirectory) put(options.fileMount ?: "/", root)
+        for ((point, directory) in options.fileMounts) {
+            if (directory is NodeStorage.MemoryDirectory) put(point, directory)
+        }
+    }
+    val diskMounts get() = mounts.keys
+    val memoryMounts get() = memory.keys
     private val children = options.childProcessAccess?.let { SessionChildren(it, scope) }
     private var terminal: SessionTerminal? = null
     private val network = options.networkAccess?.Session()
@@ -200,8 +211,10 @@ class HostBridge(
                         random.nextBytes(bytes)
                         JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
                     }
-                    "fs" -> checkNotNull(options.fileAccess) { "File access denied" }.perform(args, options.processAccess.identity)
-                    "sqliteImage" -> checkNotNull(options.fileAccess) { "File access denied" }.sqliteImage(args)
+                    "fs" -> checkNotNull(disk) { "File access denied" }.perform(args, options.processAccess.identity)
+                    "sqliteImage" -> checkNotNull(disk) { "File access denied" }.sqliteImage(args)
+                    "memory" -> memory[args[0].jsonPrimitive.content]?.perform(args)
+                        ?: throw SecurityException("File access denied")
                     "file" -> checkNotNull(handles) { "File access denied" }.perform(args)
                     "watch" -> checkNotNull(watches) { "File access denied" }.perform(args)
                     "mount" -> {
@@ -275,6 +288,7 @@ class HostBridge(
             } catch (error: Exception) {
                 ensureActive()
                 val code = when {
+                    method == "memory" && error.message == "EBUSY" -> "EBUSY"
                     error is SessionContexts.Failure -> error.code
                     error is SecurityException -> "EACCES"
                     error is BindException -> "EADDRINUSE"

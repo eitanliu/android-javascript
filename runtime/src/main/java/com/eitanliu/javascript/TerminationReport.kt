@@ -45,7 +45,7 @@ class TerminationReport(private val options: SessionOptions) {
             options.onConsole(text)
             return
         }
-        val files = options.fileAccess ?: return
+        val files = options.fileAccess as? FileAccess ?: return
         val directory = state.getValue("directory").jsonPrimitive.content
         val location = if (directory.isEmpty()) name else "$directory/$name"
         val cwd = original.getValue("cwd").jsonPrimitive.content

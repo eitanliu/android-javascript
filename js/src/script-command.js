@@ -41,6 +41,7 @@ export async function startCommand(request, loader, host) {
       child: true, serialization,
       async send(frame) {
         if (request.volume && request.beforeFile) await request.beforeFile()
+        if (request.flushMemory) await request.flushMemory()
         return host.ipcSend(frame)
       },
       receive() {
@@ -104,6 +105,7 @@ export async function startCommand(request, loader, host) {
     console.error(error?.stack || String(error))
     return 1
   } finally {
+    if (request.flushMemory) await request.flushMemory()
     await channel?.flush()
     await Promise.all([stdout, stderr].map(stream => new Promise(resolve => stream.end(resolve))))
   }

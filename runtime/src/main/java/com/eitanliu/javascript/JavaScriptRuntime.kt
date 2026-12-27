@@ -78,13 +78,15 @@ data class WorkerInspectorRequest(
  * fileMount 在内存卷的指定绝对路径挂载 fileAccess 目录。挂载目录必须为空，宿主权限仍由 fileAccess 决定。
  * 路径异步读写直接访问磁盘，Worker 不继承挂载。打开失败、取消或关闭会话时释放句柄，已完成的写入保留。
  * fileMounts 可分别授权多个不重叠的宿主目录。每个目录保留自己的权限，文件编号在本会话内统一分配。
+ * fileAccess 和 fileMounts 接受 NodeStorage 授权的目录。内存目录根据授权路径自动启用同步卷，
+ * 在求值交付前向该存储实例提交变更。真实工作目录可单独挂载，脚本子进程需要重新授权。
  * synchronousDatabases 为已授权挂载中的指定 SQLite 文件保留同步打开所需的卷内视图，用于不能暂停的动态代码。
  * 首次打开必须在可等待的入口执行。SQL 提交写回磁盘，视图不用于外部文件编辑，关闭会话后释放。
  */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),
     val functions: Map<String, HostFunction> = emptyMap(),
-    val fileAccess: FileAccess? = null,
+    val fileAccess: NodeDirectory? = null,
     val networkAccess: NetworkAccess? = null,
     val onConsole: (String) -> Unit = {},
     val timeoutMillis: Long = 0,
@@ -102,9 +104,12 @@ data class SessionOptions(
     val coverageDirectory: String? = null,
     val useProcessFileOwner: Boolean = false,
     val fileMount: String? = null,
-    val fileMounts: Map<String, FileAccess> = emptyMap(),
+    val fileMounts: Map<String, NodeDirectory> = emptyMap(),
     val synchronousDatabases: Set<String> = emptySet(),
 ) {
+    val usesMemoryFiles get() = memoryFileSystem || fileAccess is NodeStorage.MemoryDirectory ||
+        fileMounts.values.any { it is NodeStorage.MemoryDirectory }
+
     init {
         require(timeoutMillis >= 0 && heapBytes >= 0)
         require(inspectorLoopbackPort == null || inspectorLoopbackPort in 0..65535)
@@ -113,9 +118,9 @@ data class SessionOptions(
             require(memoryFileSystem || fileAccess?.writable == true) { "Coverage requires a writable volume" }
         }
         if (fileMount == null) {
-            require(!memoryFileSystem || fileAccess == null) { "Choose either in-memory files or a host directory" }
+            require(!usesMemoryFiles || fileAccess !is FileAccess) { "Mount the host directory at a separate path" }
         } else {
-            require(memoryFileSystem && fileAccess != null) { "A mount requires both volumes" }
+            require(usesMemoryFiles && fileAccess != null) { "A mount requires both volumes" }
         }
         val points = fileMounts.keys.toList() + listOfNotNull(fileMount)
         for (database in synchronousDatabases) {
@@ -123,7 +128,7 @@ data class SessionOptions(
                 database.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." }
             ) { "Expected a database in a mounted directory" }
         }
-        require(memoryFileSystem || points.isEmpty()) { "Mounts require an in-memory volume" }
+        require(usesMemoryFiles || points.isEmpty()) { "Mounts require an in-memory volume" }
         for ((index, point) in points.withIndex()) {
             require(point.startsWith('/') && '\u0000' !in point &&
                 point.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." }
@@ -132,7 +137,7 @@ data class SessionOptions(
                 "Overlapping mounts"
             }
         }
-        require(!useProcessFileOwner || memoryFileSystem && processAccess.identity) {
+        require(!useProcessFileOwner || usesMemoryFiles && processAccess.identity) {
             "Process file ownership requires an in-memory volume and identity access"
         }
     }
@@ -249,7 +254,7 @@ class JavaScriptRuntime private constructor(
                 onConsole = options.onConsole,
                 timeoutMillis = options.timeoutMillis,
                 heapBytes = options.heapBytes,
-                memoryFileSystem = options.memoryFileSystem,
+                memoryFileSystem = options.usesMemoryFiles,
                 useNodeReleaseMetadata = options.useNodeReleaseMetadata,
                 noProcessWarnings = options.noProcessWarnings,
             )
@@ -431,13 +436,14 @@ private class Session(
                 } else options.networkAccess?.tlsTrustManager
                 if (manager != null) put("tlsTrustedRoots", trustedRoots(manager))
                 put("tlsCustomContext", ssl !== SSLContext.getDefault())
-                put("memoryFileSystem", options.memoryFileSystem)
-                options.fileMount?.let { put("fileMount", it) }
-                put("fileMounts", JsonArray(options.fileMounts.keys.map { JsonPrimitive(it) }))
+                put("memoryFileSystem", options.usesMemoryFiles)
+                if (options.fileAccess is FileAccess) options.fileMount?.let { put("fileMount", it) }
+                put("fileMounts", JsonArray(bridge.diskMounts.map { JsonPrimitive(it) }))
+                put("memoryMounts", JsonArray(bridge.memoryMounts.map { JsonPrimitive(it) }))
                 put("synchronousDatabases", JsonArray(options.synchronousDatabases.map { JsonPrimitive(it) }))
                 put("useProcessFileOwner", options.useProcessFileOwner)
-                put("testFileAccess", options.fileAccess != null)
-                options.fileAccess?.exposedRoot?.let { put("fileRoot", it) }
+                put("testFileAccess", options.fileAccess is FileAccess)
+                (options.fileAccess as? FileAccess)?.exposedRoot?.let { put("fileRoot", it) }
                 put("wasmCodecs", wasmCodecs)
             }
             check(run("$source\ninstallRuntime($projectData, $names, $system)") == "ready") { "Bootstrap failed" }

@@ -16,6 +16,10 @@ export function onVolumeChange(fs, listener) {
   stores.get(fs).changes.listen(listener)
 }
 
+export function memoryTree(fs) {
+  return stores.get(fs)
+}
+
 // 套接字跟随卷内的节点，重命名或硬链接不会改变监听者，删除后复用同一编号也不会接错。
 export function socketNode(fs, file, create = false) {
   if (create) {

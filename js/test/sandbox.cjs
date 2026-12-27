@@ -11,7 +11,10 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   const codecRequests = []
   const runtimeRequests = []
   const modules = new Map()
-  const { wasmFiles = {}, fetchTransport, inspectorTransport, socketTransport, childTransport, testFileTransport, ...features } = system
+  const {
+    wasmFiles = {}, fetchTransport, inspectorTransport, socketTransport, childTransport, testFileTransport,
+    memoryTransport, ...features
+  } = system
   let exit
   const termination = new Promise(resolve => { exit = resolve })
   const port = {
@@ -27,6 +30,13 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
         return
       }
       const reply = value => port.onmessage({ data: JSON.stringify({ id, ...value }) })
+      if (method === 'memory' && memoryTransport) {
+        Promise.resolve().then(() => memoryTransport(...args)).then(
+          result => reply({ result }),
+          error => reply({ error: error.message, code: error.code }),
+        )
+        return
+      }
       if (method === 'testFile' && testFileTransport) {
         Promise.resolve().then(() => testFileTransport(...args)).then(
           result => reply({ result }),

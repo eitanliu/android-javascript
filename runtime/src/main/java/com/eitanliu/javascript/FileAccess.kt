@@ -62,12 +62,12 @@ private fun imageVersion(bytes: ByteArray) =
  */
 class FileAccess(
     directory: File,
-    val writable: Boolean = false,
+    override val writable: Boolean = false,
     private val links: Boolean = false,
     private val changeMode: Boolean = false,
     private val changeOwner: Boolean = false,
     exposeRealPaths: Boolean = false,
-) {
+) : NodeDirectory {
     private val root = directory.canonicalFile.toPath()
     val exposedRoot = if (exposeRealPaths) root.toString() else null
     private val lock = Mutex()

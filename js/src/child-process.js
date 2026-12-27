@@ -521,6 +521,7 @@ class ChildProcess extends EventEmitter {
       validateName('options.env', env[key])
     }
     if (ipc) streams.push('ipc')
+    if (port.flushMemory) port.flushMemory(true)
     const launch = port('child', ['start', { file, args, cwd, env, detached, stdio: streams, ...ipc }])
     const call = this.#call = async (operation, ...params) => {
       await launch.promise

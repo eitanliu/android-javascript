@@ -39,9 +39,9 @@ data class ScriptCommand(
     val cwd: String = "/",
     val ipc: Boolean = false,
     val memoryFileSystem: Boolean = false,
-    val fileAccess: FileAccess? = null,
+    val fileAccess: NodeDirectory? = null,
     val fileMount: String? = null,
-    val fileMounts: Map<String, FileAccess> = emptyMap(),
+    val fileMounts: Map<String, NodeDirectory> = emptyMap(),
     val networkAccess: NetworkAccess? = null,
 )
 
