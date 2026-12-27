@@ -1120,7 +1120,9 @@ export function httpServer(base, secure) {
   const api = serverApi(class Server extends base.Server {
     constructor(options, listener) {
       const [settings, handler] = serverOptions(options, listener)
-      super({ ...settings, allowHalfOpen: true })
+      const transport = { ...settings, allowHalfOpen: true }
+      if (!secure) delete transport.blockList
+      super(transport)
       this.httpAllowHalfOpen = false
       this.joinDuplicateHeaders = settings.joinDuplicateHeaders
       if (settings.shouldUpgradeCallback !== undefined) {

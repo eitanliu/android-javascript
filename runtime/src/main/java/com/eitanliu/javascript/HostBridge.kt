@@ -26,6 +26,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
@@ -61,7 +62,7 @@ class HostBridge(
     private val dispatcher = Dispatchers.Default.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val jobs = mutableMapOf<Long, Job>()
-    private val attempts = mutableMapOf<Long, CompletableDeferred<Unit>>()
+    private val attempts = mutableMapOf<Long, CompletableDeferred<Boolean>>()
     private val binaryFiles = (options.modules as? NodeProject.Sources)?.let { modules ->
         require(modules.resourceFiles.keys.none { it in modules.wasmFiles }) { "Duplicate project resource" }
         modules.wasmFiles + modules.resourceFiles
@@ -170,7 +171,7 @@ class HostBridge(
         require((request["binary"]?.jsonPrimitive?.int ?: 0) == buffers.size)
         require(buffers.isEmpty() || method == "worker")
         if (method == "confirmSocket") {
-            attempts.remove(id)?.complete(Unit)
+            attempts.remove(id)?.complete(request["skip"]?.jsonPrimitive?.boolean != true)
             return
         }
         if (method == "cancel") {
@@ -318,6 +319,7 @@ class HostBridge(
                     error is SecurityException -> "EACCES"
                     error is BindException -> "EADDRINUSE"
                     method == "socket" && error.message == "ENOTFOUND" -> "ENOTFOUND"
+                    method == "socket" && error.message == "ERR_IP_BLOCKED" -> "ERR_IP_BLOCKED"
                     method == "socket" && args.first().jsonPrimitive.content in listOf("lookup", "connect", "connectBound") ->
                         error.message?.takeIf { it.startsWith("ERR_TLS_") } ?: socketError(error)
                     method == "child" && error.message == "EPIPE" -> "EPIPE"
@@ -334,7 +336,7 @@ class HostBridge(
     // 监听器能在 connectionAttempt 内取消。等待脚本处理完本轮事件后才拨号，取消或会话关闭会一并中断等待。
     private suspend fun socketAttempt(id: Long, attempt: SessionSockets.ConnectionAttempt) = withContext(dispatcher) {
         ensureActive()
-        val confirm = if (attempt.failure == null) CompletableDeferred<Unit>() else null
+        val confirm = if (attempt.failure == null) CompletableDeferred<Boolean>() else null
         val event = buildJsonObject {
             put("id", id)
             put("progress", buildJsonObject {
@@ -349,11 +351,10 @@ class HostBridge(
         if (confirm != null) attempts[id] = confirm
         try {
             checkNotNull(port).postMessage(Message.createStringMessage(event.toString()))
-            confirm?.await()
+            if (confirm?.await() == false) attempt.skip()
         } finally {
             attempts.remove(id)
         }
-        Unit
     }
 
     private fun socketError(error: Exception): String? {

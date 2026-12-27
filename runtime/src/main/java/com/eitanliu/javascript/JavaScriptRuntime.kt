@@ -70,6 +70,10 @@ data class WorkerInspectorRequest(
  * 不能跨独立上下文传递模块。跨上下文和单模块中断请求会被拒绝，取消整个会话仍按普通脚本处理。
  * experimentalTestModuleMocks 默认关闭。开启后测试可以为当前会话中的模块注册替身，测试结束时恢复加载状态。
  * 替身只接管后续加载，已有引用不变。关闭会话会释放替身及模块缓存，不增加宿主访问权限。
+ * experimentalEventSource 默认关闭。事件流及重连使用本会话的 networkAccess，未授权时触发错误后关闭。
+ * 关闭连接或会话会取消在途读取和重连。Worker 不继承网络授权。
+ * experimentalWebStorage 默认关闭。sessionStorage 仅存于当前会话，关闭后丢弃，Worker 有独立存储。
+ * 未指定持久化位置时读取 localStorage 抛出 ERR_INVALID_ARG_VALUE。
  * pseudoTerminal 仅在显式开启时为当前会话创建一对伪终端。node:tty 使用逻辑编号 65536（主端）和 65537（从端）。
  * 不接入宿主标准流，不启动命令，Worker 不继承授权。创建失败时打开会话失败，关闭会话取消读写并释放两端。
  * inspectorLoopbackPort 默认不授权。非空时只允许当前脚本的 Inspector 在 127.0.0.1 上监听该端口，0 由系统分配。
@@ -114,6 +118,8 @@ data class SessionOptions(
     val experimentalStreamIter: Boolean = false,
     val experimentalVmModules: Boolean = false,
     val experimentalTestModuleMocks: Boolean = false,
+    val experimentalEventSource: Boolean = false,
+    val experimentalWebStorage: Boolean = false,
 ) {
     val usesMemoryFiles get() = memoryFileSystem || fileAccess is NodeStorage.MemoryDirectory ||
         fileMount != null || fileMounts.isNotEmpty()
@@ -267,6 +273,8 @@ class JavaScriptRuntime private constructor(
                 experimentalStreamIter = options.experimentalStreamIter,
                 experimentalVmModules = options.experimentalVmModules,
                 experimentalTestModuleMocks = options.experimentalTestModuleMocks,
+                experimentalEventSource = options.experimentalEventSource,
+                experimentalWebStorage = options.experimentalWebStorage,
             )
             openSession(child, pipe, snapshot, testFileIsolation = testFileIsolation)
         }
@@ -423,6 +431,8 @@ private class Session(
                 if (options.experimentalStreamIter) put("experimentalStreamIter", true)
                 if (options.experimentalVmModules) put("experimentalVmModules", true)
                 if (options.experimentalTestModuleMocks) put("experimentalTestModuleMocks", true)
+                if (options.experimentalEventSource) put("experimentalEventSource", true)
+                if (options.experimentalWebStorage) put("experimentalWebStorage", true)
                 options.coverageDirectory?.let { put("coverageDirectory", it) }
                 put("release", Build.VERSION.RELEASE)
                 put("parallelism", Runtime.getRuntime().availableProcessors())

@@ -3,6 +3,7 @@ import { defineEventAttribute } from 'event-target-shim'
 import { Event, EventTarget } from './event-target'
 import { createHistogram, delayHistogram, importHistogram } from './histogram'
 import { inspect } from 'node-inspect-extracted'
+import { deprecate } from './util'
 import { failure, invalidArgumentType } from './platform-operations'
 import { constructorNames } from './properties'
 
@@ -480,18 +481,36 @@ function monitorEventLoopDelay(options = {}) {
   return delayHistogram(resolution, now, samplePerIteration ? turnObservers : undefined)
 }
 
+const nodeDetails = new WeakMap()
+const legacyMessage = 'Custom PerformanceEntry accessors are deprecated. Please use the detail property.'
+
 class PerformanceNodeEntry extends PerformanceEntry {
-  #detail
-  constructor(name, start, duration, args, type = 'function') {
-    super(permission, name, type, start, duration)
-    this.#detail = args
-    if (type === 'function' || type === 'http2') Object.assign(this, args)
+  constructor(token = undefined, name, start, duration, detail, type = 'function') {
+    super(token, name, type, start, duration)
+    nodeDetails.set(this, detail)
+    if (type === 'function') Object.assign(this, detail)
+    // HTTP/2 的旧访问器与 detail 各自持有值，写入旧字段不修改实际测量记录。
+    if (type === 'http2') {
+      for (const key of Object.keys(detail)) {
+        let value = detail[key]
+        Object.defineProperty(this, key, {
+          enumerable: true, configurable: true,
+          get: deprecate(() => value, legacyMessage, 'DEP0152'),
+          set: deprecate(next => { value = next }, legacyMessage, 'DEP0152'),
+        })
+      }
+    }
   }
   get detail() {
-    return this.#detail
+    if (!nodeDetails.has(this)) invalidReceiver('NodePerformanceEntry')
+    return nodeDetails.get(this)
   }
   toJSON() {
-    return { ...super.toJSON(), detail: this.detail }
+    if (!this || typeof this !== 'object') invalidReceiver('PerformanceEntry')
+    return {
+      name: super.name, entryType: super.entryType, startTime: super.startTime,
+      duration: super.duration, detail: nodeDetails.get(this),
+    }
   }
 }
 
@@ -505,7 +524,7 @@ export function beginTiming(type, name) {
   if (!observing(type)) return
   const start = now()
   const complete = detail => {
-    if (observing(type)) publish(new PerformanceNodeEntry(name, start, now() - start, detail, type), false)
+    if (observing(type)) publish(new PerformanceNodeEntry(permission, name, start, now() - start, detail, type), false)
   }
   complete.elapsed = () => now() - start
   return complete
@@ -530,7 +549,7 @@ function timerify(fn, options = {}) {
     const finish = () => {
       const duration = now() - start
       histogram?.record(Math.max(1, Math.ceil(duration * 1e6)))
-      publish(new PerformanceNodeEntry(name, start, duration, args))
+      publish(new PerformanceNodeEntry(permission, name, start, duration, args))
     }
     if (!new.target && typeof result?.finally === 'function') return result.finally(finish)
     finish()
@@ -715,9 +734,9 @@ class Performance extends EventTarget {
 defineEventAttribute(Performance.prototype, 'resourcetimingbufferfull')
 const performanceTypes = {
   Performance, PerformanceObserverEntryList, PerformanceResourceTiming, PerformanceObserver, PerformanceMark,
-  PerformanceEntry, PerformanceMeasure, PerformanceNodeTiming, PerformanceNodeEntry,
+  PerformanceEntry, PerformanceMeasure, PerformanceNodeTiming,
 }
-constructorNames({ ...performanceTypes, timerify })
+constructorNames({ ...performanceTypes, PerformanceNodeEntry, timerify })
 for (const [name, Type] of Object.entries(performanceTypes)) {
   if (Type !== PerformanceEntry) {
     Object.defineProperty(Type.prototype, Symbol.toStringTag, { value: name, configurable: true })

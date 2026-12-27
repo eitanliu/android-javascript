@@ -7,6 +7,7 @@ const bootstrap = fs.readFileSync(path.join(assets, 'bootstrap.js'), 'utf8')
 
 module.exports = async function sandbox(sources = {}, functions = {}, system = {}) {
   const timers = new Map()
+  const confirmations = new Map()
   const codecs = new Map()
   const codecRequests = []
   const runtimeRequests = []
@@ -19,12 +20,15 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   const termination = new Promise(resolve => { exit = resolve })
   const port = {
     postMessage(data) {
-      const { id, method, args } = JSON.parse(data)
+      const { id, method, args, skip } = JSON.parse(data)
       if (method === 'exit') {
         exit(args[0])
         return
       }
-      if (method === 'cancel') {
+      if (method === 'confirmSocket' || method === 'cancel') {
+        confirmations.get(id)?.(method === 'confirmSocket' && !skip)
+        confirmations.delete(id)
+        if (method === 'confirmSocket') return
         clearTimeout(timers.get(id))
         timers.delete(id)
         return
@@ -50,7 +54,13 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
       }
       const socket = method === 'inspectorSocket' ? inspectorTransport : method === 'socket' ? socketTransport : undefined
       if (socket) {
-        if (method === 'socket' && args[0] === 'connect') args.push(progress => reply({ progress }))
+        if (method === 'socket' && args[0] === 'connect') args.push(progress => {
+          if (!progress.confirm) return reply({ progress })
+          const { promise, resolve } = Promise.withResolvers()
+          confirmations.set(id, resolve)
+          reply({ progress })
+          return promise
+        })
         Promise.resolve().then(() => socket(...args)).then(
           result => reply({ result }),
           error => reply({ error: error.message, code: error.code }),
@@ -106,7 +116,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
         return functions[args[0]](...args[1])
       }).then(
         result => reply({ result }),
-        error => reply({ error: error.message }),
+        error => reply({ error: error.message, code: error.code }),
       )
     },
   }

@@ -29,6 +29,8 @@ class SessionTestFiles(
         experimentalStreamIter = options.experimentalStreamIter,
         experimentalVmModules = options.experimentalVmModules,
         experimentalTestModuleMocks = options.experimentalTestModuleMocks,
+        experimentalEventSource = options.experimentalEventSource,
+        experimentalWebStorage = options.experimentalWebStorage,
     )
     private val pending = mutableSetOf<Job>()
     private var create: (suspend (SessionOptions) -> JavaScriptSession)? = open

@@ -22,12 +22,13 @@ export function connect(port) {
     if (!task) return
     beginTurn()
     if (progress !== undefined) {
+      let skip
       try {
-        task.progress?.(progress)
+        skip = task.progress?.(progress) === false
       } finally {
         // connect 的监听器可在尝试前销毁套接字。仅对尚未取消的请求放行本次连接。
         if (task.method === 'socket' && progress?.confirm && pending.has(id)) {
-          port.postMessage(JSON.stringify({ id, method: 'confirmSocket' }))
+          port.postMessage(JSON.stringify({ id, method: 'confirmSocket', skip: skip || undefined }))
         }
         Promise.resolve().then(endTurn)
       }

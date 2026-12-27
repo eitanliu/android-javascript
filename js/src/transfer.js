@@ -1,5 +1,6 @@
 import { copyBlob, isFileBlob } from './blob'
 import { cloneHistogram } from './histogram'
+import { cloneAddress } from './addresses'
 import { isModule, moduleSource, restoreModule } from './wasm-modules'
 
 const marked = new WeakSet()
@@ -131,7 +132,7 @@ function clone(input, list = [], source, ports) {
     if (value == null || typeof value !== 'object') return value
     if (seen.has(value)) return seen.get(value)
     checkCloneable(value)
-    let target = cloneHistogram(value)
+    let target = cloneHistogram(value) ?? cloneAddress(value)
     if (target) {
       seen.set(value, target)
       return target

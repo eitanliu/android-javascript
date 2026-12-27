@@ -560,7 +560,15 @@ class SessionSockets(
         val multiple: Boolean = false,
         val failure: Exception? = null,
         val timeout: Boolean = false,
-    )
+    ) {
+        var skipped = false
+            private set
+
+        /** 在拨号前跳过当前候选，不影响原始授权或其他候选。 */
+        fun skip() {
+            skipped = true
+        }
+    }
 
     private class ConnectFailure(val error: IOException) : IOException(error)
 
@@ -613,7 +621,9 @@ class SessionSockets(
         val multiple = addresses.size > 1
         for ((index, address) in addresses.withIndex()) {
             val last = index == addresses.lastIndex
-            attempt?.invoke(ConnectionAttempt(address, multiple))
+            val candidate = ConnectionAttempt(address, multiple)
+            attempt?.invoke(candidate)
+            if (candidate.skipped) continue
             try {
                 return connectAddress(id, endpoint, address, if (last) 0 else timeout.coerceAtLeast(10), settings, tlsHost)
             } catch (failure: ConnectFailure) {
@@ -623,7 +633,7 @@ class SessionSockets(
                 if (last) throw failure.error
             }
         }
-        error("ENOTFOUND")
+        error("ERR_IP_BLOCKED")
     }
 
     private suspend fun connectAddress(
@@ -729,7 +739,7 @@ class SessionSockets(
 
     suspend fun perform(callId: Long, args: JsonArray) = perform(callId, args, null)
 
-    /** 连接尝试按实际顺序回报，回调失败或取消时停止后续尝试。 */
+    /** 连接尝试按实际顺序回报，拨号前可跳过本次地址，回调失败或取消时停止后续尝试。 */
     suspend fun perform(
         callId: Long,
         args: JsonArray,
@@ -827,7 +837,9 @@ class SessionSockets(
                         val addresses = destinations(endpoint, args[4].jsonPrimitive.int, host, args.getOrNull(5) as? JsonArray)
                         val local = socket.details(args[1].jsonPrimitive.long).getValue("family").jsonPrimitive.content
                         val target = addresses.firstOrNull { "IPv${it.family}" == local } ?: error("EAFNOSUPPORT")
-                        attempt?.invoke(ConnectionAttempt(target))
+                        val candidate = ConnectionAttempt(target)
+                        attempt?.invoke(candidate)
+                        if (candidate.skipped) error("ERR_IP_BLOCKED")
                         try {
                             socket.connect(listOf(target), port)
                         } catch (failure: ErrnoException) {

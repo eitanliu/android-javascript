@@ -80,8 +80,19 @@ export function connectionAttempts(socket, host, port, systemLookup) {
       }
       if (event.multiple && !multiple) socket.autoSelectFamilyAttemptedAddresses = []
       multiple = event.multiple
-      socket.emit('connectionAttempt', address, port, family)
-      if (multiple) socket.autoSelectFamilyAttemptedAddresses.push(address + ':' + port)
+      // 单地址先通知再检查。多地址的阻止项直接记失败，不占用实际尝试列表。
+      if (!multiple) socket.emit('connectionAttempt', address, port, family)
+      if (socket.blockList?.check(address, 'ipv' + family)) {
+        const error = failure(Error, 'ERR_IP_BLOCKED', 'IP(' + address + ') is blocked by net.BlockList')
+        failed = true
+        errors.push(error)
+        if (multiple) socket.emit('connectionAttemptFailed', address, port, family, error)
+        return false
+      }
+      if (multiple) {
+        socket.emit('connectionAttempt', address, port, family)
+        socket.autoSelectFamilyAttemptedAddresses.push(address + ':' + port)
+      }
       return
     }
     failed = true

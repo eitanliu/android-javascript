@@ -1,6 +1,6 @@
 import EventEmitter from './events'
 import { applyIdentity, serverPolicy, TicketKeys } from './tls-context'
-import { isIP } from './addresses'
+import { BlockList, isIP } from './addresses'
 import { ResourceReference } from './resources'
 import { invalidArgumentType } from './platform-operations'
 
@@ -173,6 +173,11 @@ export function createServerTypes(call, Socket, TLSSocket, attachSocket, reserva
       const [settings, handler] = serverOptions(options, listener)
       this.allowHalfOpen = !!settings.allowHalfOpen
       this.pauseOnConnect = !!settings.pauseOnConnect
+      const { blockList } = settings
+      if (blockList) {
+        if (!BlockList.isBlockList(blockList)) invalidArgumentType('options.blockList', 'an net.BlockList', blockList)
+        this.blockList = blockList
+      }
       this.secure = false
       if (handler) this.on('connection', handler)
     }
@@ -286,7 +291,17 @@ export function createServerTypes(call, Socket, TLSSocket, attachSocket, reserva
           }
           continue
         }
-        const socket = this.secure ? new TLSSocket(this) : new Socket(this)
+        // 地址过滤在连接数检查之后、创建套接字与 TLS 握手之前。网络对端地址缺失时拒绝，本地管道没有 IP。
+        const blockList = this.blockList
+        if (blockList && listener.path === undefined) {
+          const family = isIP(peer.address)
+          if (!family || blockList.check(peer.address, 'ipv' + family)) {
+            await call('close', peer.id)
+            continue
+          }
+        }
+        const options = { allowHalfOpen: this.allowHalfOpen, highWaterMark: this.highWaterMark }
+        const socket = this.secure ? new TLSSocket(options) : new Socket(options)
         socket.server = this
         attachSocket(socket, peer)
         this.#connections.add(socket)

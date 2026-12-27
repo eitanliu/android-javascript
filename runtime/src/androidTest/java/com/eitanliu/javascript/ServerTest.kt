@@ -185,6 +185,44 @@ class ServerTest {
         }
     }
 
+    // 入站地址命中动态列表时直接关闭，不交付连接或 drop。移除规则后同一监听器继续服务。
+    @Test
+    fun blockListFiltersPeersBeforeDelivery() = runBlocking {
+        val access = SocketAccess(listeners = setOf(ListenEndpoint(0)))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(socketAccess = access)).use { session ->
+                val port = session.execute(
+                    """
+                    const net = require('node:net')
+                    const list = new net.BlockList()
+                    const events = globalThis.peerEvents = []
+                    const server = globalThis.server = net.createServer({ blockList: list }, socket => {
+                      events.push(['connection', socket.blockList === undefined])
+                      socket.end(Buffer.from([42]))
+                    })
+                    server.on('drop', () => events.push('drop'))
+                    server.listen(0, '127.0.0.1')
+                    await require('node:events').once(server, 'listening')
+                    list.addAddress('127.0.0.1')
+                    server.address().port
+                    """.trimIndent(),
+                ).toInt()
+                connect(port, null).use { socket -> assertEquals(-1, socket.getInputStream().read()) }
+                val state = session.execute(
+                    """
+                    const count = await new Promise(resolve => server.getConnections((error, value) => resolve(value)))
+                    server.blockList.clear()
+                    ;[count, peerEvents]
+                    """.trimIndent(),
+                )
+                assertEquals("[0,[]]", state)
+                connect(port, null).use { socket -> assertEquals(42, socket.getInputStream().read()) }
+                session.stopServer()
+                assertEquals("""[["connection",true]]""", session.execute("peerEvents"))
+            }
+        }
+    }
+
     // 绑定另一个明确授权的本地地址，普通监听和预留 TCP 都返回真实端点，默认地址不能替代授权。
     @Test
     fun explicitListenAddress() = runBlocking {

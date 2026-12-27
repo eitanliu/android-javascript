@@ -63,7 +63,7 @@ function inherits(ctor, superCtor) {
 }
 
 const warnedCodes = new Set()
-function deprecate(fn, message, code, { modifyPrototype = true } = {}) {
+export function deprecate(fn, message, code, { modifyPrototype = true } = {}) {
   if (code !== undefined && typeof code !== 'string') invalidArgumentType('code', 'of type string', code)
   let warned = false
   function deprecated(...args) {

@@ -101,7 +101,7 @@ function releaseInfo(process, enabled) {
 export function environment({
   arch = 'unknown', release = '', parallelism = 1, heapBytes = 0, priority = 0, sessionId = 1, tlsAlpn = false, tlsBoringSslVersion,
   useNodeReleaseMetadata = false, noProcessWarnings = false, experimentalStreamIter = false, experimentalVmModules = false,
-  experimentalTestModuleMocks = false, worker, identity,
+  experimentalTestModuleMocks = false, experimentalEventSource = false, experimentalWebStorage = false, worker, identity,
 }, constants) {
   const uptime = () => performance.now() / 1000
   const account = identity?.uid === undefined ? undefined : identity
@@ -144,6 +144,8 @@ export function environment({
   if (experimentalStreamIter) argv.push('--experimental-stream-iter')
   if (experimentalVmModules) argv.push('--experimental-vm-modules')
   if (experimentalTestModuleMocks) argv.push('--experimental-test-module-mocks')
+  if (experimentalEventSource) argv.push('--experimental-eventsource')
+  if (experimentalWebStorage) argv.push('--experimental-webstorage')
   configureArguments(process, worker?.execArgv ?? argv, worker?.warningOptions)
   releaseInfo(process, useNodeReleaseMetadata)
   installEnvironmentGlobals(diagnosticModules.perf_hooks, { arch, parallelism, version: process.version })

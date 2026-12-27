@@ -1,10 +1,12 @@
 import ipaddr from 'ipaddr.js'
 import { inspect } from 'node-inspect-extracted'
-import { invalidArgumentType } from './platform-operations'
+import { failure, invalidArgumentType } from './platform-operations'
+import { constructorNames } from './properties'
 
-export const isIPv4 = address => typeof address === 'string' && ipaddr.IPv4.isValidFourPartDecimal(address)
+export const isIPv4 = address => ipaddr.IPv4.isValidFourPartDecimal(`${address}`)
 export function isIPv6(address) {
-  if (typeof address !== 'string' || !address.includes(':')) return false
+  address = `${address}`
+  if (!address.includes(':')) return false
   const zone = address.indexOf('%')
   if (zone >= 0) {
     if (!/^[\da-z.:-]+$/i.test(address.slice(zone + 1))) return false
@@ -16,11 +18,14 @@ export function isIPv6(address) {
 export const isIP = address => isIPv4(address) ? 4 : isIPv6(address) ? 6 : 0
 
 function invalid(code, message) {
-  return Object.assign(new TypeError(message), { code })
+  return failure(TypeError, code, message)
 }
 
 function numberOf(address) {
-  return ipaddr.parse(address).toByteArray().reduce((number, byte) => (number << 8n) | BigInt(byte), 0n)
+  // IPv4 与其映射形式共用比较空间。规则的原始地址族仍用于输出和日志。
+  const ip = ipaddr.parse(address)
+  const mapped = ip.kind() === 'ipv4' ? ip.toIPv4MappedAddress() : ip
+  return mapped.toByteArray().reduce((number, byte) => (number << 8n) | BigInt(byte), 0n)
 }
 
 export function addressText(address) {
@@ -33,8 +38,8 @@ export function checkSocketInteger(name, value, max, min = 0) {
   if (typeof value !== 'number') invalidArgumentType(name, 'of type number', value)
   if (!Number.isInteger(value) || value < min || value > max) {
     const range = Number.isInteger(value) ? '>= ' + min + ' && <= ' + max : 'an integer'
-    throw Object.assign(new RangeError('The value of "' + name + '" is out of range. It must be ' +
-      range + '. Received ' + value), { code: 'ERR_OUT_OF_RANGE' })
+    throw failure(RangeError, 'ERR_OUT_OF_RANGE', 'The value of "' + name + '" is out of range. It must be ' +
+      range + '. Received ' + value)
   }
 }
 
@@ -42,11 +47,34 @@ function nested(value, options) {
   return inspect(value, { ...options, depth: options.depth == null ? null : options.depth - 1 })
 }
 
+let cloneSocketAddress
+let cloneBlockList
+
+// libuv 只在带区域标识时使用 39 字符的 IPv6 地址部分。纯 isIPv6 仍按输入字符串独立校验。
+function socketHost(address, family) {
+  const zone = family === 'ipv6' ? address.indexOf('%') : -1
+  return zone < 0 ? address : address.slice(0, Math.min(zone, 39))
+}
+
+export function cloneAddress(value) {
+  return cloneSocketAddress(value) ?? cloneBlockList(value)
+}
+
 export class SocketAddress {
   #address
   #port
   #family
   #flowlabel
+
+  static {
+    cloneSocketAddress = value => {
+      if (#address in value) {
+        return new SocketAddress({
+          address: value.#address, family: value.#family, port: value.#port, flowlabel: value.#flowlabel,
+        })
+      }
+    }
+  }
 
   constructor(options = {}) {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
@@ -63,10 +91,9 @@ export class SocketAddress {
       throw Object.assign(new RangeError('Invalid port'), { code: 'ERR_SOCKET_BAD_PORT' })
     }
     checkSocketInteger('options.flowlabel', flowlabel, 0xfffff)
-    if ('ipv' + isIP(address) !== this.#family) {
-      throw Object.assign(new Error('Invalid socket address'), { code: 'ERR_INVALID_ADDRESS' })
-    }
-    this.#address = addressText(address.split('%', 1)[0])
+    const host = socketHost(address, this.#family)
+    if ('ipv' + isIP(host) !== this.#family) throw failure(Error, 'ERR_INVALID_ADDRESS', 'Invalid socket address')
+    this.#address = addressText(host)
     this.#port = Number(port)
     this.#flowlabel = this.#family === 'ipv6' ? flowlabel : 0
   }
@@ -104,7 +131,8 @@ export class SocketAddress {
     return { address, port, family, flowlabel }
   }
   [inspect.custom](depth, options) {
-    return depth < 0 ? this : 'SocketAddress ' + nested(this.toJSON(), options)
+    if (depth < 0) return options?.stylize?.('[SocketAddress]', 'special') ?? this
+    return 'SocketAddress ' + nested(this.toJSON(), options)
   }
 }
 
@@ -117,6 +145,14 @@ function asAddress(value, family, name = 'address') {
 
 export class BlockList {
   #rules = []
+  static {
+    cloneBlockList = value => {
+      if (!(#rules in value)) return
+      const target = new BlockList()
+      target.#rules = value.#rules
+      return target
+    }
+  }
   static PRIVATE_RANGES = Object.freeze([
     '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8',
     '::1/128', '169.254.0.0/16', 'fe80::/10', 'fc00::/7',
@@ -138,7 +174,8 @@ export class BlockList {
     return this.rules
   }
   [inspect.custom](depth, options) {
-    return depth < 0 ? this : 'BlockList ' + nested({ rules: this.rules }, options)
+    if (depth < 0) return options?.stylize?.('[BlockList]', 'special') ?? this
+    return 'BlockList ' + nested({ rules: this.rules }, options)
   }
 
   fromJSON(rules) {
@@ -157,7 +194,7 @@ export class BlockList {
   }
 
   clear() {
-    this.#rules = []
+    this.#rules.length = 0
   }
 
   addAddresses(addresses, family = 'ipv4') {
@@ -204,7 +241,9 @@ export class BlockList {
   }
   removeAddress(value, family = 'ipv4') {
     const item = asAddress(value, family)
-    this.#remove('Address', item, item.address)
+    const number = numberOf(item.address)
+    const index = this.#rules.findIndex(rule => !rule.order && rule.start === number)
+    if (index >= 0) this.#rules.splice(index, 1)
   }
   removeSubnet(value, prefix, family = 'ipv4') {
     const item = asAddress(value, family, 'network')
@@ -245,21 +284,25 @@ export class BlockList {
   #add(type, item, label, start, end) {
     const family = item.family
     const order = ['Address', 'Subnet', 'Range'].indexOf(type)
-    if (order === 0 && this.#rules.some(rule => !rule.order && rule.family === family && rule.start === start)) return
+    if (order === 0) {
+      const index = this.#rules.findIndex(rule => !rule.order && rule.start === start)
+      if (index >= 0) this.#rules.splice(index, 1)
+    }
     this.#rules.unshift({ order, family, start, end, label: type + ': IPv' + family.at(-1) + ' ' + label })
   }
 
   check(value, family = 'ipv4') {
     if (typeof value === 'string' && typeof family === 'string') {
       family = family.toLowerCase() === 'ipv4' ? 'ipv4' : 'ipv6'
-      if ('ipv' + isIP(value) !== family) return false
+      if ('ipv' + isIP(socketHost(value, family)) !== family) return false
     }
     const item = asAddress(value, family)
-    const address = ipaddr.process(item.address)
-    const number = numberOf(address.toString())
-    return this.#rules.some(rule => rule.family === address.kind() && number >= rule.start && number <= rule.end)
+    const number = numberOf(item.address)
+    return this.#rules.some(rule => number >= rule.start && number <= rule.end)
   }
 }
+
+constructorNames({ BlockList, SocketAddress })
 
 export function familyOptions() {
   let select = true

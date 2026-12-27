@@ -48,6 +48,8 @@ import { socketModules } from './sockets'
 import { memoryPipes } from './memory-pipes'
 import { dnsModules } from './dns'
 import { webSockets } from './websocket'
+import { installEventSource } from './event-source'
+import { installWebStorage } from './web-storage'
 import { execute } from './execute'
 import { accessors, constructorNames, lazy } from './properties'
 import { BroadcastChannel, MessageChannel, MessagePort } from './message-channel'
@@ -212,6 +214,12 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   const dns = dnsModules(request, system.dnsServers)
   const webSocket = webSockets(request)
   Object.assign(globalThis, webSocket)
+  if (system.experimentalEventSource === true && process.execArgv.includes('--experimental-eventsource')) {
+    installEventSource()
+  }
+  if (system.experimentalWebStorage === true && process.execArgv.includes('--experimental-webstorage')) {
+    installWebStorage()
+  }
   Object.defineProperty(globalThis, 'BroadcastChannel', {
     value: BroadcastChannel, configurable: true, writable: true,
   })

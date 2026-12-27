@@ -517,6 +517,79 @@ class SocketTest {
         }
     }
 
+    // 多地址阻止项不进入尝试列表，取消未完成的解析仍会交付第一笔写入的错误回调。
+    @Test
+    fun blockedCandidatesAndCancelledWrites() = runBlocking {
+        ServerSocket(0, 1, local).use { server ->
+            server.soTimeout = 5000
+            ServerSocket(server.localPort, 1, InetAddress.getByName("::1")).use { ipv6 ->
+                val peer = async(Dispatchers.IO) {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        assertEquals(42, socket.getInputStream().read())
+                        socket.getOutputStream().write(43)
+                    }
+                }
+                val endpoints = setOf("localhost", "::1", "127.0.0.1").map {
+                    SocketEndpoint(it, server.localPort, Transport.TCP)
+                }
+                JavaScriptRuntime.connect(context).use { runtime ->
+                    runtime.openSession(SessionOptions(socketAccess = SocketAccess(endpoints.toSet()))).use { session ->
+                        val result = session.execute(
+                            """
+                            const assert = require('node:assert/strict')
+                            const net = require('node:net')
+                            const { once } = require('node:events')
+                            const port = ${server.localPort}
+                            const blockList = new net.BlockList()
+                            blockList.addAddress('::1', 'ipv6')
+                            const options = {
+                              host: 'localhost', port, blockList, autoSelectFamily: true,
+                              lookup(name, settings, done) {
+                                process.nextTick(done, null, [{ address: '::1', family: 6 }, { address: '127.0.0.1', family: 4 }])
+                              }
+                            }
+                            const socket = net.connect(options)
+                            const errors = []
+                            socket.on('connectionAttemptFailed', (ip, number, family, error) => errors.push(error.code))
+                            const read = once(socket, 'data')
+                            socket.write(Buffer.from([42]))
+                            assert.equal((await read)[0][0], 43)
+                            assert.deepEqual(errors, ['ERR_IP_BLOCKED'])
+                            assert.deepEqual(socket.autoSelectFamilyAttemptedAddresses, ['127.0.0.1:' + port])
+                            socket.destroy()
+                            blockList.addAddress('127.0.0.1')
+                            const rejected = net.connect(options)
+                            const [failure] = await once(rejected, 'error')
+                            assert.ok(failure instanceof AggregateError)
+                            assert.deepEqual(failure.errors.map(error => error.code), ['ERR_IP_BLOCKED', 'ERR_IP_BLOCKED'])
+                            assert.deepEqual(rejected.autoSelectFamilyAttemptedAddresses, [])
+                            const controller = new AbortController()
+                            const pending = net.connect({ host: 'localhost', port, signal: controller.signal, lookup() {} })
+                            const failed = once(pending, 'error')
+                            const write = new Promise(resolve => pending.write('unwritten', resolve))
+                            controller.abort('stopped')
+                            const [cancel] = await failed
+                            assert.equal(cancel.code, 'ABORT_ERR')
+                            assert.equal(cancel.cause, 'stopped')
+                            assert.equal((await write).code, 'ERR_SOCKET_CLOSED_BEFORE_CONNECTION')
+                            'ok'
+                            """.trimIndent(),
+                        )
+                        assertEquals("ok", result)
+                    }
+                }
+                peer.await()
+                ipv6.soTimeout = 250
+                try {
+                    ipv6.accept().use { error("Blocked endpoint was contacted") }
+                } catch (_: SocketTimeoutException) {
+                    // 被拦截的 IPv6 候选一次也不应拨号。
+                }
+            }
+        }
+    }
+
     // 首个地址已建立 TCP 后对端中断 TLS，保留握手错误，不能再尝试下一个地址。
     @Test
     fun handshakeFailureIsNotAnAddressFailure() = runBlocking {

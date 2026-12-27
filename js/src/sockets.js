@@ -7,6 +7,7 @@ import { checkServerIdentity, X509Certificate } from './certificates'
 import { applyIdentity, convertALPNProtocols, setIdentity, tlsContext, tlsPolicy } from './tls-context'
 import { ResourceReference } from './resources'
 import { beginTiming } from './diagnostics'
+import { addAbortListener } from './event-target'
 import { connectionAttempts, connectionLookup } from './connection-attempts'
 import { hostMethod } from './host-sync'
 import { failure, invalidArgumentType } from './platform-operations'
@@ -178,6 +179,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     }
     #bound
     #opening
+    #abort
     #resource = new ResourceReference('TCPSocketWrap')
     #read = 0
     #written = 0
@@ -185,6 +187,13 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     #reset = false
     constructor(options) {
       options ??= {}
+      const { blockList, signal } = options
+      if (blockList && !BlockList.isBlockList(blockList)) {
+        invalidArgumentType('options.blockList', 'an net.BlockList', blockList)
+      }
+      if (signal && (typeof signal.aborted !== 'boolean' || typeof signal.addEventListener !== 'function')) {
+        invalidArgumentType('signal', 'an instance of AbortSignal', signal)
+      }
       for (const name of ['objectMode', 'readableObjectMode', 'writableObjectMode']) {
         if (options[name]) {
           throw Object.assign(new TypeError("The property 'options." + name + "' is not supported. Received " +
@@ -208,6 +217,11 @@ export function socketModules(request, system, channel = 'socket', pipes) {
         this.#bound = consumeSocket(options.handle)
         this.#resource.start()
       }
+      if (blockList) this.blockList = blockList
+      if (signal) this.#abort = addAbortListener(signal, () => {
+        const error = new Error('The operation was aborted', { cause: signal.reason })
+        this.destroy(Object.assign(error, { name: 'AbortError', code: 'ABORT_ERR' }))
+      })
     }
 
     connect(...args) {
@@ -236,7 +250,6 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       const servername = options.servername ?? this.servername
       if (callback) this.once(this.encrypted ? 'secureConnect' : 'connect', callback)
       this.connecting = true
-      if (options.timeout !== undefined) this.setTimeout(options.timeout)
       if (options.noDelay !== undefined) this.setNoDelay(options.noDelay)
       if (options.keepAlive !== undefined) this.setKeepAlive(options.keepAlive)
       const timeout = Math.max(10, options.autoSelectFamilyAttemptTimeout ?? familyDefaults.getDefaultAutoSelectFamilyAttemptTimeout())
@@ -470,12 +483,31 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     }
 
     _write(chunk, encoding, done) {
-      if (!this.pendingConnection) {
+      if (!this.connecting && !this.pendingConnection) {
         done(Object.assign(new Error('Socket is closed'), { code: 'ERR_SOCKET_CLOSED' }))
         return
       }
       const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding)
       this.#writing = data.length
+      if (this.connecting) {
+        // 自定义解析器取消后未必再调用回调，首笔写入由 connect 或 close 独立结算。
+        const flush = () => {
+          this.off('close', closed)
+          this.#send(data, done)
+        }
+        const closed = () => {
+          this.off('connect', flush)
+          this.#writing = 0
+          done(failure(Error, 'ERR_SOCKET_CLOSED_BEFORE_CONNECTION', 'Socket closed before the connection was established'))
+        }
+        this.once('connect', flush)
+        this.once('close', closed)
+        return
+      }
+      this.#send(data, done)
+    }
+
+    #send(data, done) {
       socketOperation(this, 'write', data.toString('base64')).then(size => {
         this.#writing = 0
         this.#written += size
@@ -500,6 +532,8 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     }
 
     _destroy(error, callback) {
+      this.#abort?.[Symbol.dispose]()
+      this.#abort = undefined
       const done = failure => {
         callback(failure)
         process.nextTick(() => this.emit('close', !!failure))
@@ -1067,7 +1101,14 @@ export function socketModules(request, system, channel = 'socket', pipes) {
     'setServername', 'setSession', 'getSession', 'getPeerCertificate', 'getCertificate', 'getPeerX509Certificate',
     'getX509Certificate', 'setKeyCert', 'getCipher', 'getSharedSigalgs', 'getEphemeralKeyInfo',
     'getProtocol', 'getFinished', 'getPeerFinished', 'getTLSTicket', 'isSessionReused', 'enableTrace'])
-  const connect = (...args) => new Socket(typeof args[0] === 'object' ? args[0] : {}).connect(...args)
+  // 工厂负责建立信号绑定并设置初始超时，实例 connect 不重设用户已配置的计时器。
+  function createClient(args, secure) {
+    const [options, callback] = optionsFor(args)
+    const socket = secure ? new TLSSocket(undefined, { signal: options.signal }) : new Socket(options)
+    if (options.timeout) socket.setTimeout(options.timeout)
+    return socket.connect(options, callback)
+  }
+  const connect = (...args) => createClient(args, false)
   const servers = createServerTypes(call, Socket, TLSSocket, attachSocket, system.boundSockets, !!pipes)
   return {
     net: {
@@ -1075,7 +1116,7 @@ export function socketModules(request, system, channel = 'socket', pipes) {
       BlockList, SocketAddress, connect, createConnection: connect,
     },
     tls: Object.assign(tlsContext(system), {
-      ...servers.tls, TLSSocket, checkServerIdentity, connect: (...args) => new TLSSocket().connect(...args),
+      ...servers.tls, TLSSocket, checkServerIdentity, connect: (...args) => createClient(args, true),
       convertALPNProtocols,
     }),
     dgram: { Socket: DatagramSocket, createSocket: (options, callback) => new DatagramSocket(options, callback) },
