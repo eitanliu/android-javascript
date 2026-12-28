@@ -1,0 +1,300 @@
+package android.jsruntime.net.http
+
+import android.jsruntime.JavaScriptRuntime
+import android.jsruntime.SessionOptions
+import android.jsruntime.net.SocketAccess
+import android.jsruntime.net.SocketEndpoint
+import android.jsruntime.net.Transport
+import android.jsruntime.net.http.HttpClientFixture.headers
+import android.jsruntime.net.http.HttpClientFixture.server
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.net.InetAddress
+import javax.net.ssl.SSLSocket
+
+class HttpClientTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    // 关闭 HTTP 长连接后重新握手，核对同一 Agent 的 TLS 缓存以及不同会话和禁用缓存的隔离。
+    @Test
+    fun httpsClientSessionCacheIsScoped() = runBlocking {
+        val certificate = HeldCertificate.Builder().commonName("loopback").addSubjectAlternativeName("127.0.0.1").build()
+        val service = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val trust = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        val source = OkHttpClient.Builder().sslSocketFactory(trust.sslSocketFactory(), trust.trustManager).build()
+        val local = InetAddress.getByName("127.0.0.1")
+        val first = HttpsClients(source)
+        val second = HttpsClients(source)
+        try {
+            val active = first.forAgent(1, 4)
+            assertSame(trust.trustManager, active.x509TrustManager)
+            assertSame(active, first.forAgent(1, 4))
+            assertNotSame(active, first.forAgent(2, 4))
+            assertNotSame(active, second.forAgent(1, 4))
+            service.sslContext().serverSocketFactory.createServerSocket(0, 5, local).use { server ->
+                server.soTimeout = 5000
+                val peer = async(Dispatchers.IO) {
+                    List(5) {
+                        (server.accept() as SSLSocket).use { socket ->
+                            socket.soTimeout = 5000
+                            socket.enabledProtocols = arrayOf("TLSv1.2")
+                            socket.startHandshake()
+                            val input = socket.inputStream.bufferedReader()
+                            assertEquals("GET / HTTP/1.1", input.readLine())
+                            input.headers()
+                            val response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                            socket.outputStream.write(response.toByteArray())
+                            socket.session.id
+                        }
+                    }
+                }
+                val request = Request.Builder().url("https://127.0.0.1:${server.localPort}/").build()
+                val disabled = first.forAgent(3, 0)
+                val another = first.forAgent(3, 0)
+                assertNotSame(disabled.sslSocketFactory, another.sslSocketFactory)
+                for (client in listOf(active, first.forAgent(1, 4), second.forAgent(1, 4), disabled, another)) {
+                    client.newCall(request).execute().use { response ->
+                        assertEquals("ok", response.body.string())
+                    }
+                }
+                val ids = peer.await()
+                assertTrue(ids.all { it.isNotEmpty() })
+                assertTrue(ids[0].contentEquals(ids[1]))
+                assertFalse(ids[0].contentEquals(ids[2]))
+                assertFalse(ids[3].contentEquals(ids[4]))
+            }
+            assertNotSame(active, first.forAgent(1, 0))
+            assertNotSame(active, first.forAgent(1, 4))
+        } finally {
+            first.close()
+            second.close()
+        }
+        assertTrue(runCatching { first.forAgent(1, 4) }.isFailure)
+    }
+
+    // 自定义连接延迟交付时只发送一次请求，失败不回退到默认客户端，显式 Agent 优先。
+    @Test
+    fun delayedHttpConnectionUsesSelectedSocket() = runBlocking {
+        server().use { server ->
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val lines = async(Dispatchers.IO) {
+                List(2) {
+                    server.accept().use { peer ->
+                        peer.soTimeout = 5000
+                        val input = peer.getInputStream().bufferedReader()
+                        val line = input.readLine()
+                        input.headers()
+                        val response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        peer.getOutputStream().write(response.toByteArray())
+                        line
+                    }
+                }
+            }
+            val target = SocketEndpoint("127.0.0.1", server.localPort, Transport.TCP)
+            val options = SessionOptions(
+                socketAccess = SocketAccess(setOf(target)),
+                networkAccess = NetworkAccess(setOf(origin)),
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val result = session.execute(
+                        """
+                        const http = require('http')
+                        const { once } = require('events')
+                        const fail = http.get('$origin/fail', {
+                          createConnection(options, done) {
+                            setTimeout(() => done(new Error('no socket')), 10)
+                          }
+                        })
+                        const trace = [(await once(fail, 'error'))[0].message]
+                        fail.destroy()
+                        for (const mode of ['direct', 'agent']) {
+                          const connect = (options, done) => {
+                            setTimeout(() => {
+                              trace.push('connect')
+                              done(null, require('net').connect(options))
+                            }, 10)
+                          }
+                          const options = { createConnection: connect }
+                          if (mode === 'agent') {
+                            options.agent = new http.Agent()
+                            options.agent.createConnection = connect
+                            options.createConnection = () => { throw new Error('unexpected connection') }
+                          }
+                          const request = http.request('$origin/' + mode, options)
+                          request.on('socket', () => trace.push('socket'))
+                          request.on('finish', () => trace.push('finish'))
+                          const received = once(request, 'response')
+                          request.flushHeaders()
+                          request.end()
+                          const [response] = await received
+                          trace.push(await require('stream/consumers').text(response))
+                          options.agent?.destroy()
+                        }
+                        trace
+                        """.trimIndent(),
+                    )
+                    assertEquals("""["no socket","connect","socket","finish","ok","connect","socket","finish","ok"]""", result)
+                }
+            }
+            assertEquals(listOf("GET /direct HTTP/1.1", "GET /agent HTTP/1.1"), lines.await())
+        }
+    }
+
+    // 显式指定套接字时，代理建连与 HTTP 请求使用各自授权，双方尾部字段实际经过网络。
+    @Test
+    fun explicitAgentSocketAndTrailers() = runBlocking {
+        server().use { server ->
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val lines = async(Dispatchers.IO) {
+                server.accept().use { peer ->
+                    peer.soTimeout = 5000
+                    val input = peer.getInputStream().bufferedReader()
+                    val line = input.readLine()
+                    val headers = input.headers()
+                    val chunks = List(5) { input.readLine() }
+                    val response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-Ack\r\n" +
+                        "Set-Cookie: private=1\r\nConnection: close\r\n\r\n2\r\nok\r\n0\r\nX-Ack: yes\r\n\r\n"
+                    peer.getOutputStream().write(response.toByteArray())
+                    assertEquals("chunked", headers["transfer-encoding"])
+                    assertEquals(listOf("4", "test", "0", "X-Result: sent", ""), chunks)
+                    line
+                }
+            }
+            val target = SocketEndpoint("127.0.0.1", server.localPort, Transport.TCP)
+            val options = SessionOptions(
+                socketAccess = SocketAccess(setOf(target)),
+                networkAccess = NetworkAccess(setOf(origin)),
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val result = session.execute(
+                        """
+                        const http = require('http')
+                        const agent = new http.Agent()
+                        const target = { host: '127.0.0.1', port: ${server.localPort} }
+                        const request = http.request('$origin/initial', { agent, method: 'POST' })
+                        request.path = '/changed?a=1'
+                        request.setNoDelay(true)
+                        request.setSocketKeepAlive(true)
+                        const received = require('events').once(request, 'response')
+                        agent.createSocket(request, target, (error, socket) => request.onSocket(socket, error))
+                        request.setHeader('Trailer', 'X-Result')
+                        request.addTrailers({ 'X-Result': 'sent' })
+                        request.end('test')
+                        const [res] = await received
+                        const text = await require('stream/consumers').text(res)
+                        ;[res.statusCode, text, res.trailers['x-ack'], res.headers['set-cookie']]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""[200,"ok","yes",["private=1"]]""", result)
+                }
+            }
+            assertEquals("POST /changed?a=1 HTTP/1.1", lines.await())
+        }
+    }
+
+    // HTTPS 在发送任何 HTTP 数据前核对实际协商组，配置不匹配时对端只能收到握手。
+    @Test
+    fun checkHttpsNamedGroupsBeforeSending() = runBlocking {
+        val key = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+        val service = HandshakeCertificates.Builder().heldCertificate(key).build()
+        val trust = HandshakeCertificates.Builder().addTrustedCertificate(key.certificate).build()
+        val address = InetAddress.getByName("127.0.0.1")
+        service.sslContext().serverSocketFactory.createServerSocket(0, 2, address).use { server ->
+            server.soTimeout = 7000
+            val peer = async(Dispatchers.IO) {
+                List(2) { index ->
+                    (server.accept() as SSLSocket).use { socket ->
+                        socket.soTimeout = 5000
+                        socket.enabledProtocols = arrayOf("TLSv1.2")
+                        socket.startHandshake()
+                        val input = socket.inputStream.bufferedReader()
+                        if (index == 1) return@use input.readLine()
+                        val line = input.readLine()
+                        input.headers()
+                        val response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        socket.outputStream.write(response.toByteArray())
+                        line
+                    }
+                }
+            }
+            val origin = "https://127.0.0.1:${server.localPort}"
+            val access = NetworkAccess(setOf(origin), tlsTrustManager = trust.trustManager)
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(SessionOptions(networkAccess = access, timeoutMillis = 15000)).use { session ->
+                    val result = session.execute(
+                        """
+                        const tls = require('tls')
+                        const https = require('https')
+                        const call = ecdhCurve => new Promise((resolve, reject) => {
+                          https.get('$origin/test', { ecdhCurve, agent: false }, response => {
+                            require('stream/consumers').text(response).then(resolve, reject)
+                          }).on('error', reject)
+                        })
+                        const ok = await call('X25519:P-256:P-384:P-521')
+                        const denied = await call('X448').catch(error => error.code)
+                        ;[tls.getCACertificates().length, ok, denied]
+                        """.trimIndent(),
+                    )
+                    assertEquals("""[1,"ok","ERR_TLS_NO_SUITABLE_GROUP"]""", result)
+                }
+            }
+            assertEquals(listOf("GET /test HTTP/1.1", null), peer.await())
+        }
+    }
+
+    // 即使来源已授权，HTTPS 请求也必须拒绝不受信任的临时证书。
+    @Test
+    fun httpsRejectsUntrustedCertificate() = runBlocking {
+        val certificate = HeldCertificate.Builder()
+            .commonName("127.0.0.1")
+            .addSubjectAlternativeName("127.0.0.1")
+            .build()
+        val identity = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val address = InetAddress.getByName("127.0.0.1")
+        identity.sslContext().serverSocketFactory.createServerSocket(0, 1, address).use { server ->
+            server.soTimeout = 5000
+            val origin = "https://127.0.0.1:${server.localPort}"
+            val rejected = async(Dispatchers.IO) {
+                server.accept().use { peer ->
+                    peer.soTimeout = 5000
+                    try {
+                        (peer as SSLSocket).startHandshake()
+                        false
+                    } catch (_: IOException) {
+                        true
+                    }
+                }
+            }
+            val options = SessionOptions(networkAccess = NetworkAccess(setOf(origin)))
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val error = session.execute(
+                        """
+                        new Promise((resolve, reject) => {
+                          const request = require('node:https').get('$origin/', () => reject(Error('Unexpected response')))
+                          request.on('error', error => resolve(error.message))
+                        })
+                        """.trimIndent(),
+                    )
+                    assertTrue(error, error.contains("cert", ignoreCase = true) || error.contains("trust", ignoreCase = true))
+                }
+            }
+            assertTrue(rejected.await())
+        }
+    }
+}

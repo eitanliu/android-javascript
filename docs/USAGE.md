@@ -34,7 +34,7 @@ JavaScriptRuntime.connect(context).use { runtime ->
 
 以上入口会等待返回的 Promise。字符串原样返回，对象按 JSON 返回，其他基本值转为文本。没有返回值时结果是 `"undefined"`。脚本应显式等待需要完成的异步任务，关闭不会等待后台定时器。
 
-默认不设求值时限，堆大小由系统引擎选择。需要时可通过 [SessionOptions](../runtime/src/main/java/android/jsruntime/JavaScriptRuntime.kt) 的 `timeoutMillis` 和 `heapBytes` 分别指定，显式设置堆大小需要提供程序支持。语法错误和 Promise 拒绝以异常返回。超时或主动取消当前求值会关闭该会话。宿主函数接收 `JsonArray`，返回 `JsonElement`，需配合协程取消。
+默认不设求值时限，堆大小由系统引擎选择。需要时可通过 [SessionOptions](../runtime/src/main/java/android/jsruntime/SessionOptions.kt) 的 `timeoutMillis` 和 `heapBytes` 分别指定，显式设置堆大小需要提供程序支持。语法错误和 Promise 拒绝以异常返回。超时或主动取消当前求值会关闭该会话。宿主函数接收 `JsonArray`，返回 `JsonElement`，需配合协程取消。
 
 ## 导入 npm 项目
 

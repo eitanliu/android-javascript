@@ -257,7 +257,7 @@ Pi AI 逐次接收文本增量，Durable 由会话订阅者观察已经提交的
 ./gradlew testPiAi :runtime:assembleDebugAndroidTest
 adb -s "$ANDROID_SERIAL" install -r runtime/build/outputs/apk/androidTest/debug/runtime-debug-androidTest.apk
 adb -s "$ANDROID_SERIAL" shell am instrument -w \
-  -e class android.jsruntime.pi.PiAiTest,android.jsruntime.pi.PiDurableTest,android.jsruntime.pi.PiImageTest,android.jsruntime.worker.WorkerTest,android.jsruntime.storage.SqliteTest,android.jsruntime.net.http.NetworkTest,android.jsruntime.net.http.HttpStreamTest,android.jsruntime.net.http.HttpUploadTest,android.jsruntime.net.http.FetchEncodingTest,android.jsruntime.net.http.HttpsHandshakeTest \
+  -e class android.jsruntime.pi.PiAiTest,android.jsruntime.pi.PiDurableTest,android.jsruntime.pi.PiImageTest,android.jsruntime.worker.WorkerTest,android.jsruntime.storage.SqliteTest,android.jsruntime.net.http.NetworkTest,android.jsruntime.net.http.HttpClientTest,android.jsruntime.net.http.HttpProxyTest,android.jsruntime.net.http.HttpStreamTest,android.jsruntime.net.http.HttpUploadTest,android.jsruntime.net.http.FetchEncodingTest,android.jsruntime.net.http.HttpsHandshakeTest \
   android.jsruntime.test/androidx.test.runner.AndroidJUnitRunner
 ```
 

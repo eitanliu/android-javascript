@@ -23,7 +23,7 @@
 
 ### 实验入口
 
-在创建会话时用 [SessionOptions](../runtime/src/main/java/android/jsruntime/JavaScriptRuntime.kt) 分别启用以下选项，默认均关闭。修改公开的 `process.execArgv` 数组不能开启模块。普通 Worker 默认继承启动参数，显式传入空的 `execArgv` 可关闭对应入口。子会话仍按原有规则隔离文件、网络和进程授权。
+在创建会话时用 [SessionOptions](../runtime/src/main/java/android/jsruntime/SessionOptions.kt) 分别启用以下选项，默认均关闭。修改公开的 `process.execArgv` 数组不能开启模块。普通 Worker 默认继承启动参数，显式传入空的 `execArgv` 可关闭对应入口。子会话仍按原有规则隔离文件、网络和进程授权。
 
 | 选项 | 可用入口 | 适用范围 |
 | --- | --- | --- |
@@ -49,7 +49,7 @@ VM 模块与当前脚本共享全局对象，包括运行库提供的 `require`�
 
 `child.pid` 是当前会话的逻辑编号。Android 14 起可通过 `allowSystemPid(request)` 为某条已批准的命令额外接受其直接子进程自报的正 PID。[process.kill](https://nodejs.org/docs/latest-v24.x/api/process.html#processkillpid-signal) 根据本会话的存活句柄发信号，编号冲突时拒绝，进程退出后撤销系统 PID 别名。使用 `detached: true` 时，如果组长已退出而后代仍持有管道，`process.kill(-child.pid, signal)` 仍可终止该组，直至 `close` 释放逻辑编号。此时 `child.kill()` 返回 false，组长原退出码不变。系统进程组与信号退出状态均需要 Android 14。较早系统的 ProcessBuilder 只能请求终止直接子进程，不能保证实际信号或进程组行为。
 
-使用 `runtime.scriptProcesses` 可由宿主检查请求并返回 [ScriptCommand](../runtime/src/main/java/android/jsruntime/process/ScriptProcess.kt)，在独立的系统 JavaScriptEngine 会话运行项目入口或 `-e` 脚本。仅注入核准的模块、参数、逻辑目录和环境，支持 `--import`、`--max-heap-size` 和标准流。父会话的目录、网络、宿主函数与命令授权不会传给子脚本。可单独为 `ScriptCommand` 设置 `memoryFileSystem` 创建临时卷，用 `fileAccess` 和 `fileMount` 或 `fileMounts` 挂载另行授权的目录。出站 HTTP 需要另外指定 `networkAccess`。`childProcessAccess` 可单独授权子脚本继续启动命令。普通脚本命令被拒绝后才检查可选的系统命令授权。
+使用 `runtime.scriptProcesses` 可由宿主检查请求并返回 [ScriptCommand](../runtime/src/main/java/android/jsruntime/process/ScriptCommand.kt)，在独立的系统 JavaScriptEngine 会话运行项目入口或 `-e` 脚本。仅注入核准的模块、参数、逻辑目录和环境，支持 `--import`、`--max-heap-size` 和标准流。父会话的目录、网络、宿主函数与命令授权不会传给子脚本。可单独为 `ScriptCommand` 设置 `memoryFileSystem` 创建临时卷，用 `fileAccess` 和 `fileMount` 或 `fileMounts` 挂载另行授权的目录。出站 HTTP 需要另外指定 `networkAccess`。`childProcessAccess` 可单独授权子脚本继续启动命令。普通脚本命令被拒绝后才检查可选的系统命令授权。
 
 [NodeCommands](../runtime/src/main/java/android/jsruntime/process/NodeCommands.kt) 将挂载路径和子进程的初始工作目录对应到实际文件夹。可信宿主可用 `val commands = NodeCommands(directory, "/work")`，再显式传入 `childProcessAccess = runtime.scriptProcesses(commands, commands::script)`。普通命令交给 Android 系统执行，`node`、`nodejs` 和 `process.execPath` 的脚本入口在启动时从授权项目加载。脚本相对文件操作与 `process.cwd()` 和 `process.chdir()` 使用同一个逻辑目录。三条标准管道可分别调用 `ref()` 和 `unref()`，引用状态不影响读写。
 
@@ -173,7 +173,7 @@ TCP 的出站 `BlockList` 可跳过单个候选。多地址时被阻止项发出
 
 HTTP 与 HTTPS 共用 `http.ClientRequest`。默认客户端连接由宿主传输层管理。对自定义连接，取消时尚未交付、没有在途读写和缓存数据且目标和策略相同的连接才可交回 Agent 复用。宿主端口不能同步查询内核待读数据，已提交宿主 I/O 的连接不进该池。
 
-`node:http2` 支持授权套接字上的明文和系统 TLS 传输、ALTSVC、ORIGIN 和新会话设置。收到 421 响应时从当前连接移除相应来源。`respondWithFile` 在发送结束或取消后关闭自身打开的文件。`respondWithFD` 借用调用者的普通文件，持有 `FileHandle` 至传输结束，数字描述符由调用者保持有效。详见[文件响应对照](../js/compat/http2-files.mjs)、[HTTP 服务端测试](../runtime/src/androidTest/java/android/jsruntime/net/ServerTest.kt)和 [HTTP/2 互通测试](../runtime/src/androidTest/java/android/jsruntime/net/http/Http2TransportTest.kt)。
+`node:http2` 支持授权套接字上的明文和系统 TLS 传输、ALTSVC、ORIGIN 和新会话设置。收到 421 响应时从当前连接移除相应来源。`respondWithFile` 在发送结束或取消后关闭自身打开的文件。`respondWithFD` 借用调用者的普通文件，持有 `FileHandle` 至传输结束，数字描述符由调用者保持有效。详见[文件响应对照](../js/compat/http2-files.mjs)、[HTTP 服务端测试](../runtime/src/androidTest/java/android/jsruntime/net/http/HttpServerTest.kt)和 [HTTP/2 互通测试](../runtime/src/androidTest/java/android/jsruntime/net/http/Http2TransportTest.kt)。
 
 ## 宿主授权与运行条件
 

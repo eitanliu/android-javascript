@@ -55,21 +55,23 @@ class TerminationReportTest {
         try {
             val options = SessionOptions(
                 fileAccess = FileAccess(root, writable = true),
-                heapBytes = 16L * 1024 * 1024,
+                // 为引导脚本和报告配置预留空间。后续保留的数组至少占用 64 MiB，仍会触发系统终止。
+                heapBytes = 32L * 1024 * 1024,
                 timeoutMillis = 20000,
             )
             JavaScriptRuntime.connect(context).use { runtime ->
                 runtime.openSession(options).use { session ->
-                    session.execute(
+                    val configured = session.execute(
                         """
                         require('fs').mkdirSync('logs')
                         Object.assign(process.report, {
                           directory: 'logs', filename: 'failure.json', reportOnFatalError: true,
                           excludeEnv: true, excludeNetwork: true, compact: true,
                         })
-                        'ready'
+                        process.report.reportOnFatalError
                         """.trimIndent(),
                     )
+                    assertEquals("true", configured)
                     val failure = runCatching {
                         session.execute(
                             """

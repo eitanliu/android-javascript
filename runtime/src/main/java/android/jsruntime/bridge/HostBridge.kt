@@ -13,12 +13,8 @@ import android.jsruntime.process.SessionChildren
 import android.jsruntime.session.SessionContexts
 import android.jsruntime.session.SessionTestFiles
 import android.jsruntime.session.TerminationReport
-import android.jsruntime.storage.FileAccess
-import android.jsruntime.storage.NodeStorage
 import android.jsruntime.storage.WebStorageFile
 import android.jsruntime.worker.SessionWorkers
-import android.system.ErrnoException
-import android.system.OsConstants
 import android.util.Base64
 import androidx.javascriptengine.JavaScriptIsolate
 import androidx.javascriptengine.JavaScriptSandbox
@@ -50,19 +46,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
-import java.io.EOFException
-import java.io.IOException
-import java.net.BindException
-import java.net.ConnectException
-import java.net.NoRouteToHostException
-import java.net.SocketException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 import java.security.SecureRandom
-import java.util.concurrent.atomic.AtomicInteger
-import javax.net.ssl.SSLException
-import javax.net.ssl.SSLHandshakeException
-import javax.net.ssl.SSLPeerUnverifiedException
 
 /** 收包与任务表只在同一串行调度器操作，宿主函数可并发执行。 */
 class HostBridge(
@@ -83,26 +67,12 @@ class HostBridge(
     }.orEmpty()
     val resourcePaths: Set<String> get() = binaryFiles.keys
     private val random = SecureRandom()
-    private val nextFile = AtomicInteger(3)
-    private val disk = options.fileAccess as? FileAccess
-    private val handles = disk?.Handles(options.processAccess.identity, nextFile)
-    private val watches = disk?.watches()
-    private val mounts = options.fileMounts.filterValues { it is FileAccess }.mapValues { (_, directory) ->
-        val access = directory as FileAccess
-        Triple(access, access.Handles(options.processAccess.identity, nextFile), access.watches())
-    }
-    private val memory = buildMap {
-        val root = options.fileAccess
-        if (root is NodeStorage.MemoryDirectory) put(options.fileMount ?: "/", root)
-        for ((point, directory) in options.fileMounts) {
-            if (directory is NodeStorage.MemoryDirectory) put(point, directory)
-        }
-    }
-    val diskMounts get() = mounts.keys
-    val memoryMounts get() = memory.keys
+    private val files = HostFiles(options)
+    val diskMounts get() = files.diskMounts
+    val memoryMounts get() = files.memoryMounts
     private val children = options.childProcessAccess?.let { SessionChildren(it, scope) }
     private var terminal: SessionTerminal? = null
-    private val network = options.networkAccess?.Session()
+    private val http = HostHttp(options.networkAccess)
     private val localStorage = options.localStorageFile?.let(::WebStorageFile)
     private val sockets = options.socketAccess?.let { SessionSockets(it, app, options.onConsole) }
     // 调试服务只获得指定回环端口，监听句柄和连接编号均不与普通套接字互通。
@@ -192,7 +162,7 @@ class HostBridge(
         if (method == "cancel") {
             jobs.remove(id)?.cancel()
             // 响应头可能已发出，脚本此时还没有拿到响应体编号。
-            network?.cancel(id)
+            http.cancel(id)
             return
         }
         require(id > lastId)
@@ -236,26 +206,9 @@ class HostBridge(
                         random.nextBytes(bytes)
                         JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
                     }
-                    "fs" -> checkNotNull(disk) { "File access denied" }.perform(args, options.processAccess.identity)
+                    "fs", "file", "watch", "sqliteImage", "memory", "mount" -> files.perform(method, args)
                     "localStorage" -> localStorage?.perform(args, buffers) { output = listOf(it) }
                         ?: throw SecurityException("localStorage access denied")
-                    "sqliteImage" -> checkNotNull(disk) { "File access denied" }.sqliteImage(args)
-                    "memory" -> memory[args[0].jsonPrimitive.content]?.perform(args)
-                        ?: throw SecurityException("File access denied")
-                    "file" -> checkNotNull(handles) { "File access denied" }.perform(args)
-                    "watch" -> checkNotNull(watches) { "File access denied" }.perform(args)
-                    "mount" -> {
-                        val (access, files, changes) = mounts[args[0].jsonPrimitive.content]
-                            ?: throw SecurityException("File access denied")
-                        val parameters = args[2].jsonArray
-                        when (args[1].jsonPrimitive.content) {
-                            "fs" -> access.perform(parameters, options.processAccess.identity)
-                            "file" -> files.perform(parameters)
-                            "watch" -> changes.perform(parameters)
-                            "sqliteImage" -> access.sqliteImage(parameters)
-                            else -> throw SecurityException("Unknown volume operation")
-                        }
-                    }
                     "usage" -> options.processAccess.query(args.single().jsonPrimitive.content)
                     "processControl" -> options.processAccess.control(args)
                     "child" -> children?.perform(id, args) ?: throw SecurityException("Child process denied")
@@ -275,41 +228,8 @@ class HostBridge(
                         ?: throw SecurityException("Socket access denied")
                     "inspectorSocket" -> inspectorSockets?.perform(id, args) ?: throw SecurityException("Inspector access denied")
                     "websocket" -> webSockets?.perform(id, args) ?: throw SecurityException("WebSocket access denied")
-                    "fetch" -> checkNotNull(network) { "Network access denied" }.fetch(args)
-                    "fetchStream" -> {
-                        val session = checkNotNull(network) { "Network access denied" }
-                        if (args.getOrNull(7) == JsonPrimitive(true)) {
-                            session.fetchStream(id, args) {
-                                scope.launch {
-                                    if (jobs.containsKey(id)) {
-                                        val event = buildJsonObject {
-                                            put("id", id)
-                                            put("progress", "sent")
-                                        }
-                                        port?.postMessage(Message.createStringMessage(event.toString()))
-                                    }
-                                }
-                            }
-                        } else session.fetchStream(id, args)
-                    }
-                    "fetchWrite" -> {
-                        val session = checkNotNull(network) { "Network access denied" }
-                        session.write(args.first().jsonPrimitive.long, args[1].jsonPrimitive.contentOrNull)
-                        null
-                    }
-                    "fetchRead" -> {
-                        val session = checkNotNull(network) { "Network access denied" }
-                        val handle = args.first().jsonPrimitive.long
-                        if (args.getOrNull(1) == JsonPrimitive(true)) session.readHttp(handle) else session.read(handle)
-                    }
-                    "fetchClose" -> {
-                        network?.cancel(args.single().jsonPrimitive.long)
-                        null
-                    }
-                    "authorizeHttp" -> {
-                        checkNotNull(options.networkAccess) { "Network access denied" }.authorize(args)
-                        null
-                    }
+                    "fetch", "fetchStream", "fetchWrite", "fetchRead", "fetchClose", "authorizeHttp" ->
+                        http.perform(id, method, args) { requestSent(id) }
                     "call" -> {
                         val handler = options.functions[args.first().jsonPrimitive.content]
                             ?: error("Host function not registered")
@@ -330,23 +250,21 @@ class HostBridge(
                 port?.postMessage(Message.createStringMessage(response.toString()))
             } catch (error: Exception) {
                 ensureActive()
-                val code = when {
-                    method == "memory" && error.message == "EBUSY" -> "EBUSY"
-                    error is SessionContexts.Failure -> error.code
-                    error is WebStorageFile.Failure -> "ERR_INVALID_STATE"
-                    error is SecurityException -> "EACCES"
-                    error is BindException -> "EADDRINUSE"
-                    method == "socket" && error.message == "ENOTFOUND" -> "ENOTFOUND"
-                    method == "socket" && error.message == "ERR_IP_BLOCKED" -> "ERR_IP_BLOCKED"
-                    method == "socket" && args.first().jsonPrimitive.content in listOf("lookup", "connect", "connectBound") ->
-                        error.message?.takeIf { it.startsWith("ERR_TLS_") } ?: socketError(error)
-                    method == "child" && error.message == "EPIPE" -> "EPIPE"
-                    else -> error.message?.takeIf { it.startsWith("ERR_TLS_") }
-                        ?: if (method == "fetchStream" || method == "fetchRead") networkError(error) else null
-                }
-                reply(id, error.message ?: "Host operation failed", code)
+                reply(id, error.message ?: "Host operation failed", hostErrorCode(method, args, error))
             } finally {
                 jobs.remove(id)
+            }
+        }
+    }
+
+    private fun requestSent(id: Long) {
+        scope.launch {
+            if (jobs.containsKey(id)) {
+                val event = buildJsonObject {
+                    put("id", id)
+                    put("progress", "sent")
+                }
+                port?.postMessage(Message.createStringMessage(event.toString()))
             }
         }
     }
@@ -375,26 +293,6 @@ class HostBridge(
         }
     }
 
-    private fun socketError(error: Exception): String? {
-        if (error is SSLException || error is UnknownHostException) return networkError(error)
-        val cause = error as? ErrnoException ?: error.cause as? ErrnoException
-        return cause?.let { OsConstants.errnoName(it.errno) } ?: networkError(error)
-    }
-
-    private fun networkError(error: Exception) = when (error) {
-        is UnknownHostException -> "ENOTFOUND"
-        is NoRouteToHostException -> "EHOSTUNREACH"
-        is SocketTimeoutException -> "ETIMEDOUT"
-        is ConnectException -> "ECONNREFUSED"
-        is SSLPeerUnverifiedException -> "ERR_TLS_CERT_ALTNAME_INVALID"
-        is SSLHandshakeException -> if (error.cause is EOFException) "ECONNRESET" else "ERR_TLS_HANDSHAKE"
-        is SSLException -> "ERR_SSL_PROTOCOL_ERROR"
-        is SocketException -> "ECONNRESET"
-        is EOFException -> "UND_ERR_SOCKET"
-        is IOException -> if (error.cause is EOFException) "UND_ERR_SOCKET" else "ERR_NETWORK_IO"
-        else -> null
-    }
-
     private fun reply(id: Long, error: String, code: String? = null) {
         val response = buildJsonObject {
             put("id", id)
@@ -410,15 +308,10 @@ class HostBridge(
         testFiles?.close()
         contexts?.close()
         workers?.close()
-        handles?.close()
-        watches?.close()
-        for ((_, files, changes) in mounts.values) {
-            files.close()
-            changes.close()
-        }
+        files.close()
         children?.close()
         terminal?.close()
-        network?.close()
+        http.close()
         sockets?.close()
         inspectorSockets?.close()
         webSockets?.close()

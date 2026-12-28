@@ -8,7 +8,11 @@ import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.net.InetAddress
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -78,4 +82,32 @@ suspend fun SocketAccess.queryRecord(
     }
     require(result.size in 12..65535) { "EBADRESP" }
     return JsonPrimitive(Base64.encodeToString(result, Base64.NO_WRAP))
+}
+
+fun resolveAddresses(host: String, family: Int): List<InetAddress> {
+    require(family == 0 || family == 4 || family == 6)
+    val addresses = InetAddress.getAllByName(host).filter {
+        family == 0 || family == it.family
+    }
+    check(addresses.isNotEmpty()) { "ENOTFOUND" }
+    return addresses
+}
+
+fun SocketAccess.lookup(host: String, family: Int): JsonArray {
+    if (!allowsLookup(host)) throw SecurityException("DNS lookup denied")
+    return JsonArray(resolveAddresses(host, family).map {
+        buildJsonObject {
+            put("address", it.hostAddress)
+            put("family", it.family)
+        }
+    })
+}
+
+fun SocketAccess.reverseLookup(ip: String): JsonPrimitive {
+    if (!allowsLookup(ip)) throw SecurityException("DNS lookup denied")
+    require(ip.matches(Regex("[0-9a-fA-F:.]+"))) { "EINVAL" }
+    val address = InetAddress.getByName(ip)
+    val host = address.canonicalHostName
+    if (host == address.hostAddress) error("ENOTFOUND")
+    return JsonPrimitive(host)
 }

@@ -45,7 +45,7 @@
 | 成员路径 | 13 | 13 | 0 |
 | 子命名空间 | 6 | 2 | 4 |
 
-新增导出包含受限实现。身份与调度的验证见 [process-control](../js/test/audit/process-control.cjs)、[ProcessAccessTest](../runtime/src/androidTest/java/android/jsruntime/process/ProcessAccessTest.kt)，握手见 [SocketTest](../runtime/src/androidTest/java/android/jsruntime/net/SocketTest.kt)、[ServerTest](../runtime/src/androidTest/java/android/jsruntime/net/ServerTest.kt)、[TlsTransportTest](../runtime/src/androidTest/java/android/jsruntime/net/tls/TlsTransportTest.kt)，异常终止见 [TerminationReportTest](../runtime/src/androidTest/java/android/jsruntime/session/TerminationReportTest.kt)。
+新增导出包含受限实现。身份与调度的验证见 [process-control](../js/test/audit/process-control.cjs)、[ProcessAccessTest](../runtime/src/androidTest/java/android/jsruntime/process/ProcessAccessTest.kt)，握手见 [TlsSocketTest](../runtime/src/androidTest/java/android/jsruntime/net/tls/TlsSocketTest.kt)、[TlsServerTest](../runtime/src/androidTest/java/android/jsruntime/net/tls/TlsServerTest.kt)、[TlsTransportTest](../runtime/src/androidTest/java/android/jsruntime/net/tls/TlsTransportTest.kt)，异常终止见 [TerminationReportTest](../runtime/src/androidTest/java/android/jsruntime/session/TerminationReportTest.kt)。
 
 ### 顶层名称
 
@@ -106,7 +106,7 @@
 | fs | `opendirSync`、`readdirSync` | 目录项、递归与关闭 | [file-streams](../js/test/host-contracts/file-streams.js)、[synchronous](../js/test/host-contracts/synchronous.js) |
 | fs | `statfs`、`statfsSync` | 块数、inode 和整数类型 | [metadata](../js/test/host-contracts/metadata.js)、[synchronous](../js/test/host-contracts/synchronous.js) |
 | fs | `unwatchFile`、`watch`、`watchFile` | 递归注册、变动、取消和关闭 | [watch](../js/test/host-contracts/watch.js)、[HostFilesTest](../runtime/src/androidTest/java/android/jsruntime/storage/HostFilesTest.kt) |
-| http | `setGlobalProxyFromEnv` | 排除规则、认证、代理与目标双重验证 | [http-exchange](../js/test/audit/http-exchange.cjs)、[NetworkTest](../runtime/src/androidTest/java/android/jsruntime/net/http/NetworkTest.kt) |
+| http | `setGlobalProxyFromEnv` | 排除规则、认证、代理与目标双重验证 | [http-exchange](../js/test/audit/http-exchange.cjs)、[HttpProxyTest](../runtime/src/androidTest/java/android/jsruntime/net/http/HttpProxyTest.kt) |
 | net | `BoundSocket` | 预留、接管、源端口和释放 | [bound-socket](../js/test/host-contracts/bound-socket.js)、[SocketTest](../runtime/src/androidTest/java/android/jsruntime/net/SocketTest.kt)、[ServerTest](../runtime/src/androidTest/java/android/jsruntime/net/ServerTest.kt) |
 | perf_hooks | `eventLoopUtilization` | 累计与两次采样差值 | [parity-histogram](../js/test/contracts/parity-histogram.js) |
 | perf_hooks | `importHistogram` | 64 位计数、加权状态与跨端导出 | [histograms](../js/test/audit/histograms.cjs)、[parity-histogram](../js/test/contracts/parity-histogram.js) |
@@ -124,8 +124,8 @@
 | process | `setSourceMapsEnabled` | 映射开关和原文件栈位置 | [parity-memory-source-maps](../js/test/contracts/parity-memory-source-maps.js)、[workspace](../js/test/audit/workspace.cjs)、[NodeTest](../runtime/src/androidTest/java/android/jsruntime/NodeTest.kt) |
 | process | `setUncaughtExceptionCaptureCallback` | 注册、冲突和错误交付 | [parity-process-state](../js/test/contracts/parity-process-state.js)、[capture-23](../js/test/process-exit/capture-23.js) |
 | process | `umask` | 掩码与新建文件权限 | [metadata](../js/test/host-contracts/metadata.js) |
-| tls | `CLIENT_RENEG_LIMIT`、`CLIENT_RENEG_WINDOW`、`DEFAULT_ECDH_CURVE` | 默认值和系统握手能力 | [parity-tls](../js/test/contracts/parity-tls.js)、[SocketTest](../runtime/src/androidTest/java/android/jsruntime/net/SocketTest.kt) |
-| tls | `SecureContext`、`createSecureContext` | 配置、身份和服务端握手 | [parity-tls](../js/test/contracts/parity-tls.js)、[ServerTest](../runtime/src/androidTest/java/android/jsruntime/net/ServerTest.kt) |
-| tls | `getCACertificates`、`getCertificateCompressionAlgorithms`、`setDefaultCACertificates` | 来源、能力、更新与错误 | [parity-tls](../js/test/contracts/parity-tls.js)、[SocketTest](../runtime/src/androidTest/java/android/jsruntime/net/SocketTest.kt) |
+| tls | `CLIENT_RENEG_LIMIT`、`CLIENT_RENEG_WINDOW`、`DEFAULT_ECDH_CURVE` | 默认值和系统握手能力 | [parity-tls](../js/test/contracts/parity-tls.js)、[TlsSocketTest](../runtime/src/androidTest/java/android/jsruntime/net/tls/TlsSocketTest.kt) |
+| tls | `SecureContext`、`createSecureContext` | 配置、身份和服务端握手 | [parity-tls](../js/test/contracts/parity-tls.js)、[TlsServerTest](../runtime/src/androidTest/java/android/jsruntime/net/tls/TlsServerTest.kt) |
+| tls | `getCACertificates`、`getCertificateCompressionAlgorithms`、`setDefaultCACertificates` | 来源、能力、更新与错误 | [parity-tls](../js/test/contracts/parity-tls.js)、[TlsSocketTest](../runtime/src/androidTest/java/android/jsruntime/net/tls/TlsSocketTest.kt) |
 | util | `setTraceSigInt` | 信号中断和堆栈 | [interrupt-130](../js/test/process-exit/interrupt-130.js)、[RuntimeTest](../runtime/src/androidTest/java/android/jsruntime/RuntimeTest.kt) |
 | util | `transferableAbortController`、`transferableAbortSignal` | 信号转移、原因及多接收者 | [parity-transfer](../js/test/contracts/parity-transfer.js)、[parity-event-target](../js/test/contracts/parity-event-target.js) |

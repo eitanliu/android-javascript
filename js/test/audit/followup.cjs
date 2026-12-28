@@ -40,7 +40,7 @@ const checks = [
   ['fs', 'opendirSync readdirSync', '目录项、递归与关闭', host('file-streams'), host('synchronous')],
   ['fs', 'statfs statfsSync', '块数、inode 和整数类型', host('metadata'), host('synchronous')],
   ['fs', 'unwatchFile watch watchFile', '递归注册、变动、取消和关闭', host('watch'), android('storage/HostFiles')],
-  ['http', 'setGlobalProxyFromEnv', '排除规则、认证、代理与目标双重验证', audit('http-exchange'), android('net/http/Network')],
+  ['http', 'setGlobalProxyFromEnv', '排除规则、认证、代理与目标双重验证', audit('http-exchange'), android('net/http/HttpProxy')],
   ['net', 'BoundSocket', '预留、接管、源端口和释放', host('bound-socket'), android('net/Socket'), android('net/Server')],
   ['perf_hooks', 'eventLoopUtilization', '累计与两次采样差值', script('histogram')],
   ['perf_hooks', 'importHistogram', '64 位计数、加权状态与跨端导出', audit('histograms'), script('histogram')],
@@ -58,9 +58,9 @@ const checks = [
   ['process', 'setSourceMapsEnabled', '映射开关和原文件栈位置', script('memory-source-maps'), audit('workspace'), android('Node')],
   ['process', 'setUncaughtExceptionCaptureCallback', '注册、冲突和错误交付', script('process-state'), exit('capture-23')],
   ['process', 'umask', '掩码与新建文件权限', host('metadata')],
-  ['tls', 'CLIENT_RENEG_LIMIT CLIENT_RENEG_WINDOW DEFAULT_ECDH_CURVE', '默认值和系统握手能力', script('tls'), android('net/Socket')],
-  ['tls', 'SecureContext createSecureContext', '配置、身份和服务端握手', script('tls'), android('net/Server')],
-  ['tls', 'getCACertificates getCertificateCompressionAlgorithms setDefaultCACertificates', '来源、能力、更新与错误', script('tls'), android('net/Socket')],
+  ['tls', 'CLIENT_RENEG_LIMIT CLIENT_RENEG_WINDOW DEFAULT_ECDH_CURVE', '默认值和系统握手能力', script('tls'), android('net/tls/TlsSocket')],
+  ['tls', 'SecureContext createSecureContext', '配置、身份和服务端握手', script('tls'), android('net/tls/TlsServer')],
+  ['tls', 'getCACertificates getCertificateCompressionAlgorithms setDefaultCACertificates', '来源、能力、更新与错误', script('tls'), android('net/tls/TlsSocket')],
   ['util', 'setTraceSigInt', '信号中断和堆栈', exit('interrupt-130'), android('Runtime')],
   ['util', 'transferableAbortController transferableAbortSignal', '信号转移、原因及多接收者', script('transfer'), script('event-target')],
 ]
@@ -195,7 +195,7 @@ module.exports = function followup(top, members, release) {
     '按[上轮起始名单](../js/test/audit/review-initial.json)累计核对，表中采用默认 Android 身份。上面的 18 个路径已在此表中计数，后面逐项列出其余 13 个路径。', '',
     '| 分类 | 起点缺少 | 累计新增导出 | 默认仍缺 |', '| --- | ---: | ---: | ---: |', ...summary, '',
     '新增导出包含受限实现。身份与调度的验证见 ' + links([audit('process-control'), android('process/ProcessAccess')]) +
-      '，握手见 ' + links([android('net/Socket'), android('net/Server'), android('net/tls/TlsTransport')]) +
+      '，握手见 ' + links([android('net/tls/TlsSocket'), android('net/tls/TlsServer'), android('net/tls/TlsTransport')]) +
       '，异常终止见 ' + links([android('session/TerminationReport')]) + '。',
     ...details, '', '## 原有的 128 个受限顶层 API', '',
     '每个名称只列一次。下表给出主要验证入口，逐项限制、数据归属和保留原因见[顶层复核](NODE_API_144.md)。具体运行结果见[测试记录](TESTING.md)。用例覆盖表中条件，不代表已验证全部参数、设备和系统版本。', '',

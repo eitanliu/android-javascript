@@ -1,17 +1,12 @@
 package android.jsruntime.worker
 
-import android.jsruntime.JavaScriptExitException
 import android.jsruntime.JavaScriptSession
 import android.jsruntime.WorkerFileRequest
 import android.jsruntime.WorkerInspectorRequest
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -36,12 +31,9 @@ class SessionWorkers(
     allowWorkerInspector: ((WorkerInspectorRequest) -> Boolean)? = null,
     open: suspend (Pipe) -> JavaScriptSession,
 ) : AutoCloseable {
-    @Volatile
-    private var openSession: (suspend (Pipe) -> JavaScriptSession)? = open
-    @Volatile
-    private var inspectorPolicy = if (parent == null) allowWorkerInspector else null
     val memory = parent?.memory ?: WorkerMemory()
     private val routes = parent?.routes ?: Routes()
+    private val children = WorkerChildren(memory, routes, if (parent == null) allowWorkerInspector else null, open)
     private val threadId = parent?.threadId ?: 0L
     private val changes = Channel<Unit>(Channel.CONFLATED)
     @Volatile
@@ -213,12 +205,14 @@ class SessionWorkers(
         }
     }
 
-    private val children = mutableMapOf<Long, Pipe>()
+    private fun shareEnvironment(options: JsonObject) =
+        environment ?: Environment(options.getValue("env").jsonObject).also {
+            it.subscribe(changes)
+            environment = it
+        }
 
-    // 启动函数持有完整的项目快照。取消会话协程后立即断开引用，不等待系统释放端口和回调。
     override fun close() {
-        openSession = null
-        inspectorPolicy = null
+        children.close()
         environment?.unsubscribe(changes)
         changes.cancel()
         routes.remove(threadId)
@@ -245,77 +239,22 @@ class SessionWorkers(
                 val pipe = parent?.takeIf { it.inspector != null } ?: throw SecurityException("Worker inspection denied")
                 pipe.emit("inspector", args[1].jsonObject)
             }
-            "inspectorReply" -> {
-                val pipe = children[args[1].jsonPrimitive.long] ?: return JsonNull
-                val channel = pipe.inspector ?: throw SecurityException("Worker inspection denied")
-                channel.trySend(args[2].jsonObject)
-            }
-            "start", "startLoader" -> {
-                val options = args[1].jsonObject
-                val policy = inspectorPolicy
-                val allowInspector = args.first().jsonPrimitive.content == "start" && policy != null && policy(
-                    WorkerInspectorRequest(
-                        threadId = options.getValue("threadId").jsonPrimitive.long,
-                        entry = options.getValue("entry").jsonPrimitive.content,
-                        evaluate = options.getValue("evaluate").jsonPrimitive.boolean,
-                        name = options.getValue("name").jsonPrimitive.content,
-                    ),
-                )
-                val shared = if (options["shareEnv"] == JsonPrimitive(true)) {
-                    environment ?: Environment(options.getValue("env").jsonObject).also {
-                        it.subscribe(changes)
-                        environment = it
-                    }
-                } else null
-                val pipe = Pipe(
-                    memory, routes, shared, options, buffers, allowInspector,
-                    loader = args.first().jsonPrimitive.content == "startLoader",
-                )
-                children[id] = pipe
-                var status = 1
-                pipe.job = scope.launch {
-                    try {
-                        val open = openSession ?: throw CancellationException("Session closed")
-                        open(pipe).use { worker ->
-                            pipe.emit("online", loop = pipe.startupLoop)
-                            status = try {
-                                worker.evaluate("startWorker()").toInt()
-                            } catch (exit: JavaScriptExitException) {
-                                exit.exitCode
-                            }
-                        }
-                    } catch (error: Exception) {
-                        // 宿主策略抛出的异常属于启动失败。只有实际取消 Worker 任务时才省略错误通知。
-                        currentCoroutineContext().ensureActive()
-                        pipe.emit("error", JsonPrimitive(error.message ?: "Worker failed"))
-                    }
-                }
-                pipe.job.invokeOnCompletion {
-                    routes.remove(pipe.threadId)
-                    pipe.input.cancel()
-                    pipe.stdin.cancel()
-                    pipe.inspector?.cancel()
-                    pipe.emit("exit", JsonPrimitive(status))
-                    pipe.output.close()
-                }
-            }
+            "inspectorReply" -> children.inspectorReply(args)
+            "start", "startLoader" -> children.start(
+                scope,
+                id,
+                args[1].jsonObject,
+                buffers,
+                loader = args.first().jsonPrimitive.content == "startLoader",
+                share = ::shareEnvironment,
+            )
             "read" -> {
-                val key = args[1].jsonPrimitive.long
-                val pipe = checkNotNull(children[key])
-                val packet = pipe.output.receive()
-                val message = packet.value
-                if (message["event"] == JsonPrimitive("exit")) {
-                    children.remove(key)
-                    return withEnvironment(JsonObject(message + ("memory" to memory.finish(pipe.links))))
-                }
+                val packet = children.read(args[1].jsonPrimitive.long)
+                if (packet.value["event"] == JsonPrimitive("exit")) return withEnvironment(packet.value)
                 return deliverWithEnvironment(packet, deliver)
             }
-            "post" -> children[args[1].jsonPrimitive.long]?.let { pipe ->
-                val data = memory.deliver(args[2].jsonObject, pipe.links)
-                pipe.input.trySend(Packet(data, buffers))
-                return data["memory"] ?: JsonNull
-            }
-            "terminate" -> children[args[1].jsonPrimitive.long]?.job?.cancel()
+            "post" -> return children.post(args, buffers)
+            "terminate" -> children.terminate(args[1].jsonPrimitive.long)
             "startup" -> {
                 val pipe = checkNotNull(parent)
                 val initial = checkNotNull(pipe.initial)
@@ -338,18 +277,7 @@ class SessionWorkers(
                 }
                 return deliverWithEnvironment(packet, deliver)
             }
-            "stdinWrite" -> children[args[1].jsonPrimitive.long]?.let { pipe ->
-                if (buffers.isEmpty()) {
-                    pipe.stdin.close()
-                } else {
-                    try {
-                        pipe.stdin.send(Packet(buildJsonObject {}, buffers))
-                    } catch (_: CancellationException) {
-                        // 子端不再读入时释放写回调；父会话自身取消仍须传播。
-                        currentCoroutineContext().ensureActive()
-                    }
-                }
-            }
+            "stdinWrite" -> children.write(args[1].jsonPrimitive.long, buffers)
             "stdinRead" -> {
                 val packet = checkNotNull(parent).stdin.receiveCatching().getOrNull() ?: return JsonNull
                 return deliver(packet)

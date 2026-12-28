@@ -78,7 +78,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w android.jsruntime.webview.test/a
 | `typeof https.createServer` | `'function'` | 在受信任的本地 TLS 连接上验证分块 POST、请求路径、响应头和二进制数据 |
 | `url.resolve('https://example.com/a', '/b')` | `https://example.com/b` | 返回普通字符串。原断言要求 URL 前多一个双引号，保留现有行为 |
 
-[原生对照](../js/test/server.test.cjs) 和 [共享断言](../js/test/contracts/serverApi.js) 检查模块入口、类型和对象行为。[服务端仪器测试](../runtime/src/androidTest/java/android/jsruntime/net/ServerTest.kt) 在回环地址上建立实际连接，临时证书仅在测试进程中生成。未开放非回环监听。
+[原生对照](../js/test/server.test.cjs) 和 [共享断言](../js/test/contracts/serverApi.js) 检查模块入口、类型和对象行为。[TCP](../runtime/src/androidTest/java/android/jsruntime/net/ServerTest.kt)、[TLS](../runtime/src/androidTest/java/android/jsruntime/net/tls/TlsServerTest.kt) 和 [HTTP 服务端测试](../runtime/src/androidTest/java/android/jsruntime/net/http/HttpServerTest.kt)在回环地址上建立实际连接，临时证书仅在测试进程中生成。未开放非回环监听。
 
 本次干净构建通过 Debug、Release 和 check。常规测试通过 33 个脚本用例、36 个运行库仪器用例和 5 个页面仪器用例。WebView 仍保留启用 JavaScript 的 Lint 提示。
 
