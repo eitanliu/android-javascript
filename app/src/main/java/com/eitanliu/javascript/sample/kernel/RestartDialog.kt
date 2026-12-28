@@ -1,6 +1,5 @@
 package com.eitanliu.javascript.sample.kernel
 
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -8,11 +7,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import com.eitanliu.javascript.sample.R
+import com.eitanliu.javascript.sample.component.SampleDialog
 import com.eitanliu.javascript.sample.theme.SampleTheme
 
 @Composable
 fun RestartDialog(onLater: () -> Unit, onRestart: () -> Unit) {
-    AlertDialog(
+    SampleDialog(
         onDismissRequest = onLater,
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text(stringResource(R.string.kernel_restart)) },

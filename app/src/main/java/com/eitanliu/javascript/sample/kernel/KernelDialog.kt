@@ -9,7 +9,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -23,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import com.eitanliu.javascript.gecko.WebViewChannel
 import com.eitanliu.javascript.sample.Kernel
 import com.eitanliu.javascript.sample.R
+import com.eitanliu.javascript.sample.component.SampleDialog
 import com.eitanliu.javascript.sample.theme.SampleTheme
 
 @Composable
@@ -37,7 +37,7 @@ fun KernelDialog(
 ) {
     val type = MaterialTheme.typography
     val colors = MaterialTheme.colorScheme
-    AlertDialog(
+    SampleDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
         title = { Text(stringResource(R.string.kernel_title)) },

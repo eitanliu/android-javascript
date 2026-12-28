@@ -39,10 +39,12 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.eitanliu.javascript.gecko.WebViewSelection
 import com.eitanliu.javascript.sample.R
 import com.eitanliu.javascript.sample.component.CodeEditor
+import com.eitanliu.javascript.sample.theme.SampleTheme
 
 class EditorState(
     val version: String?,
@@ -113,6 +115,14 @@ fun ExampleLayout(state: EditorState, content: @Composable () -> Unit) {
             }
             content()
         }
+    }
+}
+
+@Preview
+@Composable
+private fun ExampleLayoutPreview() {
+    SampleTheme {
+        ExampleLayout(EditorState(version = "159.0.8154.107", example = Example.Sandbox)) {}
     }
 }
 

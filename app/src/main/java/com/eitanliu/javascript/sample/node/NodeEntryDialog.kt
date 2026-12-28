@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -22,6 +21,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.eitanliu.javascript.sample.R
 import com.eitanliu.javascript.sample.component.PathText
+import com.eitanliu.javascript.sample.component.SampleDialog
 import com.eitanliu.javascript.sample.theme.SampleTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -81,7 +81,7 @@ private fun NodeEntryDialog(
     fun back() {
         if (folder == root) onDismiss() else folder.parentFile?.let(onOpen)
     }
-    AlertDialog(
+    SampleDialog(
         onDismissRequest = ::back,
         containerColor = colors.surface,
         title = { Text(stringResource(R.string.node_entry)) },

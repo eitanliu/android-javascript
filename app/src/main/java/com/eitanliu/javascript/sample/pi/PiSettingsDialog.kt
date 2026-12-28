@@ -14,7 +14,6 @@ import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -43,6 +42,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.eitanliu.javascript.sample.R
 import com.eitanliu.javascript.sample.component.ActionIconButton
+import com.eitanliu.javascript.sample.component.SampleDialog
 import com.eitanliu.javascript.sample.theme.SampleTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -107,7 +107,7 @@ fun PiSettingsDialog(
             }
         }
     }
-    AlertDialog(
+    SampleDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         containerColor = colors.surface,
         title = { Text(stringResource(R.string.pi_settings)) },
