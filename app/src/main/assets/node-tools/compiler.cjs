@@ -16,6 +16,13 @@ function compilerFiles() {
     if (fd > 2) return fs.write(fd, bytes, offset, length, position, callback)
     callback(null, files.writeSync(fd, bytes.subarray(offset, offset + length)), bytes)
   }
+  // 共享存储可能不公开文件属主。Go 要求两个字段都是整数，仅在编译器中用 -1 表示未知。
+  for (const method of ['stat', 'lstat', 'fstat']) {
+    files[method] = (file, callback) => fs[method](file, (error, stats) => {
+      if (error || (stats.uid != null && stats.gid != null)) return callback(error, stats)
+      callback(null, Object.assign(Object.create(stats), { uid: stats.uid ?? -1, gid: stats.gid ?? -1 }))
+    })
+  }
   return files
 }
 

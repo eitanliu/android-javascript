@@ -10,6 +10,7 @@ import com.eitanliu.javascript.NodeProject
 import com.eitanliu.javascript.ProcessAccess
 import com.eitanliu.javascript.SessionOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -29,16 +30,22 @@ class Esbuild private constructor(
     val native: Boolean,
 ) {
     companion object {
+        private fun bundledVersion(context: Context) = context.assets.open("esbuild-service/package.json").bufferedReader().use {
+            Json.parseToJsonElement(it.readText()).jsonObject.getValue("version").jsonPrimitive.content
+        }
+
+        /** 普通示例默认使用构建时锁定的编译器版本。 */
+        suspend fun prepare(context: Context): Esbuild = withContext(Dispatchers.IO) {
+            prepare(context, bundledVersion(context))
+        }
+
         /** 首选 APK 随附的同版 ARM64 程序。其他架构或不同版本首次使用时下载对应的官方 WASM 版。 */
         suspend fun prepare(context: Context, version: String): Esbuild = withContext(Dispatchers.IO) {
             require(version.matches(Regex("""\d+\.\d+\.\d+""")))
             val app = context.applicationContext
             val binary = File(app.applicationInfo.nativeLibraryDir, "libandroid_esbuild.so")
-            if (binary.isFile && binary.canExecute()) {
-                val bundled = app.assets.open("esbuild-service/package.json").bufferedReader().use {
-                    Json.parseToJsonElement(it.readText()).jsonObject.getValue("version").jsonPrimitive.content
-                }
-                if (bundled == version) return@withContext Esbuild(app, binary, version, native = true)
+            if (binary.isFile && binary.canExecute() && bundledVersion(app) == version) {
+                return@withContext Esbuild(app, binary, version, native = true)
             }
             val tools = app.noBackupFilesDir.resolve("node-tools/esbuild-wasm")
             check(tools.isDirectory || tools.mkdirs() || tools.isDirectory)
@@ -69,7 +76,36 @@ class Esbuild private constructor(
         block: suspend (JavaScriptSession) -> T,
     ): T = withContext(Dispatchers.IO) {
         val root = project.canonicalFile
-        val mount = if (native) root.path else "/project"
+        // Android 可能禁止枚举 /storage，esbuild 又会还原工作目录的真实路径。
+        // 只链接项目的顶层条目，保留相对入口、输出和 tsconfig 的解析基准。
+        val view = if (native && !root.startsWith(app.dataDir.canonicalFile)) {
+            Files.createTempDirectory(app.cacheDir.canonicalFile.toPath(), "esbuild-")
+        } else null
+        try {
+            if (view != null) Files.newDirectoryStream(root.toPath()).use { entries ->
+                for (entry in entries) {
+                    ensureActive()
+                    Files.createSymbolicLink(view.resolve(entry.fileName), entry)
+                }
+            }
+            val mount = view?.toString() ?: if (native) root.path else "/project"
+            openCompiler(root, mount, modules, functions, onConsole, block)
+        } finally {
+            if (view != null) {
+                Files.newDirectoryStream(view).use { links -> links.forEach { Files.deleteIfExists(it) } }
+                Files.deleteIfExists(view)
+            }
+        }
+    }
+
+    private suspend fun <T> openCompiler(
+        root: File,
+        mount: String,
+        modules: Map<String, String>,
+        functions: Map<String, HostFunction>,
+        onConsole: (String) -> Unit,
+        block: suspend (JavaScriptSession) -> T,
+    ): T {
         fun asset(path: String) = app.assets.open(path).bufferedReader().use { it.readText() }
         val sources = NodeProject.Sources(emptyMap()).apply {
             putAll(modules)
@@ -78,7 +114,10 @@ class Esbuild private constructor(
                 this["node_modules/esbuild/stdio.cjs"] = asset("node-tools/stdio.cjs")
                 this["node_modules/esbuild/bin/esbuild"] = asset("esbuild-service/bin/esbuild")
                 this["node_modules/esbuild/lib/main.js"] = asset("esbuild-service/lib/main.js")
-                this["node_modules/esbuild/project.json"] = buildJsonObject { put("root", mount) }.toString()
+                this["node_modules/esbuild/project.json"] = buildJsonObject {
+                    put("root", mount)
+                    put("linked", mount != root.path)
+                }.toString()
             } else {
                 this["node_modules/esbuild/index.js"] = asset("node-tools/compiler.cjs")
                 this["node_modules/esbuild/driver.cjs"] = tool.resolve("lib/browser.js").readText()
@@ -90,7 +129,7 @@ class Esbuild private constructor(
                 request.arguments != listOf("--service=$version", "--ping") ||
                 request.stdio != listOf("pipe", "pipe", "pipe") || request.detached || request.cwd != "/"
             ) return@ChildProcessAccess null
-            ProcessBuilder(listOf(tool.path) + request.arguments).directory(root).apply {
+            ProcessBuilder(listOf(tool.path) + request.arguments).directory(File(mount)).apply {
                 environment().clear()
             }
         }
@@ -104,7 +143,7 @@ class Esbuild private constructor(
             useProcessFileOwner = true,
             onConsole = onConsole,
         )
-        JavaScriptRuntime.connect(app).use { runtime ->
+        return JavaScriptRuntime.connect(app).use { runtime ->
             runtime.openSession(options).use { session -> block(session) }
         }
     }

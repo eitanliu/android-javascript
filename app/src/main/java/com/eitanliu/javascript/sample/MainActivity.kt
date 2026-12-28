@@ -92,6 +92,7 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     private val chat by viewModels<PiChatViewModel>()
     private val console by viewModels<ConsoleViewModel>()
+    private val node by viewModels<NodeExampleViewModel>()
     private val roam by viewModels<RoamViewModel>()
     private val versions by viewModels<PiVersionsViewModel>()
 
@@ -100,7 +101,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             SampleTheme {
-                Playground(chat, console, roam, versions)
+                Playground(chat, console, node, roam, versions)
             }
         }
     }
@@ -110,6 +111,7 @@ class MainActivity : ComponentActivity() {
 private fun Playground(
     chat: PiChatViewModel,
     console: ConsoleViewModel,
+    node: NodeExampleViewModel,
     roam: RoamViewModel,
     versions: PiVersionsViewModel,
 ) {
@@ -185,7 +187,21 @@ private fun Playground(
 
     fun isWebsite() = example == Example.Dom && pageUrl.isNotBlank()
 
-    fun currentScript() = if (isWebsite()) webScript else drafts[example.ordinal]
+    val isNode = example == Example.Node
+    LaunchedEffect(isNode, console.state) {
+        if (isNode && console.state == null) node.open()
+    }
+
+    fun currentScript() = when {
+        isWebsite() -> webScript
+        isNode -> node.preview ?: drafts[example.ordinal]
+        else -> drafts[example.ordinal]
+    }
+
+    fun nodeAction(action: NodeAction) {
+        val code = if (node.workspace.entry == null) drafts[Example.Node.ordinal].text.toString() else ""
+        node.start(action, code)
+    }
 
     suspend fun openPage(): WebPage {
         val current = if (pageOnly) Kernel.Page else Kernel.System
@@ -308,6 +324,11 @@ private fun Playground(
         pending = kernel.needsRestart(),
         onKernel = { choosing = true },
         onConsole = console::start,
+        node = node.workspace,
+        onDirectory = { node.open(auto = true) },
+        onEntry = node::select,
+        onNodeAction = ::nodeAction,
+        nodeProgress = if (isNode) node.progress else null,
         piReady = piReady,
         piStorage = chat.storage,
         onStorage = ::selectStorage,
@@ -321,9 +342,9 @@ private fun Playground(
             reset()
             pageUrl = it
         },
-        running = task != null,
-        output = output,
-        failed = failed,
+        running = if (isNode) node.progress != null else task != null,
+        output = if (isNode) node.output else output,
+        failed = if (isNode) node.failed else failed,
         page = page,
         canGoBack = canGoBack,
         onPageBack = ::pageBack,
@@ -331,6 +352,7 @@ private fun Playground(
             val next = if (selected == Example.PiAi && example.tab != Example.PiAi) piExample else selected
             if (example != next) {
                 reset()
+                if (isNode) node.resetResult()
                 example = next
                 if (next.tab == Example.PiAi) piExample = next
             }
@@ -341,9 +363,15 @@ private fun Playground(
                 pageUrl = ""
                 webScript.resetCode(WEB_SCRIPT)
             }
-            drafts[example.ordinal].resetCode(example.code)
+            if (isNode) node.resetResult()
+            if (isNode && node.workspace.entry != null) node.select(null)
+            else drafts[example.ordinal].resetCode(example.code)
         },
-        onRun = ::run,
+        onRun = {
+            if (!isNode) run()
+            else if (node.progress != null) node.stop()
+            else nodeAction(NodeAction.Run)
+        },
         onChat = {
             if (example == Example.CodeMode) chat.durable.useTool = true
             chatting = true
@@ -419,6 +447,11 @@ private fun Editor(
     onPageUrl: (String) -> Unit = {},
     onKernel: () -> Unit = {},
     onConsole: (ConsoleKind) -> Unit = {},
+    node: NodeWorkspace = NodeWorkspace(),
+    onDirectory: () -> Unit = {},
+    onEntry: (String?) -> Unit = {},
+    onNodeAction: (NodeAction) -> Unit = {},
+    nodeProgress: String? = null,
     piReady: Boolean = true,
     piStorage: PiStorage = PiStorage.Disk,
     onStorage: (PiStorage) -> Unit = {},
@@ -440,7 +473,7 @@ private fun Editor(
     // 执行中仍阻止重复操作，保持入口文字和边框的正常外观。
     val actionColors = ButtonDefaults.textButtonColors().let { it.copy(disabledContentColor = it.contentColor) }
     LaunchedEffect(output, running) {
-        if (example.tab == Example.PiAi && !running && output != null) result.bringIntoView()
+        if ((example.tab == Example.PiAi || example == Example.Node) && !running && output != null) result.bringIntoView()
         if (website && !running && page != null) preview.bringIntoView()
     }
     Surface(Modifier.fillMaxSize()) {
@@ -490,21 +523,7 @@ private fun Editor(
                 }
             }
             if (example == Example.Node) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ConsoleKind.entries.forEach { kind ->
-                        OutlinedButton(
-                            enabled = !running,
-                            colors = ButtonDefaults.outlinedButtonColors().let { it.copy(disabledContentColor = it.contentColor) },
-                            border = ButtonDefaults.outlinedButtonBorder(enabled = true),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                focus.clearFocus()
-                                onConsole(kind)
-                            },
-                        ) { Text(stringResource(kind.title)) }
-                    }
-                    WorkspaceButton(enabled = !running)
-                }
+                NodeProjectTools(node, !running, onConsole, onDirectory, onEntry, onNodeAction)
             }
             if (example.tab == Example.PiAi) {
                 Row(
@@ -533,7 +552,9 @@ private fun Editor(
                     }
                 }
             }
-            Text(stringResource(example.hint), style = type.bodyMedium, color = colors.onSurfaceVariant)
+            if (example != Example.Node) {
+                Text(stringResource(example.hint), style = type.bodyMedium, color = colors.onSurfaceVariant)
+            }
             if (example == Example.Dom) {
                 OutlinedTextField(
                     value = pageUrl,
@@ -547,11 +568,16 @@ private fun Editor(
                     shape = shape,
                 )
             }
-            key(example, website) {
+            val file = example == Example.Node && node.entry != null
+            key(example, website, if (file) node.entry else null) {
                 CodeEditor(
                     state = code,
-                    label = stringResource(if (example == Example.CodeMode) R.string.pi_code_mode else R.string.script),
-                    readOnly = running,
+                    label = stringResource(when {
+                        file -> R.string.node_entry_preview
+                        example == Example.CodeMode -> R.string.pi_code_mode
+                        else -> R.string.script
+                    }),
+                    readOnly = running || file,
                     minLines = if (example == Example.Dom) 4 else 8,
                     maxLines = 13,
                 )
@@ -566,7 +592,7 @@ private fun Editor(
                     Spacer(Modifier.weight(1f))
                 }
                 TextButton(enabled = !running, colors = actionColors, onClick = onReset) {
-                    Text(stringResource(R.string.reset))
+                    Text(stringResource(if (file) R.string.node_editor_back else R.string.reset))
                 }
                 Button(enabled = example.tab != Example.PiAi || piReady, onClick = {
                     focus.clearFocus()
@@ -589,7 +615,7 @@ private fun Editor(
                 SelectionContainer {
                     Text(
                         when {
-                            running -> stringResource(R.string.running)
+                            running -> nodeProgress ?: stringResource(R.string.running)
                             output == null -> stringResource(R.string.empty_output)
                             else -> output
                         },
@@ -692,7 +718,27 @@ private fun EditorPreview() {
 @Composable
 private fun RunningPreview() {
     SampleTheme {
-        Editor("159", Example.Node, running = true)
+        Editor(
+            version = "159",
+            example = Example.Node,
+            running = true,
+            node = NodeWorkspace(File("/storage/emulated/0/Documents")),
+        )
+    }
+}
+
+@Preview
+@Composable
+private fun NodeProjectPreview() {
+    SampleTheme {
+        val project = NodePackage("npm-demo", mapOf("ms" to "2.1.3"), "src/main.ts")
+        Editor(
+            version = "159",
+            example = Example.Node,
+            code = rememberTextFieldState("import ms from 'ms'\n\nconsole.log(ms('2m'))"),
+            node = NodeWorkspace(File("/storage/emulated/0/Documents/npm-demo"), project, project.entry),
+            output = "120000",
+        )
     }
 }
 

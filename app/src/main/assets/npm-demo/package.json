@@ -1,0 +1,8 @@
+{
+  "name": "npm-demo",
+  "private": true,
+  "main": "src/main.ts",
+  "dependencies": {
+    "ms": "2.1.3"
+  }
+}

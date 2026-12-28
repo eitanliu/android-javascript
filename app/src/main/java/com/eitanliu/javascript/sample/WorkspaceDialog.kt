@@ -42,7 +42,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
-fun WorkspaceButton(enabled: Boolean, modifier: Modifier = Modifier) {
+fun WorkspaceButton(enabled: Boolean, modifier: Modifier = Modifier, onSelected: () -> Unit = {}) {
     var open by rememberSaveable { mutableStateOf(false) }
     OutlinedButton(
         onClick = { open = true },
@@ -54,14 +54,15 @@ fun WorkspaceButton(enabled: Boolean, modifier: Modifier = Modifier) {
     ) {
         Text(stringResource(R.string.workspace))
     }
-    if (open) WorkspacePicker { open = false }
+    if (open) WorkspacePicker(onSelected) { open = false }
 }
 
 @Composable
-private fun WorkspacePicker(dismiss: () -> Unit) {
+private fun WorkspacePicker(onSelected: () -> Unit, dismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val current = remember { Workspace.selected(context) }
+    val appRoot = remember { Workspace.appDirectory(context) }
     var folder by rememberSaveable { mutableStateOf<File?>(null) }
     var entries by remember { mutableStateOf(emptyList<File>()) }
     var failed by remember { mutableStateOf(false) }
@@ -95,12 +96,13 @@ private fun WorkspacePicker(dismiss: () -> Unit) {
             failed = true
         }
     }
-    fun choose(file: File) {
+    fun choose(file: File?) {
         if (saving) return
         saving = true
         scope.launch {
             try {
-                Workspace.select(context, file)
+                Workspace.select(context, file ?: Workspace.demo(context))
+                onSelected()
                 dismiss()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -117,10 +119,12 @@ private fun WorkspacePicker(dismiss: () -> Unit) {
         val listing = withContext(Dispatchers.IO) {
             try {
                 val roots = Workspace.roots(context)
+                val inApp = dir.canonicalFile.startsWith(appRoot.canonicalFile)
                 when {
-                    !Workspace.canBrowse(context) -> null
+                    inApp && dir == appRoot && !dir.isDirectory && !dir.mkdirs() -> null
+                    !inApp && !Workspace.canBrowse(context) -> null
                     dir.path == "/" -> roots
-                    roots.none { dir.canonicalFile.startsWith(it.canonicalFile) } -> null
+                    !inApp && roots.none { dir.canonicalFile.startsWith(it.canonicalFile) } -> null
                     else -> dir.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name.lowercase() }
                 }
             } catch (cancelled: CancellationException) {
@@ -137,7 +141,7 @@ private fun WorkspacePicker(dismiss: () -> Unit) {
         val roots = Workspace.roots(context)
         failed = false
         folder = when {
-            dir.path == "/" -> null
+            dir.path == "/" || dir == appRoot -> null
             dir !in roots -> dir.parentFile
             roots.size > 1 -> File("/")
             else -> null
@@ -146,7 +150,8 @@ private fun WorkspacePicker(dismiss: () -> Unit) {
     WorkspaceDialog(
         current, folder, entries, failed, saving,
         onPhone = ::phone,
-        onApp = { choose(Workspace.appDirectory(context)) },
+        onApp = { folder = appRoot },
+        onDemo = { choose(null) },
         onOpen = { folder = it },
         onParent = ::up,
         onSelect = ::choose,
@@ -163,6 +168,7 @@ private fun WorkspaceDialog(
     saving: Boolean,
     onPhone: () -> Unit = {},
     onApp: () -> Unit = {},
+    onDemo: () -> Unit = {},
     onOpen: (File) -> Unit = {},
     onParent: () -> Unit = {},
     onSelect: (File) -> Unit = {},
@@ -185,6 +191,9 @@ private fun WorkspaceDialog(
                     }
                     OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !saving, onClick = onPhone) {
                         Text(stringResource(R.string.workspace_shared))
+                    }
+                    OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !saving, onClick = onDemo) {
+                        Text(stringResource(R.string.node_demo_project))
                     }
                 } else {
                     TextButton(onClick = onParent) { Text(stringResource(R.string.workspace_parent)) }

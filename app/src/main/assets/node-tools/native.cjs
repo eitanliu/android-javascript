@@ -1,6 +1,7 @@
 const { registerHooks } = require('node:module')
 const { pathToFileURL } = require('node:url')
 const options = require('./project.json')
+const project = options.linked ? { preserveSymlinks: true } : {}
 const stdio = pathToFileURL(require.resolve('./stdio.cjs')).href
 const hook = registerHooks({
   resolve(name, context, next) {
@@ -26,7 +27,7 @@ exports.version = driver.version
 exports.workingDirectory = options.root
 exports.configureBuild = apply => { configure = apply }
 exports.build = options => driver.build({
-  absWorkingDir: exports.workingDirectory, legalComments: 'external', ...configure(options), write: false,
+  absWorkingDir: exports.workingDirectory, ...project, legalComments: 'external', ...configure(options), write: false,
 })
 exports.transform = (source, options) => driver.transform(source, { legalComments: 'external', ...options })
 exports.stop = driver.stop

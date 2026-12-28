@@ -11,6 +11,7 @@ import com.eitanliu.javascript.FileAccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
 
 /** 使用工作目录的示例共用所选路径。打开时重新检查真实路径和授权，失效时由用户重新选择。 */
 object Workspace {
@@ -33,9 +34,10 @@ object Workspace {
 
     private fun checked(context: Context, folder: File): File {
         val dir = folder.canonicalFile
-        if (dir == appDirectory(context).canonicalFile) {
+        val app = appDirectory(context).canonicalFile
+        if (dir == app) {
             check(dir.isDirectory || dir.mkdirs()) { context.getString(R.string.workspace_unavailable) }
-        } else {
+        } else if (!dir.startsWith(app)) {
             check(canBrowse(context) && roots(context).any { dir.startsWith(it.canonicalFile) }) {
                 context.getString(R.string.workspace_unavailable)
             }
@@ -51,6 +53,28 @@ object Workspace {
     }
 
     suspend fun directory(context: Context) = withContext(Dispatchers.IO) { checked(context, selected(context)) }
+
+    /** 第一次选择时创建真实项目。再次打开保留用户对清单和源码的修改。 */
+    suspend fun demo(context: Context): File = withContext(Dispatchers.IO) {
+        val root = checked(context, appDirectory(context))
+        val project = root.projectFile("npm-demo")
+        if (!project.exists()) {
+            val stage = Files.createTempDirectory(root.toPath(), ".demo-").toFile()
+            try {
+                for (name in listOf("package.json", "src/main.ts")) {
+                    val file = stage.resolve(name)
+                    file.parentFile?.mkdirs()
+                    context.assets.open("npm-demo/$name").use { input ->
+                        file.outputStream().use { input.copyTo(it) }
+                    }
+                }
+                check(stage.renameTo(project))
+            } finally {
+                stage.deleteRecursively()
+            }
+        }
+        checked(context, project)
+    }
 
     suspend fun access(context: Context) = FileAccess(directory(context), writable = true, exposeRealPaths = true)
 }

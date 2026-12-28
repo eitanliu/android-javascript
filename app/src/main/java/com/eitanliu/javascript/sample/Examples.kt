@@ -5,7 +5,6 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.eitanliu.javascript.JavaScriptRuntime
-import com.eitanliu.javascript.NodeProject
 import com.eitanliu.javascript.NodeStorage
 import com.eitanliu.javascript.SessionOptions
 import com.eitanliu.javascript.webview.PageEngine
@@ -195,10 +194,7 @@ suspend fun runExample(
     val directory = storage.resolve(example.name)
     val options = when (example) {
         Example.Sandbox -> SessionOptions(functions = mapOf("echo" to { args -> args.first() }))
-        Example.Node -> SessionOptions(
-            modules = NodeProject.load(context.assets, "node-demo"),
-            fileAccess = Workspace.access(context),
-        )
+        Example.Node -> return NodeRunner(context).run(Workspace.directory(context), code = code)
         Example.PiAi -> SessionOptions(modules = piModules(context), fileAccess = Workspace.access(context))
         Example.PiDurable -> SessionOptions(
             modules = piModules(context),

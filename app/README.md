@@ -17,12 +17,16 @@
 
 在「Node.js → 工作目录」选择应用私有目录或手机共享目录。默认使用应用私有目录。编辑器、REPL、终端、Pi AI 模型查询脚本和 Pi Roam 使用同一批文件。编辑器和 REPL 的 `/`、Roam 的 `/home` 对应选定目录，终端从真实路径启动。
 
+- **npm 安装** 选择包含 `package.json` 的项目根目录，安装 `dependencies` 和 `devDependencies` 到项目的 `node_modules`。优先使用 `package-lock.json` 中匹配的锁定版本，复用已有的兼容包，保留无关文件。仅从官方 npm 源下载，不执行安装脚本。
+- **esbuild 编译运行** 可选项目入口或编辑器代码。文件只读预览，切回编辑器时保留草稿。产物直接交给系统引擎执行，不覆盖项目文件。普通「运行」跳过编译。ARM64 优先使用随应用提供的编译器，其他架构首次编译时下载 WASM 版。
 - **REPL** 使用 `node:repl` 的 `useGlobal` 模式。先输入 `let n = 6`，再输入 `n * 7` 得到 `42`。支持多行输入、历史、`_`、`.help` 和 `.exit`。`.clear` 重建会话并保留工作文件。
 - **终端** 使用真实 PTY 启动 `/system/bin/sh`。用 `tty`、`pwd` 和 `id` 可查看终端、工作目录和身份。支持按行交互、Ctrl+C 和 Ctrl+D，旋转保留会话，返回或重启时关闭会话。
 
+没有现成项目时，选择「工作目录 → npm 示例项目」，依次点击「npm 安装」和「esbuild 编译运行」。示例从 `src/main.ts` 调用 `ms` 包，输出 `2m = 120000 ms`。
+
 要验证两个入口共享文件，可以在终端运行 `echo hello > note.txt`，再在 REPL 输入 `await require('node:fs/promises').readFile('note.txt', 'utf8')`。请先确认工作目录中没有要保留的同名文件。
 
-Android 11 起，选择手机共享目录需要为示例应用开启[所有文件访问权限](https://developer.android.com/training/data-storage/manage-all-files)，旧系统按需申请存储权限。授权失效时请重新选择。普通 Node.js 文件操作受会话目录约束，终端命令具有应用的全部权限，可访问工作目录之外的应用私有文件。
+Android 11 起，选择手机共享目录需要为示例应用开启[所有文件访问权限](https://developer.android.com/training/data-storage/manage-all-files)，旧系统按需申请存储权限。授权失效时请重新选择。普通 Node.js 文件操作受会话目录约束，终端命令和原生编译器以应用身份运行，可访问工作目录之外的应用私有文件。请选择可信项目。
 
 ## 页面与内核
 
