@@ -6,6 +6,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.NetworkAccess
 import com.eitanliu.javascript.SessionOptions
+import com.eitanliu.javascript.sample.pi.PiConnection
+import com.eitanliu.javascript.sample.pi.piImporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking

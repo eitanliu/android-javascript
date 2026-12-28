@@ -2,6 +2,13 @@ package com.eitanliu.javascript.sample
 
 import androidx.test.platform.app.InstrumentationRegistry
 import com.eitanliu.javascript.NodeStorage
+import com.eitanliu.javascript.sample.pi.PiChatViewModel
+import com.eitanliu.javascript.sample.pi.PiConnection
+import com.eitanliu.javascript.sample.pi.PiProtocol
+import com.eitanliu.javascript.sample.pi.PiSettings
+import com.eitanliu.javascript.sample.pi.PiStorage
+import com.eitanliu.javascript.sample.pi.roam.RoamServer
+import com.eitanliu.javascript.sample.workspace.Workspace
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive

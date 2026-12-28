@@ -8,6 +8,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.NodeProject
 import com.eitanliu.javascript.SessionOptions
+import com.eitanliu.javascript.sample.node.Esbuild
+import com.eitanliu.javascript.sample.node.NpmRegistry
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json

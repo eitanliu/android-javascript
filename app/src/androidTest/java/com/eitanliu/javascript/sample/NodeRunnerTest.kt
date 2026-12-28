@@ -4,6 +4,13 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
 import androidx.test.platform.app.InstrumentationRegistry
+import com.eitanliu.javascript.sample.editor.Example
+import com.eitanliu.javascript.sample.node.Esbuild
+import com.eitanliu.javascript.sample.node.NodePackage
+import com.eitanliu.javascript.sample.node.NodeRunner
+import com.eitanliu.javascript.sample.node.NpmResult
+import com.eitanliu.javascript.sample.node.ProjectInstaller
+import com.eitanliu.javascript.sample.workspace.Workspace
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay

@@ -6,6 +6,7 @@ import android.webkit.WebView
 import androidx.core.view.descendants
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
+import com.eitanliu.javascript.sample.pi.roam.RoamViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking

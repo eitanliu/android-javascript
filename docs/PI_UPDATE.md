@@ -10,11 +10,11 @@
 
 ## 下载与编译
 
-[安装器](../app/src/main/java/com/eitanliu/javascript/sample/NpmRegistry.kt)使用 npm semver 解析常规依赖和必要的对等依赖，优先复用随应用提供的锁文件。包只从官方 npm 下载。解包前校验发布清单提供的完整性摘要，不执行依赖的安装脚本。此流程不安装可选原生扩展，不处理 Git 仓库、本地链接或私有仓库。
+[安装器](../app/src/main/java/com/eitanliu/javascript/sample/node/NpmRegistry.kt)使用 npm semver 解析常规依赖和必要的对等依赖，优先复用随应用提供的锁文件。包只从官方 npm 下载。解包前校验发布清单提供的完整性摘要，不执行依赖的安装脚本。此流程不安装可选原生扩展，不处理 Git 仓库、本地链接或私有仓库。
 
 原生程序由[构建脚本](../js/examples/esbuild/prepare.mjs)打包，依次核对锁文件中的 npm 压缩包摘要和同版 esbuild 发布的可执行文件摘要。应用只允许该编译会话启动安装目录内的同版 esbuild 服务，关闭会话时回收进程。原生程序具有应用权限，构建时只能使用可信的入口和插件。
 
-[Pi 编译流程](../app/src/main/java/com/eitanliu/javascript/sample/PiCompiler.kt)将入口文件、npm 模块、Worker、插件和网页分开保存。编译插件时调用下载版本的 Chord 构建接口，CSS 模块的临时类名表在交给独立脚本环境前转为普通对象。每个编译阶段结束后关闭编译会话。启动检查使用独立的临时目录。
+[Pi 编译流程](../app/src/main/java/com/eitanliu/javascript/sample/pi/update/PiCompiler.kt)将入口文件、npm 模块、Worker、插件和网页分开保存。编译插件时调用下载版本的 Chord 构建接口，CSS 模块的临时类名表在交给独立脚本环境前转为普通对象。每个编译阶段结束后关闭编译会话。启动检查使用独立的临时目录。
 
 | 数据 | 应用内位置 |
 | --- | --- |
@@ -25,7 +25,7 @@
 
 ## 给其他示例使用
 
-[Esbuild](../app/src/main/java/com/eitanliu/javascript/sample/Esbuild.kt) 和 npm 安装器可以单独使用。下例在已有 `src/main.ts` 且尚未安装依赖的应用私有目录中打包 TypeScript 项目。安装失败时不交付半成品，编译失败会向调用方报告异常。
+[Esbuild](../app/src/main/java/com/eitanliu/javascript/sample/node/Esbuild.kt) 和 npm 安装器可以单独使用。下例在已有 `src/main.ts` 且尚未安装依赖的应用私有目录中打包 TypeScript 项目。安装失败时不交付半成品，编译失败会向调用方报告异常。
 
 ```kotlin
 val registry = NpmRegistry(context)

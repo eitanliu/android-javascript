@@ -5,6 +5,13 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.eitanliu.javascript.JavaScriptRuntime
 import com.eitanliu.javascript.NodeStorage
 import com.eitanliu.javascript.SessionOptions
+import com.eitanliu.javascript.sample.pi.PiConnection
+import com.eitanliu.javascript.sample.pi.PiLine
+import com.eitanliu.javascript.sample.pi.PiProtocol
+import com.eitanliu.javascript.sample.pi.PiSettings
+import com.eitanliu.javascript.sample.pi.roam.RoamServer
+import com.eitanliu.javascript.sample.pi.update.PiRelease
+import com.eitanliu.javascript.sample.pi.update.PiVersions
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray

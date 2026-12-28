@@ -1,6 +1,9 @@
 package com.eitanliu.javascript.sample
 
 import androidx.test.platform.app.InstrumentationRegistry
+import com.eitanliu.javascript.sample.node.NodePackage
+import com.eitanliu.javascript.sample.node.NpmResult
+import com.eitanliu.javascript.sample.node.ProjectInstaller
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.After

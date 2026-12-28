@@ -1,6 +1,6 @@
 # Android JavaScript 示例应用
 
-在 Android Studio 中运行 `app`，或在[仓库根目录](../README.md)执行 `./gradlew :app:assembleDebug`，将 `app/build/outputs/apk/debug/app-debug.apk` 安装到设备。内置示例的代码和 Kotlin 调用入口见 [Examples.kt](src/main/java/com/eitanliu/javascript/sample/Examples.kt)。
+在 Android Studio 中运行 `app`，或在[仓库根目录](../README.md)执行 `./gradlew :app:assembleDebug`，将 `app/build/outputs/apk/debug/app-debug.apk` 安装到设备。通过[示例索引](src/main/java/com/eitanliu/javascript/sample/editor/Example.kt)可定位各示例的脚本和 Kotlin 调用入口。
 
 ## 先试离线示例
 

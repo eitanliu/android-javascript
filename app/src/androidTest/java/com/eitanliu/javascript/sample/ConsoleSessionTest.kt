@@ -1,6 +1,11 @@
 package com.eitanliu.javascript.sample
 
 import androidx.test.platform.app.InstrumentationRegistry
+import com.eitanliu.javascript.sample.console.ConsoleKind
+import com.eitanliu.javascript.sample.console.ConsoleSession
+import com.eitanliu.javascript.sample.editor.Example
+import com.eitanliu.javascript.sample.editor.runExample
+import com.eitanliu.javascript.sample.workspace.Workspace
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking

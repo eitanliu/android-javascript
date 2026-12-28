@@ -3,6 +3,12 @@ package com.eitanliu.javascript.sample
 import android.content.Context
 import androidx.core.content.edit
 import androidx.test.platform.app.InstrumentationRegistry
+import com.eitanliu.javascript.sample.pi.PiChatViewModel
+import com.eitanliu.javascript.sample.pi.PiConnection
+import com.eitanliu.javascript.sample.pi.PiFailure
+import com.eitanliu.javascript.sample.pi.PiProtocol
+import com.eitanliu.javascript.sample.pi.PiSettings
+import com.eitanliu.javascript.sample.pi.PiStorage
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray

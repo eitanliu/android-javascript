@@ -12,6 +12,12 @@ import com.eitanliu.javascript.NodeProject
 import com.eitanliu.javascript.NodeStorage
 import com.eitanliu.javascript.SessionOptions
 import com.eitanliu.javascript.SocketAccess
+import com.eitanliu.javascript.sample.pi.piModules
+import com.eitanliu.javascript.sample.pi.PiConnection
+import com.eitanliu.javascript.sample.pi.PiSettings
+import com.eitanliu.javascript.sample.pi.piImporter
+import com.eitanliu.javascript.sample.pi.roam.RoamServer
+import com.eitanliu.javascript.sample.workspace.Workspace
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json

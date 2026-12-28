@@ -10,6 +10,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
+import com.eitanliu.javascript.sample.component.CodeEditor
+import com.eitanliu.javascript.sample.component.resetCode
 import com.eitanliu.javascript.sample.theme.SampleTheme
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
