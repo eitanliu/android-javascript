@@ -2,8 +2,8 @@ package com.eitanliu.javascript.sample
 
 import android.app.Instrumentation
 import android.jsruntime.JavaScriptRuntime
-import android.jsruntime.NetworkAccess
 import android.jsruntime.SessionOptions
+import android.jsruntime.net.http.NetworkAccess
 import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
 import com.eitanliu.javascript.sample.pi.PiConnection

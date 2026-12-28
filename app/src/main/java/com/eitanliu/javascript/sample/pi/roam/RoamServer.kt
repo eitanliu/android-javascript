@@ -1,17 +1,17 @@
 package com.eitanliu.javascript.sample.pi.roam
 
 import android.content.Context
-import android.jsruntime.FileAccess
 import android.jsruntime.JavaScriptRuntime
 import android.jsruntime.JavaScriptSession
-import android.jsruntime.ListenEndpoint
-import android.jsruntime.NetworkAccess
-import android.jsruntime.NodeCommands
-import android.jsruntime.NodeStorage
-import android.jsruntime.ProcessAccess
-import android.jsruntime.ScriptCommand
 import android.jsruntime.SessionOptions
-import android.jsruntime.SocketAccess
+import android.jsruntime.net.ListenEndpoint
+import android.jsruntime.net.SocketAccess
+import android.jsruntime.net.http.NetworkAccess
+import android.jsruntime.process.NodeCommands
+import android.jsruntime.process.ProcessAccess
+import android.jsruntime.process.ScriptCommand
+import android.jsruntime.storage.FileAccess
+import android.jsruntime.storage.NodeStorage
 import com.eitanliu.javascript.sample.pi.PiSettings
 import com.eitanliu.javascript.sample.pi.update.PiRelease
 import com.eitanliu.javascript.sample.pi.update.PiVersions

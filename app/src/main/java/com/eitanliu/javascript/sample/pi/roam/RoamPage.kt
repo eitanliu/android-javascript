@@ -1,8 +1,8 @@
 package com.eitanliu.javascript.sample.pi.roam
 
 import android.app.Application
-import android.jsruntime.NodeStorage
 import android.jsruntime.SandboxConnectionException
+import android.jsruntime.storage.NodeStorage
 import android.jsruntime.webview.WebPage
 import android.view.ViewGroup.LayoutParams
 import android.webkit.WebView

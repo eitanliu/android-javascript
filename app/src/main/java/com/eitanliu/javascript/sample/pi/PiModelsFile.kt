@@ -1,6 +1,6 @@
 package com.eitanliu.javascript.sample.pi
 
-import android.jsruntime.FileAccess
+import android.jsruntime.storage.FileAccess
 import android.util.AtomicFile
 import com.eitanliu.javascript.sample.R
 import kotlinx.serialization.json.Json

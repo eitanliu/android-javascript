@@ -78,7 +78,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w android.jsruntime.webview.test/a
 | `typeof https.createServer` | `'function'` | 在受信任的本地 TLS 连接上验证分块 POST、请求路径、响应头和二进制数据 |
 | `url.resolve('https://example.com/a', '/b')` | `https://example.com/b` | 返回普通字符串。原断言要求 URL 前多一个双引号，保留现有行为 |
 
-[原生对照](../js/test/server.test.cjs) 和 [共享断言](../js/test/contracts/serverApi.js) 检查模块入口、类型和对象行为。[服务端仪器测试](../runtime/src/androidTest/java/android/jsruntime/ServerTest.kt) 在回环地址上建立实际连接，临时证书仅在测试进程中生成。未开放非回环监听。
+[原生对照](../js/test/server.test.cjs) 和 [共享断言](../js/test/contracts/serverApi.js) 检查模块入口、类型和对象行为。[服务端仪器测试](../runtime/src/androidTest/java/android/jsruntime/net/ServerTest.kt) 在回环地址上建立实际连接，临时证书仅在测试进程中生成。未开放非回环监听。
 
 本次干净构建通过 Debug、Release 和 check。常规测试通过 33 个脚本用例、36 个运行库仪器用例和 5 个页面仪器用例。WebView 仍保留启用 JavaScript 的 Lint 提示。
 
@@ -244,7 +244,7 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 | [请求与响应](../js/test/contracts/parity-fetch-types.js) | 静态 Response 构造、请求克隆、DOMException、无效地址与只读响应头。另对照端口拒绝、响应头前断开、正文长度不足和主动取消的[错误层级](../js/test/audit/fetch-failures.cjs) |
 | [接收正文](../js/test/audit/http-stream.cjs) | HTTP、HTTPS 各以默认和显式套接字验证正常结束、截断、销毁与取消，共 16 组。对端收到首段回执后才继续发送，结束时校验重复尾部字段 |
 | [发送正文](../js/test/audit/http-upload.cjs) | Web 流、异步迭代器、分次 write、显式连接、提前发头、已知长度和取消共 7 种模式。原生 HTTP 回环和 Android 的 HTTP、HTTPS 分别验证。第二段只有在对端读取首段后才产生 |
-| [握手](../runtime/src/androidTest/java/android/jsruntime/HttpsHandshakeTest.kt) | 默认不重试。宿主显式开启后，首次握手被中断时可在发送头部前重连。证书不受信、主机名不符和发送 POST 后中断都不重放。验证在主线程关闭会话时释放空闲连接 |
+| [握手](../runtime/src/androidTest/java/android/jsruntime/net/http/HttpsHandshakeTest.kt) | 默认不重试。宿主显式开启后，首次握手被中断时可在发送头部前重连。证书不受信、主机名不符和发送 POST 后中断都不重放。验证在主线程关闭会话时释放空闲连接 |
 | [独立客户端](../app/src/androidTest/assets/node-client.cjs) | 示例测试包单独执行 1 项。默认回环对照与显式选择的真实验证均通过。原生和 Android 两端均以 https.get 和 fetch 读取真实模型列表，各自两次请求返回 200，38 个标识一致 |
 | [在线示例](PI_AI.md) | 同一真实模型完成多轮流式对话、乘法调用、结果回传和最终文字回复。发布版另用回环服务验证手动配置、获取模型、401、切换服务、旋转和恢复。主动停止后服务端观察到连接关闭，下一轮不带已取消的内容 |
 | [设置脚本](AI本地代理配置.md) | 5 项脚本测试通过。实测查询模型、调试导入、设备验证、无缺省模型时保留选择界面及拒绝向发布版导入 |
@@ -288,7 +288,7 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 | 检查 | 结果 |
 | --- | --- |
 | [图像协议](PI_AI.md) | 原生端、系统引擎的授权目录和内存卷各发出 26 次请求。三种对话协议各验证双图输入、工具成功与失败时的图片回传。三种生图协议各验证纯文本、双参考图、无效结果、429 和预先取消。另验图片分类、生成中断、下载、大图和动态 PNG |
-| [设备解码](../runtime/src/androidTest/java/android/jsruntime/PiImageTest.kt) | 每种模式核对六张小图、下载文件和 1,180,403 字节 PNG 的原始字节。服务端动态编码 384×216 PNG，Android 解码后与原生参考图逐像素一致。内存卷模式未向宿主目录写入结果 |
+| [设备解码](../runtime/src/androidTest/java/android/jsruntime/pi/PiImageTest.kt) | 每种模式核对六张小图、下载文件和 1,180,403 字节 PNG 的原始字节。服务端动态编码 384×216 PNG，Android 解码后与原生参考图逐像素一致。内存卷模式未向宿主目录写入结果 |
 | [写入语义](../js/test/host-contracts/parity-stream-write.js) | Web 流、Node 流、迭代器、DataView 和多字节视图均按字节保存。下一块输入可观察到前一块已经写入。覆盖追加、文件偏移、刷新、预先取消、部分写入后取消、源错误和句柄归属 |
 | [二进制](../js/test/contracts/parity-buffer.js)与[响应类型](../js/test/contracts/parity-fetch.js) | 验证含空白或多余填充的 Base64 和 Base64URL 长度、无效输入，以及图片 MIME 参数、引号内逗号和多个 Content-Type 的选择 |
 | 回归 | 本机隔离测试 185 项、原生 Node.js 103 项、示例 23 项、配置脚本 5 项通过。设备运行库 265 项、WebView 5 项、独立客户端 1 项通过。另验双向 TLS 握手 26 次，设备公开 API 与剩余接口复核表未变 |
@@ -301,8 +301,8 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 | 检查 | 结果 |
 | --- | --- |
 | [项目资源](../js/test/module-data.test.cjs) | 路径解析和普通工具运行不读取 WASM，内置加载器在同一会话只读一次。核对并发读取、同步调用、取消、失败重试、内存卷覆盖和导入后的换链拒绝 |
-| [独立会话](../runtime/src/androidTest/java/android/jsruntime/WorkerTest.kt) | 验证文件及字符串入口、父子双向传输、异常、退出码、计算中终止和父级关闭。子任务不能使用父级宿主函数或授权目录。共享内存和已编译引擎对象不能跨 AndroidX 端口传递 |
-| [内置沙箱](../runtime/src/androidTest/java/android/jsruntime/PiDurableTest.kt) | 原生默认 Worker、内联和独立沙箱通过。Android 内联和独立沙箱通过，默认 Worker 在传输编译对象时报错。并行乘法返回 42 与 72。固定时钟、种子和逆序交付的结果与原生一致 |
+| [独立会话](../runtime/src/androidTest/java/android/jsruntime/worker/WorkerTest.kt) | 验证文件及字符串入口、父子双向传输、异常、退出码、计算中终止和父级关闭。子任务不能使用父级宿主函数或授权目录。共享内存和已编译引擎对象不能跨 AndroidX 端口传递 |
+| [内置沙箱](../runtime/src/androidTest/java/android/jsruntime/pi/PiDurableTest.kt) | 原生默认 Worker、内联和独立沙箱通过。Android 内联和独立沙箱通过，默认 Worker 在传输编译对象时报错。并行乘法返回 42 与 72。固定时钟、种子和逆序交付的结果与原生一致 |
 | 挂起恢复 | 原生四个进程、Android 四次磁盘会话以及单会话内存卷分别验证。原生日志在设备恢复得到 43，设备日志在原生恢复得到 47，下一轮均为 84。没有重做已完成的乘法，重复提交未增加模型调用 |
 | [协议对照](../js/examples/pi-ai/test/durable-exchange.mjs) | 三种协议的首段回执、历史恢复、嵌套工具、结果回传和精确用量一致。验证慢回调、取消、401 和免密请求。另在原生和设备上以相同配置实测 Responses 和 Anthropic Messages，均返回 1702 |
 | 示例与配置 | 在 720 × 1280 屏幕核对示例切换、结果滚入视野、Durable 对话和 Code Mode 工具执行。设置脚本从首页和普通对话进入 Durable 设置，设备查询、选择并核对指定模型，管道已移除 |
@@ -327,7 +327,7 @@ npm --prefix js run audit:node -- "$ANDROID_SERIAL"
 
 Android API 35 arm64 完整模拟器使用系统 WebView 159.0.8154.107。运行库相关测试 121 项、应用测试 22 项通过。项目 `check` 和 Debug、Release 构建通过，通用脚本 461 项、Pi 专项 220 项、设置脚本 10 项通过。Roam 离线服务另在 Node.js 24.24.0 和 26.15.1 通过。
 
-- [存储验证](../runtime/src/androidTest/java/android/jsruntime/NodeStorageTest.kt)对照同一段脚本在两种存储中的文件、SQLite、工作目录和子进程授权。校验旧版本冲突、改名顺序、项目资源按需读取和子进程启动前完成写入。
+- [存储验证](../runtime/src/androidTest/java/android/jsruntime/storage/NodeStorageTest.kt)对照同一段脚本在两种存储中的文件、SQLite、工作目录和子进程授权。校验旧版本冲突、改名顺序、项目资源按需读取和子进程启动前完成写入。
 - [网络诊断](../js/test/audit/fetch-diagnostics.cjs)等待发送和首个响应块的回执，再发后续数据。另测流式上传、取消、尾字段，以及读取完整请求后对端提前断开时的 HTTP 响应关闭。未调整 16 MiB 的测试堆大小，已能在小堆上完成初始化和异常终止报告。
 - [真实 Roam 对照](PI_ROAM.md)两种协议均使用 `deepseek-flash`。两端经官方 Worker 接收中间文本，核对一次文件读取和回传。删除文件后用原编号续聊，磁盘模式跨进程，内存模式在同一进程重建服务。
 - [配置同步](../app/src/androidTest/java/com/eitanliu/javascript/sample/PiModelsFileTest.kt)覆盖旧偏好补写、协议切换、免密、清除、保留其他提供商和拒绝覆盖无效内容。真实续聊的第二个 Android 进程不再导入密钥。
@@ -337,7 +337,7 @@ Android API 35 arm64 完整模拟器使用系统 WebView 159.0.8154.107。运行
 API 35 arm64 完整模拟器使用系统 WebView 159.0.8154.107。应用测试 16 项、运行库相关测试 76 项和选取的兼容契约 6 项通过。项目 `check`、Debug 和 Release 构建通过。通用脚本 450 项、Pi 专项 220 项和设置脚本 10 项通过，Roam 在 Node.js 24.24.0 与 26.15.1 分别通过对照。
 
 - [Pi 示例](../app/src/androidTest/java/com/eitanliu/javascript/sample/PiExampleTest.kt)覆盖私有偏好恢复、切换连接与清除、普通和 Durable 对话隔离、五个脚本草稿、Code Mode 存储以及 JSONL 和 SQLite 任务恢复。展示脚本在结果提交后失败，再次执行会读取原结果。
-- [SQLite](../runtime/src/androidTest/java/android/jsruntime/SqliteTest.kt)验证不同授权目录的同名文件、独立句柄、后台提交和跨会话只读打开。外部写入使旧快照失效时报告冲突，其他挂载仍能继续使用。
+- [SQLite](../runtime/src/androidTest/java/android/jsruntime/storage/SqliteTest.kt)验证不同授权目录的同名文件、独立句柄、后台提交和跨会话只读打开。外部写入使旧快照失效时报告冲突，其他挂载仍能继续使用。
 - [真实对话](PI_AI.md)在回复完成后强制停止应用并重启。普通对话恢复消息，Durable 根据前一轮记录回复 `1702`，没有再次调用工具。[Roam](PI_ROAM.md) 保留网页偏好及返回 `42` 的会话，重新打开时可从侧栏选择。清除连接后核对偏好中无密钥。
 - REPL 依次显示控制台输出、标准输出、错误输出和表达式结果。Debug、Release 及两个测试 APK 和三个发布 AAR 均未检出项目配置的地址或密钥。发布 AAR 不含 Pi 示例目录。
 
@@ -379,7 +379,7 @@ Node.js 24.24.0 与 API 35 arm64 系统 JavaScriptEngine 使用同版 npm 包。
 | --- | --- |
 | 上游用例 | 8 个文件共 223 项，原生通过 221 项，Android 通过 218 项，两端均无失败。原先失败的 13 项在测试宿主明确授权后全部通过，其他 210 项状态不变。两端各跳过 2 项 Windows 用例，Android 另有 3 项需要 V8 强制回收 |
 | 回调 | [已登记的回调](../js/test/host-contracts/parity-deferred-callbacks.js)验证接收者、实参、属性读取次数、异常和副作用。跨模块与跨次执行均按等待点选择实现，28 层队列每层只读取一次。两个清理钩子使用上游原始同步写法 |
-| 权限 | [子进程检查](../runtime/src/androidTest/java/android/jsruntime/ChildProcessTest.kt)验证授权参数、额外参数拒绝、独立模块和环境、150000 字节二进制往返、忙循环超时和脚本退出。子进程自报的系统 PID 只在显式授权的所属会话中有效，退出后撤销 |
+| 权限 | [子进程检查](../runtime/src/androidTest/java/android/jsruntime/process/ChildProcessTest.kt)验证授权参数、额外参数拒绝、独立模块和环境、150000 字节二进制往返、忙循环超时和脚本退出。子进程自报的系统 PID 只在显式授权的所属会话中有效，退出后撤销 |
 | 管道 | 有缓冲数据时恢复输出，两端各 16 次均先触发 resume，再收到数据，最后执行定时器。上游慢写入场景修正后连续 12 次通过 |
 | 构建与回归 | 原生与本机隔离环境的 18 项检查通过，设备 43 项通过。运行库 Release、测试 APK、示例 Debug 和示例测试调用方编译通过，运行库 Lint 无问题 |
 

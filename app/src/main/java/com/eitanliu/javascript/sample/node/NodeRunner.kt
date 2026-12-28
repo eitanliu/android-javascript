@@ -1,11 +1,11 @@
 package com.eitanliu.javascript.sample.node
 
 import android.content.Context
-import android.jsruntime.FileAccess
 import android.jsruntime.JavaScriptExitException
 import android.jsruntime.JavaScriptRuntime
 import android.jsruntime.NodeProject
 import android.jsruntime.SessionOptions
+import android.jsruntime.storage.FileAccess
 import com.eitanliu.javascript.sample.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

@@ -74,7 +74,7 @@
 
 ## 官方一致性检查
 
-[存储及执行环境](../js/examples/pi-ai/test/conformance.mjs)直接调用 npm 包的测试入口。每项使用独立的临时目录，Android 使用[系统引擎仪器测试](../runtime/src/androidTest/java/android/jsruntime/PiDocumentTest.kt)。
+[存储及执行环境](../js/examples/pi-ai/test/conformance.mjs)直接调用 npm 包的测试入口。每项使用独立的临时目录，Android 使用[系统引擎仪器测试](../runtime/src/androidTest/java/android/jsruntime/pi/PiDocumentTest.kt)。
 
 | 测试 | 原生 Node.js | Android | 重点 |
 | --- | --- | --- | --- |
@@ -87,7 +87,7 @@
 
 ## 进程中断
 
-[原生进程](../js/examples/pi-ai/test/interruption.test.mjs)和[Android 独立测试进程](../runtime/src/androidTest/java/android/jsruntime/DurableInterruptionTest.kt)各自对 SQLite 和 JSONL 执行同一份[中断脚本](../js/examples/pi-ai/test/interruption.mjs)。第一个进程在工具挂起后被终止，第二个进程提交下一次工具结果，在恢复脚本执行时被终止。两次都没有关闭 Harness。第三个进程只读取存储，三阶段实际执行的标签依次只有 one、two、three，最终结果包含三个标签。挂起时的重启计数为 0，重放中断后为 1。
+[原生进程](../js/examples/pi-ai/test/interruption.test.mjs)和[Android 独立测试进程](../runtime/src/androidTest/java/android/jsruntime/pi/DurableInterruptionTest.kt)各自对 SQLite 和 JSONL 执行同一份[中断脚本](../js/examples/pi-ai/test/interruption.mjs)。第一个进程在工具挂起后被终止，第二个进程提交下一次工具结果，在恢复脚本执行时被终止。两次都没有关闭 Harness。第三个进程只读取存储，三阶段实际执行的标签依次只有 one、two、three，最终结果包含三个标签。挂起时的重启计数为 0，重放中断后为 1。
 
 2026-12-27 双向复测 JSONL 和 SQLite。Android 读取原生端写出的任务，原生端也能接续 Android 挂起的任务。恢复时把 5 加到已有结果 42 上得到 47，后续任务得到 84，已完成的乘法没有重跑。
 
@@ -172,13 +172,13 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 
 ### 1.12.0 执行环境与结构化输出
 
-测试宿主在 `env-node` 会话内设置设备实际可用的 `PATH=/system/bin`，允许上游保存并还原环境。结构化输出测试单独授权固定的文件读取命令。后台输出用例用 Android 系统 sh 循环写入管道，代替桌面 `node -e` 定时输出。实际 Shell 退出码为 3，超时前已退出，后台进程由 `process.kill(-pid, "SIGKILL")` 终止。单独的[子进程测试](../runtime/src/androidTest/java/android/jsruntime/ChildProcessTest.kt)核对了 `exit`、`close` 和编号失效顺序。普通应用会话未继承测试授权。
+测试宿主在 `env-node` 会话内设置设备实际可用的 `PATH=/system/bin`，允许上游保存并还原环境。结构化输出测试单独授权固定的文件读取命令。后台输出用例用 Android 系统 sh 循环写入管道，代替桌面 `node -e` 定时输出。实际 Shell 退出码为 3，超时前已退出，后台进程由 `process.kill(-pid, "SIGKILL")` 终止。单独的[子进程测试](../runtime/src/androidTest/java/android/jsruntime/process/ChildProcessTest.kt)核对了 `exit`、`close` 和编号失效顺序。普通应用会话未继承测试授权。
 
 ### 1.11.0 回调和命令授权复测
 
 8 个文件共 223 项，原生通过 221 项，Android 通过 218 项，两端均无失败。Android 另有 3 项图像实例回收断言无法观测，两端各跳过 2 项 Windows 用例。逐项核对首轮记录，以下 13 项 Android 用例转为通过，其余 210 项状态未变。文件读取器和目录刷新使用真实的命名管道验证了非阻塞行为。
 
-[测试宿主](../runtime/src/androidTest/java/android/jsruntime/DocumentCommands.kt)只放行这些测试的本地命令。设备没有桌面 Node CLI 或 Bash。上游在非 Windows 平台生成的转发脚本经核对后交由系统 sh 运行，测试参数选择、输入传输和中止。脚本命令使用独立的系统 JavaScriptEngine 会话，最后三项保留原始同步回调，由等待结果的调度器选择可等待实现。此处未验证 Windows 内核、真实 WSL 或桌面 Node 进程。示例应用不启用这些授权。权限和调度条件见[模块说明](NODE_MODULES.md)。
+[测试宿主](../runtime/src/androidTest/java/android/jsruntime/pi/DocumentCommands.kt)只放行这些测试的本地命令。设备没有桌面 Node CLI 或 Bash。上游在非 Windows 平台生成的转发脚本经核对后交由系统 sh 运行，测试参数选择、输入传输和中止。脚本命令使用独立的系统 JavaScriptEngine 会话，最后三项保留原始同步回调，由等待结果的调度器选择可等待实现。此处未验证 Windows 内核、真实 WSL 或桌面 Node 进程。示例应用不启用这些授权。权限和调度条件见[模块说明](NODE_MODULES.md)。
 
 | 上游用例 | 两端实测 |
 | --- | --- |
@@ -196,7 +196,7 @@ Android 测试等待每阶段脚本结果交付，再由非导出的测试服务
 | images-pi-images 空闲计时器不推迟退出 | `spawnSync` 返回 image/gif 和退出码 0，一小时空闲计时器未阻止命令在 10 秒内结束 |
 | tools-images 在 128 MiB 堆内编码 3 MiB 图片 | `spawnSync` 启动受堆参数约束的脚本，3147295 字节的编码与 Buffer 一致，退出码 0 |
 
-双端按上游平台条件跳过两项。其一为 `env-node` 在 Windows 上等待持有标准流的独立后代进程，其二为 `tools` 通过真实 PowerShell 输出 UTF-8。以上补测见[执行环境脚本](../js/examples/pi-ai/test/environment.mjs)和[设备断言](../runtime/src/androidTest/java/android/jsruntime/PiDocumentTest.kt)。
+双端按上游平台条件跳过两项。其一为 `env-node` 在 Windows 上等待持有标准流的独立后代进程，其二为 `tools` 通过真实 PowerShell 输出 UTF-8。以上补测见[执行环境脚本](../js/examples/pi-ai/test/environment.mjs)和[设备断言](../runtime/src/androidTest/java/android/jsruntime/pi/PiDocumentTest.kt)。
 
 ## 系统引擎无法观测的断言
 

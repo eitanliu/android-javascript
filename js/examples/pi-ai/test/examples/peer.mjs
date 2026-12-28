@@ -64,7 +64,7 @@ export async function device(serial, jobs, connection) {
     const args = [
       '-s', serial, 'shell', 'am', 'instrument', '-w', '-e', 'durableExamples', ticket,
       ...(connection ? ['-e', 'live', 'true'] : []),
-      '-e', 'class', 'android.jsruntime.PiDocumentTest#compareExamples',
+      '-e', 'class', 'android.jsruntime.pi.PiDocumentTest#compareExamples',
       runner + '/androidx.test.runner.AndroidJUnitRunner',
     ]
     if (connection) shell('mkfifo ' + path + '.pipe')

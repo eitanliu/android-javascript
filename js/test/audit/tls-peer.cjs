@@ -11,7 +11,7 @@ const verifyRotation = require('./ticket-rotation.cjs')
 async function testServer(serial, adb) {
   const device = spawn('adb', [
     '-s', serial, 'shell', 'am', 'instrument', '-w',
-    '-e', 'class', 'android.jsruntime.TlsServerSessionTest#rotateTicketContexts',
+    '-e', 'class', 'android.jsruntime.net.tls.TlsServerSessionTest#rotateTicketContexts',
     '-e', 'tlsPeer', 'node', 'android.jsruntime.test/androidx.test.runner.AndroidJUnitRunner',
   ], { stdio: ['ignore', 'pipe', 'inherit'], timeout: 90000 })
   const result = once(device, 'close')
@@ -78,7 +78,7 @@ async function testSession() {
     await once(server, 'listening')
     const port = String(server.address().port)
     const output = await adb('shell', 'am', 'instrument', '-w',
-      '-e', 'class', 'android.jsruntime.TlsSessionTest#waitForSessionBeforeSending',
+      '-e', 'class', 'android.jsruntime.net.tls.TlsSessionTest#waitForSessionBeforeSending',
       '-e', 'tlsPeerPort', port, '-e', 'tlsPeerCertificate', cert.raw.toString('base64'),
       'android.jsruntime.test/androidx.test.runner.AndroidJUnitRunner')
     const progress = 'TCP connections: ' + attempts + ', TLS handshakes: ' + connected + ', requests: ' + states.length

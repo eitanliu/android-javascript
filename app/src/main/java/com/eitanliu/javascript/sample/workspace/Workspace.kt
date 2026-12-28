@@ -3,7 +3,7 @@ package com.eitanliu.javascript.sample.workspace
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.jsruntime.FileAccess
+import android.jsruntime.storage.FileAccess
 import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager

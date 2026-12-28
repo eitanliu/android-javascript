@@ -1,6 +1,6 @@
 package com.eitanliu.javascript.sample.pi
 
-import android.jsruntime.NodeStorage
+import android.jsruntime.storage.NodeStorage
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column

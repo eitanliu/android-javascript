@@ -1,14 +1,14 @@
 package com.eitanliu.javascript.sample.node
 
 import android.content.Context
-import android.jsruntime.ChildProcessAccess
-import android.jsruntime.FileAccess
 import android.jsruntime.HostFunction
 import android.jsruntime.JavaScriptRuntime
 import android.jsruntime.JavaScriptSession
 import android.jsruntime.NodeProject
-import android.jsruntime.ProcessAccess
 import android.jsruntime.SessionOptions
+import android.jsruntime.process.ChildProcessAccess
+import android.jsruntime.process.ProcessAccess
+import android.jsruntime.storage.FileAccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext

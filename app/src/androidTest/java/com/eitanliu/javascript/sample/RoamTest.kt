@@ -1,6 +1,6 @@
 package com.eitanliu.javascript.sample
 
-import android.jsruntime.NodeStorage
+import android.jsruntime.storage.NodeStorage
 import androidx.test.platform.app.InstrumentationRegistry
 import com.eitanliu.javascript.sample.pi.PiChatViewModel
 import com.eitanliu.javascript.sample.pi.PiConnection

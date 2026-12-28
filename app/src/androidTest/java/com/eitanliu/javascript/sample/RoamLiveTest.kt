@@ -1,14 +1,14 @@
 package com.eitanliu.javascript.sample
 
 import android.app.Instrumentation
-import android.jsruntime.FileAccess
 import android.jsruntime.JavaScriptRuntime
-import android.jsruntime.ListenEndpoint
-import android.jsruntime.NodeCommands
 import android.jsruntime.NodeProject
-import android.jsruntime.NodeStorage
 import android.jsruntime.SessionOptions
-import android.jsruntime.SocketAccess
+import android.jsruntime.net.ListenEndpoint
+import android.jsruntime.net.SocketAccess
+import android.jsruntime.process.NodeCommands
+import android.jsruntime.storage.FileAccess
+import android.jsruntime.storage.NodeStorage
 import android.os.Bundle
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry

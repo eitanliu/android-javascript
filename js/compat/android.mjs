@@ -11,7 +11,7 @@ import {
 
 const application = 'android.jsruntime.test'
 const component = application + '/androidx.test.runner.AndroidJUnitRunner'
-const method = 'android.jsruntime.NodeCompatibilityTest#executeSuite'
+const method = 'android.jsruntime.compat.NodeCompatibilityTest#executeSuite'
 
 // 结果与测试日志分开传输。探测全局对象时不能提前实例化 process 的惰性标准流。
 export function deviceSource(test) {

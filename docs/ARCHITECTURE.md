@@ -15,6 +15,22 @@
 
 `:runtime`、`:webview` 和 `:gecko` 可以单独集成，互不依赖。示例依赖三个库，`:gecko-provider` 只依赖 `:gecko` 和官方 GeckoView。使用 AGP 内置 Kotlin、Java 17、minSdk 26、compileSdk 37.1、targetSdk 37。提供程序单独使用 minSdk 30 和 compileSdk 37.2。
 
+## 运行库目录
+
+[`android.jsruntime`](../runtime/src/main/java/android/jsruntime) 保留连接、会话和项目导入入口。[`android.jsruntime.webview`](../webview/src/main/java/android/jsruntime/webview) 属于独立的页面库。两个库的 `androidTest` 均沿用各自的包结构。
+
+| 运行库子包 | 职责 |
+| --- | --- |
+| `session` | 引擎会话、独立上下文、测试文件隔离与终止报告 |
+| `bridge` | 宿主消息、请求分派、进度通知与取消 |
+| `storage` | 授权目录、文件句柄、监听、内存卷与 Web Storage |
+| `net` | 网络端点、DNS、TCP 与 UDP。HTTP、TLS 和 WebSocket 分别位于 `net.http`、`net.tls` 和 `net.websocket` |
+| `process` | 进程授权、系统命令与脚本子进程 |
+| `worker` | Worker 生命周期、消息、共享内存和锁 |
+| `platform` | Android 系统调用、原生进程与终端绑定 |
+
+[运行库测试](../runtime/src/androidTest/java/android/jsruntime)中的 `compat` 集中存放 Node.js 双端对照入口，`pi` 存放使用实际 npm 项目的集成测试。
+
 ## WebView 渠道与 Gecko 提供程序
 
 应用内切换共用 `WebViewSelection`。官方渠道来自设备 WebView 更新服务，无法读取时解析系统提供程序配置。按应用可见性、启用状态、库声明与签名过滤。显式选择的 Chromium 包在主进程启动时注册资源，按包名隔离 WebView 目录和版本偏好。跟随系统不接管进程工厂。
@@ -84,7 +100,7 @@ APK 内的 npm 项目按目录存放入口、包清单和依赖文件。应用�
 
 默认文件模式将会话内编号映射到已经打开的系统文件。改名和同名重建不改变原句柄指向，关闭句柄或会话会释放资源。内存卷的模块和脚本文件操作共用同一份会话内数据。需要同时访问磁盘时，用 `fileMount` 将 `fileAccess` 挂到空目录，或通过 `fileMounts` 分别授权多个不重叠的挂载点。宿主仍逐次检查路径和权限，关闭后保留磁盘文件、释放当前引擎中的文件视图。两种模式共用文件流、目录遍历与按行读取逻辑。
 
-[NodeStorage](../runtime/src/main/java/android/jsruntime/NodeStorage.kt) 为宿主提供统一的读写目录授权。磁盘目录按路径实时访问。可复用的内存目录由同一存储实例持有，运行库按授权路径向新会话装入已提交的文件，在文件树变动后只提交发生变化的节点。提交检查路径和版本，避免过期视图覆盖同一文件。进程结束或释放存储实例后临时数据消失。独立的脚本子进程仍需显式获得目录授权。
+[NodeStorage](../runtime/src/main/java/android/jsruntime/storage/NodeStorage.kt) 为宿主提供统一的读写目录授权。磁盘目录按路径实时访问。可复用的内存目录由同一存储实例持有，运行库按授权路径向新会话装入已提交的文件，在文件树变动后只提交发生变化的节点。提交检查路径和版本，避免过期视图覆盖同一文件。进程结束或释放存储实例后临时数据消失。独立的脚本子进程仍需显式获得目录授权。
 
 内存卷按实际模块路径复用依赖分析和包清单。文件系统发出变更事件时清除分析结果、包清单和未完成的加载判断，避免共享依赖重复解析，也允许修改后重试。已执行模块仍由 CommonJS 缓存和 ES 模块命名空间决定是否复用。
 
@@ -108,7 +124,7 @@ Pi AI、Durable 和 Roam 共用应用私有的 `SharedPreferences`，连接参�
 
 [Pi Roam](PI_ROAM.md) 由系统 JavaScriptEngine 启动服务端。WebView 通过本机回环端口和一次性链接登录。工作目录与服务数据分别挂载，供官方服务和插件读写真实文件。默认会话启动器经 `fork` 进入另一个系统 isolate，单独核准包内 Worker 入口、IPC、工作目录、Worker 数据目录和模型服务来源。
 
-Roam 主服务和会话 Worker 显式使用 [NodeCommands](../runtime/src/main/java/android/jsruntime/NodeCommands.kt)。系统程序从实际工作目录启动，具有应用权限。直接启动的 Node 脚本使用独立系统会话和标准管道。每个 Roam 服务独立持有 NetworkAccess，主服务与其 Worker 共享模型来源和当前启用的 MCP 来源。[宿主授权入口](../js/examples/pi-roam/mcp-origins.mjs)读取官方服务的策略判定与 Worker 报告，只交付 HTTP(S) 来源。MCP 配置解析、工具发现和调用仍由官方插件负责。
+Roam 主服务和会话 Worker 显式使用 [NodeCommands](../runtime/src/main/java/android/jsruntime/process/NodeCommands.kt)。系统程序从实际工作目录启动，具有应用权限。直接启动的 Node 脚本使用独立系统会话和标准管道。每个 Roam 服务独立持有 NetworkAccess，主服务与其 Worker 共享模型来源和当前启用的 MCP 来源。[宿主授权入口](../js/examples/pi-roam/mcp-origins.mjs)读取官方服务的策略判定与 Worker 报告，只交付 HTTP(S) 来源。MCP 配置解析、工具发现和调用仍由官方插件负责。
 
 页面模式在主线程创建 WebView。本地 HTML 通过独立的 HTTPS 基准地址加载，网址交给引擎加载。两者使用宿主应用的网络权限，页面无法调用沙箱注册的宿主函数。
 

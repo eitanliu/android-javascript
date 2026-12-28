@@ -40,7 +40,7 @@ try {
     for (const action of ['update', 'create']) send(action + '.cjs', source(action))
     const output = adb([
       'shell', 'am', 'instrument', '-w', '-e', 'webStorageExchange', name,
-      '-e', 'class', 'android.jsruntime.WebStorageTest#exchangeWithNode',
+      '-e', 'class', 'android.jsruntime.storage.WebStorageTest#exchangeWithNode',
       application + '/androidx.test.runner.AndroidJUnitRunner',
     ]).toString()
     assert.match(output, /^OK \(1 test\)/m)

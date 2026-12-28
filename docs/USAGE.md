@@ -4,7 +4,7 @@
 
 ## 系统沙箱
 
-`runtime` 的公开接口位于 `android.jsruntime`。调用 `JavaScriptRuntime.inspect(context)` 可以查看提供程序及基础支持情况。连接和创建会话时还会检查 Promise、可终止的 isolate、超出 Binder 单次传输限制的脚本求值和消息端口。缺少必要能力时不会自动切换到网页执行。
+`JavaScriptRuntime`、`JavaScriptSession`、`SessionOptions` 和 `NodeProject` 位于 `android.jsruntime`。调用 `JavaScriptRuntime.inspect(context)` 可以查看提供程序及基础支持情况。连接和创建会话时还会检查 Promise、可终止的 isolate、超出 Binder 单次传输限制的脚本求值和消息端口。缺少必要能力时不会自动切换到网页执行。
 
 同一进程同时只能有一个连接。下面的代码在协程中打开会话，向脚本提供一个 Kotlin 函数，并接收控制台消息。
 
@@ -73,7 +73,17 @@ node js/bundle.mjs /path/to/project/src/main.ts /path/to/output/main.cjs
 
 ## 授权宿主资源
 
-权限按会话设置。下面的配置允许项目读取已有的应用私有目录 `dataDir`，并向一个 HTTPS 来源发起请求。
+按需导入下面的授权类型，并在打开会话时传入 `SessionOptions`。
+
+| 能力 | Kotlin 包 | 常用类型 |
+| --- | --- | --- |
+| 本地目录和内存卷 | `android.jsruntime.storage` | `FileAccess`、`NodeStorage`、`NodeDirectory` |
+| HTTP 与 HTTPS | `android.jsruntime.net.http` | `NetworkAccess` |
+| DNS、TCP、UDP 与 TLS | `android.jsruntime.net` | `SocketAccess`、`SocketEndpoint`、`Transport`、`ListenEndpoint` |
+| WebSocket | `android.jsruntime.net.websocket` | `WebSocketAccess` |
+| 进程信息和命令 | `android.jsruntime.process` | `ProcessAccess`、`ChildProcessAccess`、`ScriptCommand`、`NodeCommands` |
+
+下面的配置允许项目读取已有的应用私有目录 `dataDir`，并向一个 HTTPS 来源发起请求。
 
 ```kotlin
 val options = SessionOptions(

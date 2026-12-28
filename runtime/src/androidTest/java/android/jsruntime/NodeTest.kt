@@ -1,5 +1,8 @@
 package android.jsruntime
 
+import android.jsruntime.net.http.NetworkAccess
+import android.jsruntime.process.ProcessAccess
+import android.jsruntime.storage.FileAccess
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
