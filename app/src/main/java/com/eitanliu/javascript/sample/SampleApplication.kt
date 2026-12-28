@@ -3,6 +3,7 @@ package com.eitanliu.javascript.sample
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.jsruntime.webview.PageEngine
 import android.os.Build
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -10,7 +11,6 @@ import androidx.annotation.RequiresApi
 import com.eitanliu.javascript.gecko.GeckoProvider
 import com.eitanliu.javascript.gecko.GeckoWebView
 import com.eitanliu.javascript.gecko.WebViewSelection
-import com.eitanliu.javascript.webview.PageEngine
 
 class SampleApplication : Application() {
     override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences =

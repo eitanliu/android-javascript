@@ -1,10 +1,10 @@
 package com.eitanliu.javascript.sample
 
+import android.jsruntime.JavaScriptRuntime
+import android.jsruntime.NodeStorage
+import android.jsruntime.SessionOptions
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
-import com.eitanliu.javascript.JavaScriptRuntime
-import com.eitanliu.javascript.NodeStorage
-import com.eitanliu.javascript.SessionOptions
 import com.eitanliu.javascript.sample.pi.PiConnection
 import com.eitanliu.javascript.sample.pi.PiLine
 import com.eitanliu.javascript.sample.pi.PiProtocol

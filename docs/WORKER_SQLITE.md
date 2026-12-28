@@ -47,8 +47,8 @@
 npm --prefix js run test:native
 adb -s "$ANDROID_SERIAL" install -r runtime/build/outputs/apk/androidTest/debug/runtime-debug-androidTest.apk
 adb -s "$ANDROID_SERIAL" shell am instrument -w \
-  -e class com.eitanliu.javascript.CompatibilityTest,com.eitanliu.javascript.WorkerTest,com.eitanliu.javascript.SqliteTest,com.eitanliu.javascript.PiDurableTest \
-  com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner
+  -e class android.jsruntime.CompatibilityTest,android.jsruntime.WorkerTest,android.jsruntime.SqliteTest,android.jsruntime.PiDurableTest \
+  android.jsruntime.test/androidx.test.runner.AndroidJUnitRunner
 npm --prefix js/examples/pi-ai run test:sqlite-device -- "$ANDROID_SERIAL"
 ```
 

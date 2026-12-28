@@ -3,7 +3,7 @@ plugins {
 }
 
 android {
-    namespace = "com.eitanliu.javascript.webview"
+    namespace = "android.jsruntime.webview"
     compileSdk {
         version = release(37) {
             minorApiLevel = 1

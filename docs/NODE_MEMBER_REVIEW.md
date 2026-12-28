@@ -14,7 +14,7 @@
 
 表中按默认 Android 运行库身份计数。显式开启 `SessionOptions(useNodeReleaseMetadata = true)` 后，两种文件模式另有 3 个 Node.js 目标版本的发行字段。该配置单独清点，不并入默认导出。详见[发行信息](NODE_MODULES.md)。
 
-“已导出”表示设备快照中有此名称，并在说明中列出实际支持范围。“缺少”表示没有足够的系统接口或对应数据。两种文件模式在以上清单中的名称状态一致。对行为的判断结合[通用脚本](../js/test/contracts/)、[授权目录及网络脚本](../js/test/host-contracts/)和[Android 测试](../runtime/src/androidTest/java/com/eitanliu/javascript/)，不会把名称存在当作全部参数、时间顺序和错误都已通过测试。
+“已导出”表示设备快照中有此名称，并在说明中列出实际支持范围。“缺少”表示没有足够的系统接口或对应数据。两种文件模式在以上清单中的名称状态一致。对行为的判断结合[通用脚本](../js/test/contracts/)、[授权目录及网络脚本](../js/test/host-contracts/)和[Android 测试](../runtime/src/androidTest/java/android/jsruntime/)，不会把名称存在当作全部参数、时间顺序和错误都已通过测试。
 
 内存卷初始共有 327 条缺失成员路径，其中 178 条属于文件模块。复用读写流、时间属性和目录读取逻辑后，文件模块缺失成员降至 0。两种模式均导出两个 TLS Finished 方法，[生命周期契约](../js/test/contracts/parity-tls-finished-state.js)与[握手后的平台差异](../js/compat/tls-finished.mjs)分别核验。动态创建的 FileHandle 另测资源编号、按行读取、字节流和取消，这些实例方法不计入 178 条基线。
 
@@ -315,7 +315,7 @@
 
 ## 属性描述符
 
-上轮默认模式有 99 条类型或描述符差异。下表按模块保留当时的路径，98 条已对齐。主扫描在脚本文件中启动 Node，process.mainModule 是入口模块对象。设备扫描由内联脚本启动，入口尚未建立时是 undefined。使用 runModule 启动 CommonJS 入口后，该属性指向实际入口对象，详见[加载测试](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeTest.kt)。
+上轮默认模式有 99 条类型或描述符差异。下表按模块保留当时的路径，98 条已对齐。主扫描在脚本文件中启动 Node，process.mainModule 是入口模块对象。设备扫描由内联脚本启动，入口尚未建立时是 undefined。使用 runModule 启动 CommonJS 入口后，该属性指向实际入口对象，详见[加载测试](../runtime/src/androidTest/java/android/jsruntime/NodeTest.kt)。
 
 | 模块 | 上轮数量 | 原差异路径，省略模块前缀 |
 | --- | ---: | --- |
@@ -360,7 +360,7 @@
 - [Node 的平台常量定义](https://github.com/nodejs/node/blob/v24.24.0/src/node_constants.cc)按编译时宏导出版本和信号。[Conscrypt 提供程序](https://android.googlesource.com/platform/external/conscrypt/+/refs/heads/main/common/src/main/java/org/conscrypt/OpenSSLProvider.java)使用 BoringSSL。按发行版核对 [Android 8](https://android.googlesource.com/platform/external/boringssl/+/android-8.0.0_r1/src/include/openssl/base.h) 至 8.1 的 0x100020af、[Android 9](https://android.googlesource.com/platform/external/boringssl/+/android-9.0.0_r1/src/include/openssl/base.h) 至 11 的 0x1010007f，以及 [Android 12](https://android.googlesource.com/platform/external/boringssl/+/android-12.0.0_r1/src/include/openssl/base.h) 至 [Android 17](https://android.googlesource.com/platform/external/boringssl/+/android-17.0.0_r1/src/include/openssl/base.h) 的 0x1010107f。API 35 的[头文件](https://android.googlesource.com/platform/external/boringssl/+/android-15.0.0_r1/src/include/openssl/base.h)与设备导出一致。
 
 - [Android 系统 TLS 套接字](https://developer.android.com/reference/android/net/ssl/SSLSockets)提供已握手连接的应用数据导出接口。该接口不返回会话票据或握手报文。
-- [Node.js TLS 接口](https://nodejs.org/docs/latest-v24.x/api/tls.html)的 Finished 数据通过原生双端比对验证。[系统客户端缓存](https://android.googlesource.com/platform/external/conscrypt/+/android-15.0.0_r1/common/src/main/java/org/conscrypt/ClientSessionContext.java)按目标选择会话，[缓存容量调整](https://android.googlesource.com/platform/external/conscrypt/+/android-15.0.0_r1/common/src/main/java/org/conscrypt/AbstractSessionContext.java)会先淘汰旧记录。轮换、恢复及作用域见[客户端](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsSessionTest.kt)和[服务端](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsServerSessionTest.kt)测试。
+- [Node.js TLS 接口](https://nodejs.org/docs/latest-v24.x/api/tls.html)的 Finished 数据通过原生双端比对验证。[系统客户端缓存](https://android.googlesource.com/platform/external/conscrypt/+/android-15.0.0_r1/common/src/main/java/org/conscrypt/ClientSessionContext.java)按目标选择会话，[缓存容量调整](https://android.googlesource.com/platform/external/conscrypt/+/android-15.0.0_r1/common/src/main/java/org/conscrypt/AbstractSessionContext.java)会先淘汰旧记录。轮换、恢复及作用域见[客户端](../runtime/src/androidTest/java/android/jsruntime/TlsSessionTest.kt)和[服务端](../runtime/src/androidTest/java/android/jsruntime/TlsServerSessionTest.kt)测试。
 - [TLS 1.2 会话票据](https://www.rfc-editor.org/rfc/rfc5077.html)、[TLS 1.2 命名曲线](https://www.rfc-editor.org/rfc/rfc8422.html)和 [TLS 1.3 ServerHello](https://www.rfc-editor.org/rfc/rfc8446.html)定义了连接双方可见的握手字段。运行库只读取本连接的公开元数据和收到的票据，握手和证书验证由 Android 完成。
 - [AndroidX 异常终止回调](https://developer.android.com/reference/androidx/javascriptengine/JavaScriptIsolate)区分显式关闭与服务异常。致命错误报告使用最后一次同步的会话数据和实际终止原因。
 - [Android TLS 会话上下文](https://developer.android.com/reference/javax/net/ssl/SSLSessionContext)的缓存大小为 0 时没有数量上限。[Node.js HTTPS Agent](https://nodejs.org/api/https.html)的 0 表示禁用缓存，运行库为每次请求创建独立上下文。

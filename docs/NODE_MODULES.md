@@ -23,7 +23,7 @@
 
 ### 实验入口
 
-在创建会话时用 [SessionOptions](../runtime/src/main/java/com/eitanliu/javascript/JavaScriptRuntime.kt) 分别启用以下选项，默认均关闭。修改公开的 `process.execArgv` 数组不能开启模块。普通 Worker 默认继承启动参数，显式传入空的 `execArgv` 可关闭对应入口。子会话仍按原有规则隔离文件、网络和进程授权。
+在创建会话时用 [SessionOptions](../runtime/src/main/java/android/jsruntime/JavaScriptRuntime.kt) 分别启用以下选项，默认均关闭。修改公开的 `process.execArgv` 数组不能开启模块。普通 Worker 默认继承启动参数，显式传入空的 `execArgv` 可关闭对应入口。子会话仍按原有规则隔离文件、网络和进程授权。
 
 | 选项 | 可用入口 | 适用范围 |
 | --- | --- | --- |
@@ -43,15 +43,15 @@ VM 模块与当前脚本共享全局对象，包括运行库提供的 `require`�
 
 ### 子进程
 
-`child_process` 默认按 [Node.js 权限模型](https://nodejs.org/docs/latest-v24.x/api/permissions.html) 校验参数后同步抛出 `ERR_ACCESS_DENIED`。可选的 [ChildProcessAccess](../runtime/src/main/java/com/eitanliu/javascript/ChildProcessAccess.kt) 只对当前会话生效。每条命令由宿主核对程序、完整参数、环境、工作目录和标准流，明确返回用于本次调用的 ProcessBuilder。返回 null 时向脚本异步发送 `EACCES`。子进程具有应用本身的权限，`FileAccess`、网络来源和当前目录不能约束子进程的系统访问。示例应用不开放此授权。
+`child_process` 默认按 [Node.js 权限模型](https://nodejs.org/docs/latest-v24.x/api/permissions.html) 校验参数后同步抛出 `ERR_ACCESS_DENIED`。可选的 [ChildProcessAccess](../runtime/src/main/java/android/jsruntime/ChildProcessAccess.kt) 只对当前会话生效。每条命令由宿主核对程序、完整参数、环境、工作目录和标准流，明确返回用于本次调用的 ProcessBuilder。返回 null 时向脚本异步发送 `EACCES`。子进程具有应用本身的权限，`FileAccess`、网络来源和当前目录不能约束子进程的系统访问。示例应用不开放此授权。
 
 授权后支持 `spawn`、`ChildProcess.spawn`、`execFile`、`exec` 的异步调用、管道和忽略标准流。按 [Node.js 的退出与关闭事件](https://nodejs.org/api/child_process.html#event-close)区分进程退出和管道排空。输出流恢复时先交付已缓冲的数据，再运行下一轮定时器。会话关闭会终止仍存活的直接子进程。
 
 `child.pid` 是当前会话的逻辑编号。Android 14 起可通过 `allowSystemPid(request)` 为某条已批准的命令额外接受其直接子进程自报的正 PID。[process.kill](https://nodejs.org/docs/latest-v24.x/api/process.html#processkillpid-signal) 根据本会话的存活句柄发信号，编号冲突时拒绝，进程退出后撤销系统 PID 别名。使用 `detached: true` 时，如果组长已退出而后代仍持有管道，`process.kill(-child.pid, signal)` 仍可终止该组，直至 `close` 释放逻辑编号。此时 `child.kill()` 返回 false，组长原退出码不变。系统进程组与信号退出状态均需要 Android 14。较早系统的 ProcessBuilder 只能请求终止直接子进程，不能保证实际信号或进程组行为。
 
-使用 `runtime.scriptProcesses` 可由宿主检查请求并返回 [ScriptCommand](../runtime/src/main/java/com/eitanliu/javascript/ScriptProcess.kt)，在独立的系统 JavaScriptEngine 会话运行项目入口或 `-e` 脚本。仅注入核准的模块、参数、逻辑目录和环境，支持 `--import`、`--max-heap-size` 和标准流。父会话的目录、网络、宿主函数与命令授权不会传给子脚本。可单独为 `ScriptCommand` 设置 `memoryFileSystem` 创建临时卷，用 `fileAccess` 和 `fileMount` 或 `fileMounts` 挂载另行授权的目录。出站 HTTP 需要另外指定 `networkAccess`。`childProcessAccess` 可单独授权子脚本继续启动命令。普通脚本命令被拒绝后才检查可选的系统命令授权。
+使用 `runtime.scriptProcesses` 可由宿主检查请求并返回 [ScriptCommand](../runtime/src/main/java/android/jsruntime/ScriptProcess.kt)，在独立的系统 JavaScriptEngine 会话运行项目入口或 `-e` 脚本。仅注入核准的模块、参数、逻辑目录和环境，支持 `--import`、`--max-heap-size` 和标准流。父会话的目录、网络、宿主函数与命令授权不会传给子脚本。可单独为 `ScriptCommand` 设置 `memoryFileSystem` 创建临时卷，用 `fileAccess` 和 `fileMount` 或 `fileMounts` 挂载另行授权的目录。出站 HTTP 需要另外指定 `networkAccess`。`childProcessAccess` 可单独授权子脚本继续启动命令。普通脚本命令被拒绝后才检查可选的系统命令授权。
 
-[NodeCommands](../runtime/src/main/java/com/eitanliu/javascript/NodeCommands.kt) 将挂载路径和子进程的初始工作目录对应到实际文件夹。可信宿主可用 `val commands = NodeCommands(directory, "/work")`，再显式传入 `childProcessAccess = runtime.scriptProcesses(commands, commands::script)`。普通命令交给 Android 系统执行，`node`、`nodejs` 和 `process.execPath` 的脚本入口在启动时从授权项目加载。脚本相对文件操作与 `process.cwd()` 和 `process.chdir()` 使用同一个逻辑目录。三条标准管道可分别调用 `ref()` 和 `unref()`，引用状态不影响读写。
+[NodeCommands](../runtime/src/main/java/android/jsruntime/NodeCommands.kt) 将挂载路径和子进程的初始工作目录对应到实际文件夹。可信宿主可用 `val commands = NodeCommands(directory, "/work")`，再显式传入 `childProcessAccess = runtime.scriptProcesses(commands, commands::script)`。普通命令交给 Android 系统执行，`node`、`nodejs` 和 `process.execPath` 的脚本入口在启动时从授权项目加载。脚本相对文件操作与 `process.cwd()` 和 `process.chdir()` 使用同一个逻辑目录。三条标准管道可分别调用 `ref()` 和 `unref()`，引用状态不影响读写。
 
 `ChildProcessRequest.cwd` 保留请求的原始目录。相对目录依据 `parentCwd` 解析，父目录与解析链接后的目标都必须位于授权范围。传入空字符串报 `ENOENT`。根脚本和脚本子进程的标准输入、输出与错误流使用逻辑编号 0、1、2。编号 1 与 2 可通过 `fs.write`、`writev` 及同步入口写入当前脚本管道。编号 0 不提供同步阻塞读取。Worker 不共享进程级描述符。
 
@@ -61,11 +61,11 @@ VM 模块与当前脚本共享全局对象，包括运行库提供的 `require`�
 
 脚本子会话没有独立系统 PID，不能传递操作系统句柄或继承宿主描述符。继承输出通过父会话的脚本流转发，继承输入按 EOF 处理。事件顺序和拒绝分支见[双端 IPC 契约](../js/compat/fork-modes.mjs)。
 
-可识别的 `spawnSync`、`execFileSync` 和 `execSync` 调用等命令结束并读完管道，交付普通值或抛出错误。覆盖文本和二进制输入、编码、超时、maxBuffer、非零退出及宿主拒绝。等待期间事件循环仍可执行其他任务。调度器明确等待的已登记回调可调用这些接口，动态生成代码和必须立即取值的未知调用仍在启动前报 `ERR_SYNC_CALL_UNSUPPORTED`。详见[默认权限](../js/test/contracts/parity-child-process.js)、[管道及退出](../js/test/host-contracts/child-commands.js)和[设备授权检查](../runtime/src/androidTest/java/com/eitanliu/javascript/ChildProcessTest.kt)。
+可识别的 `spawnSync`、`execFileSync` 和 `execSync` 调用等命令结束并读完管道，交付普通值或抛出错误。覆盖文本和二进制输入、编码、超时、maxBuffer、非零退出及宿主拒绝。等待期间事件循环仍可执行其他任务。调度器明确等待的已登记回调可调用这些接口，动态生成代码和必须立即取值的未知调用仍在启动前报 `ERR_SYNC_CALL_UNSUPPORTED`。详见[默认权限](../js/test/contracts/parity-child-process.js)、[管道及退出](../js/test/host-contracts/child-commands.js)和[设备授权检查](../runtime/src/androidTest/java/android/jsruntime/ChildProcessTest.kt)。
 
 ### Worker
 
-Worker 默认没有父会话的目录权限。可以通过 `SessionOptions.workerFileAccess` 按 `WorkerFileRequest` 为直接子线程选择独立的只读或可写根目录。请求包含入口、是否为脚本文本、参数、名称和会话树内编号。名称和参数由脚本提供，授权时需核对实际入口。返回 `null` 保持默认隔离，回调异常会让该 Worker 启动失败。父子可分别获得同一真实目录，已完成的修改立即可读。内部加载器、孙线程和脚本子进程不继承该策略，关闭线程只释放其自身句柄。见[双向读写](../js/compat/worker-directory-cases.mjs)与[隔离检查](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerFileAccessTest.kt)。
+Worker 默认没有父会话的目录权限。可以通过 `SessionOptions.workerFileAccess` 按 `WorkerFileRequest` 为直接子线程选择独立的只读或可写根目录。请求包含入口、是否为脚本文本、参数、名称和会话树内编号。名称和参数由脚本提供，授权时需核对实际入口。返回 `null` 保持默认隔离，回调异常会让该 Worker 启动失败。父子可分别获得同一真实目录，已完成的修改立即可读。内部加载器、孙线程和脚本子进程不继承该策略，关闭线程只释放其自身句柄。见[双向读写](../js/compat/worker-directory-cases.mjs)与[隔离检查](../runtime/src/androidTest/java/android/jsruntime/WorkerFileAccessTest.kt)。
 
 `SocketAddress` 在 Worker 间按值复制，保留标签、端口、地址族和对象引用关系。`BlockList` 在同一会话的克隆间共享规则。跨 Worker 的增删通过父子消息及正常退出同步，不保证消息之间的实时可见性、同一条规则的并发顺序或强制终止时提交。跨线程直接路由只传递本次快照。任何规则都不能替代宿主端点授权。
 
@@ -79,9 +79,9 @@ Worker 默认没有父会话的目录权限。可以通过 `SessionOptions.worke
 
 [AndroidX 消息端口](https://developer.android.com/reference/androidx/javascriptengine/Message)不能在 V8 实例之间映射同一块内存。[Node.js Worker](https://nodejs.org/docs/latest-v24.x/api/worker_threads.html)的任意时刻可见性无法完全复现。普通数组访问可能读到同步点前的值，同时改写相同字节按宿主收到的顺序合并。无法转换的同步回调读取本地镜像，原子写入先返回本地结果，不能保证竞争时的旧值。此类回调中的阻塞等待报告 `ERR_SYNC_CALL_UNSUPPORTED`。强制终止可能丢弃还未发出的本地改动。
 
-Worker 支持共享脚本环境变量、标准流重定向和同一根会话的跨线程锁。独立 Worker 之间不能直接转移本地 `MessagePort`。通过 `moveMessagePortToContext` 可将当前会话的端点移入指定的 VM 上下文，移交后的句柄、消息和作用域见[端口迁移契约](../js/test/host-contracts/parity-move-message-port.js)。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerTest.kt)。
+Worker 支持共享脚本环境变量、标准流重定向和同一根会话的跨线程锁。独立 Worker 之间不能直接转移本地 `MessagePort`。通过 `moveMessagePortToContext` 可将当前会话的端点移入指定的 VM 上下文，移交后的句柄、消息和作用域见[端口迁移契约](../js/test/host-contracts/parity-move-message-port.js)。桌面隔离测试上下文未连接系统沙箱，创建 Worker 按原生缺少 Worker 权限处理。见[共享断言](../js/test/host-contracts/parity-workers.js)与[系统会话测试](../runtime/src/androidTest/java/android/jsruntime/WorkerTest.kt)。
 
-`SessionOptions.allowWorkerInspector` 只对根会话直接创建的 Worker 生效。获准后，`Session.connectToMainThread()` 可在父环境中求值，代码将具有父会话权限。授权应核对实际脚本或入口，不能只凭 Worker 名称。详细验证见[主会话检查](../js/test/host-contracts/parity-inspector-worker.js)及[隔离测试](../runtime/src/androidTest/java/com/eitanliu/javascript/WorkerInspectorAccessTest.kt)。系统仍不提供单个 Worker 的堆和 CPU 采样数据。
+`SessionOptions.allowWorkerInspector` 只对根会话直接创建的 Worker 生效。获准后，`Session.connectToMainThread()` 可在父环境中求值，代码将具有父会话权限。授权应核对实际脚本或入口，不能只凭 Worker 名称。详细验证见[主会话检查](../js/test/host-contracts/parity-inspector-worker.js)及[隔离测试](../runtime/src/androidTest/java/android/jsruntime/WorkerInspectorAccessTest.kt)。系统仍不提供单个 Worker 的堆和 CPU 采样数据。
 
 ### SQLite 数据库
 
@@ -155,7 +155,7 @@ TCP 的出站 `BlockList` 可跳过单个候选。多地址时被阻止项发出
 
 `net.connect` 和 `tls.connect` 可使用自定义 `lookup`。宿主先检查原主机，再核对返回的每个数字 IP，要求协议和端口相同。TLS 还需要地址端点允许实际使用的服务名，证书和会话仍按原主机及选定的 SNI 核对。任一候选未授权就拒绝本次连接，不回退到系统解析。使用系统解析时只需原端点授权，独立域名查询仍需 `SocketAccess.lookups`。
 
-自动选择地址时按首个结果的地址族优先，去重后交替尝试。有多个候选时，`connectionAttempt` 监听器能看到之前的列表，当前地址随后加入 `autoSelectFamilyAttemptedAddresses`。全部失败时按顺序交付 `AggregateError.errors`。系统解析只报告本次尝试的地址，无法在第一条连接前列出全部解析结果。TLS 握手失败不重试其他地址。见[双栈回环对照](../js/compat/return-network.mjs)与[连接授权测试](../runtime/src/androidTest/java/com/eitanliu/javascript/SocketTest.kt)。
+自动选择地址时按首个结果的地址族优先，去重后交替尝试。有多个候选时，`connectionAttempt` 监听器能看到之前的列表，当前地址随后加入 `autoSelectFamilyAttemptedAddresses`。全部失败时按顺序交付 `AggregateError.errors`。系统解析只报告本次尝试的地址，无法在第一条连接前列出全部解析结果。TLS 握手失败不重试其他地址。见[双栈回环对照](../js/compat/return-network.mjs)与[连接授权测试](../runtime/src/androidTest/java/android/jsruntime/SocketTest.kt)。
 
 `tls.connect({ session })`、`new tls.TLSSocket(null, { session })` 与 `setSession()` 接受本会话内 `getSession()` 或 `session` 事件交付的 Buffer 副本。它引用 Android 系统缓存，不含可搬移的密钥，不能跨会话、跨进程或与桌面 Node.js 交换。TLS 1.3 的完整握手会先交付不可恢复的初始状态，应用应使用后续的 `session` 事件。系统可能合并多张票据，具体使用哪张由提供程序决定。
 
@@ -173,7 +173,7 @@ TCP 的出站 `BlockList` 可跳过单个候选。多地址时被阻止项发出
 
 HTTP 与 HTTPS 共用 `http.ClientRequest`。默认客户端连接由宿主传输层管理。对自定义连接，取消时尚未交付、没有在途读写和缓存数据且目标和策略相同的连接才可交回 Agent 复用。宿主端口不能同步查询内核待读数据，已提交宿主 I/O 的连接不进该池。
 
-`node:http2` 支持授权套接字上的明文和系统 TLS 传输、ALTSVC、ORIGIN 和新会话设置。收到 421 响应时从当前连接移除相应来源。`respondWithFile` 在发送结束或取消后关闭自身打开的文件。`respondWithFD` 借用调用者的普通文件，持有 `FileHandle` 至传输结束，数字描述符由调用者保持有效。详见[文件响应对照](../js/compat/http2-files.mjs)、[HTTP 服务端测试](../runtime/src/androidTest/java/com/eitanliu/javascript/ServerTest.kt)和 [HTTP/2 互通测试](../runtime/src/androidTest/java/com/eitanliu/javascript/Http2TransportTest.kt)。
+`node:http2` 支持授权套接字上的明文和系统 TLS 传输、ALTSVC、ORIGIN 和新会话设置。收到 421 响应时从当前连接移除相应来源。`respondWithFile` 在发送结束或取消后关闭自身打开的文件。`respondWithFD` 借用调用者的普通文件，持有 `FileHandle` 至传输结束，数字描述符由调用者保持有效。详见[文件响应对照](../js/compat/http2-files.mjs)、[HTTP 服务端测试](../runtime/src/androidTest/java/android/jsruntime/ServerTest.kt)和 [HTTP/2 互通测试](../runtime/src/androidTest/java/android/jsruntime/Http2TransportTest.kt)。
 
 ## 宿主授权与运行条件
 
@@ -182,7 +182,7 @@ HTTP 与 HTTPS 共用 `http.ClientRequest`。默认客户端连接由宿主传�
 - `SocketAccess.multicastGroups` 接收 IPv4 或 IPv6 组地址。按 [IP 组播接口](https://www.rfc-editor.org/rfc/rfc3678.html)选择网卡和可选来源，非通配绑定使用已授权地址对应的网卡。回环验证了加入、退出和按源过滤的系统调用，未测试外部网络数据交付。
 - `SessionOptions(webSocketAccess = WebSocketAccess(setOf("wss://api.example.org")))` 只开放指定 WebSocket 来源。连接和消息队列归当前会话，关闭时回收，不共享 WebView 的 Cookie。
 - `NetworkAccess(origins, proxies)` 分别限定目标和 HTTP(S) 代理，授权列表只填来源。脚本可在代理 URL 中提供用户名和密码，在当前会话调用 `http.setGlobalProxyFromEnv(env)` 后用返回的函数恢复原配置。按 [Node.js 代理排除规则](https://nodejs.org/docs/latest-v24.x/api/http.html#no_proxy-format)处理主机、端口、域名后缀、通配符和 IPv4 范围。代理为 HTTP 时，代理收到的 Basic 凭据没有传输加密。
-- 宿主用 `NetworkAccess.updateOrigins()` 整组替换额外的 HTTP(S) 来源。共用该对象的会话从下一次请求起应用新授权，已发出的请求不受影响。传入空集撤销额外来源，任一来源无效时保留此前的授权。初始目标和代理始终独立保留，见[设备测试](../runtime/src/androidTest/java/com/eitanliu/javascript/NetworkOriginsTest.kt)。
+- 宿主用 `NetworkAccess.updateOrigins()` 整组替换额外的 HTTP(S) 来源。共用该对象的会话从下一次请求起应用新授权，已发出的请求不受影响。传入空集撤销额外来源，任一来源无效时保留此前的授权。初始目标和代理始终独立保留，见[设备测试](../runtime/src/androidTest/java/android/jsruntime/NetworkOriginsTest.kt)。
 - HTTPS 代理与 HTTPS 目标分别通过系统 TLS 握手和主机名检查。宿主可用 `proxyTlsContext` 和 `tlsTrustManager` 分别指定代理和目标的信任链。代理认证在建立 HTTPS 隧道时交付，直连和隧道内请求不会自动携带代理凭据。显式套接字不代替代理连接。
 - HTTP(S) 客户端接受有效方法名和与目标匹配的 Host，HTTP/1.1 保留原始响应头、重复字段及响应尾部。重复的 Set-Cookie 通过数组或 `Headers.getSetCookie()` 读取，不自动保存到下次请求。默认客户端与显式套接字均可在结束之前读写正文。默认客户端的连接仍由宿主管理，不向脚本暴露原始套接字。
 - [`fs.openAsBlob()`](https://nodejs.org/download/release/v24.20.0/docs/api/fs.html#fsopenasblobpath-options) 在创建时记录文件属性，读取时按需打开对应会话内的文件。支持组合、切片和分块读取，读完、报错或取消时关闭句柄。检测到文件变化后读取会报告 `NotReadableError`，用 `structuredClone()` 直接复制该方法返回的对象会报告 `ERR_INVALID_STATE`。宿主目录的初始 stat 经过异步端口，文件不存在时通过 Promise 拒绝，内存卷可与原生端一样同步抛错。变更识别受文件系统的时间精度影响。
@@ -195,7 +195,7 @@ HTTP 与 HTTPS 共用 `http.ClientRequest`。默认客户端连接由宿主传�
 - `node:stream/web` 的 18 个导出中有 17 个与全局共享。`ReadableStreamTee(stream, true)` 仅在模块中提供，可按需克隆第二支的对象，字节流保留 BYOB 读取。文本流支持跨块多字节解码与严格模式，已验证 UTF-8、UTF-16BE、GBK、GB18030、Big5、Shift_JIS 和 EUC-KR。
 - `CompressionStream` 和 `DecompressionStream` 支持 gzip、deflate、deflate-raw 和 brotli。Web 解压流要求完整的单帧，普通 gunzip 默认支持多个 gzip 成员。Brotli 需要系统沙箱支持 WebAssembly 和命名二进制传输。
 - 支持 `Response.json()`、`Response.error()`、`Response.redirect()`、请求克隆和 `DOMException`。连接拒绝、响应头前断开和固定长度正文不足在 `fetch` 中分别通过 `cause.code` 区分。证书链诊断、传输分块大小和底层异常文本依赖系统提供程序。
-- `NetworkAccess` 的 `retryDefaultTlsSite` 默认关闭，适用于直连时中断首次握手的服务。启用后仅在发送请求头前重连一次，仍要求证书匹配原始域名。经过代理、指定协商组或显式客户端证书时不启用。见[系统 TLS 边界测试](../runtime/src/androidTest/java/com/eitanliu/javascript/HttpsHandshakeTest.kt)。
+- `NetworkAccess` 的 `retryDefaultTlsSite` 默认关闭，适用于直连时中断首次握手的服务。启用后仅在发送请求头前重连一次，仍要求证书匹配原始域名。经过代理、指定协商组或显式客户端证书时不启用。见[系统 TLS 边界测试](../runtime/src/androidTest/java/android/jsruntime/HttpsHandshakeTest.kt)。
 - `SocketAccess` 的 TLS 端点与监听授权仍由宿主确定。客户端可在连接时附带证书，使用自定义 tlsContext 时一并提供原有的 tlsTrustManager。服务端可使用 addContext、setSecureContext 或在 ALPNCallback 中调用 setKeyCert。系统验证证书链和主机名，脚本身份不会覆盖应用默认上下文。
 - `tls.getCACertificates('default')` 可读取宿主为 SocketAccess 提供的 [信任管理器公开签发者](https://developer.android.com/reference/javax/net/ssl/X509TrustManager)。会话只配置 NetworkAccess 时读取该客户端提供的签发者。该列表不包含私钥，设置会话默认 CA 不改变宿主上下文。
 - `ecdhCurve` 支持常用命名组和冒号分隔的列表。API 37 起使用 [SSLParameters.setNamedGroups](https://developer.android.com/reference/javax/net/ssl/SSLParameters) 传递优先顺序。提供程序可能忽略设置，旧版本没有设置接口。TLS 和 HTTPS 按公开的实际握手组核对，无法确认或不匹配时拒绝交付。系统不支持的组无法仅靠脚本开启。
@@ -208,7 +208,7 @@ HTTP 与 HTTPS 共用 `http.ClientRequest`。默认客户端连接由宿主传�
 - `SessionOptions(fileAccess = access, fileMount = "/work")` 将一个宿主目录挂到空的卷内路径。多目录使用 `fileMounts = mapOf("/work" to work, "/state" to data)`，挂载点自动启用同步卷，不得重叠。异步路径操作和打开的句柄直接访问宿主文件，其他目录保留在内存。脚本入口支持可识别的同步调用。跨卷重命名与硬链接报 `EXDEV`，不提供跨卷 glob、同步模块搜索或系统进程间文件锁。Worker 和脚本子会话默认不继承挂载。
 - 文件句柄使用会话内编号，改名或同名重建后仍指向原对象，关闭会话后失效。实时授权目录支持可转换的同步方法。单独使用 `SessionOptions(memoryFileSystem = true)` 时直接操作内存卷。两种模式的工作目录和环境变化均限当前会话。
 - `NodeStorage(NodeStorage.Mode.Disk)` 与 `NodeStorage(NodeStorage.Mode.Memory)` 使用相同的 `writableDirectory(dir)` 授权接口，结果可作为 `SessionOptions` 或 `ScriptCommand` 的 `fileAccess` 或挂载目录。磁盘模式创建并访问真实目录。内存模式用路径标识卷内目录，不读取同名磁盘文件，也不会向它写入。
-- 需要跨会话重开时复用同一个 `NodeStorage` 实例。内存目录在打开时读取已提交的节点，普通文件、目录、链接与 SQLite 文件的变动由运行库提交。交付结果、IPC 和网络输出前等待当前写入。已经打开的视图不会自动看到另一个会话的改写，同一文件的旧版本提交报 `EBUSY`。强制终止不保证最后一次写入完成。切换存储需重新打开会话，不迁移数据。见[存储测试](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeStorageTest.kt)。
+- 需要跨会话重开时复用同一个 `NodeStorage` 实例。内存目录在打开时读取已提交的节点，普通文件、目录、链接与 SQLite 文件的变动由运行库提交。交付结果、IPC 和网络输出前等待当前写入。已经打开的视图不会自动看到另一个会话的改写，同一文件的旧版本提交报 `EBUSY`。强制终止不保证最后一次写入完成。切换存储需重新打开会话，不迁移数据。见[存储测试](../runtime/src/androidTest/java/android/jsruntime/NodeStorageTest.kt)。
 - 动态代码需同步打开已加载的数据库时，可显式指定 `synchronousDatabases`。先在可等待的入口打开挂载路径内的数据库，保留该连接供动态代码建立自己的连接。同步文件操作看到的是该库及附属路径的会话视图，只有 SQL 提交经 SQLite 接口写回主库。外部编辑与直接改写视图不会双向同步。
 - 授权目录的 `O_DIRECTORY` 使用当前 ABI 的系统标志，打开普通文件或命名管道报 `ENOTDIR`。命名管道只接受非阻塞打开，避免等待尚未连接的另一端。混合卷按当前设备 ABI 处理目录和不跟随链接的打开标志。
 - `ProcessAccess(identity = true)` 允许访问应用自身的用户名、用户、组、补充组和应用所有文件的归属。`ProcessAccess(resources = true)` 允许按调用读取应用常驻内存、Java 堆、应用进程与应用主线程的资源计数。
@@ -219,4 +219,4 @@ HTTP 与 HTTPS 共用 `http.ClientRequest`。默认客户端连接由宿主传�
 
 ## 验证入口
 
-[共享脚本](../js/test/contracts/) 在本机构建产物与 Android 沙箱中各执行一遍。[项目加载](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeTest.kt)、[HTTP](../runtime/src/androidTest/java/com/eitanliu/javascript/NetworkTest.kt) 和 [套接字](../runtime/src/androidTest/java/com/eitanliu/javascript/SocketTest.kt) 使用实际文件、临时回环服务和独立会话。当前结果与保留差异见 [验证记录](TESTING.md)。
+[共享脚本](../js/test/contracts/) 在本机构建产物与 Android 沙箱中各执行一遍。[项目加载](../runtime/src/androidTest/java/android/jsruntime/NodeTest.kt)、[HTTP](../runtime/src/androidTest/java/android/jsruntime/NetworkTest.kt) 和 [套接字](../runtime/src/androidTest/java/android/jsruntime/SocketTest.kt) 使用实际文件、临时回环服务和独立会话。当前结果与保留差异见 [验证记录](TESTING.md)。

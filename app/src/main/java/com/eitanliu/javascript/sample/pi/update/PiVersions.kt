@@ -1,10 +1,10 @@
 package com.eitanliu.javascript.sample.pi.update
 
 import android.content.Context
-import com.eitanliu.javascript.FileAccess
-import com.eitanliu.javascript.JavaScriptRuntime
-import com.eitanliu.javascript.NodeProject
-import com.eitanliu.javascript.SessionOptions
+import android.jsruntime.FileAccess
+import android.jsruntime.JavaScriptRuntime
+import android.jsruntime.NodeProject
+import android.jsruntime.SessionOptions
 import com.eitanliu.javascript.sample.node.Esbuild
 import com.eitanliu.javascript.sample.pi.PiSettings
 import com.eitanliu.javascript.sample.pi.roam.RoamServer

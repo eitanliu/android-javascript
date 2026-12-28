@@ -1,11 +1,11 @@
 package com.eitanliu.javascript.sample
 
 import android.app.Instrumentation
+import android.jsruntime.JavaScriptRuntime
+import android.jsruntime.NetworkAccess
+import android.jsruntime.SessionOptions
 import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
-import com.eitanliu.javascript.JavaScriptRuntime
-import com.eitanliu.javascript.NetworkAccess
-import com.eitanliu.javascript.SessionOptions
 import com.eitanliu.javascript.sample.pi.PiConnection
 import com.eitanliu.javascript.sample.pi.piImporter
 import kotlinx.coroutines.Dispatchers

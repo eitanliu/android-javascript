@@ -39,7 +39,7 @@ function differences(actual) {
 async function read(mode) {
   const serial = process.argv[2]
   if (serial) {
-    const value = execFileSync('adb', ['-s', serial, 'exec-out', 'run-as', 'com.eitanliu.javascript.test',
+    const value = execFileSync('adb', ['-s', serial, 'exec-out', 'run-as', 'android.jsruntime.test',
       'cat', 'files/node-api-' + mode + '.json'], { encoding: 'utf8' })
     return JSON.parse(value)
   }

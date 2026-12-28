@@ -4,7 +4,7 @@
 
 ## 系统沙箱
 
-`runtime` 的公开接口位于 `com.eitanliu.javascript`。调用 `JavaScriptRuntime.inspect(context)` 可以查看提供程序及基础支持情况。连接和创建会话时还会检查 Promise、可终止的 isolate、超出 Binder 单次传输限制的脚本求值和消息端口。缺少必要能力时不会自动切换到网页执行。
+`runtime` 的公开接口位于 `android.jsruntime`。调用 `JavaScriptRuntime.inspect(context)` 可以查看提供程序及基础支持情况。连接和创建会话时还会检查 Promise、可终止的 isolate、超出 Binder 单次传输限制的脚本求值和消息端口。缺少必要能力时不会自动切换到网页执行。
 
 同一进程同时只能有一个连接。下面的代码在协程中打开会话，向脚本提供一个 Kotlin 函数，并接收控制台消息。
 
@@ -34,13 +34,13 @@ JavaScriptRuntime.connect(context).use { runtime ->
 
 以上入口会等待返回的 Promise。字符串原样返回，对象按 JSON 返回，其他基本值转为文本。没有返回值时结果是 `"undefined"`。脚本应显式等待需要完成的异步任务，关闭不会等待后台定时器。
 
-默认不设求值时限，堆大小由系统引擎选择。需要时可通过 [SessionOptions](../runtime/src/main/java/com/eitanliu/javascript/JavaScriptRuntime.kt) 的 `timeoutMillis` 和 `heapBytes` 分别指定，显式设置堆大小需要提供程序支持。语法错误和 Promise 拒绝以异常返回。超时或主动取消当前求值会关闭该会话。宿主函数接收 `JsonArray`，返回 `JsonElement`，需配合协程取消。
+默认不设求值时限，堆大小由系统引擎选择。需要时可通过 [SessionOptions](../runtime/src/main/java/android/jsruntime/JavaScriptRuntime.kt) 的 `timeoutMillis` 和 `heapBytes` 分别指定，显式设置堆大小需要提供程序支持。语法错误和 Promise 拒绝以异常返回。超时或主动取消当前求值会关闭该会话。宿主函数接收 `JsonArray`，返回 `JsonElement`，需配合协程取消。
 
 ## 导入 npm 项目
 
 先在开发机安装依赖，将入口、`package.json` 和需要的 `node_modules` 一起放入应用私有目录 `projectDir`。也可以将整个项目放入 `src/main/assets/my-project/`，改用 `NodeProject.load(context.assets, "my-project")`。只导入要交给脚本的内容，项目中的 JSON 配置也可能被读取。
 
-下文的 `runtime` 是已连接的 `JavaScriptRuntime`。使用 `runModule` 时请导入扩展函数 `com.eitanliu.javascript.runModule`。仅加载项目不会授予文件或网络访问权。
+下文的 `runtime` 是已连接的 `JavaScriptRuntime`。使用 `runModule` 时请导入扩展函数 `android.jsruntime.runModule`。仅加载项目不会授予文件或网络访问权。
 
 ```kotlin
 val options = SessionOptions(modules = NodeProject.load(projectDir))
@@ -61,7 +61,7 @@ add(ms('1s'), 20)
 
 默认 `process.release.name` 为 `android-javascript`，`process.version` 为空。依赖 Node.js 发行信息的 npm 包可用 `runtime.openSession(options.copy(useNodeReleaseMetadata = true))` 单独开启兼容模式。版本、LTS 代号和源码、头文件地址来自构建运行库时的 Node.js，仅用于兼容判断。设备平台、系统引擎与原生扩展支持保持不变。详见[发行信息](NODE_MODULES.md)。
 
-将 [NodeProject.load](../runtime/src/main/java/com/eitanliu/javascript/NodeProject.kt) 的结果直接交给会话，保留按需加载的 WASM 资源和磁盘项目内的链接信息。工作区链接和文件别名按真实路径加载，共用模块缓存。项目外、失效和循环链接不会导入。默认不限制文件数量和总字节数。
+将 [NodeProject.load](../runtime/src/main/java/android/jsruntime/NodeProject.kt) 的结果直接交给会话，保留按需加载的 WASM 资源和磁盘项目内的链接信息。工作区链接和文件别名按真实路径加载，共用模块缓存。项目外、失效和循环链接不会导入。默认不限制文件数量和总字节数。
 
 大型项目、复杂 ESM 循环与需要转译的 TypeScript 可先在仓库根目录运行以下命令，将产物作为 CommonJS 模块导入。
 
@@ -168,7 +168,7 @@ runtime.openSession(options).use { session ->
 
 ## WebView 页面
 
-只需依赖 `webview`，导入 `com.eitanliu.javascript.webview.WebPage`。页面可直接打开 HTTP 或 HTTPS 网址，或加载本地 HTML。两种页面都可以加载网络资源、点击链接和跟随重定向。联网需要宿主声明 `INTERNET` 权限，HTTP 遵循应用的网络安全配置。页面不继承沙箱的宿主函数和授权。
+只需依赖 `webview`，导入 `android.jsruntime.webview.WebPage`。页面可直接打开 HTTP 或 HTTPS 网址，或加载本地 HTML。两种页面都可以加载网络资源、点击链接和跟随重定向。联网需要宿主声明 `INTERNET` 权限，HTTP 遵循应用的网络安全配置。页面不继承沙箱的宿主函数和授权。
 
 ```kotlin
 WebPage.openUrl(context, "https://example.org/").use { page ->

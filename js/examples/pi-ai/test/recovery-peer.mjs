@@ -15,8 +15,8 @@ const directory = await mkdtemp(join(tmpdir(), 'android-durable-'))
 try {
   const device = spawn('adb', [
     '-s', serial, 'shell', 'am', 'instrument', '-w',
-    '-e', 'class', 'com.eitanliu.javascript.PiDurableTest#recoverCodeModeFromDisk',
-    '-e', 'recoveryPeer', 'node', 'com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner',
+    '-e', 'class', 'android.jsruntime.PiDurableTest#recoverCodeModeFromDisk',
+    '-e', 'recoveryPeer', 'node', 'android.jsruntime.test/androidx.test.runner.AndroidJUnitRunner',
   ], { stdio: ['ignore', 'pipe', 'inherit'], timeout: 120000 })
   const exit = once(device, 'close')
   let ticket

@@ -2,10 +2,10 @@ package com.eitanliu.javascript.sample.pi
 
 import android.content.Context
 import android.content.res.Resources
-import com.eitanliu.javascript.JavaScriptRuntime
-import com.eitanliu.javascript.NetworkAccess
-import com.eitanliu.javascript.SandboxConnectionException
-import com.eitanliu.javascript.SessionOptions
+import android.jsruntime.JavaScriptRuntime
+import android.jsruntime.NetworkAccess
+import android.jsruntime.SandboxConnectionException
+import android.jsruntime.SessionOptions
 import com.eitanliu.javascript.sample.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

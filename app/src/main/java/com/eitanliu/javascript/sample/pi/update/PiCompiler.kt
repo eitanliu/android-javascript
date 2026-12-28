@@ -1,7 +1,7 @@
 package com.eitanliu.javascript.sample.pi.update
 
 import android.content.Context
-import com.eitanliu.javascript.HostFunction
+import android.jsruntime.HostFunction
 import com.eitanliu.javascript.sample.node.Esbuild
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive

@@ -1,13 +1,13 @@
 package com.eitanliu.javascript.sample.node
 
 import android.app.Application
+import android.jsruntime.SandboxConnectionException
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.eitanliu.javascript.SandboxConnectionException
 import com.eitanliu.javascript.sample.R
 import com.eitanliu.javascript.sample.workspace.Workspace
 import kotlinx.coroutines.CancellationException

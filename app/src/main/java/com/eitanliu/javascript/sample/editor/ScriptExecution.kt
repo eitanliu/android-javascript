@@ -1,6 +1,7 @@
 package com.eitanliu.javascript.sample.editor
 
 import android.content.res.Resources
+import android.jsruntime.SandboxConnectionException
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -8,7 +9,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalResources
-import com.eitanliu.javascript.SandboxConnectionException
 import com.eitanliu.javascript.sample.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope

@@ -1,6 +1,8 @@
 package com.eitanliu.javascript.sample.dom
 
 import android.content.Context
+import android.jsruntime.webview.PageEngine
+import android.jsruntime.webview.WebPage
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,8 +40,6 @@ import com.eitanliu.javascript.sample.editor.ExampleSpec
 import com.eitanliu.javascript.sample.editor.ExecutionOutput
 import com.eitanliu.javascript.sample.editor.ScriptField
 import com.eitanliu.javascript.sample.theme.SampleTheme
-import com.eitanliu.javascript.webview.PageEngine
-import com.eitanliu.javascript.webview.WebPage
 
 val domExample = ExampleSpec(
     R.string.dom,

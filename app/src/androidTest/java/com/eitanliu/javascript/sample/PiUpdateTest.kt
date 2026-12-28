@@ -1,10 +1,10 @@
 package com.eitanliu.javascript.sample
 
+import android.jsruntime.JavaScriptRuntime
+import android.jsruntime.SessionOptions
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
-import com.eitanliu.javascript.JavaScriptRuntime
-import com.eitanliu.javascript.SessionOptions
 import com.eitanliu.javascript.sample.pi.PiSettings
 import com.eitanliu.javascript.sample.pi.roam.RoamServer
 import com.eitanliu.javascript.sample.pi.update.PiCatalog

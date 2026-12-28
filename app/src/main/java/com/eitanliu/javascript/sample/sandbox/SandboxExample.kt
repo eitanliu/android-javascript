@@ -1,8 +1,8 @@
 package com.eitanliu.javascript.sample.sandbox
 
+import android.jsruntime.SessionOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.tooling.preview.Preview
-import com.eitanliu.javascript.SessionOptions
 import com.eitanliu.javascript.sample.R
 import com.eitanliu.javascript.sample.editor.EditorActions
 import com.eitanliu.javascript.sample.editor.EditorState

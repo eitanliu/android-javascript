@@ -139,7 +139,7 @@ Debug 和 Release 的 `assets/pi-ai/` 各有 744 个文件，运行库测试 APK
 | [离线对照](../js/examples/pi-ai/test/offline.mjs) | 43 个提供程序、1747 个对话模型、90 个图像模型和 122 个分类模型。模型目录数量不代表已连接对应的服务 |
 | 会话与工具 | 验证工具调用增量、字符串参数转整数、无效参数、空响应队列、预先取消和流式结束。默认文件模式和内存卷分别开关 Node.js 发行信息 |
 | 凭据解析 | 供应商只读测试注入的环境值。为 OpenAI 工厂提供本地凭据时可列出 39 个对话模型，空配置下可用列表为空 |
-| [本地协议对照](../js/examples/pi-ai/test/network.test.mjs) | 原生 Node.js 和 [Android 系统引擎](../runtime/src/androidTest/java/com/eitanliu/javascript/PiAiTest.kt)使用实际 SDK 请求回环服务。覆盖 OpenAI Responses、OpenAI 兼容 Chat Completions 和 Anthropic Messages |
+| [本地协议对照](../js/examples/pi-ai/test/network.test.mjs) | 原生 Node.js 和 [Android 系统引擎](../runtime/src/androidTest/java/android/jsruntime/PiAiTest.kt)使用实际 SDK 请求回环服务。覆盖 OpenAI Responses、OpenAI 兼容 Chat Completions 和 Anthropic Messages |
 | 增量交付 | 服务端等待脚本确认第一个 `text_delta` 才发送末段，中途拆开一个 UTF-8 汉字。三种协议都按顺序读出 `Pi ` 和 `你好`，结束状态为 `stop`，输入 5、输出 3、合计 8 来自测试响应 |
 | 中断与错误 | 首段后取消得到 `aborted`，服务端确认连接关闭。Chat Completions 多一次 `text_end`，Anthropic 保留首段输入用量。401 按各提供程序实际格式交付错误 |
 | 内存卷加载 | 复用共享依赖的分析结果，文件写入和重命名后清除分析缓存。[本机回归](../js/test/packages.test.cjs)覆盖改写、替换包入口、失败后重试和已有模块缓存 |
@@ -161,7 +161,7 @@ Debug 和 Release 的 `assets/pi-ai/` 各有 744 个文件，运行库测试 APK
 
 ### 图片输入、图像生成与工具回传
 
-[图像测试](../js/examples/pi-ai/test/images.test.mjs)调用原始 SDK 的 `stream()`、`complete()`、`classify()` 和 [`generateImages()`](https://docs.earendil.com/pi/latest/ai)。原生 Node.js 24.24.0 记录请求和结果，[Android 设备用例](../runtime/src/androidTest/java/com/eitanliu/javascript/PiImageTest.kt)在授权临时目录和内存卷中各运行一次。两端使用同一份[客户端](../js/examples/pi-ai/test/image-operations.mjs)和[回环服务](../js/examples/pi-ai/test/image-service.mjs)，每次发出 25 个 POST 和 1 个 GET。
+[图像测试](../js/examples/pi-ai/test/images.test.mjs)调用原始 SDK 的 `stream()`、`complete()`、`classify()` 和 [`generateImages()`](https://docs.earendil.com/pi/latest/ai)。原生 Node.js 24.24.0 记录请求和结果，[Android 设备用例](../runtime/src/androidTest/java/android/jsruntime/PiImageTest.kt)在授权临时目录和内存卷中各运行一次。两端使用同一份[客户端](../js/examples/pi-ai/test/image-operations.mjs)和[回环服务](../js/examples/pi-ai/test/image-service.mjs)，每次发出 25 个 POST 和 1 个 GET。
 
 回环服务提供固定图文响应，也能按请求比例现场编码渐变 PNG。测试使用 [PNG 圆形](../js/examples/pi-ai/test/images/circle.png)和 [JPEG 方形](../js/examples/pi-ai/test/images/square.jpg)，核对完整 Base64 内容后才在记录中缩写。识图回复、分类概率和用量来自测试样本。这里验证 SDK、文件和网络行为，未调用云端识图或生图模型。
 
@@ -257,8 +257,8 @@ Pi AI 逐次接收文本增量，Durable 由会话订阅者观察已经提交的
 ./gradlew testPiAi :runtime:assembleDebugAndroidTest
 adb -s "$ANDROID_SERIAL" install -r runtime/build/outputs/apk/androidTest/debug/runtime-debug-androidTest.apk
 adb -s "$ANDROID_SERIAL" shell am instrument -w \
-  -e class com.eitanliu.javascript.PiAiTest,com.eitanliu.javascript.PiDurableTest,com.eitanliu.javascript.PiImageTest,com.eitanliu.javascript.WorkerTest,com.eitanliu.javascript.SqliteTest,com.eitanliu.javascript.NetworkTest,com.eitanliu.javascript.HttpStreamTest,com.eitanliu.javascript.HttpUploadTest,com.eitanliu.javascript.FetchEncodingTest,com.eitanliu.javascript.HttpsHandshakeTest \
-  com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner
+  -e class android.jsruntime.PiAiTest,android.jsruntime.PiDurableTest,android.jsruntime.PiImageTest,android.jsruntime.WorkerTest,android.jsruntime.SqliteTest,android.jsruntime.NetworkTest,android.jsruntime.HttpStreamTest,android.jsruntime.HttpUploadTest,android.jsruntime.FetchEncodingTest,android.jsruntime.HttpsHandshakeTest \
+  android.jsruntime.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 运行库测试包含 Node.js 写出、Android 接续的样本。反向验证需保持上述测试 APK 已安装。下面的命令分别交换离线 JSONL 日志和 SQLite 文件，Android 挂起乘法任务，原生 Node.js 传入增量 5，检查返回 47、后续返回 84 且乘法未重跑。

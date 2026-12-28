@@ -1,7 +1,7 @@
 package com.eitanliu.javascript.sample.pi.durable
 
-import com.eitanliu.javascript.JavaScriptRuntime
-import com.eitanliu.javascript.SessionOptions
+import android.jsruntime.JavaScriptRuntime
+import android.jsruntime.SessionOptions
 import com.eitanliu.javascript.sample.editor.ExampleRun
 import com.eitanliu.javascript.sample.pi.piModules
 import kotlinx.coroutines.Dispatchers

@@ -1,6 +1,7 @@
 package com.eitanliu.javascript.sample.pi
 
 import android.content.Context
+import android.jsruntime.SessionOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,7 +17,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.eitanliu.javascript.SessionOptions
 import com.eitanliu.javascript.sample.R
 import com.eitanliu.javascript.sample.component.ActionIconButton
 import com.eitanliu.javascript.sample.editor.EditorActions

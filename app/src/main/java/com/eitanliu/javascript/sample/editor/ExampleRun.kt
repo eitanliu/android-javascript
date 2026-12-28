@@ -1,9 +1,9 @@
 package com.eitanliu.javascript.sample.editor
 
 import android.content.Context
-import com.eitanliu.javascript.JavaScriptRuntime
-import com.eitanliu.javascript.NodeStorage
-import com.eitanliu.javascript.SessionOptions
+import android.jsruntime.JavaScriptRuntime
+import android.jsruntime.NodeStorage
+import android.jsruntime.SessionOptions
 import java.io.File
 
 class ExampleSpec(

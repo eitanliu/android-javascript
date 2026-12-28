@@ -88,7 +88,7 @@ view.loadDataWithBaseURL(
 
 进程默认实现与目标不同的情况下，返回原生 WebView 子类，系统 WebView 仍负责创建容器。调用 `provider.create(context, profile = "work")` 可隔离同一宿主中的不同站点数据。创建后不能把现有 WebView 对象改成另一种内核。若进程已经使用目标包，默认调用直接创建原生 WebView，需分区时应在工厂初始化前调用 `WebView.setDataDirectorySuffix`。
 
-显式创建不会改写 `WebView.getCurrentWebViewPackage()`、CookieManager 或 AndroidX 的全局能力查询。对 `GeckoWebView` 使用实例的 `scripts.addListener`、`scripts.addScript`。监听器只接收匹配规则的主框架字符串。支持精确 HTTP(S) 来源、通配子域和 `*`，敏感消息应限定精确来源。示例的 [GeckoEngine](../app/src/main/java/com/eitanliu/javascript/sample/SampleApplication.kt) 通过 [PageEngine](../webview/src/main/java/com/eitanliu/javascript/webview/PageEngine.kt) 接入 `WebPage.openWith`，沿用原有脚本求值、超时和释放行为。
+显式创建不会改写 `WebView.getCurrentWebViewPackage()`、CookieManager 或 AndroidX 的全局能力查询。对 `GeckoWebView` 使用实例的 `scripts.addListener`、`scripts.addScript`。监听器只接收匹配规则的主框架字符串。支持精确 HTTP(S) 来源、通配子域和 `*`，敏感消息应限定精确来源。示例的 [GeckoEngine](../app/src/main/java/com/eitanliu/javascript/sample/SampleApplication.kt) 通过 [PageEngine](../webview/src/main/java/android/jsruntime/webview/PageEngine.kt) 接入 `WebPage.openWith`，沿用原有脚本求值、超时和释放行为。
 
 ### 方法二 · 主进程冷启动
 
@@ -222,7 +222,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e mode stock -e expected "$ORIG
 
 ```sh
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e mode system -e expected com.android.webview -e sitePort 37892 -e class "$GECKO_TEST" "$RUNNER"
-adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.webview.test/androidx.test.runner.AndroidJUnitRunner
+adb -s "$ANDROID_SERIAL" shell am instrument -w android.jsruntime.webview.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 核对运行器的 `OK`、失败与跳过记录，结合系统当前包、宿主进程日志、页面内核特征和实际输入结果判断。仅看到 APK 安装成功、类可加载或 UA 字符串均不足以验证切换。

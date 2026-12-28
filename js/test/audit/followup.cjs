@@ -4,7 +4,7 @@ const path = require('node:path')
 const initial = require('./review-initial.json')
 const platform = require('./platform-initial.json')
 
-const device = 'runtime/src/androidTest/java/com/eitanliu/javascript/'
+const device = 'runtime/src/androidTest/java/android/jsruntime/'
 const script = name => 'js/test/contracts/parity-' + name + '.js'
 const host = name => 'js/test/host-contracts/' + name + '.js'
 const android = name => device + name + 'Test.kt'

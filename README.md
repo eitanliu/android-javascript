@@ -46,7 +46,7 @@ dependencies {
 
 ```kotlin
 import android.content.Context
-import com.eitanliu.javascript.JavaScriptRuntime
+import android.jsruntime.JavaScriptRuntime
 
 suspend fun runScript(context: Context): String =
     JavaScriptRuntime.connect(context).use { runtime ->

@@ -3,11 +3,11 @@ package com.eitanliu.javascript.sample
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
+import android.jsruntime.JavaScriptRuntime
+import android.jsruntime.NodeProject
+import android.jsruntime.SessionOptions
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
-import com.eitanliu.javascript.JavaScriptRuntime
-import com.eitanliu.javascript.NodeProject
-import com.eitanliu.javascript.SessionOptions
 import com.eitanliu.javascript.sample.node.Esbuild
 import com.eitanliu.javascript.sample.node.NpmRegistry
 import kotlinx.coroutines.runBlocking

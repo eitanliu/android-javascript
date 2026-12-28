@@ -1,5 +1,6 @@
 package com.eitanliu.javascript.sample.dom
 
+import android.jsruntime.webview.WebPage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -24,7 +25,6 @@ import com.eitanliu.javascript.sample.component.resetCode
 import com.eitanliu.javascript.sample.editor.EditorNavigation
 import com.eitanliu.javascript.sample.editor.Example
 import com.eitanliu.javascript.sample.editor.rememberScriptExecution
-import com.eitanliu.javascript.webview.WebPage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

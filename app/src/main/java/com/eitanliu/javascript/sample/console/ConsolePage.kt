@@ -1,6 +1,7 @@
 package com.eitanliu.javascript.sample.console
 
 import android.app.Application
+import android.jsruntime.SandboxConnectionException
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -56,7 +57,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.eitanliu.javascript.SandboxConnectionException
 import com.eitanliu.javascript.sample.R
 import com.eitanliu.javascript.sample.component.ActionIconButton
 import com.eitanliu.javascript.sample.theme.SampleTheme

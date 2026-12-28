@@ -1,7 +1,7 @@
 package com.eitanliu.javascript.sample.pi
 
 import android.content.Context
-import com.eitanliu.javascript.NodeStorage
+import android.jsruntime.NodeStorage
 import com.eitanliu.javascript.sample.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

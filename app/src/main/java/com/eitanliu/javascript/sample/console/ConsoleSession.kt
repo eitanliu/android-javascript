@@ -1,9 +1,9 @@
 package com.eitanliu.javascript.sample.console
 
 import android.content.Context
+import android.jsruntime.JavaScriptRuntime
+import android.jsruntime.SessionOptions
 import android.jsruntime.platform.ShellTerminal
-import com.eitanliu.javascript.JavaScriptRuntime
-import com.eitanliu.javascript.SessionOptions
 import com.eitanliu.javascript.sample.R
 import com.eitanliu.javascript.sample.workspace.Workspace
 import kotlinx.coroutines.Dispatchers

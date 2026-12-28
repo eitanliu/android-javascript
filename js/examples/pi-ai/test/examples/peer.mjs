@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 
 export const root = fileURLToPath(new URL('../../', import.meta.url))
 export const report = resolve(root, '../../../build/pi-durable/1.12.0')
-const runner = 'com.eitanliu.javascript.test'
+const runner = 'android.jsruntime.test'
 
 // 每次启动一个干净的 Node，主目录、当前目录和临时文件都放进本次临时空间。
 export async function native(job, connection) {
@@ -64,7 +64,7 @@ export async function device(serial, jobs, connection) {
     const args = [
       '-s', serial, 'shell', 'am', 'instrument', '-w', '-e', 'durableExamples', ticket,
       ...(connection ? ['-e', 'live', 'true'] : []),
-      '-e', 'class', 'com.eitanliu.javascript.PiDocumentTest#compareExamples',
+      '-e', 'class', 'android.jsruntime.PiDocumentTest#compareExamples',
       runner + '/androidx.test.runner.AndroidJUnitRunner',
     ]
     if (connection) shell('mkfifo ' + path + '.pipe')

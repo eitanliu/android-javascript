@@ -2,7 +2,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:networkSecurityConfig="@xml/test_network">
         <activity
-            android:name="com.eitanliu.javascript.webview.PageTestActivity"
+            android:name="android.jsruntime.webview.PageTestActivity"
             android:exported="false" />
     </application>
 </manifest>

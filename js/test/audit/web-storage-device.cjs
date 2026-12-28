@@ -9,7 +9,7 @@ const { source } = require('./web-storage.cjs')
 
 const serial = process.argv[2]
 if (!serial || process.argv.length !== 3) throw Error('Expected a single Android device serial')
-const application = 'com.eitanliu.javascript.test'
+const application = 'android.jsruntime.test'
 const name = randomUUID()
 const remote = 'cache/web-storage-exchange/' + name
 
@@ -40,7 +40,7 @@ try {
     for (const action of ['update', 'create']) send(action + '.cjs', source(action))
     const output = adb([
       'shell', 'am', 'instrument', '-w', '-e', 'webStorageExchange', name,
-      '-e', 'class', 'com.eitanliu.javascript.WebStorageTest#exchangeWithNode',
+      '-e', 'class', 'android.jsruntime.WebStorageTest#exchangeWithNode',
       application + '/androidx.test.runner.AndroidJUnitRunner',
     ]).toString()
     assert.match(output, /^OK \(1 test\)/m)

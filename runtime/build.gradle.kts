@@ -3,7 +3,7 @@ plugins {
 }
 
 android {
-    namespace = "com.eitanliu.javascript"
+    namespace = "android.jsruntime"
     ndkVersion = libs.versions.androidNdk.get()
     externalNativeBuild {
         cmake {
