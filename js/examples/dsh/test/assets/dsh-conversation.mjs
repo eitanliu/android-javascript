@@ -2,22 +2,31 @@ import { randomUUID } from 'node:crypto'
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { resolve } from 'node:path'
 
-// 使用 Web 页面同一套会话控制器。凭据只交给临时配置，测试结果不带请求、回复或文件内容。
-async function configure(ctx, { api, baseUrl, apiKey, model }) {
-  const apiKeyEnv = 'DSH_TEST_API_KEY'
+const apiKeyEnv = 'DEEPSEEK_API_KEY'
+
+function profile(ctx, api) {
+  const messages = api === 'anthropic-messages'
+  const ns = messages ? 'llm-deepseek' : 'llm-pi-ai'
+  const settings = ctx.settings.describe({ redactSecrets: true }).find(item => item.ns === ns)?.user
+  return messages ? settings : settings?.providers?.project
+}
+
+// 先为默认路由设置项目端点，再把密钥交给官方凭据服务。配置和推理在两次启动中完成。
+globalThis.saveDshConnection = async function saveDshConnection(ctx, { api, baseUrl, apiKey, model }) {
   const route = { apiKeyEnv, baseURL: baseUrl, retryPolicy: { mode: 'normal', maxRetries: 0 } }
   const messages = api === 'anthropic-messages'
   const provider = messages ? 'deepseek-official' : 'project'
-  const ns = messages ? 'llm-deepseek' : 'llm-pi-ai'
-  const settings = messages
-    ? { ...route, thinking: 'disabled' }
-    : { providers: { [provider]: { ...route, api, models: [{ id: model }] } } }
-  await ctx.settings.update(ns, settings)
-  const value = ctx.settings.describe({ redactSecrets: true }).find(item => item.ns === ns)?.value
-  const profile = messages ? value : value?.providers?.[provider]
-  if (profile?.baseURL !== baseUrl || (!messages && profile.api !== api)) throw Error('WRONG_ROUTE')
+  await ctx.settings.update('llm-deepseek', { ...route, thinking: 'disabled' })
+  if (!messages) {
+    await ctx.settings.update('llm-pi-ai', {
+      providers: { [provider]: { ...route, api, models: [{ id: model }] } },
+    })
+  }
+  if (profile(ctx, 'anthropic-messages')?.baseURL !== baseUrl || profile(ctx, api)?.baseURL !== baseUrl) {
+    throw Error('WRONG_ROUTE')
+  }
   await ctx.credentials.set(apiKeyEnv, apiKey)
-  return { provider, model }
+  await ctx.agentDefaultModel.saveSelection({ provider, model })
 }
 
 function textOf(message) {
@@ -42,7 +51,8 @@ function observeRequests({ api, baseUrl }) {
     if (name === 'undici:request:bodySent') state.sent = true
     if (response) state.status = response.statusCode
     if (name === 'undici:request:bodyChunkReceived') state.chunks++
-    if (error) state.error = /^[A-Z_0-9]+$/.test(error.code) ? error.code : 'NETWORK'
+    if (error?.name === 'AbortError') state.cancelled = true
+    else if (error) state.error = /^[A-Z_0-9]+$/.test(error.code) ? error.code : 'NETWORK'
   }
   for (const name of events) subscribe(name, observe)
   return { requests, close: () => events.forEach(name => unsubscribe(name, observe)) }
@@ -109,12 +119,18 @@ async function turn(ctx, sessionId, selection, prompt, expected, tool) {
   return { deltas: deltas.length, characters: text.length, finishes, calls: calls.length, receipts: results.length }
 }
 
-globalThis.verifyDshConversation = async function verifyDshConversation(ctx, config, cwd, paragraph, proof) {
-  const selection = await configure(ctx, config)
+globalThis.verifyDshConversation = async function verifyDshConversation(ctx, api, cwd, paragraph, proof) {
+  const { provider, model } = ctx.agentDefaultModel.currentSelection()
+  const selection = { provider, model }
+  const saved = profile(ctx, api)
+  const credential = await ctx.credentials.describe(apiKeyEnv)
+  if (!credential.configured || credential.source !== 'file') throw Error('NO_SAVED_KEY')
+  const messages = api === 'anthropic-messages'
+  if (model !== 'deepseek-flash' || provider !== (messages ? 'deepseek-official' : 'project') ||
+      !saved?.baseURL || (!messages && saved.api !== api)) throw Error('PROFILE_NOT_RESTORED')
   const { sessionId } = await ctx.sessionController.create({ cwd })
   // 固定标题，避免自动生成标题额外请求模型。只允许读取本次临时工作区的指定文件。
   await ctx.sessionController.rename({ sessionId, title: 'DSH test' })
-  await ctx.sessionController.selectModel({ sessionId, ...selection })
   let reads = 0
   const offTool = ctx.on('tools/pre-execute', async (call, next) => {
     if (call.agent?.id !== sessionId || call.name !== 'read' ||
@@ -122,7 +138,7 @@ globalThis.verifyDshConversation = async function verifyDshConversation(ctx, con
     reads++
     return next()
   })
-  const { requests, close } = observeRequests(config)
+  const { requests, close } = observeRequests({ api, baseUrl: saved.baseURL })
   try {
     const stream = await turn(ctx, sessionId, selection,
       'Do not use any tools. Copy this paragraph exactly, without quotation marks or comments: ' + paragraph,
@@ -135,7 +151,7 @@ globalThis.verifyDshConversation = async function verifyDshConversation(ctx, con
     if (requests.length !== 3 || requests.some(item => !item.sent || item.status !== 200 || !item.chunks)) {
       throw Error('HTTP_EXCHANGE')
     }
-    return { api: config.api, ...selection, stream, tool, requests }
+    return { api, ...selection, credential: credential.source, stream, tool, requests }
   } catch (error) {
     const failure = requests.find(item => item.error)
     if (failure) throw Error((failure.sent ? 'AFTER_BODY_' : 'BEFORE_BODY_') + failure.error)

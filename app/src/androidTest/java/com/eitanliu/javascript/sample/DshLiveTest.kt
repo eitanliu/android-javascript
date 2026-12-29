@@ -44,16 +44,24 @@ class DshLiveTest {
             val proof = Random.nextInt(10000000, 100000000).toString()
             val work = root.resolve("work").apply { check(mkdir()) }
             work.resolve("proof.txt").writeText(proof)
+            val state = root.resolve("state.json")
+            val script = asset("dsh-conversation.mjs")
             val output = withTimeout(240000) {
                 DshServer.start(
-                    context, release, root.resolve("state.json"), work,
+                    context, release, state, work,
                     functions = mapOf("input" to { input.fields() }),
-                ).use { server ->
+                ).use { setup ->
+                    setup.session.execute("$script\nawait saveDshConnection(dsh.ctx, await host.input())")
+                    setup.session.execute("await dsh.close()")
+                }
+                check(root.resolve("config/.credentials.yaml").isFile)
+                check(!state.readText().contains(".credentials.yaml"))
+                DshServer.start(context, release, state, work).use { server ->
                     val result = server.session.execute(
                         """
-                        ${asset("dsh-conversation.mjs")}
+                        $script
                         const paragraph = ${JsonPrimitive(asset("stream-passage.txt").trim())}
-                        const summary = await verifyDshConversation(dsh.ctx, await host.input(), '/workspace', paragraph, '$proof')
+                        const summary = await verifyDshConversation(dsh.ctx, '$api', '/workspace', paragraph, '$proof')
                         ;({ version: dsh.version, ...summary })
                         """.trimIndent(),
                     )
@@ -65,6 +73,7 @@ class DshLiveTest {
             assertEquals(api, summary.getValue("api").jsonPrimitive.content)
             assertEquals(version, summary.getValue("version").jsonPrimitive.content)
             assertEquals(input.model, summary.getValue("model").jsonPrimitive.content)
+            assertEquals("file", summary.getValue("credential").jsonPrimitive.content)
             check(input.apiKey.isEmpty() || !output.contains(input.apiKey))
             instrumentation.sendStatus(0, Bundle().apply {
                 putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\nDSH $output\n")

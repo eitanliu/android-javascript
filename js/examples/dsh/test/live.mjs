@@ -19,9 +19,15 @@ async function native(api, cwd) {
   const proof = String(randomInt(10000000, 100000000))
   await writeFile(join(cwd, 'proof.txt'), proof)
   const { start } = await import('../host.mjs')
+  const setup = await start(cwd)
+  try {
+    await globalThis.saveDshConnection(setup.ctx, config)
+  } finally {
+    await setup.close()
+  }
   const app = await start(cwd)
   try {
-    const result = await globalThis.verifyDshConversation(app.ctx, config, cwd, paragraph.trim(), proof)
+    const result = await globalThis.verifyDshConversation(app.ctx, api, cwd, paragraph.trim(), proof)
     return { version: app.version, ...result }
   } finally {
     await app.close()
