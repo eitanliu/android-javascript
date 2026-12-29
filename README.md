@@ -4,7 +4,7 @@
 
 Android JavaScript 为 Android 应用提供**轻量级的 Node.js 兼容环境**。你可以在独立沙箱中运行 CommonJS 和 ES 模块，使用 `Buffer`、`fs`、`stream`、`http` 等常用 Node.js API，复用纯 JavaScript 编写的 npm 包。
 
-为了减小 APK 体积，运行库直接复用系统 WebView 的 JavaScript 引擎和页面渲染能力，无需随应用打包 Node.js 运行时或另一套 Chromium 内核。文件访问、网络连接和 TLS 握手使用 Android 系统接口，SQLite 等 WebAssembly 模块按需加载。
+为了减小 APK 体积，运行库直接复用系统 WebView 的 JavaScript 引擎和页面渲染能力，无需随应用打包 Node.js 运行时或另一套 Chromium 内核。文件访问、网络连接和 TLS 握手使用 Android 系统接口。
 
 你可以用 Kotlin 协程执行脚本、等待 Promise 结果，向脚本提供 Kotlin 函数，并按会话授权访问指定目录和网络地址。需要操作 DOM 时，可以使用 `webview` 模块加载本地 HTML 或网页。
 
