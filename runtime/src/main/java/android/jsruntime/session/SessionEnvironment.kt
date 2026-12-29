@@ -102,6 +102,7 @@ private fun JsonObjectBuilder.putProjectFiles(options: SessionOptions, bridge: H
 private fun JsonObjectBuilder.putFileAccess(options: SessionOptions, bridge: HostBridge) {
     put("memoryFileSystem", options.usesMemoryFiles)
     if (options.preserveMemoryFileCalls) put("preserveMemoryFileCalls", true)
+    if (options.memoryFileLocks) put("memoryFileLocks", true)
     if (options.fileAccess is FileAccess) options.fileMount?.let { put("fileMount", it) }
     put("fileMounts", JsonArray(bridge.diskMounts.map { JsonPrimitive(it) }))
     put("memoryMounts", JsonArray(bridge.memoryMounts.map { JsonPrimitive(it) }))

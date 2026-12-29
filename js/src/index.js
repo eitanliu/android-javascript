@@ -26,6 +26,7 @@ import { installTestIsolation } from './test-isolation'
 import { installModuleData } from './module-data'
 import { diskVolumes, mountDirectory } from './file-mount'
 import { attachMemory } from './memory-storage'
+import { tryLockExclusive } from './memory-volume'
 import { fileSystem, memoryFiles } from './files'
 import { createFetch, Headers, Request, Response } from './fetch'
 import { FormData } from './form-data'
@@ -123,6 +124,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   installWorkerMemory(request, system)
   if (system.worker) system.sessionId = system.worker.pid
   const { process, os } = environment(system, constants)
+  if (system.memoryFileLocks) host.tryLockExclusive = fd => tryLockExclusive(fs, fd, os.constants.errno)
   process.getActiveResourcesInfo = request.resources
   // Buffer 的参数范围取决于目标架构。实际分配仍由系统引擎和当前会话可用内存决定。
   const kMaxLength = ['arm', 'ia32'].includes(system.arch) ? 0x7fffffff : Number.MAX_SAFE_INTEGER

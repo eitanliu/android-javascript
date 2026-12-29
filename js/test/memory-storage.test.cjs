@@ -2,6 +2,40 @@ const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const sandbox = require('./sandbox.cjs')
 
+// 同一节点的其他描述符不能抢锁。关闭、复用描述符和删除后重建都按实际打开实例判定。
+test('memoryDescriptorLocks', async t => {
+  const run = await sandbox({}, {}, { memoryFileSystem: true, memoryFileLocks: true })
+  t.after(run.close)
+  const result = await run(`
+    const fs = require('node:fs')
+    const first = await fs.promises.open('/lease', 'w')
+    fs.linkSync('/lease', '/other')
+    const second = fs.openSync('/other', 'r')
+    await host.tryLockExclusive(first.fd)
+    await host.tryLockExclusive(first.fd)
+    const code = fd => host.tryLockExclusive(fd).then(() => 'ok', e => e.code + ':' + e.syscall)
+    const conflict = await code(second)
+    const original = first.fd
+    await first.close()
+    const closed = await code(original)
+    const again = fs.openSync('/other', 'r')
+    const released = await code(second)
+    const reused = await code(again)
+    fs.unlinkSync('/lease')
+    const next = fs.openSync('/lease', 'w')
+    const replaced = await code(next)
+    fs.closeSync(second)
+    const final = await code(again)
+    fs.closeSync(again)
+    fs.closeSync(next)
+    ;[conflict, closed, released, reused, replaced, final]
+  `, true)
+  assert.deepEqual(JSON.parse(result), ['EAGAIN:flock', 'EBADF:flock', 'ok', 'EAGAIN:flock', 'ok', 'ok'])
+  const normal = await sandbox({}, {}, { memoryFileSystem: true })
+  t.after(normal.close)
+  assert.equal(await normal('typeof host.tryLockExclusive'), 'undefined')
+})
+
 function store() {
   let version = 0
   const folders = new Map()

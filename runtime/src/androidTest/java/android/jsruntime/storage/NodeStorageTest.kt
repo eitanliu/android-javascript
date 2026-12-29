@@ -92,6 +92,34 @@ class NodeStorageTest {
         }
     }
 
+    // 同一个文件的两个打开实例互斥，关闭后另一个实例可取得锁，未授权的会话不提供锁函数。
+    @Test
+    fun lockMemoryFileByOpenDescriptor() = runBlocking {
+        JavaScriptRuntime.connect(context).use { runtime ->
+            val options = SessionOptions(memoryFileSystem = true, memoryFileLocks = true)
+            runtime.openSession(options).use { session ->
+                val result = session.execute(
+                    """
+                    const fs = require('node:fs/promises')
+                    const first = await fs.open('/file', 'w')
+                    const next = await fs.open('/file', 'r')
+                    await host.tryLockExclusive(first.fd)
+                    const conflict = await host.tryLockExclusive(next.fd).then(() => false,
+                        e => e.code === 'EAGAIN' && e.errno > 0 && e.syscall === 'flock')
+                    await first.close()
+                    await host.tryLockExclusive(next.fd)
+                    await next.close()
+                    conflict
+                    """.trimIndent(),
+                )
+                assertEquals("true", result)
+            }
+            runtime.openSession(SessionOptions(memoryFileSystem = true)).use {
+                assertEquals("undefined", it.evaluate("typeof host.tryLockExclusive"))
+            }
+        }
+    }
+
     // 未修改的 WASM 不进入持久内存卷。改名过程中收到的旧写入回执不能让子文件回到原目录。
     @Test
     fun preserveEditsWithoutCachingProjectResources() = runBlocking {
