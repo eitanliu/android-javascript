@@ -120,13 +120,16 @@ export function installEventSource() {
       const id = this.#state.lastEventId
       if (id && !/[\0-\x08\x0a-\x1f\x7f]/.test(id)) headers['last-event-id'] = Buffer.from(id).toString('latin1')
       let url = this.#target
+      let awaitingHeaders = false
       try {
         for (let redirects = 0; !signal.aborted; redirects++) {
           url.hash = ''
+          awaitingHeaders = true
           const response = await fetch(url, {
             signal, headers, cache: 'no-store', redirect: 'manual',
             credentials: this.#withCredentials ? 'omit' : 'same-origin',
           })
+          awaitingHeaders = false
           if (signal.aborted) return
           const location = response.headers.get('location')
           if (location !== null && [301, 302, 303, 307, 308].includes(response.status)) {
@@ -152,7 +155,11 @@ export function installEventSource() {
           break
         }
       } catch (error) {
-        if (signal.aborted) return
+        if (signal.aborted) {
+          // Node 在响应头到达前取消连接会异步通知一次 error。已打开的流主动关闭时不再通知。
+          if (awaitingHeaders) this.dispatchEvent(new Event('error'))
+          return
+        }
         // 整个会话未授予网络时，桥返回普通错误。来源被拒绝时使用 EACCES。两者都不能自动重试。
         if (error.code === 'EACCES' || error.cause?.code === 'EACCES' || error.message === 'Network access denied') {
           this.#fail()

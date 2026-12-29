@@ -30,7 +30,7 @@
 | `experimentalStreamIter` | `node:stream/iter`、`node:zlib/iter`、`FileHandle.pull`、`pullSync`、`writer` | 处理批量字节、同步和异步管道、共享、广播、背压、取消与传统流转换。流式压缩参数和输出分块随编解码器而异 |
 | `experimentalVmModules` | `vm.Module`、`vm.SourceTextModule`、`vm.SyntheticModule` | 当前会话中的内存模块图，支持显式链接、循环依赖、顶层等待和动态导入回调。基类不能直接构造 |
 | `experimentalTestModuleMocks` | `node:test` 的 `mock.module` 与 `t.mock.module` | 为当前加载器后续的导入注册替身，测试结束或调用 `restore()` 时恢复。已有引用不变，未授予新的宿主能力 |
-| `experimentalEventSource` | 全局 `EventSource` | 使用会话的 HTTP 来源授权，逐次检查重定向和重连目标。支持跨块解析、`Last-Event-ID`、自定义事件和主动关闭。未授权时关闭，不使用自定义 dispatcher |
+| `experimentalEventSource` | 全局 `EventSource` | 使用会话的 HTTP 来源授权，逐次检查重定向和重连目标。支持跨块解析、`Last-Event-ID`、自定义事件。等待响应头时调用 `close()`，状态立即变为 `CLOSED`，随后异步收到一次 `error`。打开后主动关闭不再触发错误。未授权时关闭，不使用自定义 dispatcher |
 | `experimentalWebStorage` | 全局 `Storage`、`sessionStorage`、`localStorage` | 会话存储相互隔离。持久化另需宿主指定 `localStorageFile`，缺少该选项时，读取 `localStorage` 报 `ERR_INVALID_ARG_VALUE` |
 
 Web Storage 按锁定版 Node.js 的语义，以键和值的 UTF-16 字节数合计 10 MiB 为每个存储区的配额。超额写入报告 `QuotaExceededError`。与原型重名的键可由 `getItem` 访问。JS 代理在 `for…in` 混合枚举原型名以及显式定义不可配置属性时与原生存在差异。

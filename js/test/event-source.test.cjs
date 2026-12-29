@@ -130,20 +130,37 @@ async function invalidInputs(origin) {
   }
   const source = new EventSource(origin, { withCredentials: true })
   const log = []
-  source.onopen = source.onmessage = source.onerror = event => log.push(event.type)
+  const closed = Promise.withResolvers()
+  let synchronous = true
+  source.onopen = source.onmessage = source.onerror = event => {
+    log.push([event.type, source.readyState, synchronous])
+    closed.resolve()
+  }
   source.close()
   source.close()
+  synchronous = false
   check(() => structuredClone(source))
+  const deadline = setTimeout(() => closed.reject(Error('No abort event')), 5000)
+  try {
+    await closed.promise
+  } finally {
+    clearTimeout(deadline)
+  }
   await new Promise(resolve => setImmediate(resolve))
   return [source.readyState, source.withCredentials, log, warnings, failures]
 }
 
-// 立即关闭不能继续发送请求或派发事件。错误的接收者和选项按锁定版本的公开异常核对。
+// 立即关闭会同步进入 CLOSED，异步收到一次 error。事件可能晚于第一轮 setImmediate。
 test('eventSourceChecksReceiversAndClosesImmediately', async t => {
-  const origin = await listen(t, (_, response) => response.writeHead(204).end())
+  let requests = 0
+  const origin = await listen(t, (_, response) => {
+    requests++
+    response.writeHead(204).end()
+  })
   const script = '(' + invalidInputs + ')(' + JSON.stringify(origin) + ')'
   const expected = await nativeResult(script)
-  assert.deepEqual(expected.slice(0, 4), [2, true, [], ['UNDICI-ES']])
+  assert.deepEqual(expected.slice(0, 4), [2, true, [['error', 2, false]], ['UNDICI-ES']])
+  assert.equal(requests, 0)
   const starts = []
   const run = await sandbox({}, {}, {
     experimentalEventSource: true,
