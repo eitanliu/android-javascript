@@ -31,6 +31,7 @@ android {
         keepDebugSymbols.add("**/libandroid_esbuild.so")
     }
     sourceSets.getByName("androidTest").assets.directories.add("../js/examples/pi-roam/test/assets")
+    sourceSets.getByName("androidTest").assets.directories.add("../js/examples/dsh/test/assets")
 }
 
 val nodeExecutable = rootProject.extra["nodeExecutable"] as File

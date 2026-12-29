@@ -15,8 +15,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.net.URI
 
 /** 每次启动使用一个独立的系统会话。登录地址只交给该页面，关闭后释放本机监听和引擎资源。 */
 class DshServer private constructor(
@@ -26,6 +30,14 @@ class DshServer private constructor(
     val port: Int,
 ) : AutoCloseable {
     companion object {
+        private val localHosts = setOf("127.0.0.1", "localhost", "::1", "10.0.2.2")
+
+        private fun allowedOrigin(value: String): Boolean {
+            val url = URI(value)
+            val host = url.host?.removeSurrounding("[", "]") ?: return false
+            return url.scheme == "https" || url.scheme == "http" && host in localHosts
+        }
+
         /** 配置与工作目录独立授权，启动失败或取消时关闭已创建的会话。 */
         suspend fun start(
             context: Context,
@@ -46,9 +58,17 @@ class DshServer private constructor(
                     sources.resourceFiles[path] = { file.readBytes() }
                 }
                 val files = JsonArray(sources.resourceFiles.keys.map(::JsonPrimitive))
+                val network = NetworkAccess(setOf("https://api.deepseek.com"))
                 SessionOptions(
                     modules = sources,
-                    functions = mapOf("projectFiles" to { files }),
+                    functions = mapOf(
+                        "projectFiles" to { files },
+                        "modelOrigins" to { args ->
+                            val origins = args.single().jsonArray.map { it.jsonPrimitive.content }
+                            network.updateOrigins(origins.filter(::allowedOrigin).toSet())
+                            JsonNull
+                        },
+                    ),
                     fileAccess = FileAccess(workspace, writable = true),
                     fileMount = "/workspace",
                     fileMounts = mapOf("/home" to NodeStorage.openSnapshot(state)),
@@ -56,7 +76,7 @@ class DshServer private constructor(
                     processAccess = ProcessAccess(identity = true),
                     useProcessFileOwner = true,
                     useNodeReleaseMetadata = true,
-                    networkAccess = NetworkAccess(setOf("https://api.deepseek.com")),
+                    networkAccess = network,
                     socketAccess = SocketAccess(listeners = setOf(ListenEndpoint(port = 0))),
                     onConsole = onConsole,
                 )
@@ -75,7 +95,7 @@ class DshServer private constructor(
                       await Promise.all(files.slice(i, i + 16).map(path => fs.readFile('/' + path)))
                     }
                     const { start } = await import('./host.mjs')
-                    globalThis.dsh = await start('/workspace')
+                    globalThis.dsh = await start('/workspace', host.modelOrigins)
                     dsh.port
                     """.trimIndent(),
                 ).toInt()

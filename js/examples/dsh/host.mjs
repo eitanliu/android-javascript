@@ -6,8 +6,26 @@ import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+// 只交付用户在模型配置中保存的来源。地址路径、请求头和凭据保留在 DSH。
+function modelOrigins(ctx) {
+  const origins = new Set()
+  function add(value) {
+    if (typeof value !== 'string' || !URL.canParse(value)) return
+    const url = new URL(value)
+    if (url.username || url.password || url.port === '0') return
+    if (url.protocol === 'https:' || url.protocol === 'http:') origins.add(url.origin)
+  }
+  for (const { ns, user } of ctx.settings.describe({ redactSecrets: true })) {
+    if (ns === 'llm-deepseek') add(user?.baseURL)
+    if (ns === 'llm-pi-ai') {
+      for (const provider of Object.values(user?.providers ?? {})) add(provider?.baseURL)
+    }
+  }
+  return [...origins]
+}
+
 // 每个版本独占一棵 node_modules。由 Cordis 使用标准包解析，无需桌面 Node 的内部加载器扩展。
-export async function start(workspace = process.cwd()) {
+export async function start(workspace = process.cwd(), onModelOrigins) {
   const profile = prepareProfile('web')
   const startedBundles = profile.layers.map(layer => layer.packageName)
   if (!startedBundles.includes('@deepseek-ai/dsh-base') || !startedBundles.includes('@deepseek-ai/dsh-web-app')) {
@@ -32,6 +50,11 @@ export async function start(workspace = process.cwd()) {
     })
   })
   try {
+    if (onModelOrigins) {
+      const refresh = () => onModelOrigins(modelOrigins(ctx))
+      ctx.on('app-boot/config-reload', refresh)
+      await refresh()
+    }
     // Android 没有桌面 Documents 目录。首次使用时沿用宿主授权的工作目录，保留已有工作区。
     await ctx.workspaceRegistry.initializeDefault(async () => workspace)
     const origin = ctx.webServer.getOrigin()
@@ -40,6 +63,7 @@ export async function start(workspace = process.cwd()) {
       throw Error('Expected a loopback DSH listener')
     }
     return {
+      ctx,
       port: Number(address.port),
       version: info.runtimeVersion,
       ownerLink() {

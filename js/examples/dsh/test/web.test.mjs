@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
+import './assets/dsh-messages.mjs'
 
 // 原生 Node 使用同一应用入口、官方 Web 插件和登录地址，隔离个人配置且不调用模型。
 test('serveWebProfile', { timeout: 120000 }, async t => {
@@ -11,7 +12,8 @@ test('serveWebProfile', { timeout: 120000 }, async t => {
   process.env.DSH_HOME = join(home, '.dsh')
   process.env.DSH_TELEMETRY_DISABLED = '1'
   const { start } = await import('../host.mjs')
-  const app = await start(home)
+  const changes = []
+  const app = await start(home, origins => { changes.push(origins) })
   t.after(() => app.close())
   const root = 'http://127.0.0.1:' + app.port
   const link = app.ownerLink()
@@ -30,4 +32,8 @@ test('serveWebProfile', { timeout: 120000 }, async t => {
   const response = await fetch(new URL(script, root), { headers: { cookie } })
   assert.equal(response.status, 200)
   assert.ok((await response.arrayBuffer()).byteLength > 0)
+  const stream = await globalThis.verifyDshMessages(app.ctx)
+  assert.deepEqual(stream, [1, true, ['Hello ', 'DSH'], true])
+  assert.ok(changes.some(origins => origins.some(origin => origin.startsWith('http://127.0.0.1:'))))
+  assert.deepEqual(changes.at(-1), [])
 })

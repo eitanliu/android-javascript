@@ -63,6 +63,10 @@ class DshTest {
             val work = root.resolve("work").apply { mkdir() }
             DshServer.start(context, first, versions.state, work).use { server ->
                 assertTrue(server.ownerLink().startsWith("http://127.0.0.1:${server.port}/"))
+                val assets = InstrumentationRegistry.getInstrumentation().context.assets
+                val messages = assets.open("dsh-messages.mjs").bufferedReader().use { it.readText() }
+                val stream = server.session.execute("$messages\nawait verifyDshMessages(dsh.ctx)")
+                assertEquals("""[1,true,["Hello ","DSH"],true]""", stream)
                 assertEquals("ready", server.session.execute(
                     """
                     const fs = require('node:fs/promises')
