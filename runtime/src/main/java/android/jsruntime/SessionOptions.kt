@@ -50,6 +50,10 @@ import java.io.File
  * 在求值交付前向该存储实例提交变更。真实工作目录可单独挂载，脚本子进程需要重新授权。
  * synchronousDatabases 只为已授权挂载内逐个指定的虚拟绝对路径启用 SQLite WASM。其余连接使用宿主原生 SQLite。
  * 指定文件首次打开必须在可等待的入口执行。磁盘挂载提交时写回映像，内存挂载只更新卷内视图，关闭会话后释放。
+ * preserveMemoryFileCalls 使混合卷项目的同步文件函数保留同步返回值。仅对内存卷生效，默认仍自动转换。
+ * 开启后用异步文件接口访问宿主目录、预读延迟资源，直接同步访问磁盘会报告不支持。
+ * memoryFileLocks 为本会话内存卷提供 host.tryLockExclusive(fd)。重复锁定同一打开实例成功，
+ * 其他打开实例竞争时报 EAGAIN，描述符关闭或会话释放后解锁。宿主磁盘和其他会话不在锁定范围内。
  */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),
@@ -81,11 +85,17 @@ data class SessionOptions(
     val experimentalWebStorage: Boolean = false,
     val localStorageFile: File? = null,
     val workerFileAccess: ((WorkerFileRequest) -> NodeDirectory?)? = null,
+    val preserveMemoryFileCalls: Boolean = false,
+    val memoryFileLocks: Boolean = false,
 ) {
     val usesMemoryFiles get() = memoryFileSystem || fileAccess is NodeStorage.MemoryDirectory ||
         fileMount != null || fileMounts.isNotEmpty()
 
     init {
+        if (memoryFileLocks) {
+            require(usesMemoryFiles) { "Memory file locks require an in-memory volume" }
+            require("tryLockExclusive" !in functions) { "Duplicate host function: tryLockExclusive" }
+        }
         require(timeoutMillis >= 0 && heapBytes >= 0)
         require(localStorageFile == null || experimentalWebStorage) { "localStorageFile requires experimentalWebStorage" }
         require(inspectorLoopbackPort == null || inspectorLoopbackPort in 0..65535)

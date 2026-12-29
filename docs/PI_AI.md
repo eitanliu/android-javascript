@@ -24,7 +24,7 @@ android run --device="$ANDROID_SERIAL" --apks=app/build/outputs/apk/debug/app-de
 
 支持带前缀的网关路径和对应协议的完整请求地址。裸域名按 `/v1` 处理。远程服务使用 HTTPS，本机的 localhost、127.0.0.1、::1 和模拟器访问电脑的 10.0.2.2 可使用 HTTP。
 
-Pi AI、Durable 和 Roam 共用一份[连接设置](../app/src/main/java/com/eitanliu/javascript/sample/pi/PiSettings.kt)。点击「应用」后，协议、地址、密钥和模型以明文写入应用私有的 `SharedPreferences`，并同步更新 Roam 配置目录下的 `models.json`。两处均在应用私有空间，重启时以 Android 偏好为准。配置不参与备份和设备迁移。应用身份的终端能读取密钥。点击「清除配置」会移除共用连接及其对应的提供商，保留磁盘上的历史和工作文件。
+Pi AI、Durable 和 Roam 共用一份[连接设置](../app/src/main/java/com/eitanliu/javascript/sample/pi/PiSettings.kt)。点击「应用」后，协议、地址、密钥和模型只写入应用私有的 `no_backup/pi/config/models.json`。配置不参与备份和设备迁移，应用身份的终端能读取明文密钥。点击「清除配置」会移除对应的提供商，保留磁盘上的历史和工作文件。
 
 在 Pi 示例页、对话页或 Roam 页点击「磁盘」或「内存」可切换会话存储，三个入口共用同一选择。默认磁盘模式，重启后恢复原有数据。内存模式通过[通用 Node 目录授权](NODE_MODULES.md)重开临时记录，切回磁盘或进程退出后丢弃。应用会记住模式，重新启动内存模式时得到空卷。两种模式不互相复制数据，连接、脚本草稿和真实工作目录不随模式切换。
 
@@ -52,7 +52,7 @@ node js/examples/pi-ai/live.mjs --model "$MODEL_ID" --device "$ANDROID_SERIAL"
 
 在「Pi AI」页通过下拉菜单选择示例，每项的修改会单独保存到应用私有目录，重启后恢复。「恢复示例」只移除当前脚本的草稿。「运行」只执行离线示例。可编辑脚本不接收连接配置或网络授权。「模型查询」可通过 `node:fs` 访问「Node.js → 工作目录」中的真实文件。Durable 和 Code Mode 使用当前模式下的独立目录。
 
-同一菜单的「Pi Roam」直接打开独立的本机服务与官方网页。服务端、会话 Worker、插件和实际文件访问见 [Pi Roam 双端验证](PI_ROAM.md)。
+同一菜单的「Pi Roam」首次打开时自动下载并编译当前版本，此后可离线启动本机服务和官方网页。使用内置 Pi AI 和 Durable 无需安装 Roam。详见 [Pi Roam 双端验证](PI_ROAM.md)。
 
 [入口脚本](../app/src/main/java/com/eitanliu/javascript/sample/pi/PiAiExample.kt)导入官方 `fauxProvider()`。[本地工具](../js/examples/pi-ai/lookup.mjs)用 `complete()` 生成工具调用，用 `validateToolCall()` 校验参数，查出 `builtinModels()` 中的实际模型，再将工具结果提交给 `stream()` 并逐段拼接文本。默认结果如下。
 

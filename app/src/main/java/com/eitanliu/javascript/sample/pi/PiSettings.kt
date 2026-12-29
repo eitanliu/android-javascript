@@ -9,7 +9,7 @@ import java.io.File
 
 typealias PiStorage = NodeStorage.Mode
 
-/** 三个入口共用应用私有偏好。消息和工具记录在独立目录保存，不进入偏好文件。 */
+/** 三个入口从官方配置文件读取连接，偏好只保存会话存储方式。 */
 class PiSettings(
     context: Context,
     name: String = "pi_connection",
@@ -39,60 +39,41 @@ class PiSettings(
         if (!editor.commit()) throw PiFailure(R.string.pi_store_error)
     }
 
-    private fun current(): PiConnection? {
+    private fun migrateConnection() {
         val values = preferences.all
-        val protocol = PiProtocol.entries.find { it.api == values["api"] } ?: return null
-        return PiConnection(
+        val protocol = PiProtocol.entries.find { it.api == values["api"] } ?: return
+        val previous = PiConnection(
             baseUrl = values["baseUrl"] as? String ?: "",
             apiKey = values["apiKey"] as? String ?: "",
             model = values["model"] as? String ?: "",
             protocol = protocol,
         )
-    }
-
-    suspend fun read() = withContext(Dispatchers.IO) {
-        synchronized(connectionLock) { current() ?: PiConnection() }
-    }
-
-    /** 从旧版私有偏好补齐配置。已同步时不改文件，手工添加的其它提供商继续保留。 */
-    suspend fun synchronize() = withContext(Dispatchers.IO) {
-        synchronized(connectionLock) {
-            val saved = current()
-            updateModels(saved, saved)
-            saved ?: PiConnection()
+        // 保留用户在文件里手工修改的连接。按原连接迁移两种历史，避免将旧对话交给不同的提供商。
+        if (models.read() == null) models.update(previous)
+        val source = PiRecords.profileDirectory(chats, previous)
+        val destination = PiRecords.profileDirectory(chats, previous.normalized())
+        if (source != destination && source.isDirectory && !destination.exists()) {
+            NodeStorage.Disk.moveDirectory(source, destination)
         }
+        val editor = preferences.edit()
+        editor.remove("api").remove("baseUrl").remove("apiKey").remove("model")
+        if (!editor.commit()) throw PiFailure(R.string.pi_store_error)
     }
 
-    private fun updateModels(previous: PiConnection?, next: PiConnection?) = try {
-        models.update(previous, next)
-    } catch (failure: PiFailure) {
-        throw failure
-    } catch (_: Exception) {
-        throw PiFailure(R.string.pi_models_store_error)
-    }
-
-    suspend fun save(connection: PiConnection?) = withContext(Dispatchers.IO) {
+    private suspend fun <T> withModels(block: () -> T) = withContext(Dispatchers.IO) {
         synchronized(connectionLock) {
-            val previous = current()
-            val rollback = updateModels(previous, connection)
-            if (!commit(connection)) {
-                commit(previous)
-                rollback()
-                throw PiFailure(R.string.pi_store_error)
+            try {
+                migrateConnection()
+                block()
+            } catch (failure: PiFailure) {
+                throw failure
+            } catch (_: Exception) {
+                throw PiFailure(R.string.pi_models_store_error)
             }
         }
     }
 
-    private fun commit(connection: PiConnection?): Boolean {
-        val editor = preferences.edit()
-        if (connection != null) {
-            editor.putString("api", connection.protocol.api)
-            editor.putString("baseUrl", connection.baseUrl)
-            editor.putString("apiKey", connection.apiKey)
-            editor.putString("model", connection.model)
-        } else {
-            editor.remove("api").remove("baseUrl").remove("apiKey").remove("model")
-        }
-        return editor.commit()
-    }
+    suspend fun read() = withModels { models.read() ?: PiConnection() }
+
+    suspend fun save(connection: PiConnection?) = withModels { models.update(connection) }
 }

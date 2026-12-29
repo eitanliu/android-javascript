@@ -15,7 +15,7 @@
 
 ## Node.js 工作目录
 
-在「Node.js → 工作目录」选择应用私有目录或手机共享目录。默认使用应用私有目录。编辑器、REPL、终端、Pi AI 模型查询脚本和 Pi Roam 使用同一批文件。编辑器和 REPL 的 `/`、Roam 的 `/home` 对应选定目录，终端从真实路径启动。
+在「Node.js → 工作目录」选择应用私有目录或手机共享目录。默认使用应用私有目录。编辑器、REPL、终端、Pi AI 模型查询脚本、Pi Roam 和 DSH 使用同一批文件。编辑器和 REPL 的 `/`、Roam 的 `/home`、DSH 的 `/workspace` 对应选定目录，终端从真实路径启动。
 
 - **npm 安装** 选择包含 `package.json` 的项目根目录，安装 `dependencies` 和 `devDependencies` 到项目的 `node_modules`。优先使用 `package-lock.json` 中匹配的锁定版本，复用已有的兼容包，保留无关文件。仅从官方 npm 源下载，不执行安装脚本。
 - **esbuild 编译运行** 可选项目入口或编辑器代码。文件只读预览，切回编辑器时保留草稿。产物直接交给系统引擎执行，不覆盖项目文件。普通「运行」跳过编译。ARM64 优先使用随应用提供的编译器，其他架构首次编译时下载 WASM 版。
@@ -32,11 +32,11 @@ Android 11 起，选择手机共享目录需要为示例应用开启[所有文�
 
 「DOM」页有浏览历史时，系统返回键先回到上一页。Android 9 起，可从顶部「内核」选择设备上可用的官方 WebView 渠道，重启后仅对当前应用生效。不同渠道分别保存站点数据，选择「跟随系统」可恢复。
 
-Android 11 起可另行安装 Gecko 提供程序。要同时使用沙箱、Node.js 或 Pi AI，请选择「仅 DOM 使用 Gecko」。选择「整个应用使用 Gecko」后，应用将无法使用系统 JavaScript 沙箱。构建、安装和切换条件见[内核接入说明](../docs/GECKO.md)。
+Android 11 起可另行安装 Gecko 提供程序。要同时使用沙箱、Node.js、Pi AI 或 DSH，请选择「仅 DOM 使用 Gecko」。选择「整个应用使用 Gecko」后，应用将无法使用系统 JavaScript 沙箱。构建、安装和切换条件见[内核接入说明](../docs/GECKO.md)。
 
 ## Pi AI 与工具调用
 
-点击「连接设置」，选择协议并填写 Base URL、API Key 和模型。普通对话、Durable 和 Roam 共用一份配置。密钥以明文保存在应用私有偏好和 Roam 的 `models.json` 中，终端可读取。调试版也可以通过[设置脚本](../scripts/save_ai_config.py)读取项目的 `local.properties`，详见[配置说明](../docs/AI本地代理配置.md)。
+点击「连接设置」，选择协议并填写 Base URL、API Key 和模型。普通对话、Durable 和 Roam 共用 `no_backup/pi/config/models.json`。密钥以明文保存，应用身份的终端可读取。调试版也可以通过[设置脚本](../scripts/save_ai_config.py)读取项目的 `local.properties`，详见[配置说明](../docs/AI本地代理配置.md)。
 
 | 操作 | 入口与说明 |
 | --- | --- |
@@ -46,3 +46,7 @@ Android 11 起可另行安装 Gecko 提供程序。要同时使用沙箱、Node.
 | 切换版本 | 在示例菜单中选择「Pi 版本」，下载并编译官方 npm 版本，或切回已安装的版本。详见[版本管理](../docs/PI_UPDATE.md) |
 
 三个入口默认把会话记录保存到磁盘。点击「磁盘」可切换至临时内存卷，切回磁盘或退出进程会释放临时数据。切换存储会重启 Roam 服务，连接配置和真实工作目录保持不变。
+
+## DeepSeek Harness
+
+选择「DSH」，首次使用时联网下载并在设备上编译，随后自动打开官方网页。安装后可离线重开工作区。模型和凭据在 DSH 中单独设置，右上角「版本」可检查更新或切换本地版本。详见 [DSH 使用与验证](../docs/DSH.md)。

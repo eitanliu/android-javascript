@@ -46,6 +46,39 @@ class NodeToolsTest {
         assertEquals("1.3.1", result.getValue("node_modules/demo/node_modules/lib").jsonObject.getValue("version").jsonPrimitive.content)
     }
 
+    // 不同包元数据可以乱序返回，同名依赖仍按声明顺序提升或留在子目录。
+    @Test
+    fun resolveConcurrentMetadataInDeclarationOrder() = runBlocking {
+        val options = SessionOptions(modules = NodeProject.load(context.assets, "node-tools"))
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(options).use { session ->
+                val result = session.execute(
+                    """
+                    const { resolve } = require('./resolve.cjs')
+                    let active = 0, peak = 0, shared = 0
+                    const one = '1.0.0', two = '2.0.0'
+                    const input = { dependencies: { first: one, second: one, third: one }, locked: {} }
+                    const packages = await resolve(input, async name => {
+                      peak = Math.max(peak, ++active)
+                      await new Promise(done => setTimeout(done, name === 'first' ? 15 : 1))
+                      active--
+                      const entry = {version: one, integrity: 'a'}
+                      if (name === 'shared') {
+                        shared++
+                        return {versions: {[one]: entry, [two]: {version: two, integrity: 'b'}}, tags: {}}
+                      }
+                      entry.dependencies = {shared: name === 'second' ? two : one}
+                      return {versions: {[one]: entry}, tags: {}}
+                    })
+                    ;[peak > 1, shared, Object.keys(packages).length, packages['node_modules/shared'].version,
+                      packages['node_modules/second/node_modules/shared'].version]
+                    """.trimIndent(),
+                )
+                assertEquals("""[true,1,5,"1.0.0","2.0.0"]""", result)
+            }
+        }
+    }
+
     // 显式联网测试从 npm 安装普通依赖并在系统引擎中打包和运行 TypeScript 项目。
     @Test
     fun buildTypeScriptProject() = runBlocking {

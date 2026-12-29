@@ -13,7 +13,6 @@ const installed = prefix + 'pi-roam/'
 const preload = []
 const files = new Set(['server.mjs', 'android.mjs', 'mcp-origins.mjs'])
 const resources = new Set()
-const packages = new Set()
 const local = file => relative(root, file).split(sep).join('/')
 
 function track(name) {
@@ -21,7 +20,6 @@ function track(name) {
   // Windows 构建机加载 windows.js，Android 上的 isexe 则按文件权限判断可执行性。
   if (name.endsWith('/isexe/windows.js')) name = dirname(name) + '/mode.js'
   const dir = /^.*node_modules\/(?:@[^/]+\/)?[^/]+/.exec(name)[0]
-  packages.add(dir)
   for (let parent = dirname(name); parent.length >= dir.length; parent = dirname(parent)) {
     const manifest = parent + '/package.json'
     if (existsSync(manifest)) files.add(manifest)
@@ -33,7 +31,7 @@ function track(name) {
   else files.add(name)
 }
 
-// 记录发布入口实际加载的原始模块。构建机使用的 esbuild 二进制和工具链不进入 APK。
+// 仅为本机对照测试记录发布入口加载的模块，设备由应用内编译器单独生成。
 const hooks = registerHooks({
   load(url, context, next) {
     if (url.startsWith('file:')) track(local(fileURLToPath(url)))
@@ -82,26 +80,8 @@ async function save(name, bytes) {
   await writeFile(await destination('resources', name), bytes)
 }
 for (const file of files) await copyFile(file, await destination('modules', file))
-await copyFile('../pi-ai/endpoint.mjs', await destination('modules', 'endpoint.mjs'))
 for (const file of resources) await copyFile(file, await destination('resources', file))
-// 独立子会话只装入官方 Worker 入口及其发布依赖。WASM 由实际消费它的模块按需读取。
-const workerFiles = [
-  installed + 'package.json', installed + 'dist/worker.js', installed + 'dist/codemode-worker.js',
-  prefix + 'chord/package.json', prefix + 'pi-ai/package.json', prefix + 'pi-durable/package.json',
-  prefix + 'pi-images/package.json', prefix + 'pi-images/pi-images.wasm',
-  'node_modules/quickjs-wasi/package.json', 'node_modules/quickjs-wasi/quickjs.wasm',
-]
-for (const chunk of await readdir(installed + 'dist/chunks')) {
-  if (chunk.endsWith('.js')) workerFiles.push(installed + 'dist/chunks/' + chunk)
-}
-for (const file of workerFiles) await copyFile(file, await destination('worker', file))
-packages.add(prefix + 'pi-images')
-packages.add('node_modules/quickjs-wasi')
 const facets = new Set()
-function recordPackage(file) {
-  const item = /^.*node_modules\/(?:@[^/]+\/)?[^/]+/.exec(local(file))
-  if (item) packages.add(item[0])
-}
 
 // 调用官方构建接口。缓存只保留插件产物，开发机的输入路径、登录链接和数据库都不写入资源。
 let base
@@ -115,7 +95,6 @@ try {
         const built = await buildFacet(plugin, kind, options, context)
         assert.equal(built.kind, 'script', plugin.name + '/' + kind)
         const key = plugin.name + '-' + kind
-        for (const input of built.inputs) recordPackage(input.file)
         const data = {
           ...built, inputs: [], copied: [], tops: [], links: [],
           assets: built.assets.map(asset => ({ ...asset, bytes: { $bytes: Buffer.from(asset.bytes).toString('base64') } })),
@@ -130,7 +109,6 @@ try {
     memo: {
       async base(request, build) {
         const result = await build()
-        for (const input of result.inputs.keys()) recordPackage(input)
         const routes = []
         for (const [path, { bytes, mime }] of result.files) {
           await save('cache/web' + path, bytes)
@@ -149,7 +127,7 @@ try {
     const { plugins } = await server.command('plugin-list')
     assert.ok(plugins.some(p => p.name === 'pi.sign-in'))
     const manifests = [...files].filter(file => file.startsWith(installed + 'plugins/') && file.endsWith('/plugin.json'))
-    assert.equal(manifests.length, plugins.length, 'APK plugin manifests must match the installed Roam plugins')
+    assert.equal(manifests.length, plugins.length, 'Fixture manifests must match the installed Roam plugins')
     await server.owner()
     assert.ok(base?.files.length > 0 && scripts.length > 0)
     await save('cache/manifest.json', JSON.stringify({ base, version, preload }))
@@ -161,23 +139,4 @@ try {
   await rm(directory, { recursive: true, force: true })
 }
 
-const notices = []
-for (const dir of [...packages].sort()) {
-  const meta = JSON.parse(await readFile(dir + '/package.json', 'utf8'))
-  const names = await readdir(dir)
-  const licenses = names.filter(name => /^(?:licen[cs]e|notice|third-party)(?:[-.].*)?$/i.test(name))
-  notices.push(meta.name + '@' + meta.version)
-  for (const name of licenses) notices.push(await readFile(join(dir, name), 'utf8'))
-  if (!licenses.length) {
-    if (dir.startsWith(prefix + 'pi-') || dir === prefix + 'chord') notices.push(await readFile('../pi-ai/LICENSE.pi', 'utf8'))
-    else notices.push(meta.license ?? meta.homepage ?? meta.name)
-  }
-}
-notices.push(await readFile(prefix + 'pi-schema/THIRD_PARTY_NOTICES/typebox-LICENSE', 'utf8'))
-notices.push(await readFile('../pi-ai/LICENSE.quickjs', 'utf8'))
-await writeFile(join(output, 'NOTICE.txt'), notices.join('\n\n'))
 await writeFile(join(output, 'resources.json'), JSON.stringify([...resources].sort()))
-await writeFile(join(output, 'package-lock.json'), JSON.stringify(lock))
-for (const file of ['LICENSE.pi', 'LICENSE.quickjs']) {
-  await copyFile('../pi-ai/' + file, join(output, file))
-}

@@ -23,6 +23,7 @@ class EditorNavigation(
     val kernelError: String?,
     val clearError: () -> Unit,
     val onSelect: (Example) -> Unit,
+    val onDsh: () -> Unit,
 ) {
     fun editor(
         example: Example,
@@ -43,6 +44,7 @@ class EditorNavigation(
         output = kernelError ?: output,
         failed = kernelError != null || failed,
         onKernel = { onKernel(example) },
+        onDsh = onDsh,
         onSelect = {
             clearError()
             select(it)

@@ -7,7 +7,9 @@ import com.eitanliu.javascript.sample.pi.PiConnection
 import com.eitanliu.javascript.sample.pi.PiProtocol
 import com.eitanliu.javascript.sample.pi.PiSettings
 import com.eitanliu.javascript.sample.pi.PiStorage
+import com.eitanliu.javascript.sample.pi.normalized
 import com.eitanliu.javascript.sample.pi.roam.RoamServer
+import com.eitanliu.javascript.sample.pi.update.PiVersions
 import com.eitanliu.javascript.sample.workspace.Workspace
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -15,6 +17,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.net.URL
@@ -43,6 +46,13 @@ class RoamTest {
           throw Error('Unexpected MCP permission: ' + enabled)
         }
     """.trimIndent()
+
+    // 首次下载与编译不计入各服务行为的超时。
+    @Before
+    fun prepareRelease() = runBlocking {
+        withTimeout(1800000) { PiVersions(context).prepareRoam() }
+        Unit
+    }
 
     // 仅移除本用例创建的服务数据。
     @After
@@ -138,7 +148,7 @@ class RoamTest {
                 first.save(settings, profile)
                 val restored = PiChatViewModel()
                 restored.restore(settings)
-                assertTrue(restored.state.connection.sameAs(profile))
+                assertTrue(restored.state.connection.sameAs(profile.normalized()))
                 assertTrue(restored.durable.connection === restored.state.connection)
                 withTimeout(30000) {
                     RoamServer.start(context, settings, data).use { server ->

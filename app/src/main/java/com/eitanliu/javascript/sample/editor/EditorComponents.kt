@@ -59,6 +59,7 @@ class EditorState(
     val onSelect: (Example) -> Unit = {},
     val onReset: () -> Unit = {},
     val onRun: () -> Unit = {},
+    val onDsh: () -> Unit = {},
 )
 
 @Composable
@@ -96,25 +97,29 @@ fun ExampleLayout(state: EditorState, content: @Composable () -> Unit) {
             }
             PrimaryTabRow(selectedTabIndex = Example.tabs.indexOf(state.example.tab)) {
                 Example.tabs.forEach { item ->
-                    Tab(
-                        selected = item == state.example.tab,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        enabled = !state.running,
-                        onClick = {
-                            focus.clearFocus()
-                            if (state.example.tab != item) state.onSelect(item)
-                        },
-                    ) {
-                        Text(
-                            text = stringResource(item.title),
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
-                            style = type.titleSmall,
-                        )
+                    ExampleTab(item.title, item == state.example.tab, !state.running) {
+                        focus.clearFocus()
+                        if (state.example.tab != item) state.onSelect(item)
                     }
+                }
+                ExampleTab(R.string.dsh, selected = false, enabled = !state.running) {
+                    focus.clearFocus()
+                    state.onDsh()
                 }
             }
             content()
         }
+    }
+}
+
+@Composable
+private fun ExampleTab(title: Int, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Tab(selected = selected, modifier = Modifier.heightIn(min = 48.dp), enabled = enabled, onClick = onClick) {
+        Text(
+            text = stringResource(title),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
+            style = MaterialTheme.typography.titleSmall,
+        )
     }
 }
 

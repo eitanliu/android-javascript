@@ -6,6 +6,27 @@ const sandbox = require('./sandbox.cjs')
 const bytes = Buffer.from('0061736d010000000105016000017f03020100070a0106616e7377657200000a06010400412a0b', 'hex')
 const name = 'node_modules/sample/answer.wasm'
 
+// 资源在包启动前主动装入内存。同步配置函数作为默认参数使用时仍返回普通值。
+test('preserveMemoryFileCalls', async t => {
+  const run = await sandbox({
+    'settings.mjs': `
+      import fs from 'node:fs'
+      export function read() { return JSON.parse(fs.readFileSync('/config.json', 'utf8')) }
+      export function config(value = read()) { return value.answer }
+    `,
+  }, {}, {
+    memoryFileSystem: true, preserveMemoryFileCalls: true, fileMounts: ['/workspace'],
+    wasmFiles: { 'config.json': () => Buffer.from('{"answer":42}') },
+  })
+  t.after(run.close)
+  assert.equal(await run(`
+    await require('fs/promises').readFile('/config.json')
+    const {config} = await import('./settings.mjs')
+    ;[config(), config({answer: 43})]
+  `, true), '[42,43]')
+  await assert.rejects(run("require('fs').readFileSync('/workspace/missing')", true), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
+})
+
 // 仅解析地址或导入校验失败时，不应在会话中保留 data: 地址映射。
 test('dataAddressesAreRetainedOnlyAfterValidation', async t => {
   const run = await sandbox({ 'resolver.mjs': 'export const resolve = name => import.meta.resolve(name)' })

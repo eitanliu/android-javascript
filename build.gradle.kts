@@ -58,6 +58,20 @@ tasks.register<NpmTask>("installPiRoam") {
     npmCommand.set(listOf("ci", "--ignore-scripts", "--no-audit", "--no-fund"))
 }
 
+val dsh = layout.projectDirectory.dir("js/examples/dsh")
+val installDshTest = tasks.register<NpmTask>("installDshTest") {
+    workingDir.set(dsh.asFile)
+    inputs.files(dsh.file("package.json"), dsh.file("package-lock.json"))
+    outputs.dir(dsh.dir("node_modules"))
+    npmCommand.set(listOf("ci", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund"))
+}
+
+tasks.register<NpmTask>("testDsh") {
+    dependsOn(installDshTest)
+    workingDir.set(dsh.asFile)
+    npmCommand.set(listOf("test"))
+}
+
 subprojects {
     pluginManager.withPlugin("com.android.library") {
         extensions.configure<LibraryExtension> {

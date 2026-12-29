@@ -2,26 +2,31 @@
 
 ## 选择版本
 
-打开「Pi AI → 示例菜单 → Pi 版本」。应用向[官方 npm](https://www.npmjs.com/package/@earendil-works/pi-roam)查询同时提供 Pi AI、Durable、Code Mode 和 Roam 的稳定版本。内置版与 npm 版可以同号。选中官方 npm 版本后点「下载并编译」，选中本地版本后点「切换版本」。
+Pi AI、Durable 和 Code Mode 的默认 SDK 可以离线使用。APK 不含 [Pi Roam](PI_ROAM.md)。首次打开 Roam 或在版本菜单安装时，应用会下载并编译所需文件。已有同版安装时直接复用本地目录。
 
-下载、校验、编译和启动检查在手机上完成，无需模型密钥。ARM64 优先使用随 APK 提供的[官方 Android 编译器](https://www.npmjs.com/package/@esbuild/android-arm64)。没有匹配的程序时，首次使用会下载对应版本的 [esbuild WASM](https://www.npmjs.com/package/esbuild-wasm)。版本选择在应用重启后保留。取消或失败时继续使用原版本，已校验的压缩包可以复用。网络不可用时仍可选回内置版或已经安装的版本。
+打开「Pi AI → 示例菜单 → Pi 版本」。应用向[官方 npm](https://www.npmjs.com/package/@earendil-works/pi-roam)查询同时提供 Pi AI、Durable、Code Mode 和 Roam 的稳定版本。每个版本号只列一次，分别标出当前 SDK 和 Roam 安装状态。当前版本显示「Roam 未安装」时，可直接点「下载并编译」，无需切换 SDK。
+
+下载、校验、编译和启动检查在手机上完成，无需模型密钥。ARM64 优先使用随 APK 提供的[官方 Android 编译器](https://www.npmjs.com/package/@esbuild/android-arm64)。没有匹配的程序时，首次使用会下载对应版本的 [esbuild WASM](https://www.npmjs.com/package/esbuild-wasm)。版本选择在应用重启后保留。取消或失败时继续使用原版本，已校验的压缩包可以复用。网络不可用时仍可切回默认 SDK 或已经安装的版本。
 
 切换只改变后续使用的程序。模型配置、工作目录、会话和数据库另行保存。旧程序未必能读取新程序升级后的数据库，切回旧版本不会还原数据库。Roam 可启动具有应用权限的命令，请只使用可信的程序和工作目录。
 
 ## 下载与编译
 
-[安装器](../app/src/main/java/com/eitanliu/javascript/sample/node/NpmRegistry.kt)使用 npm semver 解析常规依赖和必要的对等依赖，优先复用随应用提供的锁文件。包只从官方 npm 下载。解包前校验发布清单提供的完整性摘要，不执行依赖的安装脚本。此流程不安装可选原生扩展，不处理 Git 仓库、本地链接或私有仓库。
+[安装文件下载器](../app/src/main/java/com/eitanliu/javascript/sample/pi/update/RoamSources.kt)从本项目 GitHub 仓库的固定提交读取三个入口脚本、[编译脚本](../js/examples/pi-roam/compile.mjs)和依赖锁。下载和缓存复用时均核对 SHA-256。更新这些文件时，需要先发布对应提交，再同步下载器中的提交号、文件路径和摘要。
+
+[安装器](../app/src/main/java/com/eitanliu/javascript/sample/node/NpmRegistry.kt)使用 npm semver 解析常规依赖和必要的对等依赖，优先复用锁定版本。包只从官方 npm 下载。解包前校验发布清单提供的完整性摘要，不执行依赖的安装脚本。此流程不安装可选原生扩展，不处理 Git 仓库、本地链接或私有仓库。
 
 原生程序由[构建脚本](../js/examples/esbuild/prepare.mjs)打包，依次核对锁文件中的 npm 压缩包摘要和同版 esbuild 发布的可执行文件摘要。应用只允许该编译会话启动安装目录内的同版 esbuild 服务，关闭会话时回收进程。原生程序具有应用权限，构建时只能使用可信的入口和插件。
 
-[Pi 编译流程](../app/src/main/java/com/eitanliu/javascript/sample/pi/update/PiCompiler.kt)将入口文件、npm 模块、Worker、插件和网页分开保存。编译插件时调用下载版本的 Chord 构建接口，CSS 模块的临时类名表在交给独立脚本环境前转为普通对象。每个编译阶段结束后关闭编译会话。启动检查使用独立的临时目录。
+[Pi 编译流程](../app/src/main/java/com/eitanliu/javascript/sample/pi/update/PiCompiler.kt)将入口文件、npm 模块、Worker、插件和网页分开保存。编译插件时，Chord 通过 `HostExports` 在当前安装目录解析宿主模块的导出，按服务端、Worker 和网页各自的环境检查导入。CSS 模块的临时类名表在交给独立脚本环境前转为普通对象。每个编译阶段结束后关闭编译会话。启动检查使用独立的临时目录。
 
 | 数据 | 应用内位置 |
 | --- | --- |
 | 版本目录 | `no_backup/pi/versions/<版本>/` |
+| Roam 安装脚本与依赖锁缓存 | `cache/pi-sources/` |
 | 依赖压缩包缓存 | `cache/npm/` |
 | 按需安装的 WASM 编译器 | `no_backup/node-tools/esbuild-wasm/<版本>/` |
-| 当前选择 | 私有偏好 `pi_versions`，使用内置版时不保存外部版本号 |
+| 当前选择 | 私有偏好 `pi_versions`，使用默认 SDK 时不保存外部版本号 |
 
 ## 给其他示例使用
 
