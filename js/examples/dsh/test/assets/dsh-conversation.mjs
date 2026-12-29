@@ -1,0 +1,113 @@
+import { randomUUID } from 'node:crypto'
+import { resolve } from 'node:path'
+
+// 使用 Web 页面同一套会话控制器。凭据只交给临时配置，测试结果不带请求、回复或文件内容。
+async function configure(ctx, { api, baseUrl, apiKey, model }) {
+  const apiKeyEnv = 'DSH_TEST_API_KEY'
+  const route = { apiKeyEnv, baseURL: baseUrl, retryPolicy: { mode: 'normal', maxRetries: 0 } }
+  const messages = api === 'anthropic-messages'
+  const provider = messages ? 'deepseek-official' : 'project'
+  const ns = messages ? 'llm-deepseek' : 'llm-pi-ai'
+  const settings = messages
+    ? { ...route, thinking: 'disabled' }
+    : { providers: { [provider]: { ...route, api, models: [{ id: model }] } } }
+  await ctx.settings.update(ns, settings)
+  const value = ctx.settings.describe({ redactSecrets: true }).find(item => item.ns === ns)?.value
+  const profile = messages ? value : value?.providers?.[provider]
+  if (profile?.baseURL !== baseUrl || (!messages && profile.api !== api)) throw Error('WRONG_ROUTE')
+  await ctx.credentials.set(apiKeyEnv, apiKey)
+  return { provider, model }
+}
+
+function textOf(message) {
+  return message.content.filter(block => block.type === 'text').map(block => block.text).join('')
+}
+
+// 只统计会话在完成前发布的实时帧。结束后再和正式回复、工具回执逐一比对。
+async function turn(ctx, sessionId, selection, prompt, expected, tool) {
+  const messages = []
+  const calls = []
+  const results = []
+  const deltas = []
+  const finishes = []
+  let end
+  let ordered = true
+  let index = 0
+  const offFrame = ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+    if (agent.id !== sessionId) return
+    if (frame.type === 'start') index = 0
+    if (frame.type !== 'chunk') return
+    ordered &&= frame.index === index++ && !end
+    const chunk = frame.chunk
+    if (chunk.type === 'text-delta' && chunk.text) deltas.push(chunk.text)
+    if (chunk.type === 'finish') finishes.push(chunk.reason.kind)
+  })
+  const offEvent = ctx.on('session/event', (session, { type, data }) => {
+    if (session.id !== sessionId) return
+    if (type === 'assistant/message') messages.push(data.message)
+    if (type === 'tool/call') calls.push(data)
+    if (type === 'tool/result') results.push(data.message)
+    if (type === 'turn/end') end = data.reason
+  })
+  try {
+    const requestId = randomUUID()
+    const { accepted } = await ctx.sessionController.prompt({
+      sessionId, requestId, mode: 'queue', content: [{ type: 'text', text: prompt }],
+    }, new AbortController().signal)
+    if (!accepted) throw Error('PROMPT_REJECTED')
+    await ctx.agents.get(sessionId).whenIdle()
+  } finally {
+    offFrame()
+    offEvent()
+  }
+  if (end?.kind !== 'completed') {
+    const code = end?.error?.code
+    throw Error(/^[A-Z_0-9]+$/.test(code) ? 'TURN_' + code : 'TURN_FAILED')
+  }
+  if (!ordered || finishes.join() !== (tool ? 'tool-calls,stop' : 'stop')) throw Error('UNEXPECTED_STREAM')
+  if (messages.length !== finishes.length || messages.some(({ source }) =>
+    source.model !== selection.model || source.provider !== selection.provider)) throw Error('WRONG_MODEL')
+  if (calls.length !== Number(tool) || results.length !== calls.length) throw Error('TOOL_COUNT')
+  if (tool) {
+    const [call] = calls
+    const [receipt] = results
+    const block = messages[0].content.find(item => item.type === 'tool-call')
+    if (call.name !== 'read' || !call.callId || call.callId !== block?.id ||
+        receipt.toolCallId !== call.callId || receipt.isError || !textOf(receipt).includes(expected)) {
+      throw Error('TOOL_RECEIPT')
+    }
+  }
+  const text = deltas.join('')
+  if (text !== messages.map(textOf).join('')) throw Error('STREAM_MISMATCH')
+  if (text.trim() !== expected) throw Error(tool ? 'WRONG_TOOL_ANSWER' : 'WRONG_TEXT')
+  if (!tool && deltas.length < 2) throw Error('NO_INTERMEDIATE_TEXT')
+  return { deltas: deltas.length, characters: text.length, finishes, calls: calls.length, receipts: results.length }
+}
+
+globalThis.verifyDshConversation = async function verifyDshConversation(ctx, config, cwd, paragraph, proof) {
+  const selection = await configure(ctx, config)
+  const { sessionId } = await ctx.sessionController.create({ cwd })
+  // 固定标题，避免自动生成标题额外请求模型。只允许读取本次临时工作区的指定文件。
+  await ctx.sessionController.rename({ sessionId, title: 'DSH test' })
+  await ctx.sessionController.selectModel({ sessionId, ...selection })
+  let reads = 0
+  const offTool = ctx.on('tools/pre-execute', async (call, next) => {
+    if (call.agent?.id !== sessionId || call.name !== 'read' ||
+        resolve(cwd, call.arguments.file_path) !== resolve(cwd, 'proof.txt')) return { kind: 'cancel' }
+    reads++
+    return next()
+  })
+  try {
+    const stream = await turn(ctx, sessionId, selection,
+      'Do not use any tools. Copy this paragraph exactly, without quotation marks or comments: ' + paragraph,
+      paragraph, false)
+    const tool = await turn(ctx, sessionId, selection,
+      'Use the read tool exactly once with file_path "proof.txt" in the current folder. ' +
+      'Reply with only the digits in it. Do not use any other tools.', proof, true)
+    if (reads !== 1) throw Error('READ_COUNT')
+    await ctx.sessionPersistence.flush()
+    return { api: config.api, ...selection, stream, tool }
+  } finally {
+    offTool()
+  }
+}
