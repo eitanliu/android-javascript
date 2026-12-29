@@ -24,6 +24,9 @@ export function createObjectURL(value) {
 }
 
 export function revokeObjectURL(url) {
+  if (!arguments.length) {
+    throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' })
+  }
   const path = objectPath(url)
   const parts = path.split(':')
   if (parts.length === 2) objects.delete(parts[1])

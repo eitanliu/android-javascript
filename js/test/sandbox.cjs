@@ -7,31 +7,85 @@ const bootstrap = fs.readFileSync(path.join(assets, 'bootstrap.js'), 'utf8')
 
 module.exports = async function sandbox(sources = {}, functions = {}, system = {}) {
   const timers = new Map()
+  const confirmations = new Map()
   const codecs = new Map()
   const codecRequests = []
+  const runtimeRequests = []
   const modules = new Map()
-  const { wasmFiles = {}, ...features } = system
+  const {
+    wasmFiles = {}, fetchTransport, inspectorTransport, socketTransport, childTransport, testFileTransport,
+    memoryTransport, ...features
+  } = system
   let exit
   const termination = new Promise(resolve => { exit = resolve })
   const port = {
     postMessage(data) {
-      const { id, method, args } = JSON.parse(data)
+      const { id, method, args, skip } = JSON.parse(data)
       if (method === 'exit') {
         exit(args[0])
         return
       }
-      if (method === 'cancel') {
+      if (method === 'confirmSocket' || method === 'cancel') {
+        confirmations.get(id)?.(method === 'confirmSocket' && !skip)
+        confirmations.delete(id)
+        if (method === 'confirmSocket') return
         clearTimeout(timers.get(id))
         timers.delete(id)
         return
       }
       const reply = value => port.onmessage({ data: JSON.stringify({ id, ...value }) })
+      if (method === 'memory' && memoryTransport) {
+        Promise.resolve().then(() => memoryTransport(...args)).then(
+          result => reply({ result }),
+          error => reply({ error: error.message, code: error.code }),
+        )
+        return
+      }
+      if (method === 'testFile' && testFileTransport) {
+        Promise.resolve().then(() => testFileTransport(...args)).then(
+          result => reply({ result }),
+          error => reply({ error: error.message, code: error.code }),
+        )
+        return
+      }
       if (method === 'fatalReport') {
         queueMicrotask(() => reply({}))
         return
       }
-      if (method === 'socket' || method === 'websocket') {
+      const socket = method === 'inspectorSocket' ? inspectorTransport : method === 'socket' ? socketTransport : undefined
+      if (socket) {
+        if (method === 'socket' && args[0] === 'connect') args.push(progress => {
+          if (!progress.confirm) return reply({ progress })
+          const { promise, resolve } = Promise.withResolvers()
+          confirmations.set(id, resolve)
+          reply({ progress })
+          return promise
+        })
+        Promise.resolve().then(() => socket(...args)).then(
+          result => reply({ result }),
+          error => reply({ error: error.message, code: error.code }),
+        )
+        return
+      }
+      if (method === 'child' && childTransport) {
+        Promise.resolve().then(() => childTransport(id, ...args)).then(
+          result => reply({ result }),
+          error => reply({ error: error.message, code: error.code }),
+        )
+        return
+      }
+      if (method === 'socket' || method === 'websocket' || method === 'inspectorSocket') {
         queueMicrotask(() => reply({ error: 'Socket access denied', code: 'EACCES' }))
+        return
+      }
+      if (method === 'runtimeData') {
+        const key = 'resource-' + id
+        runtimeRequests.push(args[0])
+        modules.set(key, () => {
+          if (!['sqlite3.wasm', 'sqlite3.js', 'amaro.js', 'amaro.wasm'].includes(args[0])) throw Error('Unknown test asset')
+          return fs.readFileSync(path.join(assets, args[0]))
+        })
+        queueMicrotask(() => reply({ result: key }))
         return
       }
       if (method === 'codec') {
@@ -57,9 +111,12 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
         }, args[0]))
         return
       }
-      Promise.resolve().then(() => functions[args[0]](...args[1])).then(
+      Promise.resolve().then(() => {
+        if (fetchTransport && method.startsWith('fetch')) return fetchTransport(method, args, id)
+        return functions[args[0]](...args[1])
+      }).then(
         result => reply({ result }),
-        error => reply({ error: error.message }),
+        error => reply({ error: error.message, code: error.code }),
       )
     },
   }
@@ -82,13 +139,14 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   })
   vm.runInContext(bootstrap, context)
   await context.installRuntime(sources, Object.keys(functions), {
-    wasmCodecs: true, ...features, wasmFiles: Object.keys(wasmFiles),
+    wasmCodecs: true, testFileIsolation: testFileTransport ? true : undefined, ...features, wasmFiles: Object.keys(wasmFiles),
   })
   const run = (...args) => Promise.race([
     context.evaluateScript(...args),
     termination.then(exitCode => { throw Object.assign(new Error('Session exited'), { exitCode }) }),
   ])
   run.codecRequests = codecRequests
+  run.runtimeRequests = runtimeRequests
   run.close = () => {
     for (const timer of timers.values()) clearTimeout(timer)
     timers.clear()

@@ -1,13 +1,11 @@
 import path from 'path-browserify'
 import { installSourceMaps } from './source-maps'
-import { alternateCall, operationTarget } from './host-sync'
+import { alternateCall } from './host-sync'
 import { installSignals } from './signals'
 import { milestone } from './diagnostics'
-import { lazy } from './properties'
-
-function invalid(name, code = 'ERR_INVALID_ARG_TYPE') {
-  throw Object.assign(new TypeError('Invalid ' + name), { code })
-}
+import { constructorNames, lazy } from './properties'
+import { failure, invalidArgumentType } from './platform-operations'
+import { allowedEnvironmentFlags } from './startup-options'
 
 function finalizers(process) {
   const subscriptions = new Map()
@@ -21,9 +19,10 @@ function finalizers(process) {
       subscriptions.delete(item.event)
     }
   }
-  function register(event, value, callback) {
-    if (!value || !['function', 'object'].includes(typeof value) || Array.isArray(value)) invalid('obj')
-    if (typeof callback !== 'function') invalid('fn')
+  function subscribe(event, value, callback) {
+    if (!value || !['function', 'object'].includes(typeof value) || Array.isArray(value)) {
+      invalidArgumentType('obj', 'of type object', value)
+    }
     let group = subscriptions.get(event)
     if (!group) {
       const items = new Set()
@@ -41,16 +40,29 @@ function finalizers(process) {
     const item = { event, ref: new WeakRef(value), callback }
     group.items.add(item)
     registry.register(value, item, item)
+    return cancellation(item)
   }
-  return {
-    register: (value, fn) => register('exit', value, fn),
-    registerBeforeExit: (value, fn) => register('beforeExit', value, fn),
-    unregister(value) {
-      for (const { items } of subscriptions.values()) {
-        for (const item of items) if (item.ref.deref() === value) remove(item)
-      }
-    },
+  // 不捕获 register 的 value 参数。同一对象的其他注册仍然有效。
+  function cancellation(item) {
+    function unregister() {
+      remove(item)
+    }
+    return Object.defineProperty(unregister, 'name', { value: 'unregister' })
   }
+  function register(value, fn) {
+    return subscribe('exit', value, fn)
+  }
+  function registerBeforeExit(value, fn) {
+    return subscribe('beforeExit', value, fn)
+  }
+  function unregister(value) {
+    for (const { items } of subscriptions.values()) {
+      for (const item of items) if (item.ref.deref() === value) remove(item)
+    }
+  }
+  const api = { register, registerBeforeExit, unregister }
+  constructorNames(api)
+  return api
 }
 
 function diagnostics(process, os, fs, request, resources) {
@@ -81,7 +93,7 @@ function diagnostics(process, os, fs, request, resources) {
     if (error === undefined) {
       error = Object.assign(new Error('JavaScript Callstack'), { code: 'ERR_SYNTHETIC' })
       error.name = 'Error [ERR_SYNTHETIC]'
-    } else if (!error || typeof error !== 'object' || Array.isArray(error)) invalid('err')
+    } else if (!error || typeof error !== 'object' || Array.isArray(error)) invalidArgumentType('err', 'of type object', error)
     const time = new Date()
     const [message, ...stack] = String(error.stack ?? 'No stack.').split('\n')
     const header = {
@@ -111,7 +123,7 @@ function diagnostics(process, os, fs, request, resources) {
       error = file
       file = undefined
     }
-    if (file !== undefined && typeof file !== 'string') invalid('file')
+    if (file !== undefined && typeof file !== 'string') invalidArgumentType('file', 'of type string', file)
     const name = file || api.filename || 'report.' + Date.now() + '.' + (++number) + '.json'
     const record = report(error, name, usage)
     if (signal) {
@@ -119,92 +131,105 @@ function diagnostics(process, os, fs, request, resources) {
       record.header.trigger = 'Signal'
     }
     const data = JSON.stringify(record, null, api.compact ? 0 : 2) + '\n'
-    const destination = name === 'stdout' || name === 'stderr' ? null : api.directory ? path.join(api.directory, name) : name
+    const directory = api.directory
+    const destination = name === 'stdout' || name === 'stderr' ? null : directory ? path.join(directory, name) : name
     if (destination == null) process[name].write(data)
-    return { name, destination, data }
+    return { name, directory, destination, data }
+  }
+  // 只处理已授权目录内的普通打开失败。访问策略、同步转换和实际写入错误仍交给调用方。
+  function openFailure(error, name, directory) {
+    const errno = Math.abs(error.errno ?? os.constants.errno[error.code])
+    if (!['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code) || !errno) throw error
+    const where = directory ? ' directory: ' + directory : ''
+    process.stderr.write('\nFailed to open Node.js report file: ' + name + where + ' (errno: ' + errno + ')\n')
+    return ''
+  }
+  function started(name) {
+    process.stderr.write('\nWriting Node.js report to file: ' + name + '\n')
+  }
+  function completed(name) {
+    process.stderr.write('Node.js report completed\n')
+    return name
   }
   const api = {
-    getReport: error => report(error),
     writeReport(file, error) {
-      const { name, destination, data } = output(file, error)
-      if (destination != null) fs.writeFileSync(destination, data)
-      return name
+      const { name, directory, destination, data } = output(file, error)
+      if (destination == null) return name
+      let descriptor
+      try {
+        descriptor = fs.openSync(destination, 'w')
+      } catch (cause) {
+        return openFailure(cause, name, directory)
+      }
+      try {
+        started(name)
+        fs.writeFileSync(descriptor, data)
+      } finally {
+        fs.closeSync(descriptor)
+      }
+      return completed(name)
+    },
+    getReport(error) {
+      return report(error)
     },
   }
   if (resources) alternateCall(api.getReport, async error => report(error, null, await counters()))
   async function writeReport(file, error, signal) {
-    const { name, destination, data } = output(file, error, await counters(), signal)
-    if (destination != null) await operationTarget(fs.writeFileSync)(destination, data)
-    return name
+    const { name, directory, destination, data } = output(file, error, await counters(), signal)
+    if (destination == null) return name
+    let handle
+    try {
+      handle = await fs.promises.open(destination, 'w')
+    } catch (cause) {
+      return openFailure(cause, name, directory)
+    }
+    try {
+      started(name)
+      await handle.writeFile(data)
+    } finally {
+      await handle.close()
+    }
+    return completed(name)
   }
   alternateCall(api.writeReport, (file, error) => writeReport(file, error))
-  let signal = 'SIGUSR2'
-  let enabled = false
-  function onSignal() {
-    writeReport(undefined, { stack: '' }, signal).catch(error => console.error(String(error)))
+  const settings = {
+    directory: '', filename: '', compact: false, excludeNetwork: false, signal: 'SIGUSR2',
+    reportOnFatalError: false, reportOnSignal: false, reportOnUncaughtException: false, excludeEnv: false,
   }
-  let fatalEnabled = false
+  function onSignal() {
+    writeReport(undefined, { stack: '' }, settings.signal).catch(error => console.error(String(error)))
+  }
   let pendingSnapshot
   function updateSnapshot() {
-    const snapshot = fatalEnabled ? {
+    const snapshot = settings.reportOnFatalError ? {
       record: report({ stack: '' }), compact: api.compact, filename: api.filename, directory: api.directory,
     } : null
     pendingSnapshot = request('fatalReport', [snapshot]).promise.catch(() => {})
     return pendingSnapshot
   }
-  Object.defineProperties(api, {
-    reportOnFatalError: {
-      configurable: true, enumerable: true,
-      get: () => fatalEnabled,
-      set(value) {
-        if (typeof value !== 'boolean') invalid('reportOnFatalError')
-        if (fatalEnabled === value) return
-        fatalEnabled = value
-        updateSnapshot()
+  for (const [name, initial] of Object.entries(settings)) {
+    const accessor = {
+      get [name]() { return settings[name] },
+      set [name](next) {
+        const field = name.startsWith('reportOn') ? 'trigger' : name
+        if (typeof next !== typeof initial) invalidArgumentType(field, 'of type ' + typeof initial, next)
+        if (settings[name] === next) return
+        if (name === 'signal' && !Object.hasOwn(os.constants.signals, next)) {
+          throw failure(TypeError, 'ERR_UNKNOWN_SIGNAL', 'Unknown signal: ' + next)
+        }
+        const changeSignal = name === 'signal' || name === 'reportOnSignal'
+        if (changeSignal && settings.reportOnSignal) process.off(settings.signal, onSignal)
+        settings[name] = next
+        if (changeSignal && settings.reportOnSignal) process.on(settings.signal, onSignal)
+        if (name === 'reportOnFatalError' || settings.reportOnFatalError) updateSnapshot()
       },
-    },
-    signal: {
-      enumerable: true, configurable: true,
-      get: () => signal,
-      set(value) {
-        if (typeof value !== 'string') invalid('signal')
-        if (!Object.hasOwn(os.constants.signals, value)) invalid('signal', 'ERR_UNKNOWN_SIGNAL')
-        if (signal === value) return
-        if (enabled) process.off(signal, onSignal)
-        signal = value
-        if (enabled) process.on(signal, onSignal)
-      },
-    },
-    reportOnSignal: {
-      enumerable: true, configurable: true,
-      get: () => enabled,
-      set(value) {
-        if (typeof value !== 'boolean') invalid('reportOnSignal')
-        if (enabled === value) return
-        enabled = value
-        if (enabled) process.on(signal, onSignal)
-        else process.off(signal, onSignal)
-      },
-    },
-  })
-  for (const [name, initial] of Object.entries({
-    directory: '', filename: '', compact: false, excludeNetwork: false, excludeEnv: false, reportOnUncaughtException: false,
-  })) {
-    let value = initial
-    Object.defineProperty(api, name, {
-      enumerable: true,
-      get: () => value,
-      set(next) {
-        if (typeof next !== typeof initial) invalid(name)
-        value = next
-        if (fatalEnabled) updateSnapshot()
-      },
-    })
+    }
+    Object.defineProperty(api, name, Object.getOwnPropertyDescriptor(accessor, name))
   }
   return {
     api,
     checkpoint() {
-      if (fatalEnabled) return updateSnapshot()
+      if (settings.reportOnFatalError) return updateSnapshot()
       const last = pendingSnapshot
       pendingSnapshot = undefined
       return last
@@ -212,18 +237,18 @@ function diagnostics(process, os, fs, request, resources) {
   }
 }
 
-// 没有 Node 启动器或 NODE_OPTIONS 解析器，因此没有可注入会话的启动标志。
-class EnvironmentFlags extends Set {
-  add() {
-    return this
-  }
-  delete() {
-    return false
-  }
-  clear() {}
+let capture
+let capturedByDomain = false
+let savedFlag = false
+
+// domain 与普通回调共用捕获槽。域错误仍由现有的 _errorHandler 分发，避免再次交给普通回调。
+export function resetCapture(report, domain = false) {
+  capture = null
+  capturedByDomain = domain
+  const enabled = domain ? false : savedFlag
+  if (report.reportOnUncaughtException !== enabled) report.reportOnUncaughtException = enabled
 }
 
-let capture
 let exiting = false
 let exited = false
 export function uncaught(error, domain) {
@@ -246,19 +271,35 @@ export function hasExited() {
   return exited
 }
 
-export function sessionProcess(process, os, fs, request, resources) {
+export function sessionProcess(process, os, fs, request, resources, coverage) {
   installSourceMaps(process)
   function stop(value, signal, trace) {
     if (!exited) {
       exited = true
       milestone('loopExit')
-      request.exit(value, signal, trace)
+      const terminate = () => request.exit(value, signal, trace)
+      if (coverage || request.flushWebStorage) {
+        const failed = error => {
+          try {
+            console.error(error)
+          } finally {
+            terminate()
+          }
+        }
+        try {
+          coverage?.snapshot()
+          const pending = request.flushWebStorage?.()
+          const flushed = pending ? pending.then(() => coverage?.flush()) : coverage.flush()
+          flushed.then(terminate, failed)
+        } catch (error) {
+          failed(error)
+        }
+      } else terminate()
     }
     throw new Error('Session exited')
   }
   installSignals(process, os, stop)
   let code
-  let savedFlag
   const { api: report, checkpoint } = diagnostics(process, os, fs, request, resources)
   const config = Object.freeze({
     variables: Object.freeze({
@@ -279,8 +320,15 @@ export function sessionProcess(process, os, fs, request, resources) {
           return
         }
         if (typeof value === 'string' && value.length && !Number.isNaN(Number(value))) value = Number(value)
-        if (typeof value !== 'number') invalid('code')
-        if (!Number.isSafeInteger(value)) throw Object.assign(new RangeError('Invalid exit code'), { code: 'ERR_OUT_OF_RANGE' })
+        if (typeof value !== 'number') invalidArgumentType('code', 'of type number', value)
+        if (!Number.isSafeInteger(value)) {
+          const integer = Number.isInteger(value)
+          const expected = integer ? '>= -9007199254740991 && <= 9007199254740991' : 'an integer'
+          const text = String(value)
+          const received = integer ? text.replace(/([^-])(?=(?:.{3})+$)/g, '$1_') : text
+          throw failure(RangeError, 'ERR_OUT_OF_RANGE',
+            'The value of "code" is out of range. It must be ' + expected + '. Received ' + received)
+        }
         code = value | 0
       },
     },
@@ -295,20 +343,23 @@ export function sessionProcess(process, os, fs, request, resources) {
       },
     })
   }
-  lazy(process, 'allowedNodeEnvironmentFlags', () => Object.freeze(new EnvironmentFlags()), true)
+  lazy(process, 'allowedNodeEnvironmentFlags', allowedEnvironmentFlags, true)
   Object.assign(process, {
     domain: null,
-    hasUncaughtExceptionCaptureCallback: () => capture != null,
+    hasUncaughtExceptionCaptureCallback: () => capture != null || capturedByDomain,
     setUncaughtExceptionCaptureCallback(fn) {
-      if (fn !== null && typeof fn !== 'function') invalid('fn')
-      if (fn && capture) {
-        throw Object.assign(new Error('Capture callback already set'), { code: 'ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET' })
+      if (fn === null) {
+        resetCapture(report)
+        return
       }
-      if (fn) {
-        savedFlag = report.reportOnUncaughtException
-        report.reportOnUncaughtException = false
-      } else if (capture) report.reportOnUncaughtException = savedFlag
+      if (typeof fn !== 'function') invalidArgumentType('fn', 'of type function or null', fn)
+      if (capture || capturedByDomain) {
+        throw failure(Error, 'ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET',
+          '`process.setupUncaughtExceptionCapture()` was called while a capture callback was already active')
+      }
       capture = fn
+      savedFlag = report.reportOnUncaughtException
+      report.reportOnUncaughtException = false
     },
     exit(value) {
       if (arguments.length) process.exitCode = value

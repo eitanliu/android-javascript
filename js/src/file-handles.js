@@ -1,7 +1,9 @@
 import { EventEmitter } from '@jspm/core/nodelibs/events'
-import { creationMode, fileMode, ownership, timestamp } from './file-metadata'
+import { creationMode, fileMode, fileStats, ownership, timestamp } from './file-metadata'
 import { hostSyncFiles } from './host-sync'
 import { attachFileStreams } from './file-streams'
+import { installHandleState } from './file-handle-state'
+import { missingPath } from './file-api'
 
 function byteView(value) {
   if (!ArrayBuffer.isView(value)) {
@@ -41,7 +43,12 @@ export function fileHandles(fs, request, filename, ready) {
   async function call(op, fd, ...args) {
     try {
       await ready()
-      return await request('file', [op, fd, ...args]).promise
+      const local = op === 'open' ? request.fileViews.lookup(op, fd, args) : request.fileViews.handle(op, fd, args)
+      if (local !== undefined) return local
+      const result = await request('file', [op, fd, ...args]).promise
+      if (op === 'open') request.mountDescriptors?.add(result)
+      if (op === 'close') request.mountDescriptors?.delete(fd)
+      return result
     } catch (error) {
       error.syscall = op
       if (/^E[A-Z0-9_]+$/.test(error.message)) {
@@ -53,29 +60,17 @@ export function fileHandles(fs, request, filename, ready) {
   }
 
   class FileHandle extends EventEmitter {
-    #id
-    #closing
     constructor(id) {
       super()
-      this.#id = id
-    }
-    get fd() {
-      return this.#id
-    }
-    close() {
-      this.#closing ??= call('close', this.#id).then(() => {
-        this.#id = -1
-        this.emit('close')
-      })
-      return this.#closing
+      initializeHandle(this, id)
     }
     async [Symbol.asyncDispose]() {
       await this.close()
     }
-    createReadStream(options) {
+    createReadStream(options = {}) {
       return fs.createReadStream(null, { ...options, fd: this })
     }
-    createWriteStream(options) {
+    createWriteStream(options = {}) {
       return fs.createWriteStream(null, { ...options, fd: this })
     }
     async read(buffer = Buffer.alloc(16384), offset, length, position) {
@@ -86,7 +81,8 @@ export function fileHandles(fs, request, filename, ready) {
       }
       if (offset && typeof offset === 'object') ({ offset, length, position } = offset)
       const target = range(buffer, offset, length)
-      const data = Buffer.from(await call('read', this.fd, target.length, readPosition(position)), 'base64')
+      const value = await call('read', this.fd, target.length, readPosition(position))
+      const data = Buffer.isBuffer(value) ? value : Buffer.from(value, 'base64')
       target.set(data)
       return { bytesRead: data.length, buffer }
     }
@@ -133,7 +129,7 @@ export function fileHandles(fs, request, filename, ready) {
       return encoding ? data.toString(encoding) : data
     }
     async stat(options) {
-      return new fs.Stats(await call('stat', this.fd), options)
+      return fileStats(await call('stat', this.fd), options)
     }
     async chmod(mode) {
       await call('chmod', this.fd, fileMode(mode))
@@ -168,6 +164,7 @@ export function fileHandles(fs, request, filename, ready) {
     try {
       return new FileHandle(await call('open', target, flags, creationMode(mode)))
     } catch (error) {
+      if (error.code === 'ENOENT') throw missingPath('open', String(file))
       if (error.code === 'ERR_INVALID_ARG_VALUE') {
         throw Object.assign(new TypeError('Invalid flags'), { code: error.code })
       }
@@ -176,7 +173,8 @@ export function fileHandles(fs, request, filename, ready) {
     }
   }
   const readByPath = fs.promises.readFile
-  fs.promises.readFile = (file, ...args) => file instanceof FileHandle ? file.readFile(...args) : readByPath(file, ...args)
+  fs.promises.readFile = async (file, options) =>
+    file instanceof FileHandle ? file.readFile(options) : readByPath(file, options)
   for (const name of ['readFile', 'writeFile', 'appendFile']) {
     const byCallback = fs[name]
     fs[name] = (file, ...args) => {
@@ -207,5 +205,6 @@ export function fileHandles(fs, request, filename, ready) {
     }
   }
   attachFileStreams(fs, FileHandle)
+  const initializeHandle = installHandleState(FileHandle, fd => call('close', fd))
   return hostSyncFiles(fs, fd => new FileHandle(fd))
 }

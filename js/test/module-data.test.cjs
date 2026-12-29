@@ -5,7 +5,138 @@ const sandbox = require('./sandbox.cjs')
 // 一个只导出 answer() 并返回 42 的独立 WASM 模块。
 const bytes = Buffer.from('0061736d010000000105016000017f03020100070a0106616e7377657200000a06010400412a0b', 'hex')
 const name = 'node_modules/sample/answer.wasm'
+
+// 仅解析地址或导入校验失败时，不应在会话中保留 data: 地址映射。
+test('dataAddressesAreRetainedOnlyAfterValidation', async t => {
+  const run = await sandbox({ 'resolver.mjs': 'export const resolve = name => import.meta.resolve(name)' })
+  t.after(run.close)
+  const result = await run(`
+    const { resolve } = await import('./resolver.mjs')
+    const data = 'data:application/json,42'
+    const text = 'data:text/plain,none'
+    const saved = []
+    const set = Map.prototype.set
+    Map.prototype.set = function (key, value) {
+      if (value === data || value === text) saved.push(value)
+      return set.call(this, key, value)
+    }
+    const errors = []
+    let before, first, again
+    try {
+      for (const url of [data, text]) {
+        if (resolve(url) !== url) throw new Error('Incorrect URL')
+        try { await import(url) } catch (error) { errors.push(error.code) }
+      }
+      before = saved.length
+      first = await import(data, { with: { type: 'json' } })
+      again = await import(data, { with: { type: 'json' } })
+    } finally {
+      Map.prototype.set = set
+    }
+    ;[errors, before, saved, first.default, first === again]
+  `, true)
+  assert.deepEqual(JSON.parse(result), [
+    ['ERR_IMPORT_ATTRIBUTE_MISSING', 'ERR_UNKNOWN_MODULE_FORMAT'], 0, ['data:application/json,42'], 42, true,
+  ])
+})
+
+// 本地调度器只等待回调时，嵌套的同步读取可以挂起。原样交给同步消费者的回调仍须报错。
+test('awaitedLocalInitialization', async t => {
+  let reads = 0
+  const run = await sandbox({}, {}, { wasmFiles: { [name]: () => { reads++; return bytes } } })
+  t.after(run.close)
+  const result = await run(`
+    const { readFileSync } = require('node:fs')
+    const steps = []
+    function register(task) {
+      steps.push(async () => { await task() })
+    }
+    let valid = false
+    function initialize() {
+      const source = readFileSync('/${name}')
+      valid = WebAssembly.validate(source)
+    }
+    register(() => { initialize() })
+    const before = valid
+    await steps[0]()
+    ;[before, valid]
+  `, true)
+  assert.equal(result, '[false,true]')
+  await assert.rejects(run(`
+    const { readFileSync } = require('node:fs')
+    function consume(callback) { return callback() }
+    consume(() => readFileSync('/${name}'))
+  `, true), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
+  assert.equal(reads, 1)
+})
 const modules = { 'node_modules/sample/package.json': JSON.stringify({ exports: { './answer': './answer.wasm' } }) }
+
+// 回调与调度器可以分属不同模块。普通同步调用和同名方法不会触发 I/O，也不会被替换成异步函数。
+test('storedCallbacksUseAwaitingConsumers', async t => {
+  let reads = 0
+  const run = await sandbox({
+    'scheduler.mjs': `
+      const jobs = []
+      export function register(job) { jobs.push({job}) }
+      export async function drain() {
+        const results = []
+        for (const item of jobs) results.push(await item.job())
+        return results
+      }
+    `,
+    'register.mjs': `
+      import { readFileSync } from 'node:fs'
+      import { register } from './scheduler.mjs'
+      register(() => readFileSync('/${name}')[0])
+    `,
+  }, {}, { wasmFiles: { [name]: () => { reads++; return bytes } } })
+  t.after(run.close)
+  const setup = await run(`
+    import './register.mjs'
+    const { readFileSync } = require('node:fs')
+    let count = 0
+    const fn = () => { count++; return readFileSync('/${name}')[0] }
+    globalThis.pending = [fn]
+    const plain = { then(callback) { return callback() } }
+    const errors = []
+    try { plain.then(fn) } catch (error) { errors.push(error.code) }
+    try { pending[0]() } catch (error) { errors.push(error.code) }
+    ;[pending[0] === fn, count, errors]
+  `, true)
+  assert.equal(setup, '[true,2,["ERR_SYNC_CALL_UNSUPPORTED","ERR_SYNC_CALL_UNSUPPORTED"]]')
+  assert.equal(reads, 0)
+  assert.equal(await run('await pending[0]()', true), '0')
+  assert.equal(reads, 1)
+  assert.equal(await run("import { drain } from './scheduler.mjs'; await drain()", true), '[0]')
+  assert.equal(reads, 2)
+  assert.equal(await run(`
+    const read = require('fs').readFileSync
+    const readers = [read]
+    const bytes = await readers[0]('/${name}')
+    const fromPromise = await Promise.resolve('/${name}').then(read)
+    ;[bytes[0], fromPromise[0]]
+  `, true), '[0,0]')
+  assert.equal(reads, 4)
+})
+
+// 回调登记下一层回调时，每层只生成一份可等待实现，闭包中的读取和副作用各执行一次。
+test('nestedCallbackQueue', async t => {
+  let reads = 0
+  const run = await sandbox({}, {}, { wasmFiles: { [name]: () => { reads++; return bytes } } })
+  t.after(run.close)
+  const depth = 28
+  const register = Array.from({ length: depth }, (_, index) =>
+    `queue.push(() => { order.push(${index} + read('/${name}')[0])\n`).join('')
+  const result = await run(`
+    const { readFileSync: read } = require('node:fs')
+    const queue = [], order = []
+    ${register}${'})\n'.repeat(depth)}
+    while (queue.length) await queue.shift()()
+    order
+  `, true)
+  assert.deepEqual(JSON.parse(result), Array.from({ length: depth }, (_, i) => i))
+  assert.equal(reads, depth)
+})
 
 for (const memoryFileSystem of [false, true]) {
   // 查找路径不读取二进制。首次并发读取合并为一次传输，读取结果之间不共享可写数据。

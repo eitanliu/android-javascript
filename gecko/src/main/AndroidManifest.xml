@@ -1,6 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <queries>
         <intent>
+            <action android:name="android.settings.WEBVIEW_LICENSE" />
+        </intent>
+        <intent>
+            <action android:name="com.android.webview.SHOW_DEV_UI" />
+        </intent>
+        <intent>
             <action android:name="com.eitanliu.javascript.gecko.RENDER" />
         </intent>
     </queries>

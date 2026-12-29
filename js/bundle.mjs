@@ -9,5 +9,5 @@ await build({
   platform: 'node',
   format: 'cjs',
   target: 'es2020',
-  legalComments: 'inline',
+  legalComments: 'external',
 })

@@ -8,15 +8,15 @@
 
 | 清单 | 范围 | 原缺项 | 已补齐名称 | 仍缺少 |
 | --- | --- | ---: | ---: | ---: |
-| 原始成员 | 11 个模块的原缺失路径 | 178 | 176 | 2 |
+| 原始成员 | 11 个模块的原缺失路径 | 178 | 178 | 0 |
 | 函数属性 | 58 个普通函数属性 | 9 | 9 | 0 |
 | 命名空间 | 517 个成员 | 39 | 35 | 4 |
 
 表中按默认 Android 运行库身份计数。显式开启 `SessionOptions(useNodeReleaseMetadata = true)` 后，两种文件模式另有 3 个 Node.js 目标版本的发行字段。该配置单独清点，不并入默认导出。详见[发行信息](NODE_MODULES.md)。
 
-“已导出”表示设备快照中有此名称，并在说明中列出实际支持范围。“缺少”表示没有足够的系统接口或对应数据。两种文件模式在以上清单中的名称状态一致。对行为的判断结合[通用脚本](../js/test/contracts/)、[授权目录及网络脚本](../js/test/host-contracts/)和[Android 测试](../runtime/src/androidTest/java/com/eitanliu/javascript/)，不会把名称存在当作全部参数、时间顺序和错误都已通过测试。
+“已导出”表示设备快照中有此名称，并在说明中列出实际支持范围。“缺少”表示没有足够的系统接口或对应数据。两种文件模式在以上清单中的名称状态一致。对行为的判断结合[通用脚本](../js/test/contracts/)、[授权目录及网络脚本](../js/test/host-contracts/)和[Android 测试](../runtime/src/androidTest/java/android/jsruntime/)，不会把名称存在当作全部参数、时间顺序和错误都已通过测试。
 
-内存卷初始共有 327 条缺失成员路径，其中 178 条属于文件模块。复用读写流、时间属性和目录读取逻辑后，文件模块缺失成员降至 0。两种模式各缺少 2 条原型成员，均为读取 TLS Finished 的方法。动态创建的 FileHandle 另测资源编号、按行读取、字节流和取消，这些实例方法不计入 178 条基线。
+内存卷初始共有 327 条缺失成员路径，其中 178 条属于文件模块。复用读写流、时间属性和目录读取逻辑后，文件模块缺失成员降至 0。两种模式均导出两个 TLS Finished 方法，[生命周期契约](../js/test/contracts/parity-tls-finished-state.js)与[握手后的平台差异](../js/compat/tls-finished.mjs)分别核验。动态创建的 FileHandle 另测资源编号、按行读取、字节流和取消，这些实例方法不计入 178 条基线。
 
 ## 原始成员
 
@@ -219,8 +219,8 @@
 | 148 | `tls.TLSSocket.prototype.enableTrace` | 已导出 | 对当前套接字启用记录跟踪。系统经过底层连接的记录会向 onConsole 交付方向、协议版本、类型与长度。不输出正文、私钥及完整的 OpenSSL 诊断文本。 |
 | 149 | `tls.TLSSocket.prototype.exportKeyingMaterial` | 已导出 | API 31 起通过系统接口按标签、长度和可选上下文导出应用协议数据。标签使用 ASCII，具体格式和支持范围由系统提供程序决定。已用 TLS 1.2 和 1.3 对照。 |
 | 150 | `tls.TLSSocket.prototype.getEphemeralKeyInfo` | 已导出 | 在客户端按系统连接公开的 ServerHello 或 ServerKeyExchange 读取协商组，已核对 TLS 1.2 和 1.3。服务端返回 null，未知组不推测参数。 |
-| 151 | `tls.TLSSocket.prototype.getFinished` | 缺少 | Node 握手前返回 undefined，握手成功后返回本端 Finished 验证数据的 Buffer 副本，关闭后为 null。Android 公开接口没有本端数据，应用协议导出值不能替代。 |
-| 152 | `tls.TLSSocket.prototype.getPeerFinished` | 缺少 | Node 握手后可读到与对端 getFinished 一致的 Buffer，握手前为 undefined，关闭后为 null。Android 由系统完成验证，不公开对端的验证数据。 |
+| 151 | `tls.TLSSocket.prototype.getFinished` | 已导出 | 未握手返回 undefined，销毁后返回 null。握手成功后 Node.js 返回本端 Finished 的 Buffer 副本，Android 系统不公开这些字节，调用抛出 ENOTSUP。 |
+| 152 | `tls.TLSSocket.prototype.getPeerFinished` | 已导出 | 未握手返回 undefined，销毁后返回 null。握手成功后 Node.js 返回对端 Finished 的 Buffer 副本，Android 系统不公开这些字节，调用抛出 ENOTSUP。 |
 | 153 | `tls.TLSSocket.prototype.getSession` | 已导出 | 返回当前脚本会话持有的系统 TLS 上下文引用副本。握手前为 undefined，关闭后为 null。TLS 1.3 完整握手后须等系统接收票据。服务端引用只标识本连接。不能跨会话、跨进程或交给桌面 Node 解码。 |
 | 154 | `tls.TLSSocket.prototype.getSharedSigalgs` | 已导出 | 当 ExtendedSSLSession 公开双方签名算法时取交集，不能查询时返回空列表。名称和顺序受提供程序影响。 |
 | 155 | `tls.TLSSocket.prototype.getTLSTicket` | 已导出 | 返回已验证连接实际收到的 TLS 1.2 NewSessionTicket 内容副本。没有票据时为 undefined。系统未公开 TLS 1.3 加密握手后的票据。 |
@@ -315,7 +315,7 @@
 
 ## 属性描述符
 
-上轮默认模式有 99 条类型或描述符差异。下表按模块保留当时的路径，98 条已对齐。主扫描在脚本文件中启动 Node，process.mainModule 是入口模块对象。设备扫描由内联脚本启动，入口尚未建立时是 undefined。使用 runModule 启动 CommonJS 入口后，该属性指向实际入口对象，详见[加载测试](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeTest.kt)。
+上轮默认模式有 99 条类型或描述符差异。下表按模块保留当时的路径，98 条已对齐。主扫描在脚本文件中启动 Node，process.mainModule 是入口模块对象。设备扫描由内联脚本启动，入口尚未建立时是 undefined。使用 runModule 启动 CommonJS 入口后，该属性指向实际入口对象，详见[加载测试](../runtime/src/androidTest/java/android/jsruntime/NodeTest.kt)。
 
 | 模块 | 上轮数量 | 原差异路径，省略模块前缀 |
 | --- | ---: | --- |
@@ -344,14 +344,14 @@
 
 ## 数字常量
 
-[设备快照](NODE_API_AUDIT.md)逐项给出 69 个数值在原生与 Android 的取值。平台常量保留 Android 实际语义。
+[设备快照](NODE_API_AUDIT.md)逐项给出 70 个数值在原生与 Android 的取值。平台常量保留 Android 实际语义。
 
 | 项目 | 数量 | 仍有差异的原因 |
 | --- | ---: | --- |
 | buffer.kMaxLength | 1 | 原生为 9007199254740991，当前 Buffer 实现上限为 2147483647。可分配大小还受会话堆约束。 |
 | constants.OPENSSL_VERSION_NUMBER | 1 | 原生使用构建时的版本宏，系统 Conscrypt 使用对应平台的 BoringSSL 兼容值。单独更新的系统组件或厂商分支可能与 AOSP 基线不同。 |
 | constants 的 E 开头错误号 | 46 | Darwin 与 Android/Linux 的系统错误编号分配不同，脚本应按错误名称处理。 |
-| constants 的 O_ 打开标志 | 9 | 路径与句柄操作传给 Android 系统，组合标志使用目标平台的位值。 |
+| constants 的 O_ 打开标志 | 10 | 路径与句柄操作传给 Android 系统，组合标志使用目标平台的位值。设备的 `O_DIRECTORY` 为 16384，已核对普通文件和命名管道均返回 `ENOTDIR`。 |
 | constants.RTLD_GLOBAL 和 RTLD_LOCAL | 2 | 加载标志取决于目标 ABI。只公开常量，不提供装载任意原生代码的权限。 |
 | constants 的 SIG 开头信号 | 10 | Android/Linux 的信号编号与 macOS 不同，会话信号和退出码按 Android 表解释。 |
 
@@ -360,7 +360,7 @@
 - [Node 的平台常量定义](https://github.com/nodejs/node/blob/v24.24.0/src/node_constants.cc)按编译时宏导出版本和信号。[Conscrypt 提供程序](https://android.googlesource.com/platform/external/conscrypt/+/refs/heads/main/common/src/main/java/org/conscrypt/OpenSSLProvider.java)使用 BoringSSL。按发行版核对 [Android 8](https://android.googlesource.com/platform/external/boringssl/+/android-8.0.0_r1/src/include/openssl/base.h) 至 8.1 的 0x100020af、[Android 9](https://android.googlesource.com/platform/external/boringssl/+/android-9.0.0_r1/src/include/openssl/base.h) 至 11 的 0x1010007f，以及 [Android 12](https://android.googlesource.com/platform/external/boringssl/+/android-12.0.0_r1/src/include/openssl/base.h) 至 [Android 17](https://android.googlesource.com/platform/external/boringssl/+/android-17.0.0_r1/src/include/openssl/base.h) 的 0x1010107f。API 35 的[头文件](https://android.googlesource.com/platform/external/boringssl/+/android-15.0.0_r1/src/include/openssl/base.h)与设备导出一致。
 
 - [Android 系统 TLS 套接字](https://developer.android.com/reference/android/net/ssl/SSLSockets)提供已握手连接的应用数据导出接口。该接口不返回会话票据或握手报文。
-- [Node.js TLS 接口](https://nodejs.org/docs/latest-v24.x/api/tls.html)的 Finished 数据通过原生双端比对验证。[系统客户端缓存](https://android.googlesource.com/platform/external/conscrypt/+/android-15.0.0_r1/common/src/main/java/org/conscrypt/ClientSessionContext.java)按目标选择会话，[缓存容量调整](https://android.googlesource.com/platform/external/conscrypt/+/android-15.0.0_r1/common/src/main/java/org/conscrypt/AbstractSessionContext.java)会先淘汰旧记录。轮换、恢复及作用域见[客户端](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsSessionTest.kt)和[服务端](../runtime/src/androidTest/java/com/eitanliu/javascript/TlsServerSessionTest.kt)测试。
+- [Node.js TLS 接口](https://nodejs.org/docs/latest-v24.x/api/tls.html)的 Finished 数据通过原生双端比对验证。[系统客户端缓存](https://android.googlesource.com/platform/external/conscrypt/+/android-15.0.0_r1/common/src/main/java/org/conscrypt/ClientSessionContext.java)按目标选择会话，[缓存容量调整](https://android.googlesource.com/platform/external/conscrypt/+/android-15.0.0_r1/common/src/main/java/org/conscrypt/AbstractSessionContext.java)会先淘汰旧记录。轮换、恢复及作用域见[客户端](../runtime/src/androidTest/java/android/jsruntime/net/tls/TlsSessionTest.kt)和[服务端](../runtime/src/androidTest/java/android/jsruntime/net/tls/TlsServerSessionTest.kt)测试。
 - [TLS 1.2 会话票据](https://www.rfc-editor.org/rfc/rfc5077.html)、[TLS 1.2 命名曲线](https://www.rfc-editor.org/rfc/rfc8422.html)和 [TLS 1.3 ServerHello](https://www.rfc-editor.org/rfc/rfc8446.html)定义了连接双方可见的握手字段。运行库只读取本连接的公开元数据和收到的票据，握手和证书验证由 Android 完成。
 - [AndroidX 异常终止回调](https://developer.android.com/reference/androidx/javascriptengine/JavaScriptIsolate)区分显式关闭与服务异常。致命错误报告使用最后一次同步的会话数据和实际终止原因。
 - [Android TLS 会话上下文](https://developer.android.com/reference/javax/net/ssl/SSLSessionContext)的缓存大小为 0 时没有数量上限。[Node.js HTTPS Agent](https://nodejs.org/api/https.html)的 0 表示禁用缓存，运行库为每次请求创建独立上下文。

@@ -1,4 +1,5 @@
 import { X509Certificate } from './certificates'
+import { sessionBuiltin } from './bindings'
 import { importKey, KeyObject } from './keys'
 import { invalidArgumentType } from './platform-operations'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -118,7 +119,7 @@ function identity(options) {
   let key
   let chain
   if (options.pfx != null) {
-    const data = globalThis.require('node:crypto').parsePKCS12(options.pfx, { passphrase: options.passphrase })
+    const data = sessionBuiltin('node:crypto').parsePKCS12(options.pfx, { passphrase: options.passphrase })
     key = data.privateKey
     chain = [data.certificate, ...data.additionalCertificates]
   } else {
@@ -214,7 +215,8 @@ export function tlsPolicy(options = {}) {
 
 export function setIdentity(socket, context) {
   const identity = context == null ? undefined : (contexts.get(context) ?? select(context)).identity
-  if (socket.connecting || socket.peer?.tls) return
+  // 尚未调用 connect 的 TLSSocket 已处于 opening，仍能为首次连接选择客户端身份。
+  if ((socket.connecting && socket.pendingConnection) || socket.peer?.tls) return
   if (identity) identities.set(socket, identity)
   else identities.delete(socket)
 }
@@ -233,13 +235,17 @@ export function serverPolicy(options) {
   }
 }
 
+function createSecureContext(options) {
+  return initialize(Object.create(SecureContext.prototype), options || {})
+}
+
 export function tlsContext(system) {
   const roots = Object.freeze(system.tlsSystemRoots ?? [])
   const trusted = Object.freeze(system.tlsTrustedRoots ?? (system.tlsCustomContext ? empty : roots))
   defaults = system.tlsDefaultCiphers ?? system.tlsCiphers ?? []
   api = {
     SecureContext,
-    createSecureContext: (options = {}) => initialize(Object.create(SecureContext.prototype), options),
+    createSecureContext,
     CLIENT_RENEG_LIMIT: 3,
     CLIENT_RENEG_WINDOW: 600,
     DEFAULT_ECDH_CURVE: 'auto',

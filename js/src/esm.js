@@ -2,10 +2,12 @@ import { parse } from 'acorn'
 import { analyze } from 'eslint-scope'
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+const GeneratorFunction = Object.getPrototypeOf(function* () {}).constructor
+const commonParameters = ['exports', 'require', 'module', '__filename', '__dirname']
 const quote = JSON.stringify
 const nameOf = node => node.name ?? node.value
 
-function bindingNames(node) {
+export function bindingNames(node) {
   if (node.type === 'Identifier') return [node.name]
   if (node.type === 'AssignmentPattern') return bindingNames(node.left)
   if (node.type === 'RestElement') return bindingNames(node.argument)
@@ -72,29 +74,50 @@ function identifier(source) {
   return name
 }
 
+// 未指定类型的源码先按 CommonJS 包装器检查语法，不执行代码。动态 import 本身不改变格式。
+export function detectsModule(source) {
+  try {
+    new Function(...commonParameters, source.replace(/^#![^\n]*/, ''))
+    return false
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    try {
+      parse(source, { ecmaVersion: 'latest', sourceType: 'module' })
+      return true
+    } catch (moduleError) {
+      if (!(moduleError instanceof SyntaxError)) throw moduleError
+      return false
+    }
+  }
+}
+
 export function compileCommonJs(source, context, host) {
-  const args = ['exports', 'require', 'module', '__filename', '__dirname']
-  if (host) args.push(host.name)
+  const args = commonParameters.slice()
+  const profile = host?.profile
+  if (host?.target) args.push(host.name)
   const compile = () => {
     context.sourceMap(source, encodeURI(context.meta.filename), 2)
     const Constructor = host?.suspends ? AsyncFunction : Function
     return new Constructor(...args, source)
   }
-  if (!source.includes('import')) return compile()
+  if (!profile && !source.includes('import')) return compile()
   const program = parse(source, { ecmaVersion: 'latest', allowReturnOutsideFunction: true, allowAwaitOutsideFunction: !!host?.suspends })
   const name = identifier(source)
   const edits = []
   importEdits(program, name, edits)
-  if (!edits.length) return compile()
+  if (!profile && !edits.length) return compile()
   context.sourceMap(source, encodeURI(context.meta.filename), 3)
   const prefix = host?.suspends ? 'return async function(' : 'return function('
-  return new Function(name, prefix + args.join(',') + '){\n' + applyEdits(source, edits) + '\n}')(context)
+  const body = prefix + args.join(',') + '){\n' + applyEdits(source, edits) + '\n}'
+  if (profile) return new Function(name, profile.binding, body)(context, profile.hit)
+  return new Function(name, body)(context)
 }
 
 // require 必须先检查整个静态依赖图，不能在发现异步依赖之前执行其他模块的副作用。
-export function moduleRequirements(source) {
-  const program = parse(source, { ecmaVersion: 'latest', sourceType: 'module' })
-  const dependencies = program.body.filter(item => item.source).map(item => item.source.value)
+export function moduleRequirements(source, program = parse(source, { ecmaVersion: 'latest', sourceType: 'module' })) {
+  const dependencies = program.body.filter(item => item.source).map(item => ({
+    name: item.source.value, attributes: importAttributes(item),
+  }))
   const pending = [...program.body]
   while (pending.length) {
     const node = pending.pop()
@@ -112,9 +135,14 @@ export function moduleRequirements(source) {
   return { dependencies, asynchronous: false }
 }
 
-export function executeModule(source, context, script = false, host, synchronous = false) {
-  const tokens = []
-  const program = parse(source, {
+function importAttributes(node) {
+  if (!node.attributes?.length) return
+  return Object.fromEntries(node.attributes.map(item => [nameOf(item.key), item.value.value]))
+}
+
+export function executeModule(source, context, script = false, host, synchronous = false, prepared) {
+  const tokens = prepared?.tokens ?? []
+  const program = prepared?.program ?? parse(source, {
     ecmaVersion: 'latest',
     sourceType: 'module',
     ranges: true,
@@ -125,17 +153,27 @@ export function executeModule(source, context, script = false, host, synchronous
   const edits = []
   const imports = []
   const exports = new Map()
-  const wildcards = []
   const bindings = new Map()
+  const references = new Map()
+  function member(dep, key) {
+    const access = dep + '[' + quote(key) + ']'
+    references.set(access, dep + ', ' + quote(key))
+    return access
+  }
   function dependency(node) {
     const local = name + '_dep' + imports.length
-    const load = synchronous ? name + '.loadSync' : 'await ' + name + '.loadStatic'
-    const attributes = node.attributes?.map(item => [nameOf(item.key), item.value.value]) ?? []
-    const options = attributes.length ? ', ' + quote(Object.fromEntries(attributes)) : ''
-    imports.push('const ' + local + ' = ' + load + '(' + quote(node.source.value) + options + ');')
-    return local
+    // vm.Module 的静态依赖在独立的链接阶段已完成解析，不经项目加载器，也不能等待命名空间的 then 导出。
+    const load = synchronous || prepared ? name + '.loadSync' : 'await ' + name + '.loadStatic'
+    const attributes = importAttributes(node)
+    const options = attributes ? ', ' + quote(attributes) : ''
+    const args = '(' + quote(node.source.value) + options + ')'
+    imports.push('var ' + local + ' = ' + load + args + ';')
+    // 环内的函数可能在当前模块走到这条依赖前被调用。此时只实例化目标的绑定，不提前执行正文。
+    return '(' + local + ' ?? ' + name + '.early' + args + ')'
   }
   function validate(dep, key, source) {
+    // 预链接图已经检查过导出名称。此处读取属性描述符会过早触发循环依赖内的暂时性死区。
+    if (prepared) return
     const message = 'Missing export ' + key + ' from ' + source
     imports.push('if (!Object.hasOwn(' + dep + ', ' + quote(key) + ')) throw new SyntaxError(' + quote(message) + ');')
   }
@@ -151,9 +189,11 @@ export function executeModule(source, context, script = false, host, synchronous
         if (spec.type !== 'ImportNamespaceSpecifier') {
           const key = spec.type === 'ImportDefaultSpecifier' ? 'default' : nameOf(spec.imported)
           validate(dep, key, node.source.value)
-          value += '[' + quote(key) + ']'
+          value = member(dep, key)
           bindings.set(spec.local.name, value)
           value = name + '.initial(' + dep + ', ' + quote(key) + ')'
+        } else {
+          bindings.set(spec.local.name, dep)
         }
         imports.push('const ' + spec.local.name + ' = ' + value + ';')
       }
@@ -169,7 +209,7 @@ export function executeModule(source, context, script = false, host, synchronous
         for (const spec of node.specifiers) {
           const key = nameOf(spec.local)
           if (dep) validate(dep, key, node.source.value)
-          publish(nameOf(spec.exported), dep ? dep + '[' + quote(key) + ']' : key)
+          publish(nameOf(spec.exported), dep ? member(dep, key) : key)
         }
         edits.push([node.start, node.end, ''])
       }
@@ -182,7 +222,7 @@ export function executeModule(source, context, script = false, host, synchronous
     } else if (node.type === 'ExportAllDeclaration') {
       const dep = dependency(node)
       if (node.exported) publish(nameOf(node.exported), dep)
-      else wildcards.push(dep)
+      else imports.push(name + '.all(' + dep + ');')
       edits.push([node.start, node.end, ''])
     }
   }
@@ -194,13 +234,22 @@ export function executeModule(source, context, script = false, host, synchronous
   const body = applyEdits(source.replace(/^#![^\n]*/, line => ' '.repeat(line.length)), edits)
   // 先声明可见的导出，再链接静态依赖。读取未初始化的词法变量由引擎自身抛出 ReferenceError。
   const declarations = [...exports.keys()].sort().map(key => {
-    const expression = exports.get(key)
-    return name + '.export(' + quote(key) + ', () => ' + (bindings.get(expression) ?? expression) + ');'
+    const local = exports.get(key)
+    const expression = bindings.get(local) ?? local
+    const reference = references.get(expression)
+    if (reference) imports.push(name + '.forward(' + quote(key) + ', ' + reference + ');')
+    return name + '.export(' + quote(key) + ', () => ' + expression + ', ' + quote(local) + ');'
   })
-  if (wildcards.length) imports.push(name + '.all([' + wildcards.join(',') + ']);')
-  context.sourceMap(source, context.meta.url, imports.length + declarations.length + 3)
-  const code = ['"use strict";', ...declarations, ...imports, body, '//# sourceURL=' + context.meta.url].join('\n')
-  const Constructor = synchronous ? Function : AsyncFunction
+  if (context.pause) declarations.push(synchronous ? 'yield;' : 'await ' + name + '.pause;')
+  const address = prepared?.address ?? context.meta.url
+  context.sourceMap(source, address, imports.length + declarations.length + 3)
+  const code = ['"use strict";', ...declarations, ...imports, body, '//# sourceURL=' + address].join('\n')
+  const Constructor = synchronous ? context.pause ? GeneratorFunction : Function : AsyncFunction
+  if (host?.profile) {
+    const { binding, hit } = host.profile
+    if (host.target) return new Constructor(name, host.name, binding, code)(context, host.target, hit)
+    return new Constructor(name, binding, code)(context, hit)
+  }
   if (host) return new Constructor(name, host.name, code)(context, host.target)
   return new Constructor(name, code)(context)
 }

@@ -11,8 +11,8 @@ const verifyRotation = require('./ticket-rotation.cjs')
 async function testServer(serial, adb) {
   const device = spawn('adb', [
     '-s', serial, 'shell', 'am', 'instrument', '-w',
-    '-e', 'class', 'com.eitanliu.javascript.TlsServerSessionTest#rotateTicketContexts',
-    '-e', 'tlsPeer', 'node', 'com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner',
+    '-e', 'class', 'android.jsruntime.net.tls.TlsServerSessionTest#rotateTicketContexts',
+    '-e', 'tlsPeer', 'node', 'android.jsruntime.test/androidx.test.runner.AndroidJUnitRunner',
   ], { stdio: ['ignore', 'pipe', 'inherit'], timeout: 90000 })
   const result = once(device, 'close')
   const cases = []
@@ -78,9 +78,9 @@ async function testSession() {
     await once(server, 'listening')
     const port = String(server.address().port)
     const output = await adb('shell', 'am', 'instrument', '-w',
-      '-e', 'class', 'com.eitanliu.javascript.TlsSessionTest#waitForSessionBeforeSending',
+      '-e', 'class', 'android.jsruntime.net.tls.TlsSessionTest#waitForSessionBeforeSending',
       '-e', 'tlsPeerPort', port, '-e', 'tlsPeerCertificate', cert.raw.toString('base64'),
-      'com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner')
+      'android.jsruntime.test/androidx.test.runner.AndroidJUnitRunner')
     const progress = 'TCP connections: ' + attempts + ', TLS handshakes: ' + connected + ', requests: ' + states.length
     assert.match(output, /OK \(1 test\)/, progress + '\n' + output.slice(0, 500))
     assert.equal(connected, 2)

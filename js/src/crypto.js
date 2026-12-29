@@ -8,18 +8,55 @@ import { gcm } from '@noble/ciphers/aes.js'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { compare } from '@stablelib/constant-time'
 import { v4, v7 } from 'uuid'
-import { Transform } from '@jspm/core/nodelibs/stream'
+import { Stream } from '@jspm/core/nodelibs/stream'
 import { StringDecoder } from '@jspm/core/nodelibs/string_decoder'
 import { library } from './forge'
 import { rsaSignature } from './rsa'
 import { CryptoKey, webKeyMethods } from './web-keys'
+import { installWebCrypto } from './web-crypto-types'
+import { constructorNames } from './properties'
+import { macType } from './provider-mac'
 import { keyBytes, keyMethods, KeyObject, Sign, Verify } from './keys'
 import { X509Certificate } from './certificates'
 import { dhMethods } from './dh'
 import { alternateCall } from './host-sync'
-import { setEngine } from './platform-operations'
+import { invalidArgumentType, setEngine } from './platform-operations'
 
 const ciphers = new Map([['aes-128-gcm', 16], ['aes-192-gcm', 24], ['aes-256-gcm', 32]])
+const cipherIds = new Map([[16, 895], [24, 898], [32, 901]])
+
+function validateOptions(options) {
+  if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options))) {
+    invalidArgumentType('options', 'of type object', options)
+  }
+}
+
+function int32(name, value) {
+  if (typeof value !== 'number') invalidArgumentType(name, 'of type number', value)
+  if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff) {
+    throw Object.assign(new RangeError('Invalid ' + name), { code: 'ERR_OUT_OF_RANGE' })
+  }
+}
+
+function getCipherInfo(nameOrNid, options) {
+  if (typeof nameOrNid === 'number') int32('nameOrNid', nameOrNid)
+  else if (typeof nameOrNid !== 'string') invalidArgumentType('nameOrNid', 'of type string or number', nameOrNid)
+  validateOptions(options)
+  const { keyLength, ivLength = 12 } = options ?? {}
+  if (keyLength !== undefined) int32('options.keyLength', keyLength)
+  int32('options.ivLength', ivLength)
+  const request = typeof nameOrNid === 'string' ? nameOrNid.toLowerCase() : nameOrNid
+  for (const [algorithm, length] of ciphers) {
+    const nid = cipherIds.get(length)
+    const name = 'id-aes' + length * 8 + '-gcm'
+    if (request !== algorithm && request !== nid && request !== name) continue
+    if (keyLength !== undefined && keyLength !== length) return
+    const info = { mode: 'gcm', name, nid, blockSize: 1 }
+    if (ivLength) info.ivLength = ivLength
+    info.keyLength = length
+    return info
+  }
+}
 
 function bytes(input, encoding) {
   if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
@@ -31,25 +68,43 @@ function output(raw, encoding) {
   return encoding && encoding !== 'buffer' ? value.toString(encoding) : value
 }
 
-class Hash extends Transform {
-  #state
-  constructor(name, options, state) {
+// 直接调用 update / digest 不需要流缓冲区。首次读取任一侧状态时才按原选项初始化 Transform。
+function LazyTransform(options) {
+  this._options = options
+}
+for (const state of ['_readableState', '_writableState']) {
+  Object.defineProperty(LazyTransform.prototype, state, {
+    enumerable: true, configurable: true,
+    get() {
+      Stream.Transform.call(this, this._options)
+      this._writableState.decodeStrings = false
+      return this[state]
+    },
+    set(value) {
+      Object.defineProperty(this, state, { value, configurable: true, writable: true, enumerable: true })
+    },
+  })
+}
+
+const digestStates = new WeakMap()
+class Hash extends LazyTransform {
+  constructor(name, options, state = undefined) {
     super(options)
-    this.#state = state ?? createState(name, options?.outputLength)
+    digestStates.set(this, state ?? createState(name, options?.outputLength))
   }
   update(input, encoding) {
-    this.#state.update(bytes(input, encoding))
+    digestStates.get(this).update(bytes(input, encoding))
     return this
   }
   copy(options) {
-    return new Hash(undefined, options, this.#state.clone())
+    return new Hash(undefined, options, digestStates.get(this).clone())
   }
   digest(encoding) {
-    return output(this.#state.digest(), encoding)
+    return output(digestStates.get(this).digest(), encoding)
   }
   _transform(input, encoding, done) {
     try {
-      this.update(input)
+      this.update(input, encoding)
       done()
     } catch (error) {
       done(error)
@@ -60,18 +115,47 @@ class Hash extends Transform {
   }
 }
 
-class Hmac extends Hash {
+class Hmac extends LazyTransform {
   constructor(name, key, options) {
     if (key instanceof KeyObject && key.type !== 'secret') throw new TypeError('Expected a secret key')
-    super(undefined, options, hmac.create(fixedDigest(name), keyBytes(key, options?.encoding)))
+    super(options)
+    digestStates.set(this, hmac.create(fixedDigest(name), keyBytes(key, options?.encoding)))
+  }
+  digest(encoding) {
+    return output(digestStates.get(this).digest(), encoding)
+  }
+  _flush(done) {
+    done(null, this.digest())
+  }
+}
+Hmac.prototype.update = Hash.prototype.update
+Hmac.prototype._transform = Hash.prototype._transform
+for (const Type of [Hash, Hmac]) {
+  for (const key of Object.getOwnPropertyNames(Type.prototype)) {
+    if (key !== 'constructor') Object.defineProperty(Type.prototype, key, { enumerable: true })
   }
 }
 
-class Mac extends Hmac {
-  final(encoding) {
-    return this.digest(encoding)
+// 只有显式调用旧构造器才警告。工厂、copy 和内部调用继续使用原构造器。
+function deprecatedConstructor(Type, code) {
+  let warned = false
+  function deprecated(...args) {
+    if (!warned && !process.noDeprecation) {
+      warned = true
+      process.emitWarning('crypto.' + Type.name + ' constructor is deprecated.', 'DeprecationWarning', code)
+    }
+    return Reflect.construct(Type, args, new.target ?? Type)
   }
+  Object.setPrototypeOf(deprecated, Type)
+  Object.defineProperties(deprecated, {
+    name: { value: 'deprecated' },
+    length: { value: Type.length },
+    prototype: { value: Type.prototype },
+  })
+  return deprecated
 }
+
+const Mac = macType(LazyTransform, Hmac, KeyObject)
 
 function deriveScrypt(async, password, salt, length, options = {}) {
   const params = {
@@ -101,7 +185,7 @@ function invalidState() {
 }
 
 const authentication = new WeakMap()
-class CipherBase extends Transform {
+class CipherBase extends LazyTransform {
   #secret
   #nonce
   #aad = []
@@ -137,12 +221,18 @@ class CipherBase extends Transform {
     }
     return this.#engine
   }
-  setAAD(value) {
+  setAAD(value, options) {
+    const encoding = options?.encoding
+    if (encoding != null && typeof encoding !== 'string') invalidArgumentType('options.encoding', 'of type string', encoding)
+    const length = options?.plaintextLength
+    if (length != null && (!Number.isInteger(length) || length < 0 || length > 0xffffffff)) {
+      throw Object.assign(new TypeError('Invalid options.plaintextLength'), { code: 'ERR_INVALID_ARG_VALUE' })
+    }
     if (this.#finished || this.#started) invalidState()
-    this.#aad.push(Buffer.from(bytes(value)))
+    this.#aad.push(Buffer.from(bytes(value, encoding)))
     return this
   }
-  setAutoPadding() {
+  setAutoPadding(enabled) {
     // GCM 不使用块填充。与原生一致，结束前可链式调用。
     if (this.#finished) invalidState()
     return this
@@ -204,29 +294,36 @@ class CipherBase extends Transform {
   }
 }
 
-class Cipheriv extends CipherBase {
-  constructor(...args) {
-    super(false, ...args)
-  }
-  getAuthTag() {
-    const tag = authentication.get(this)?.tag
-    if (!tag) invalidState()
-    return Buffer.from(tag)
-  }
+// 两种公开构造器共享私有状态实现，实例和构造器均直接继承会话的 LazyTransform。
+function Cipheriv(algorithm, key, iv, options) {
+  return Reflect.construct(CipherBase, [false, algorithm, key, iv, options], new.target ?? Cipheriv)
 }
 
-class Decipheriv extends CipherBase {
-  constructor(...args) {
-    super(true, ...args)
-  }
-  setAuthTag(value) {
-    const state = authentication.get(this)
-    if (state.finished || state.tag) invalidState()
-    if (bytes(value).length !== 16) throw Object.assign(new RangeError('Invalid tag length'), { code: 'ERR_CRYPTO_INVALID_AUTH_TAG' })
-    state.tag = Buffer.from(bytes(value))
-    return this
+function Decipheriv(algorithm, key, iv, options) {
+  return Reflect.construct(CipherBase, [true, algorithm, key, iv, options], new.target ?? Decipheriv)
+}
+
+for (const Type of [Cipheriv, Decipheriv]) {
+  Object.setPrototypeOf(Type, LazyTransform)
+  Object.setPrototypeOf(Type.prototype, LazyTransform.prototype)
+  for (const key of ['_transform', '_flush', 'update', 'final', 'setAutoPadding']) {
+    Type.prototype[key] = CipherBase.prototype[key]
   }
 }
+Cipheriv.prototype.getAuthTag = function getAuthTag() {
+  const tag = authentication.get(this)?.tag
+  if (!tag) invalidState()
+  return Buffer.from(tag)
+}
+Decipheriv.prototype.setAuthTag = function setAuthTag(value, encoding) {
+  const state = authentication.get(this)
+  if (state.finished || state.tag) invalidState()
+  const tag = bytes(value, encoding)
+  if (tag.length !== 16) throw Object.assign(new RangeError('Invalid tag length'), { code: 'ERR_CRYPTO_INVALID_AUTH_TAG' })
+  state.tag = Buffer.from(tag)
+  return this
+}
+Cipheriv.prototype.setAAD = Decipheriv.prototype.setAAD = CipherBase.prototype.setAAD
 
 function callbackResult(promise, callback) {
   if (typeof callback !== 'function') throw new TypeError('Expected a callback')
@@ -234,6 +331,9 @@ function callbackResult(promise, callback) {
 }
 
 export async function cryptoModule(request) {
+  constructorNames({ LazyTransform, Hash, Hmac, Cipheriv, Decipheriv })
+  Object.setPrototypeOf(LazyTransform, Stream.Transform)
+  Object.setPrototypeOf(LazyTransform.prototype, Stream.Transform.prototype)
   // 小请求可直接使用预取的系统熵。需要更多数据时，可转换的调用点等待宿主补齐。
   const refill = async size => Buffer.from(await request('random', [size]).promise, 'base64')
   const capacity = 65536
@@ -303,6 +403,10 @@ export async function cryptoModule(request) {
     if (size < 0 || offset + size > view.length) {
       throw Object.assign(new RangeError('Invalid byte range'), { code: 'ERR_OUT_OF_RANGE' })
     }
+    if (callback && size === 0) {
+      callback(null, target)
+      return
+    }
     if (callback || wait && size > pool.length) {
       const pending = refill(size).then(data => {
         view.set(data, offset)
@@ -324,16 +428,10 @@ export async function cryptoModule(request) {
     }
     return fill(target, 0, undefined, undefined, wait)
   }
-  const webcrypto = {
-    randomUUID: () => v4({ random: randomBytes(16) }),
-    getRandomValues: target => fillWeb(target, false),
-    subtle: {
-      async digest(algorithm, data) {
-        const name = algorithm.name ?? algorithm
-        if (!/^SHA-(1|256|384|512)$/i.test(name)) throw new Error('Unsupported digest')
-        return hashFor(name)(bytes(data)).buffer
-      },
-    },
+  async function digest(algorithm, data) {
+    const name = algorithm.name ?? algorithm
+    if (!/^SHA-(1|256|384|512)$/i.test(name)) throw new Error('Unsupported digest')
+    return hashFor(name)(bytes(data)).buffer
   }
 
   const api = {
@@ -345,9 +443,17 @@ export async function cryptoModule(request) {
       if (enabled) throw Object.assign(new Error('No FIPS provider in this isolate'), { code: 'ERR_CRYPTO_FIPS_UNAVAILABLE' })
     },
     secureHeapUsed: () => ({ total: 0, used: 0, min: 2, utilization: NaN }),
-    webcrypto, subtle: webcrypto.subtle,
-    randomBytes, randomUUID: webcrypto.randomUUID, getRandomValues: webcrypto.getRandomValues,
-    randomUUIDv7: () => v7({ random: randomBytes(16) }),
+    randomBytes,
+    randomUUID: options => v4({ random: randomBytes(16) }),
+    getRandomValues: target => fillWeb(target, false),
+    randomUUIDv7(options) {
+      validateOptions(options)
+      const cache = options?.disableEntropyCache
+      if (cache !== undefined && typeof cache !== 'boolean') {
+        invalidArgumentType('options.disableEntropyCache', 'of type boolean', cache)
+      }
+      return v7({ random: randomBytes(16) })
+    },
     rng: randomBytes, prng: randomBytes, pseudoRandomBytes: randomBytes,
     randomInt(min, max, callback) {
       if (max === undefined || typeof max === 'function') {
@@ -370,24 +476,44 @@ export async function cryptoModule(request) {
       if (callback) return callbackResult(Promise.resolve().then(draw), callback)
       return draw()
     },
-    randomFillSync: (target, offset, size) => fill(target, offset, size),
-    randomFill(target, ...args) {
-      const callback = args.pop()
-      if (typeof callback !== 'function') throw new TypeError('Expected a callback')
-      fill(target, args[0], args[1], callback)
+    randomFillSync(target, offset = 0, size) {
+      return fill(target, offset, size)
+    },
+    randomFill(target, offset, size, callback) {
+      if (typeof offset === 'function') {
+        callback = offset
+        offset = 0
+        size = undefined
+      } else if (typeof size === 'function') {
+        callback = size
+        size = undefined
+      }
+      if (typeof callback !== 'function') invalidArgumentType('callback', 'of type function', callback)
+      fill(target, offset, size, callback)
     },
     getHashes: () => digestNames.slice(),
-    Hash, Hmac, Cipheriv, Decipheriv, X509Certificate,
-    hash(name, input, encoding = 'hex') {
-      return new Hash(name, typeof encoding === 'object' ? encoding : undefined)
-        .update(input).digest(typeof encoding === 'string' ? encoding : encoding.outputEncoding ?? 'hex')
+    Hash: deprecatedConstructor(Hash, 'DEP0179'),
+    Hmac: deprecatedConstructor(Hmac, 'DEP0181'),
+    Cipheriv, Decipheriv, X509Certificate,
+    hash(name, input, options) {
+      if (typeof name !== 'string') invalidArgumentType('algorithm', 'of type string', name)
+      if (typeof input !== 'string' && !ArrayBuffer.isView(input)) {
+        invalidArgumentType('input', 'a string or an ArrayBuffer view', input)
+      }
+      if (typeof options !== 'string') validateOptions(options)
+      const requested = typeof options === 'string' ? options : options?.outputEncoding ?? 'hex'
+      if (typeof requested !== 'string') invalidArgumentType('outputEncoding', 'of type string', requested)
+      const encoding = requested.toLowerCase() || 'utf8'
+      if (encoding !== 'buffer' && !Buffer.isEncoding(encoding)) {
+        throw Object.assign(new TypeError('Invalid outputEncoding'), { code: 'ERR_INVALID_ARG_VALUE' })
+      }
+      return new Hash(name, typeof options === 'object' ? options : undefined).update(input).digest(encoding)
     },
     createHash: (name, options) => new Hash(name, options),
     createHmac: (name, key, options) => new Hmac(name, key, options),
     getMacs: () => ['hmac'],
     createMac(name, key, options) {
-      if (name.toLowerCase() !== 'hmac') throw new Error('Unsupported MAC')
-      return new Mac(options.digest, key, options)
+      return new Mac(name, key, options)
     },
     hkdfSync: (name, key, salt, info, length) =>
       hkdf(hashFor(name), keyBytes(key), bytes(salt), bytes(info), length).buffer,
@@ -395,9 +521,9 @@ export async function cryptoModule(request) {
       callbackResult(Promise.resolve().then(() =>
         hkdf(hashFor(name), keyBytes(key), bytes(salt), bytes(info), length).buffer), callback)
     },
-    scryptSync: (password, salt, length, options) =>
+    scryptSync: (password, salt, length, options = undefined) =>
       Buffer.from(deriveScrypt(false, password, salt, length, options)),
-    scrypt(password, salt, length, options, callback) {
+    scrypt(password, salt, length, options, callback = undefined) {
       if (typeof options === 'function') {
         callback = options
         options = undefined
@@ -414,23 +540,29 @@ export async function cryptoModule(request) {
       const task = pbkdf2Async(hashFor(name), bytes(password), bytes(salt), { c: count, dkLen: length })
       callbackResult(task.then(data => Buffer.from(data)), callback)
     },
-    timingSafeEqual(a, b) {
+    timingSafeEqual(a = undefined, b) {
+      for (const [name, value] of [['buf1', a], ['buf2', b]]) {
+        if (!ArrayBuffer.isView(value) && !(value instanceof ArrayBuffer) &&
+            !(typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer)) {
+          invalidArgumentType(name, 'an instance of ArrayBuffer, Buffer, TypedArray, or DataView', value)
+        }
+      }
       const left = bytes(a)
       const right = bytes(b)
-      if (left.length !== right.length) throw new RangeError('Different byte lengths')
+      if (left.length !== right.length) {
+        throw Object.assign(new RangeError('Input buffers must have the same byte length'), {
+          code: 'ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH',
+        })
+      }
       return compare(left, right) === 1
     },
     getCiphers: () => [...ciphers.keys()],
-    createCipheriv: (...args) => new Cipheriv(...args),
-    createDecipheriv: (...args) => new Decipheriv(...args),
-    getCipherInfo(name, options = {}) {
-      const keyLength = ciphers.get(name.toLowerCase())
-      if (!keyLength || (options.keyLength !== undefined && options.keyLength !== keyLength)) return undefined
-      return {
-        mode: 'gcm', name: 'id-aes' + keyLength * 8 + '-gcm',
-        nid: new Map([[16, 895], [24, 898], [32, 901]]).get(keyLength),
-        blockSize: 1, ivLength: options.ivLength ?? 12, keyLength,
-      }
+    getCipherInfo,
+    createCipheriv(name, key, iv, options) {
+      return new Cipheriv(name, key, iv, options)
+    },
+    createDecipheriv(name, key, iv, options) {
+      return new Decipheriv(name, key, iv, options)
     },
     sign(algorithm, data, key, callback) {
       if ((key?.key ?? key)?.asymmetricKeyType === 'rsa') {
@@ -472,9 +604,25 @@ export async function cryptoModule(request) {
       return verify()
     },
   }
-  globalThis.CryptoKey ??= CryptoKey
+  // 保留被打包器缩写的公开函数名，别名继续共享同一个函数对象。
+  for (const key of [
+    'getCipherInfo', 'generateKeyPairSync', 'checkPrime', 'checkPrimeSync', 'generatePrime', 'generatePrimeSync',
+    'createDiffieHellman', 'createDiffieHellmanGroup',
+  ]) {
+    Object.defineProperty(api[key], 'name', { value: key })
+  }
+  for (const [Type, key] of [
+    [Cipheriv, 'getAuthTag'], [Decipheriv, 'setAuthTag'],
+    [api.DiffieHellman, 'setPublicKey'], [api.DiffieHellman, 'setPrivateKey'],
+  ]) {
+    Object.defineProperty(Type.prototype[key], 'name', { value: key })
+  }
+  constructorNames({ KeyObject, X509Certificate })
+  api.webcrypto = installWebCrypto({
+    CryptoKey, methods: { digest, ...webKeyMethods(api) }, randomUUID: api.randomUUID, fillWeb,
+  })
+  api.subtle = api.webcrypto.subtle
   alternateCall(api.randomFillSync, (target, offset, size) => fill(target, offset, size, undefined, true))
-  alternateCall(webcrypto.getRandomValues, target => fillWeb(target, true))
-  Object.assign(webcrypto.subtle, webKeyMethods(api))
+  alternateCall(api.getRandomValues, target => fillWeb(target, true))
   return api
 }

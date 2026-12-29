@@ -1,11 +1,17 @@
 import EventEmitter from '@jspm/core/nodelibs/events'
-import { Duplex } from '@jspm/core/nodelibs/stream'
-import { consumeSocket, createServerTypes } from './server'
-import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, familyOptions } from './addresses'
+import { Stream } from '@jspm/core/nodelibs/stream'
+import { inspect } from 'node-inspect-extracted'
+import { consumeSocket, createServerTypes, disposeListener, enumerableMethods, isPipeAddress } from './server'
+import { isIP, isIPv4, isIPv6, BlockList, SocketAddress, checkSocketInteger, familyOptions } from './addresses'
 import { checkServerIdentity, X509Certificate } from './certificates'
 import { applyIdentity, convertALPNProtocols, setIdentity, tlsContext, tlsPolicy } from './tls-context'
 import { ResourceReference } from './resources'
+import { beginTiming } from './diagnostics'
+import { addAbortListener } from './event-target'
+import { connectionAttempts, connectionLookup } from './connection-attempts'
 import { hostMethod } from './host-sync'
+import { failure, invalidArgumentType } from './platform-operations'
+import { terminalStats } from './non-terminal'
 
 const destinations = new WeakMap()
 // TLS 注册组编号来自公开的 ServerHello 或 ServerKeyExchange。位数按 Node 的接口取值。
@@ -30,20 +36,116 @@ export function matchesDestination(socket, url, policy) {
 
 function optionsFor(args) {
   const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined
-  if (typeof args[0] === 'object') return [args[0], callback]
+  if (args[0] !== null && typeof args[0] === 'object') return [args[0], callback]
   const [port, host, options] = args
+  if (isPipeAddress(port)) return [{ path: port }, callback]
   if (typeof host === 'object') return [{ ...host, port }, callback]
   return [{ ...options, port, host }, callback]
 }
 
-export function socketModules(request, system) {
-  const call = (...args) => request('socket', args).promise
+// 在提交宿主连接请求前同步拒绝错误参数。成功校验后仍须通过宿主的目标地址授权。
+function validateConnection(options, host, port) {
+  if (port === undefined) {
+    throw Object.assign(new TypeError('The "options" or "port" or "path" argument must be specified'), { code: 'ERR_MISSING_ARGS' })
+  }
+  if (typeof host !== 'string') invalidArgumentType('options.host', 'of type string', host)
+  if (host.includes('\0')) {
+    throw failure(TypeError, 'ERR_INVALID_ARG_VALUE',
+      "The property 'options.host' must be a string without null bytes. Received " + inspect(host))
+  }
+  if (options.localAddress && !isIP(options.localAddress)) {
+    throw failure(TypeError, 'ERR_INVALID_IP_ADDRESS', 'Invalid IP address: ' + options.localAddress)
+  }
+  if (options.localPort && typeof options.localPort !== 'number') {
+    invalidArgumentType('options.localPort', 'of type number', options.localPort)
+  }
+  if (typeof port !== 'number' && typeof port !== 'string') {
+    invalidArgumentType('options.port', 'one of type number or string', port)
+  }
+  if (!String(port).trim() || !Number.isInteger(+port) || +port < 0 || +port > 65535) {
+    const received = 'type ' + typeof port + ' (' + inspect(port) + ').'
+    throw Object.assign(new RangeError('Port should be >= 0 and < 65536. Received ' + received), { code: 'ERR_SOCKET_BAD_PORT' })
+  }
+  if (options.autoSelectFamily != null && typeof options.autoSelectFamily !== 'boolean') {
+    invalidArgumentType('options.autoSelectFamily', 'of type boolean', options.autoSelectFamily)
+  }
+  if (options.autoSelectFamilyAttemptTimeout != null) {
+    checkSocketInteger('options.autoSelectFamilyAttemptTimeout', options.autoSelectFamilyAttemptTimeout, 0x7fffffff, 1)
+  }
+}
+
+export function socketModules(request, system, channel = 'socket', pipes) {
+  const call = (...args) => {
+    if (pipes && (args[0] === 'pipeListen' || args[0] === 'pipeConnect' || typeof args[1] === 'object' && args[1])) {
+      return pipes(...args)
+    }
+    return request(channel, args).promise
+  }
   const close = (id, retained = false) => call('close', id, retained).catch(() => {})
   const familyDefaults = familyOptions()
   const offered = new WeakMap()
   const retained = new WeakSet()
   const notifications = new WeakMap()
   const announced = new WeakMap()
+  const readers = new WeakMap()
+
+  // 用当前会话的闭包提交操作，读写和超时处理不能派发到脚本自定义的同名方法。
+  async function socketOperation(socket, method, ...args) {
+    if (!socket.pendingConnection) throw new Error('Socket not connected')
+    const peer = await socket.pendingConnection
+    if (method === 'write' && request.volume && request.beforeFile) await request.beforeFile()
+    if (method === 'write' && request.flushMemory) await request.flushMemory()
+    if (socket.destroyed) throw new Error('Socket closed')
+    return call(method, peer.id, ...args)
+  }
+
+  function touchSocket(socket) {
+    clearTimeout(socket.idleTimer)
+    if (socket.timeout) socket.idleTimer = setTimeout(() => socket.emit('timeout'), socket.timeout)
+  }
+
+  function socketOption(socket, key, value) {
+    socket.options.set(key, value)
+    if (socket.peer) socketOperation(socket, 'option', key, value).catch(error => socket.destroy(error))
+    return socket
+  }
+
+  // onread 使用调用者的字节视图，宿主一次读出的块可能比视图更大。
+  // 暂停时保留尚未交付的后缀，恢复后先消费该后缀，避免重复发起宿主读取。
+  function readInto(socket, state) {
+    if (state.reading || state.paused || state.ended || socket.destroyed || !socket.peer) return
+    state.reading = true
+    async function pump() {
+      while (!socket.destroyed && !state.paused) {
+        if (!state.chunk?.length) {
+          const data = await socketOperation(socket, 'read')
+          if (socket.destroyed) return
+          touchSocket(socket)
+          if (data === null) {
+            state.ended = true
+            socket.push(null)
+            socket.read(0)
+            return
+          }
+          state.chunk = Buffer.from(data, 'base64')
+          if (state.paused || !state.chunk.length) continue
+        }
+        const buffer = typeof state.buffer === 'function' ? state.buffer() : state.buffer
+        if (!(buffer instanceof Uint8Array) || !buffer.length) {
+          invalidArgumentType('options.onread.buffer', 'a non-empty Uint8Array', buffer)
+        }
+        const length = Math.min(state.chunk.length, buffer.length)
+        buffer.set(state.chunk.subarray(0, length))
+        state.chunk = state.chunk.subarray(length)
+        state.consumed += length
+        if (state.callback.call(socket, length, buffer) === false) state.paused = true
+      }
+    }
+    pump().catch(error => socket.destroy(error)).finally(() => {
+      state.reading = false
+      if (!state.paused) readInto(socket, state)
+    })
+  }
 
   function deliverTickets(socket, tickets) {
     for (let index = announced.get(socket) ?? 0; index < tickets.length; index++) {
@@ -63,40 +165,81 @@ export function socketModules(request, system) {
       return
     }
     // TLS 1.3 的票据在握手之后才到达。让系统读取记录，即使脚本正在等 session 才发送业务数据。
-    const pending = socket.operation('sessionTickets').then(tickets => deliverTickets(socket, tickets)).catch(error => {
+    const pending = socketOperation(socket, 'sessionTickets').then(tickets => deliverTickets(socket, tickets)).catch(error => {
       if (!socket.destroyed) socket.destroy(error)
     })
     notifications.set(socket, pending)
     socket.read(0)
   }
 
-  class Socket extends Duplex {
+  let attachSocket
+  class Socket extends Stream.Duplex {
+    static {
+      attachSocket = (socket, peer) => socket.#attach(peer)
+    }
     #bound
+    #opening
+    #abort
     #resource = new ResourceReference('TCPSocketWrap')
     #read = 0
     #written = 0
+    #writing = 0
     #reset = false
-    constructor(options = {}) {
-      super({ allowHalfOpen: options.allowHalfOpen ?? false, autoDestroy: true })
+    constructor(options) {
+      options ??= {}
+      const { blockList, signal } = options
+      if (blockList && !BlockList.isBlockList(blockList)) {
+        invalidArgumentType('options.blockList', 'an net.BlockList', blockList)
+      }
+      if (signal && (typeof signal.aborted !== 'boolean' || typeof signal.addEventListener !== 'function')) {
+        invalidArgumentType('signal', 'an instance of AbortSignal', signal)
+      }
+      for (const name of ['objectMode', 'readableObjectMode', 'writableObjectMode']) {
+        if (options[name]) {
+          throw Object.assign(new TypeError("The property 'options." + name + "' is not supported. Received " +
+            inspect(options[name])), { code: 'ERR_INVALID_ARG_VALUE' })
+        }
+      }
+      const { highWaterMark, readableHighWaterMark, writableHighWaterMark, readable, writable, onread } = options
+      super({
+        allowHalfOpen: !!options.allowHalfOpen, autoDestroy: true, emitClose: false, readable, writable,
+        highWaterMark, readableHighWaterMark, writableHighWaterMark, decodeStrings: false,
+      })
+      if (!options.encrypted && typeof onread?.callback === 'function' &&
+          (onread.buffer instanceof Uint8Array || typeof onread.buffer === 'function')) {
+        readers.set(this, { buffer: onread.buffer, callback: onread.callback, consumed: 0 })
+      }
       this.connecting = false
       this.encrypted = false
       this.options = new Map()
-      this.timeout = 0
+      this.server = null
       if (options.handle != null) {
         this.#bound = consumeSocket(options.handle)
         this.#resource.start()
       }
+      if (blockList) this.blockList = blockList
+      if (signal) this.#abort = addAbortListener(signal, () => {
+        const error = new Error('The operation was aborted', { cause: signal.reason })
+        this.destroy(Object.assign(error, { name: 'AbortError', code: 'ABORT_ERR' }))
+      })
     }
 
     connect(...args) {
       if (this.pendingConnection || this.destroyed) throw new Error('Socket already used')
       const [options, callback] = optionsFor(args)
-      const { host = 'localhost', port, family = 0 } = options
-      if (options.path) throw new Error('Unix sockets unsupported')
+      const host = options.host || 'localhost'
+      const { port } = options
+      if (options.path != null) {
+        if (!pipes || this.encrypted || this.#bound) throw new Error('Unix sockets unsupported')
+        if (typeof options.path !== 'string') invalidArgumentType('options.path', 'of type string', options.path)
+      }
       if (this.encrypted && options.rejectUnauthorized === false) {
         throw new Error('TLS requires the authorized hostname and certificate verification')
       }
       const policy = this.encrypted ? tlsPolicy(options) : undefined
+      if (options.path == null) validateConnection(options, host, port)
+      const automatic = options.autoSelectFamily ?? familyDefaults.getDefaultAutoSelectFamily()
+      const resolver = options.path == null && connectionLookup(options, host, port, automatic && !this.#bound)
       if (policy) {
         const session = options.session
         if (session) this.setSession(session)
@@ -107,31 +250,38 @@ export function socketModules(request, system) {
       const servername = options.servername ?? this.servername
       if (callback) this.once(this.encrypted ? 'secureConnect' : 'connect', callback)
       this.connecting = true
-      if (options.timeout !== undefined) this.setTimeout(options.timeout)
       if (options.noDelay !== undefined) this.setNoDelay(options.noDelay)
       if (options.keepAlive !== undefined) this.setKeepAlive(options.keepAlive)
-      const automatic = options.autoSelectFamily ?? familyDefaults.getDefaultAutoSelectFamily()
-      const timeout = options.autoSelectFamilyAttemptTimeout ?? familyDefaults.getDefaultAutoSelectFamilyAttemptTimeout()
-      const connect = () => {
+      const timeout = Math.max(10, options.autoSelectFamilyAttemptTimeout ?? familyDefaults.getDefaultAutoSelectFamilyAttemptTimeout())
+      const connect = candidates => {
         if (this.destroyed) throw Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_CLOSED' })
-        if (this.#bound) return call('connectBound', this.#bound.id, host, Number(port), family)
+        if (options.path != null) return call('pipeConnect', options.path)
+        const { family, all } = resolver
         if (policy && offered.has(this)) {
           policy.session = offered.get(this)
           offered.delete(this)
         }
-        return call('connect', host, Number(port), this.encrypted ? 'TLS' : 'TCP', family,
-          automatic && !family ? timeout : 0, policy, servername)
+        const attempts = connectionAttempts(this, host, Number(port), !candidates && !isIP(host))
+        const parameters = this.#bound ? ['connectBound', this.#bound.id, host, Number(port), family]
+          : ['connect', host, Number(port), this.encrypted ? 'TLS' : 'TCP', family, all ? timeout : 0, policy, servername]
+        if (candidates) parameters.push(candidates.addresses)
+        if (candidates?.families) parameters.push(candidates.families)
+        this.#opening = request(channel, parameters, undefined, attempts.progress)
+        return this.#opening.promise.catch(attempts.reject)
       }
       // 原生连接发起后到实际握手前仍能同步调用 setSession。
-      this.pendingConnection = this.encrypted ? Promise.resolve().then(connect) : connect()
+      const endConnect = options.path == null && !this.encrypted ? beginTiming('net', 'connect') : undefined
+      const candidates = resolver && resolver.resolve?.(this)
+      this.pendingConnection = candidates ? candidates.then(connect) : this.encrypted ? Promise.resolve().then(connect) : connect()
       this.pendingConnection.then(peer => {
+        this.#opening = undefined
         this.connecting = false
         if (this.destroyed) {
           close(peer.id)
           return
         }
         this.#bound = undefined
-        this.attach(peer)
+        this.#attach(peer)
         if (this.encrypted) {
           this.authorized = true
           this.servername = servername ?? null
@@ -143,26 +293,37 @@ export function socketModules(request, system) {
           sessionEvents(this)
         }
         this.emit('ready')
+        endConnect?.({ host: peer.address, port: peer.port })
+        const reader = readers.get(this)
+        if (reader) readInto(this, reader)
       }, error => {
+        this.#opening = undefined
         this.connecting = false
-        this.destroy(error)
+        if (!this.destroyed) this.destroy(error)
       })
       return this
     }
 
-    attach(peer) {
+    #attach(peer) {
+      this.connecting = false
       this.pendingConnection = Promise.resolve(peer)
       this.peer = peer
       this.#resource.start()
-      this.touch()
-      for (const [key, value] of this.options) this.option(key, value)
+      touchSocket(this)
+      for (const [key, value] of this.options) socketOption(this, key, value)
     }
 
     get bytesRead() {
-      return this.#read
+      return terminalStats.get(this)?.read ?? readers.get(this)?.consumed ?? this.#read
     }
     get bytesWritten() {
-      return this.#written + (this.destroyed ? 0 : this.writableLength)
+      // writableLength 以字符串码元计数，bytesWritten 还需按每个待写片段的编码计算字节。
+      const terminal = terminalStats.get(this)
+      let size = terminal ? terminal.written + terminal.writing : this.#written + this.#writing
+      for (const { chunk, encoding } of this.writableBuffer) {
+        size += typeof chunk === 'string' ? Buffer.byteLength(chunk, encoding) : chunk.length
+      }
+      return size
     }
     get remoteAddress() {
       return this.peer?.address
@@ -191,18 +352,24 @@ export function socketModules(request, system) {
       return this
     }
     resetAndDestroy() {
+      if (!this.destroyed && (this.encrypted || this.peer?.path !== undefined || terminalStats.has(this))) {
+        throw Object.assign(new TypeError('This handle type cannot be sent'), { code: 'ERR_INVALID_HANDLE_TYPE' })
+      }
       if (this.connecting) this.once('connect', () => this.resetAndDestroy())
       else if (this.peer) {
         this.#reset = true
+        this.destroy()
+      } else if (this.#bound) {
+        // 已预留但尚未建立连接，只需关闭本地句柄，没有可发送 TCP 重置的对端。
         this.destroy()
       } else this.destroy(Object.assign(new Error('Socket is closed'), { code: 'ERR_SOCKET_CLOSED' }))
       return this
     }
     get bufferSize() {
-      return this.peer && !this.destroyed ? this.writableLength : undefined
+      return (this.peer || this.encrypted || terminalStats.has(this)) && !this.destroyed ? this.writableLength : undefined
     }
     get pending() {
-      return this.connecting || (!this.peer && !this.#bound)
+      return this.connecting || (!this.peer && !this.#bound && (this.destroyed || !terminalStats.has(this)))
     }
     get readyState() {
       if (this.connecting) return 'opening'
@@ -210,57 +377,96 @@ export function socketModules(request, system) {
       if (this.readable) return this.writable ? 'open' : 'readOnly'
       return this.writable ? 'writeOnly' : 'closed'
     }
-    option(key, value) {
-      this.options.set(key, value)
-      if (this.peer) this.operation('option', key, value).catch(error => this.destroy(error))
-      return this
+    setNoDelay(value) {
+      return socketOption(this, 'noDelay', value === undefined || !!value)
     }
-    setNoDelay(value = true) {
-      return this.option('noDelay', !!value)
-    }
-    setKeepAlive(value = false) {
-      return this.option('keepAlive', !!value)
+    setKeepAlive(value, initialDelay, interval, count) {
+      if (value !== null && typeof value === 'object') {
+        const settings = value
+        value = settings.enable
+        initialDelay = settings.initialDelay
+        interval = settings.interval
+        count = settings.count
+      }
+      // Node 在尚未连接时也转换时间参数。系统套接字仅支持开启或关闭保活。
+      Math.trunc(initialDelay / 1000)
+      if (interval !== undefined) Math.trunc(interval / 1000)
+      return socketOption(this, 'keepAlive', !!value)
     }
     setTypeOfService(value) {
-      if (!Number.isInteger(value) || value < 0 || value > 255) throw new RangeError('Invalid traffic class')
-      return this.option('trafficClass', value)
+      if (Number.isNaN(value)) invalidArgumentType('tos', 'of type number', value)
+      checkSocketInteger('tos', value, 255)
+      return socketOption(this, 'trafficClass', value)
     }
     getTypeOfService() {
       return this.options.get('trafficClass') ?? 0
     }
-    touch() {
-      clearTimeout(this.idleTimer)
-      if (this.timeout) this.idleTimer = setTimeout(() => this.emit('timeout'), this.timeout)
-    }
     setTimeout(delay, listener) {
-      if (!Number.isFinite(delay) || delay < 0) throw new RangeError('Invalid timeout')
+      if (this.destroyed) return this
+      if (typeof delay !== 'number') invalidArgumentType('msecs', 'of type number', delay)
+      if (!Number.isFinite(delay) || delay < 0) {
+        throw Object.assign(new RangeError('The value of "msecs" is out of range. It must be a non-negative finite number. Received ' + delay), {
+          code: 'ERR_OUT_OF_RANGE',
+        })
+      }
       this.timeout = delay
-      if (listener) {
+      touchSocket(this)
+      if (listener !== undefined) {
+        if (typeof listener !== 'function') invalidArgumentType('callback', 'of type function', listener)
         if (delay) this.once('timeout', listener)
         else this.off('timeout', listener)
       }
-      this.touch()
       return this
     }
     destroySoon() {
+      if (this.writable) this.end()
       if (this.writableFinished) this.destroy()
-      else this.end(() => this.destroy())
+      else this.once('finish', this.destroy)
+    }
+    end(data, encoding, callback) {
+      super.end(data, encoding, callback)
+      return this
+    }
+    pause() {
+      const reader = readers.get(this)
+      if (reader) reader.paused = true
+      return super.pause()
+    }
+    resume() {
+      const reader = readers.get(this)
+      if (reader) {
+        reader.paused = false
+        readInto(this, reader)
+      }
+      return super.resume()
+    }
+    read(size) {
+      const reader = readers.get(this)
+      if (reader) {
+        reader.paused = false
+        readInto(this, reader)
+      }
+      return super.read(size)
     }
 
     address() {
       if (this.#bound) return this.#bound.address
-      return this.peer && { address: this.localAddress, port: this.localPort, family: this.remoteFamily }
+      if (this.peer?.path !== undefined) return {}
+      return this.peer ? { address: this.localAddress, port: this.localPort, family: this.remoteFamily } : {}
     }
 
-    async operation(method, ...args) {
-      if (!this.pendingConnection) throw new Error('Socket not connected')
-      const peer = await this.pendingConnection
-      if (this.destroyed) throw new Error('Socket closed')
-      return call(method, peer.id, ...args)
-    }
-
-    _read() {
-      this.operation('read').then(async data => {
+    _read(size) {
+      if (this.destroyed) return
+      if (!this.peer) {
+        this.once('connect', () => this._read(size))
+        return
+      }
+      const reader = readers.get(this)
+      if (reader) {
+        readInto(this, reader)
+        return
+      }
+      socketOperation(this, 'read').then(async data => {
         const waiting = notifications.get(this)
         if (waiting) await waiting
         if (this.destroyed) return
@@ -268,7 +474,7 @@ export function socketModules(request, system) {
           deliverTickets(this, data.tickets)
           data = data.data
         }
-        this.touch()
+        touchSocket(this)
         const chunk = data === null ? null : Buffer.from(data, 'base64')
         this.#read += chunk?.length ?? 0
         this.push(chunk)
@@ -278,21 +484,69 @@ export function socketModules(request, system) {
     }
 
     _write(chunk, encoding, done) {
-      this.operation('write', Buffer.from(chunk).toString('base64')).then(size => {
+      if (!this.connecting && !this.pendingConnection) {
+        done(Object.assign(new Error('Socket is closed'), { code: 'ERR_SOCKET_CLOSED' }))
+        return
+      }
+      const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding)
+      this.#writing = data.length
+      if (this.connecting) {
+        // 自定义解析器取消后未必再调用回调，首笔写入由 connect 或 close 独立结算。
+        const flush = () => {
+          this.off('close', closed)
+          this.#send(data, done)
+        }
+        const closed = () => {
+          this.off('connect', flush)
+          this.#writing = 0
+          done(failure(Error, 'ERR_SOCKET_CLOSED_BEFORE_CONNECTION', 'Socket closed before the connection was established'))
+        }
+        this.once('connect', flush)
+        this.once('close', closed)
+        return
+      }
+      this.#send(data, done)
+    }
+
+    #send(data, done) {
+      socketOperation(this, 'write', data.toString('base64')).then(size => {
+        this.#writing = 0
         this.#written += size
-        this.touch()
+        touchSocket(this)
         done()
-      }, done)
+      }, error => {
+        this.#writing = 0
+        done(error)
+      })
     }
 
     _final(done) {
-      this.operation('end').then(() => done(), done)
+      if (this.connecting) {
+        this.once('connect', () => this._final(done))
+        return
+      }
+      if (!this.pendingConnection) {
+        done()
+        return
+      }
+      socketOperation(this, 'end').then(() => done(), done)
     }
 
-    _destroy(error, done) {
+    _destroy(error, callback) {
+      this.#abort?.[Symbol.dispose]()
+      this.#abort = undefined
+      const done = failure => {
+        callback(failure)
+        process.nextTick(() => this.emit('close', !!failure))
+      }
+      this.connecting = false
+      this.#read = readers.get(this)?.consumed ?? this.#read
+      readers.delete(this)
       clearTimeout(this.idleTimer)
       this.#resource.stop()
-      const reference = this.peer ?? this.#bound
+      const reference = this.peer ?? this.#bound ?? this.#opening
+      this.#opening?.cancel(error ?? Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_CLOSED' }))
+      this.#opening = undefined
       this.#bound = undefined
       if (reference && this.#reset) call('reset', reference.id, retained.has(this)).then(() => done(error), done)
       else if (reference) close(reference.id, retained.has(this)).then(() => done(error))
@@ -306,8 +560,12 @@ export function socketModules(request, system) {
       options ??= socket ?? {}
       if (options.handle) throw Object.assign(new Error('A TCP reservation cannot provide TLS'), { code: 'ENOTSUP' })
       super(options)
+      readers.delete(this)
       this.encrypted = true
+      this.connecting = true
       this.authorized = false
+      this.authorizationError = null
+      this.server = options.server
       this.servername = null
       this.alpnProtocol = null
       const session = options.session
@@ -319,8 +577,8 @@ export function socketModules(request, system) {
 
     setServername(value) {
       if (this.server) throw Object.assign(new Error('Expected a TLS client'), { code: 'ERR_TLS_SNI_FROM_SERVER' })
-      if (typeof value !== 'string') throw Object.assign(new TypeError('Expected a server name'), { code: 'ERR_INVALID_ARG_TYPE' })
-      if (this.connecting || this.peer) throw Object.assign(new Error('TLS connection already started'), { code: 'ERR_TLS_INVALID_STATE' })
+      if (typeof value !== 'string') invalidArgumentType('name', 'of type string', value)
+      if (this.pendingConnection || this.peer) throw Object.assign(new Error('TLS connection already started'), { code: 'ERR_TLS_INVALID_STATE' })
       this.servername = value
     }
     setMaxSendFragment(value) {
@@ -329,6 +587,7 @@ export function socketModules(request, system) {
       return true
     }
     _write(chunk, encoding, done) {
+      if (typeof chunk === 'string') chunk = Buffer.from(chunk, encoding)
       let offset = 0
       const write = error => {
         if (error || offset === chunk.length) return done(error)
@@ -339,7 +598,7 @@ export function socketModules(request, system) {
       write()
     }
     disableRenegotiation() {
-      this.option('disableRenegotiation', true)
+      socketOption(this, 'disableRenegotiation', true)
     }
     renegotiate(options, callback) {
       if (!options || typeof options !== 'object' || Array.isArray(options) ||
@@ -359,7 +618,7 @@ export function socketModules(request, system) {
       if (this.options.has('disableRenegotiation')) return reject('ERR_TLS_RENEGOTIATION_DISABLED')
       if (options.rejectUnauthorized === false) return reject('ERR_INVALID_ARG_VALUE')
       const requestCert = options.requestCert === undefined ? undefined : !!options.requestCert
-      this.operation('renegotiate', requestCert).then(details => {
+      socketOperation(this, 'renegotiate', requestCert).then(details => {
         this.peer.tls = details
         this.emit('secure')
         callback?.(null)
@@ -371,7 +630,7 @@ export function socketModules(request, system) {
     }
     enableTrace() {
       if (this.destroyed) return null
-      this.option('trace', true)
+      socketOption(this, 'trace', true)
     }
     setKeyCert(context) {
       if (this.destroyed) return
@@ -385,6 +644,12 @@ export function socketModules(request, system) {
       if (hybridGroups.has(group)) return { type: 'TLSGroup', name: hybridGroups.get(group), size: undefined }
       if (group >= 256 && group <= 260) return { type: 'DH', name: undefined, size: [2048, 3072, 4096, 6144, 8192][group - 256] }
       return { type: undefined, name: undefined, size: undefined }
+    }
+    getFinished() {
+      return finishedState(this, 'getFinished')
+    }
+    getPeerFinished() {
+      return finishedState(this, 'getPeerFinished')
     }
     getTLSTicket() {
       if (this.destroyed) return null
@@ -429,13 +694,13 @@ export function socketModules(request, system) {
         .replaceAll('_', '-') : standardName
       return { name, standardName, version: this.getProtocol() }
     }
-    getPeerCertificate() {
+    getPeerCertificate(detailed) {
       return this.getPeerX509Certificate()?.toLegacyObject() ?? {}
     }
     getCertificate() {
       return this.getX509Certificate()?.toLegacyObject() ?? {}
     }
-    getPeerX509Certificate() {
+    getPeerX509Certificate(detailed) {
       const tls = this.peer?.tls
       if (!tls?.certificate) return
       const chain = [tls.certificate, ...(tls.issuers ?? [])].map(value => Buffer.from(value, 'base64'))
@@ -447,31 +712,41 @@ export function socketModules(request, system) {
     }
   }
 
+  // 按系统握手回执区分状态，未请求客户端证书的服务端也可能已经完成握手。
+  function finishedState(socket, method) {
+    if (socket.destroyed) return null
+    if (!socket.peer?.tls) return undefined
+    throw Object.assign(new Error(method + ' is unavailable after an Android system TLS handshake'), { code: 'ENOTSUP' })
+  }
+
   TLSSocket.prototype.exportKeyingMaterial = hostMethod('exportKeyingMaterial', async function (length, label, context) {
-    if (typeof length !== 'number') {
-      throw Object.assign(new TypeError('Expected a numeric length'), { code: 'ERR_INVALID_ARG_TYPE' })
+    if (typeof length !== 'number') invalidArgumentType('length', 'of type number', length)
+    if (!Number.isInteger(length) || length < 1 || length > 0xffffffff) {
+      const expected = Number.isInteger(length) ? '>= 1 && <= 4294967295' : 'an integer'
+      throw Object.assign(new RangeError('The value of "length" is out of range. It must be ' +
+        expected + '. Received ' + length), { code: 'ERR_OUT_OF_RANGE' })
     }
-    if (!Number.isInteger(length) || length < 1 || length > 0x7fffffff) {
-      throw Object.assign(new RangeError('TLS exporter length out of range'), { code: 'ERR_OUT_OF_RANGE' })
-    }
-    if (typeof label !== 'string' || (context !== undefined && !ArrayBuffer.isView(context))) {
-      throw Object.assign(new TypeError('Expected a string label and an optional byte view'), { code: 'ERR_INVALID_ARG_TYPE' })
+    if (typeof label !== 'string') invalidArgumentType('label', 'of type string', label)
+    if (context !== undefined && !ArrayBuffer.isView(context)) {
+      invalidArgumentType('context', 'an instance of Buffer, TypedArray, or DataView', context)
     }
     if (!this.peer?.tls || this.destroyed) {
-      throw Object.assign(new Error('TLS connection not established'), { code: 'ERR_TLS_INVALID_STATE' })
+      throw Object.assign(new Error('TLS socket connection must be securely established'), { code: 'ERR_TLS_INVALID_STATE' })
     }
     if (/[^\x01-\x7f]/.test(label)) {
       throw Object.assign(new TypeError('Expected an ASCII label'), { code: 'ERR_INVALID_ARG_VALUE' })
     }
     const data = context === undefined ? null : Buffer.from(context.buffer, context.byteOffset, context.byteLength).toString('base64')
     try {
-      const result = await this.operation('exportKeyingMaterial', length, label, data)
+      const result = await socketOperation(this, 'exportKeyingMaterial', length, label, data)
       return Buffer.from(result, 'base64')
     } catch (error) {
       if (/^E[A-Z_]+$/.test(error.message)) error.code = error.message
       throw error
     }
   })
+  // hostMethod 的首个参数供同步调用转换使用，对脚本暴露原始三个参数。
+  Object.defineProperty(TLSSocket.prototype.exportKeyingMaterial, 'length', { value: 3 })
 
   class DatagramSocket extends EventEmitter {
     #resource = new ResourceReference('UDPWrap')
@@ -494,7 +769,8 @@ export function socketModules(request, system) {
       return this
     }
 
-    bind(port = 0, host, callback) {
+    bind(port, host, callback = undefined) {
+      if (port === undefined) port = 0
       if (this.closed) throw Object.assign(new Error('Socket closed'), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' })
       if (this.pending) throw Object.assign(new Error('Socket already bound'), { code: 'ERR_SOCKET_ALREADY_BOUND' })
       if (typeof port === 'function') {
@@ -522,7 +798,7 @@ export function socketModules(request, system) {
         this.peer = peer
         this.binding = { localAddress: peer.localAddress, localPort: peer.localPort }
         this.emit('listening')
-        this.receive(peer)
+        receiveDatagrams(this, peer)
       }, error => {
         this.bound = false
         this.pending = undefined
@@ -547,21 +823,6 @@ export function socketModules(request, system) {
         if (callback) this.off('connect', callback)
         this.emit('error', error)
       })
-    }
-
-    async receive(peer) {
-      while (!this.closed && this.peer === peer) {
-        try {
-          const data = await call('read', peer.id)
-          if (this.closed || this.peer !== peer) return
-          const message = Buffer.from(data.data, 'base64')
-          const { address, family, port } = data
-          this.emit('message', message, { address, family, port, size: message.length })
-        } catch (error) {
-          if (!this.closed && this.peer === peer) this.emit('error', error)
-          return
-        }
-      }
     }
 
     send(data, ...args) {
@@ -605,7 +866,7 @@ export function socketModules(request, system) {
     getSendQueueSize() {
       return this.queuedBytes
     }
-    setOption(key, value) {
+    #setOption(key, value) {
       const peer = this.peer
       if (!peer) throw Object.assign(new Error('Socket not bound'), { code: 'EBADF' })
       peer[key] = value
@@ -614,7 +875,7 @@ export function socketModules(request, system) {
       }, error => this.emit('error', error))
     }
     setBroadcast(enabled) {
-      this.setOption('broadcast', !!enabled)
+      this.#setOption('broadcast', !!enabled)
     }
     setTTL(value) {
       return this.#ttl('ttl', value, 1)
@@ -628,19 +889,19 @@ export function socketModules(request, system) {
       if (!Number.isFinite(value) || Math.trunc(value) < minimum || Math.trunc(value) > 255) {
         throw Object.assign(new Error('Invalid TTL'), { code: 'EINVAL' })
       }
-      this.setOption(key, Math.trunc(value))
+      this.#setOption(key, Math.trunc(value))
       return value
     }
     setMulticastLoopback(enabled) {
       if (!this.peer) throw Object.assign(new Error('Socket is not bound'), { code: 'EBADF' })
-      this.setOption('multicastLoopback', !!enabled)
+      this.#setOption('multicastLoopback', !!enabled)
       return enabled
     }
     setMulticastInterface(address) {
       if (typeof address !== 'string') throw Object.assign(new TypeError('Invalid interface'), { code: 'ERR_INVALID_ARG_TYPE' })
       if (!this.peer) throw Object.assign(new Error('Socket is not bound'), { code: 'EBADF' })
       if (isIP(address) !== (this.type === 'udp4' ? 4 : 6)) throw Object.assign(new Error('Invalid interface'), { code: 'EINVAL' })
-      this.setOption('multicastInterface', address)
+      this.#setOption('multicastInterface', address)
     }
     setRecvBufferSize(size) {
       this.#bufferSize('recvBufferSize', size)
@@ -655,7 +916,7 @@ export function socketModules(request, system) {
       if (!this.peer || size > 0x7fffffff) {
         throw Object.assign(new Error('Cannot set socket buffer size'), { code: 'ERR_SOCKET_BUFFER_SIZE' })
       }
-      if (size) this.setOption(name, size)
+      if (size) this.#setOption(name, size)
     }
     getRecvBufferSize() {
       if (!this.peer) throw Object.assign(new Error('Socket not bound'), { code: 'ERR_SOCKET_BUFFER_SIZE' })
@@ -699,12 +960,32 @@ export function socketModules(request, system) {
     }
 
     close(callback) {
+      if (this.closed) throw Object.assign(new Error('Not running'), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' })
       if (callback) this.once('close', callback)
       this.closed = true
       this.#resource.stop()
-      const cleanup = this.peer ? close(this.peer.id) : Promise.resolve()
-      cleanup.then(() => this.emit('close'))
+      const cleanup = this.peer ? call('close', this.peer.id) : Promise.resolve()
+      this.peer = undefined
+      cleanup.catch(error => this.emit('error', error)).finally(() => this.emit('close'))
       return this
+    }
+    async [Symbol.asyncDispose]() {
+      if (!this.closed) await disposeListener(this)
+    }
+  }
+
+  async function receiveDatagrams(socket, peer) {
+    while (!socket.closed && socket.peer === peer) {
+      try {
+        const data = await call('read', peer.id)
+        if (socket.closed || socket.peer !== peer) return
+        const message = Buffer.from(data.data, 'base64')
+        const { address, family, port } = data
+        socket.emit('message', message, { address, family, port, size: message.length })
+      } catch (error) {
+        if (!socket.closed && socket.peer === peer) socket.emit('error', error)
+        return
+      }
     }
   }
 
@@ -747,7 +1028,7 @@ export function socketModules(request, system) {
         if (socket.closed || socket.peer !== peer) return
         if (!previous) socket.emit('listening')
         if (!bind) socket.emit('connect')
-        if (!previous) socket.receive(peer)
+        if (!previous) receiveDatagrams(socket, peer)
       })
       if (bind) return socket.address()
     } catch (error) {
@@ -773,7 +1054,14 @@ export function socketModules(request, system) {
       DatagramSocket.prototype[name] = hostMethod(name, async function (...args) {
         const source = specific ? args.shift() : null
         const [group, local] = args
-        if (typeof group !== 'string' || (specific && typeof source !== 'string')) {
+        if (this.closed) throw Object.assign(new Error('Not running'), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' })
+        if (specific) {
+          if (typeof source !== 'string') invalidArgumentType('sourceAddress', 'of type string', source)
+          if (typeof group !== 'string') invalidArgumentType('groupAddress', 'of type string', group)
+        } else if (!group) {
+          throw Object.assign(new TypeError('The "multicastAddress" argument must be specified'), { code: 'ERR_MISSING_ARGS' })
+        }
+        if (typeof group !== 'string') {
           throw Object.assign(new TypeError('Expected a multicast address'), { code: 'ERR_INVALID_ARG_TYPE' })
         }
         if (!this.peer || this.closed) throw Object.assign(new Error('Socket not bound'), { code: 'EBADF' })
@@ -787,18 +1075,49 @@ export function socketModules(request, system) {
     }
   }
 
-  for (const name of ['getSession', 'setSession']) {
-    Object.defineProperty(TLSSocket.prototype, name, { enumerable: true })
+  enumerableMethods(DatagramSocket, [
+    'bind', 'connect', 'disconnect', 'send', 'sendto', 'close', 'address', 'remoteAddress',
+    'setBroadcast', 'setTTL', 'setMulticastTTL', 'setMulticastLoopback', 'setMulticastInterface',
+    'ref', 'unref', 'setRecvBufferSize', 'setSendBufferSize', 'getRecvBufferSize', 'getSendBufferSize',
+    'getSendQueueSize', 'getSendQueueCount', Symbol.asyncDispose,
+  ])
+  // send 可接收两套签名，宿主同步方法另有私有调度参数。公开长度保留 Node 的调用约定。
+  for (const [name, value] of Object.entries({
+    send: 6, sendto: 6, bindSync: 0, connectSync: 2,
+    addMembership: 2, dropMembership: 2, addSourceSpecificMembership: 3, dropSourceSpecificMembership: 3,
+  })) {
+    Object.defineProperty(DatagramSocket.prototype[name], 'length', { value })
   }
-  const connect = (...args) => new Socket(typeof args[0] === 'object' ? args[0] : {}).connect(...args)
-  const servers = createServerTypes(call, Socket, TLSSocket, system.boundSockets)
+  Object.defineProperty(Socket, 'name', { value: 'Socket' })
+  Object.defineProperty(TLSSocket, 'name', { value: 'TLSSocket' })
+  enumerableMethods(Socket, ['setTimeout', 'setNoDelay', 'setKeepAlive', 'setTypeOfService', 'getTypeOfService',
+    'address', 'resetAndDestroy', 'destroySoon', 'connect', 'ref', 'unref', 'end', 'pause', 'resume', 'read'])
+  for (const name of ['bytesRead', 'bytesWritten', 'remoteAddress', 'remoteFamily', 'remotePort',
+    'localAddress', 'localFamily', 'localPort', 'bufferSize', 'readyState']) {
+    Object.defineProperty(Socket.prototype, name, {
+      enumerable: name !== 'bufferSize' && name !== 'readyState', configurable: false,
+    })
+  }
+  enumerableMethods(TLSSocket, ['disableRenegotiation', 'renegotiate', 'exportKeyingMaterial', 'setMaxSendFragment',
+    'setServername', 'setSession', 'getSession', 'getPeerCertificate', 'getCertificate', 'getPeerX509Certificate',
+    'getX509Certificate', 'setKeyCert', 'getCipher', 'getSharedSigalgs', 'getEphemeralKeyInfo',
+    'getProtocol', 'getFinished', 'getPeerFinished', 'getTLSTicket', 'isSessionReused', 'enableTrace'])
+  // 工厂负责建立信号绑定并设置初始超时，实例 connect 不重设用户已配置的计时器。
+  function createClient(args, secure) {
+    const [options, callback] = optionsFor(args)
+    const socket = secure ? new TLSSocket(undefined, { signal: options.signal }) : new Socket(options)
+    if (options.timeout) socket.setTimeout(options.timeout)
+    return socket.connect(options, callback)
+  }
+  const connect = (...args) => createClient(args, false)
+  const servers = createServerTypes(call, Socket, TLSSocket, attachSocket, system.boundSockets, !!pipes)
   return {
     net: {
       ...servers.net, ...familyDefaults, isIP, isIPv4, isIPv6, Socket, Stream: Socket,
       BlockList, SocketAddress, connect, createConnection: connect,
     },
     tls: Object.assign(tlsContext(system), {
-      ...servers.tls, TLSSocket, checkServerIdentity, connect: (...args) => new TLSSocket().connect(...args),
+      ...servers.tls, TLSSocket, checkServerIdentity, connect: (...args) => createClient(args, true),
       convertALPNProtocols,
     }),
     dgram: { Socket: DatagramSocket, createSocket: (options, callback) => new DatagramSocket(options, callback) },

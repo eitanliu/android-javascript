@@ -1,6 +1,9 @@
-import { structuredClone } from './transfer'
+import { checkCloneable, messageTransfers, structuredClone } from './transfer'
 import { isModule, moduleSource, restoreModule } from './wasm-modules'
 import { identify, isShared } from './worker-memory'
+import { MemoryBlob, MemoryFile, workerBlob } from './blob'
+import { blockListRules, socketAddressData, SocketAddress } from './addresses'
+import { addressId, WorkerAddresses } from './worker-addresses'
 
 const views = new Map([
   Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
@@ -15,9 +18,14 @@ function reject(message = 'The object could not be cloned') {
 
 // AndroidX 端口传递的是值。引用表保留循环、对象身份、稀疏数组和同一缓冲区上的多个视图。
 export function packWorkerData(value, transfer = [], link) {
+  const list = messageTransfers(transfer)
+  // AndroidX 的跨会话协议只传递二进制和数据图，不能接管另一个会话的端口。
+  for (const item of list) if (!(item instanceof ArrayBuffer)) reject('Found invalid value in transferList.')
   const nodes = []
   const seen = new Map()
   const shared = []
+  const lists = new Map()
+  const buffers = []
   function pack(item) {
     if (item === null || typeof item === 'string' || typeof item === 'boolean') return item
     if (typeof item === 'number') {
@@ -28,20 +36,32 @@ export function packWorkerData(value, transfer = [], link) {
     if (item === undefined) return ['undefined']
     if (typeof item !== 'object') reject()
     if (seen.has(item)) return [seen.get(item)]
+    checkCloneable(item)
     const id = nodes.length
     nodes.push(null)
     seen.set(item, id)
-    if (isShared(item)) {
+    const address = socketAddressData(item)
+    const rules = blockListRules(item)
+    if (address) {
+      nodes[id] = ['socketAddress', address]
+    } else if (rules) {
+      const key = addressId(rules)
+      lists.set(key, item)
+      nodes[id] = ['blockList', key]
+    } else if (isShared(item)) {
       if (!link) reject()
       const state = identify(item)
       shared.push(state)
       nodes[id] = ['shared', state.id, item.byteLength, item.growable ? item.maxByteLength : null]
     } else if (isModule(item)) {
       const { bytes, options } = moduleSource(item)
-      nodes[id] = ['wasm', Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'), options]
+      nodes[id] = ['wasm', buffers.push(bytes.slice().buffer) - 1, options]
+    } else if (item instanceof MemoryBlob) {
+      const { bytes, type, file } = workerBlob(item)
+      nodes[id] = ['blob', bytes.length ? buffers.push(bytes.buffer) - 1 : null, type, file]
     } else if (item instanceof ArrayBuffer) {
       if (item.detached) reject()
-      nodes[id] = ['buffer', Buffer.from(item).toString('base64')]
+      nodes[id] = ['buffer', item.byteLength ? buffers.push(item.slice(0)) - 1 : null]
     } else if (ArrayBuffer.isView(item)) {
       const type = Buffer.isBuffer(item) ? 'Uint8Array' : item.constructor.name
       if (!views.has(type)) reject()
@@ -53,7 +73,7 @@ export function packWorkerData(value, transfer = [], link) {
     } else if (item instanceof Map) nodes[id] = ['map', Array.from(item, ([k, v]) => [pack(k), pack(v)])]
     else if (item instanceof Set) nodes[id] = ['set', Array.from(item, pack)]
     else {
-      if (item instanceof Promise || item instanceof WeakMap || item instanceof WeakSet || item instanceof Blob ||
+      if (item instanceof Promise || item instanceof WeakMap || item instanceof WeakSet ||
           item instanceof MessagePort || item instanceof URL) reject()
       const props = Object.keys(item).map(key => [key, pack(item[key])])
       nodes[id] = ['properties', props, Array.isArray(item) ? item.length : null]
@@ -62,17 +82,18 @@ export function packWorkerData(value, transfer = [], link) {
   }
   const root = pack(value)
   // 全部内容可序列化后才分离发送方的缓冲区。不可克隆的其他成员不能使发送方丢失数据。
-  if (transfer.length) {
-    for (const item of transfer) if (!(item instanceof ArrayBuffer)) reject()
-    structuredClone(null, { transfer })
-  }
+  if (list.length) structuredClone(null, { transfer: list })
   const packet = { root, nodes }
+  if (link || lists.size) (link?.addresses ?? new WorkerAddresses()).write(packet, lists)
+  Object.defineProperty(packet, 'buffers', { value: buffers })
   return link ? link.write(packet, shared) : packet
 }
 
-export function unpackWorkerData(packet, link) {
+export function unpackWorkerData(packet, link, buffers = packet.buffers) {
   const { root, nodes } = packet
   link?.read(packet)
+  const addresses = link?.addresses ?? (packet.addresses && new WorkerAddresses())
+  addresses?.read(packet)
   const seen = new Map()
   function unpack(value) {
     if (!Array.isArray(value)) return value
@@ -84,15 +105,26 @@ export function unpackWorkerData(packet, link) {
     const [kind, a, b, c, d] = nodes[id]
     let item
     switch (kind) {
+      case 'socketAddress':
+        item = new SocketAddress(a)
+        break
+      case 'blockList':
+        item = addresses.clone(a)
+        break
       case 'shared':
         item = link.buffer(a)
         break
       case 'wasm':
-        item = restoreModule({ bytes: Buffer.from(a, 'base64'), options: b })
+        item = restoreModule({ bytes: new Uint8Array(buffers[a]), options: b })
         break
       case 'buffer':
-        item = Uint8Array.from(Buffer.from(a, 'base64')).buffer
+        item = a === null ? new ArrayBuffer(0) : buffers[a]
         break
+      case 'blob': {
+        const parts = a === null ? [] : [buffers[a]]
+        item = c ? new MemoryFile(parts, c[0], { type: b, lastModified: c[1] }) : new MemoryBlob(parts, { type: b })
+        break
+      }
       case 'view': {
         const Type = views.get(a)
         item = new Type(unpack(b), c, d)

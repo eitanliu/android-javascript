@@ -30,9 +30,12 @@ const receiver = await new Promise(resolve => {
 })
 assert.equal(receiver, true)
 const interval = promises.setInterval(2, 'next', { ref: false })
+// 单独启动 Node 进程时，等待未引用的 interval 本身不会保活。使用有引用的看门定时器验证首个值。
+const guard = setTimeout(() => assert.fail('interval did not fire'), 5000)
 try {
   assert.deepStrictEqual(await interval.next(), { done: false, value: 'next' })
 } finally {
+  clearTimeout(guard)
   await interval.return()
 }
 const ctrl = new AbortController()

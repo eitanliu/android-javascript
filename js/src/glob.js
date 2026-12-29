@@ -122,8 +122,8 @@ function missing(error) {
 
 // 两种文件系统执行同一遍历逻辑。实时目录逐次请求宿主，内存卷在同一个调用栈完成。
 export function installGlob(fs, memory = false) {
-  fs.promises.glob = async function *glob(pattern, options = {}) {
-    const iterator = walk(fs, pattern, options)
+  fs.promises.glob = async function *glob(pattern, options) {
+    const iterator = walk(fs, pattern, options === undefined ? {} : options)
     let result
     for (let step = iterator.next(); !step.done; step = iterator.next(result)) {
       const { op, folder, value } = step.value
@@ -151,8 +151,8 @@ export function installGlob(fs, memory = false) {
     collect().then(entries => callback(null, entries), error => callback(error))
   }
   if (!memory) return
-  fs.globSync = (pattern, options = {}) => {
-    const iterator = walk(fs, pattern, options)
+  fs.globSync = (pattern, options) => {
+    const iterator = walk(fs, pattern, options === undefined ? {} : options)
     const entries = []
     let result
     for (let step = iterator.next(); !step.done; step = iterator.next(result)) {

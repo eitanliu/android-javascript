@@ -1,11 +1,61 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const { tmpdir } = require('node:os')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const sandbox = require('./sandbox.cjs')
 const workspace = require('./audit/workspace.cjs')
 const readRelease = require('./audit/release.cjs')
+
+// 直接求值和 ESM 入口都不创建 CommonJS 主模块，默认的运行库身份也不因导入 node:process 改变。
+test('sessionEntryAndReleaseIdentity', async t => {
+  for (const memoryFileSystem of [false, true]) {
+    const run = await sandbox({
+      'plain.mjs': "import process from 'node:process'; export const main = typeof process.mainModule",
+      'start.cjs': 'module.exports = require.main === module && process.mainModule === module',
+    }, {}, { memoryFileSystem })
+    t.after(run.close)
+    assert.deepEqual(JSON.parse(await run(`
+      const ns = await import('node:process')
+      const d = Object.getOwnPropertyDescriptor(require, 'main')
+      ;[ns.default === process, ns.release === process.release, ns.versions === process.versions,
+        Object.keys(ns.release), ns.release.name, ns.version, process.platform, typeof process.mainModule,
+        typeof require.main, d.enumerable, d.writable, d.configurable]
+    `, true)), [true, true, true, ['name'], 'android-javascript', '', 'android', 'undefined', 'undefined', true, true, true])
+    assert.equal(await run("require('node:module').runMain('plain.mjs')"), '{"main":"undefined"}')
+    assert.equal(await run('typeof process.mainModule'), 'undefined')
+    assert.equal(await run("require('node:module').runMain('start.cjs')"), 'true')
+    assert.equal(await run('require.main === process.mainModule && require.main.loaded'), 'true')
+  }
+})
+
+// 公开属性可删除或由脚本自建，但默认警告输出只受启动时的选项控制。
+test('sessionWarningStartupFlag', async t => {
+  for (const noProcessWarnings of [false, true]) {
+    const run = await sandbox({}, {}, { noProcessWarnings })
+    t.after(run.close)
+    const result = await run(`
+      const messages = []
+      const own = Object.hasOwn(process, 'noProcessWarnings')
+      const args = process.execArgv.slice()
+      const prior = console.warn
+      try {
+        console.warn = message => messages.push(message)
+        if (own) delete process.noProcessWarnings
+        else process.noProcessWarnings = true
+        process.emitWarning('warning probe')
+        await new Promise(done => setImmediate(done))
+      } finally {
+        console.warn = prior
+      }
+      ;[own, args, messages]
+    `, true)
+    assert.deepEqual(JSON.parse(result), noProcessWarnings
+      ? [true, ['--no-warnings'], []]
+      : [false, [], ['Warning: warning probe']])
+  }
+})
 
 // 同时打开默认和兼容会话。npm 依赖可读目标版本，修改一个会话的可配置属性不影响另一个会话。
 test('nodeReleaseMetadata', async t => {
@@ -75,7 +125,9 @@ test('packageExports', async () => {
   assert.equal(await run("require('@demo/pkg/lib/x')"), '42')
   assert.equal(await run("require('dep')"), '1')
   await assert.rejects(run("require('@demo/pkg/private')"), /not exported/)
-  await assert.rejects(run("require('node:unknown')"), /Unsupported builtin/)
+  await assert.rejects(run("require('node:unknown')"), {
+    code: 'ERR_UNKNOWN_BUILTIN_MODULE', message: 'No such built-in module: node:unknown',
+  })
 })
 
 // 循环依赖可读取部分导出，失败模块必须可重试。
@@ -96,7 +148,22 @@ test('bundleEsm', async () => {
   const out = '../build/javascript-test/module.cjs'
   execFileSync(process.execPath, ['bundle.mjs', 'test/entry.ts', out])
   const run = await sandbox({ 'entry.cjs': fs.readFileSync(out, 'utf8') })
-  assert.equal(await run("require('./entry').default"), '60000')
+  await assert.rejects(run("require('./entry')"), { code: 'MODULE_NOT_FOUND' })
+  assert.equal(await run("require('./entry.cjs').default"), '60000')
+})
+
+// 预打包只将许可注释移到旁边的文本文件，保留内容像注释的字符串。
+test('bundleExternalizesLicenseComments', t => {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'bundle-license-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const entry = path.join(dir, 'input.js')
+  const out = path.join(dir, 'output.cjs')
+  const literal = '/*! @license string value */'
+  fs.writeFileSync(entry, `/*! @license source notice */\nmodule.exports = ${JSON.stringify(literal)}`)
+  execFileSync(process.execPath, ['bundle.mjs', entry, out])
+  assert.doesNotMatch(fs.readFileSync(out, 'utf8'), /source notice|\.LEGAL\.txt/)
+  assert.match(fs.readFileSync(out + '.LEGAL.txt', 'utf8'), /@license source notice/)
+  assert.equal(require(out), literal)
 })
 
 // 验证 require.main、父子关系、缓存与基于文件地址的 createRequire。
@@ -187,7 +254,7 @@ test('esmErrors', async () => {
   })
   assert.equal(await run("import('./a.mjs')", true), '{}')
   await assert.rejects(run("import('./waiting.mjs')", true), /Cyclic ESM/)
-  await assert.rejects(run("import './missing.js'", true), { code: 'MODULE_NOT_FOUND' })
+  await assert.rejects(run("import './missing.js'", true), { code: 'ERR_MODULE_NOT_FOUND' })
   await assert.rejects(run("import { missing } from 'node:path'", true), /Missing export/)
   assert.equal(await run("const note = 'import(1)'\nnote", true), 'import(1)')
   assert.equal(await run("const note = 'import(1)'\nthis === globalThis", true), 'true')

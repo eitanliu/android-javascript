@@ -166,8 +166,20 @@ class GeckoTest {
         """.trimIndent())
         val agent = evaluate("navigator.userAgent")
         Log.i("GeckoTest", "ua=$agent")
-        if (args.getString("mode") == "stock") {
+        if (args.getString("mode") == "stock" || args.getString("mode") == "channel") {
             assertTrue(agent, agent.contains("Chrome/"))
+            if (args.getString("mode") == "channel") {
+                val name = args.getString("expected")
+                assertEquals(WebViewSelection.State.CHANNEL, WebViewSelection.state)
+                assertEquals(name, WebViewSelection.active)
+                assertEquals("WebViewChromiumPrefs_$name", WebViewSelection.preferencesName("WebViewChromiumPrefs"))
+                assertEquals("page", WebViewSelection.preferencesName("page"))
+                val channel = WebViewChannels.installed(context).single { it.packageName == name }
+                assertTrue(agent, agent.contains("Chrome/" + channel.version.substringBefore('.') + "."))
+            }
+            assertEquals("42", evaluate("window.value"))
+            assertEquals("true", evaluate("counter.getBoundingClientRect().width > 0"))
+            assertEquals("43", evaluate("counter.click(); Number(counter.textContent)"))
             return
         }
         assertTrue(agent, agent.contains("Firefox/"))
@@ -594,6 +606,42 @@ class GeckoTest {
         }
     }
 
+    // 直接加载跨站重定向时，应按最终文档来源安装启动脚本，并能向主框架传递消息端口。
+    @Test
+    fun redirectUsesFinalOrigin() {
+        LoopbackSite().use { destination ->
+            val finalUrl = "${destination.origin}/second"
+            LoopbackSite(redirectTo = finalUrl).use { site ->
+                main {
+                    val view = web
+                    if (view is GeckoWebView) {
+                        view.scripts.addScript("window.seed=41", arrayOf(site.origin))
+                        view.scripts.addScript("window.seed=42", arrayOf(destination.origin))
+                    } else {
+                        WebViewCompat.addDocumentStartJavaScript(view, "window.seed=41", setOf(site.origin))
+                        WebViewCompat.addDocumentStartJavaScript(view, "window.seed=42", setOf(destination.origin))
+                    }
+                    view.loadUrl("${site.origin}/redirect")
+                }
+                assertEquals(finalUrl, loaded.get(20, TimeUnit.SECONDS))
+                assertEquals("42", evaluate("window.initial"))
+                val received = CompletableFuture<String>()
+                evaluate("window.addEventListener('message', e => e.ports[0].postMessage(document.title))")
+                main {
+                    val ports = web.createWebMessageChannel()
+                    ports[0].setWebMessageCallback(object : WebMessagePort.WebMessageCallback() {
+                        override fun onMessage(port: WebMessagePort, message: WebMessage) {
+                            received.complete(message.data)
+                            port.close()
+                        }
+                    })
+                    web.postWebMessage(WebMessage("open", arrayOf(ports[1])), Uri.parse(destination.origin))
+                }
+                assertEquals("/second", received.get(5, TimeUnit.SECONDS))
+            }
+        }
+    }
+
     // 导航到另一来源时不保留原文档的启动脚本或消息对象。
     @Test
     fun originBoundary() {
@@ -667,6 +715,11 @@ class GeckoTest {
                 assertEquals("\"$next\"", evaluate(
                     "document.cookie='test=$next;Max-Age=3600;Path=/';localStorage.test='$next'",
                 ))
+            }
+            if (args.getString("mode") == "channel") {
+                CookieManager.getInstance().flush()
+                // Chromium 没有同步提交 localStorage 的公开 API，仪器进程结束前留出异步写盘时间。
+                TimeUnit.SECONDS.sleep(6)
             }
         }
     }

@@ -1,4 +1,7 @@
 import { fileData } from './file-writers'
+import { bufferedHostRead, checkEmptyLookup, directoryError, emptyPath, standardWrite, validateFileCall } from './file-api'
+import { isStandardOutput } from './standard-output'
+import { bindReaction, hasPromisePrototype, resumeContext } from './async-hooks'
 
 // 默认模式的同步调用只能由编译后的调用点进入。未转换的代码在发起 I/O 前失败。
 const entry = Object.freeze({})
@@ -7,9 +10,12 @@ const boundOperations = new WeakSet()
 const methods = new WeakSet()
 const alternates = new WeakMap()
 
-export function hostOperation(name, task) {
+export function hostOperation(name, task, validate) {
   const method = {
     [name](...args) {
+      // 路径校验已能确定的结果无需等待宿主端口，合法路径仍走原调用点检查。
+      const local = validate?.(args)
+      if (local !== undefined) return local
       if (this !== entry) {
         throw Object.assign(new Error(name + ' requires a supported script call site'), {
           code: 'ERR_SYNC_CALL_UNSUPPORTED', syscall: name,
@@ -27,6 +33,8 @@ export function operationTarget(fn) {
   return alternates.get(fn) ?? fn
 }
 
+operationTarget.context = resumeContext
+
 export function isHostOperation(value) {
   return operations.has(value) || boundOperations.has(value)
 }
@@ -35,8 +43,89 @@ export function alternateCall(fn, implementation) {
   alternates.set(fn, implementation)
 }
 
+const fileConsumers = new WeakMap()
+export function fileConsumer(fn, consume) {
+  fileConsumers.set(fn, consume)
+}
+
+// 入口即使被调用方替换也只求值一次。非原生组合保留原接收者和原同步调用。
+operationTarget.fileConsumer = (fn, owner) => fileConsumers.get(fn) ??
+  (invoke => invoke((...args) => Reflect.apply(fn, owner, args), handle => handle))
+operationTarget.fileConsumers = owner => new Proxy(Object.create(null), {
+  get(_, key) { return operationTarget.fileConsumer(owner[key], owner) },
+})
+
+// 同一个回调可能既交给同步消费者，又由异步调度器稍后执行。保留原函数和闭包，
+// 只在消费方接收 Promise 时选用可等待的实现。不能先调用一次、遇错后重放副作用。
+const callbacks = new WeakMap()
+operationTarget.callback = (name, fn, task) => {
+  if (name && !fn.name) Object.defineProperty(fn, 'name', { value: name, configurable: true })
+  callbacks.set(fn, task)
+  return fn
+}
+operationTarget.awaited = fn => callbacks.get(fn) ?? operationTarget(fn)
+
+// 异步消费者只选用已登记的回调副本，不将直接传入的宿主操作改成可执行入口。
+export function awaitableCallback(fn) {
+  return callbacks.get(fn) ?? fn
+}
+
+const reactions = new Set([Promise.prototype.then, Promise.prototype.catch, Promise.prototype.finally])
+// catch/finally 会再次分派给接收者的 then。自定义实现必须得到原始实参，判断时不能求值 getter。
+function nativeReaction(receiver, method) {
+  if (!reactions.has(method)) return false
+  if (method === Promise.prototype.then) return true
+  if (!hasPromisePrototype(receiver)) return false
+  for (let owner = receiver; owner; owner = Object.getPrototypeOf(owner)) {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, 'then')
+    if (descriptor) return descriptor.value === Promise.prototype.then
+  }
+  return false
+}
+
+operationTarget.scheduled = receiver => receiver == null ? receiver : new Proxy(Object.create(null), {
+  get(_, key) {
+    const method = receiver[key]
+    if (typeof method !== 'function') return method
+    const task = operationTarget.awaited(method)
+    if (method === Function.prototype.call || method === Function.prototype.apply) {
+      return (...args) => Reflect.apply(method, operationTarget.awaited(receiver), args)
+    }
+    if (method === Reflect.apply) return (fn, self, args) => Reflect.apply(operationTarget.awaited(fn), self, args)
+    return (...args) => {
+      if (nativeReaction(receiver, method)) {
+        const count = method === Promise.prototype.then ? 2 : 1
+        for (let i = 0; i < Math.min(args.length, count); i++) args[i] = bindReaction(operationTarget.awaited(args[i]))
+      }
+      return Reflect.apply(task, receiver, args)
+    }
+  },
+})
+
+// 仅标记真正触发的默认构造，不等待调用者显式传入的值。
+operationTarget.defaults = new WeakMap()
+operationTarget.optional = value => {
+  const marker = {}
+  operationTarget.defaults.set(marker, value)
+  return marker
+}
+
+// 无自定义构造器的子类会原样转发所有参数。保留 new.target 和子类自己的字段初始化。
+operationTarget.derived = Type => {
+  const handler = alternates.get(Object.getPrototypeOf(Type))
+  if (!handler) return Type
+  return function (...args) {
+    return Reflect.construct(handler, args, Type)
+  }
+}
+
 export function exposedOperation(fn, receiver) {
   if (typeof fn !== 'function' || operations.has(fn)) return fn
+  if (callbacks.has(fn)) {
+    boundOperations.add(fn)
+    alternateCall(fn, callbacks.get(fn))
+    return fn
+  }
   const operation = hostOperation(fn.name, (...args) => Reflect.apply(fn, receiver, args))
   Object.defineProperty(operation, 'length', { value: fn.length })
   for (const key of Object.keys(fn)) Object.defineProperty(operation, key, Object.getOwnPropertyDescriptor(fn, key))
@@ -80,6 +169,7 @@ operationTarget.codecTable = value => new Proxy(Object.create(null), {
 operationTarget.binding = value => ({
   bind(receiver, ...args) {
     const fn = value.bind(receiver, ...args)
+    if (callbacks.has(value)) callbacks.set(fn, callbacks.get(value).bind(receiver, ...args))
     if (isHostOperation(value) || alternates.has(value)) {
       boundOperations.add(fn)
       alternateCall(fn, operationTarget(value).bind(receiver, ...args))
@@ -203,9 +293,17 @@ export const fileNames = new Set([...paths, ...Object.keys(handles), 'open', 'ex
 
 export function hostSyncFiles(fs, descriptor) {
   const io = fs.promises
+  // 未经调用点转译时也应先给出同步参数错误。保留操作标记，只有文件入口使用这些校验。
+  const fileOperation = (name, task) => hostOperation(name + 'Sync', task, args => {
+    validateFileCall(name, args)
+    if (isStandardOutput(name, args[0])) return standardWrite(name, args)
+    if (emptyPath(args[0])) checkEmptyLookup(name, args, true)
+  })
   for (const name of paths) {
     const method = name + 'Sync'
-    fs[method] = hostOperation(method, async (input, ...args) => {
+    fs[method] = fileOperation(name, async (input, ...args) => {
+      if (name === 'readFile' && args[0]?.buffer !== undefined) return bufferedHostRead(fs, input, args[0])
+      if (name === 'readFile' && args[0]?.signal !== undefined) args[0] = { ...args[0], signal: undefined }
       if (name === 'writeFile' || name === 'appendFile') args[0] = fileData(args[0])
       if (name === 'readdir') return io.readdir(input, args[0], false)
       if (name === 'cp') return io.cp(input, args[0], args[1], true)
@@ -218,6 +316,7 @@ export function hostSyncFiles(fs, descriptor) {
         return await io[name](input, ...args)
       } catch (error) {
         if ((name === 'stat' || name === 'lstat') && error.code === 'ENOENT' && args[0]?.throwIfNoEntry === false) return
+        if (name === 'opendir') throw directoryError(error, true)
         throw error
       }
     })
@@ -230,11 +329,18 @@ export function hostSyncFiles(fs, descriptor) {
     } catch {
       return false
     }
+  }, args => {
+    try {
+      validateFileCall('exists', args)
+      if (emptyPath(args[0])) return false
+    } catch {
+      return false
+    }
   })
-  fs.openSync = hostOperation('openSync', async (...args) => (await io.open(...args)).fd)
+  fs.openSync = fileOperation('open', async (...args) => (await io.open(...args)).fd)
   for (const [name, action] of Object.entries(handles)) {
     const method = name + 'Sync'
-    fs[method] = hostOperation(method, async (fd, ...args) => {
+    fs[method] = fileOperation(name, async (fd, ...args) => {
       if (!Number.isInteger(fd) || fd < 0) {
         const Failure = typeof fd === 'number' ? RangeError : TypeError
         throw Object.assign(new Failure('Invalid file descriptor'), {

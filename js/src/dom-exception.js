@@ -10,10 +10,15 @@ const names = [
 export class DOMException extends Error {
   #name
   #message
-  constructor(message = '', name = 'Error') {
+  constructor(message = '', options = 'Error') {
     super()
-    this.#message = String(message)
-    this.#name = String(name)
+    const dictionary = options !== null && typeof options === 'object'
+    const name = dictionary ? options.name : options
+    this.#message = `${message}`
+    this.#name = `${name}`
+    if (dictionary && 'cause' in options) {
+      Object.defineProperty(this, 'cause', { value: options.cause, writable: true, configurable: true })
+    }
   }
   get name() {
     return this.#name

@@ -1,14 +1,50 @@
 import path from 'path-browserify'
 import { canonical } from './resolver'
 import { installFileBlobs } from './blob'
-import { commonFiles, directoryListing } from './volumes'
+import { chdirError, commonFiles, Dirent, directoryListing } from './volumes'
+import { installDirectories } from './directory'
 import { memoryVolume } from './memory-volume'
 import { pathModules } from './paths'
 import { fileHandles } from './file-handles'
-import { creationMode, fileMode, ownership, statDates, StatFs, timestamp } from './file-metadata'
-import { fileWatches } from './file-watch'
+import { fileViews } from './file-views'
+import { creationMode, fileMode, fileStats, ownership, Stats, StatFs, timestamp } from './file-metadata'
+import { fileWatches, installStatWatch } from './file-watch'
+import { installVolumeWatch } from './watch-api'
 import { utf8Stream } from './utf8-stream'
 import { hostOperation } from './host-sync'
+import { invalidArgumentType } from './platform-operations'
+import { installFileApi } from './file-api'
+
+// exists 的回调只接收布尔值，不使用普通的 error-first 回调约定。
+function installFilePromises(fs, memory = false) {
+  if (memory) {
+    installVolumeWatch(fs, rawPath)
+    installStatWatch(fs, rawPath, async (file, bigint) => fs.statSync(file, { bigint }))
+  }
+  const custom = Symbol.for('nodejs.util.promisify.custom')
+  fs.exists = function exists(file, callback) {
+    if (typeof callback !== 'function') invalidArgumentType('cb', 'of type function', callback)
+    try {
+      fs.access(rawPath(file), fs.constants.F_OK, error => callback(!error))
+    } catch {
+      return callback(false)
+    }
+  }
+  Object.defineProperty(fs.exists, custom, {
+    value: function exists(file) {
+      return new Promise(resolve => fs.exists(file, resolve))
+    },
+  })
+  installDirectories(fs, rawPath, memory)
+  const open = fs.opendir
+  fs.promises.opendir = function opendir(folder, options, callback) {
+    return new Promise((resolve, reject) => {
+      open(folder, options, (error, directory) => error ? reject(error) : resolve(directory))
+    })
+  }
+  Object.defineProperty(fs.promises.opendir, custom, { value: fs.promises.opendir, configurable: true })
+  return installFileApi(fs, memory)
+}
 
 export function rawPath(value) {
   if (value instanceof URL) value = pathModules.url.fileURLToPath(value)
@@ -20,9 +56,9 @@ export function rawPath(value) {
   return value
 }
 
-export function memoryFiles(sources, heapBytes, links = {}, wasmFiles = []) {
+export function memoryFiles(sources, heapBytes, links = {}, wasmFiles = [], owner, request) {
   // 仅选择内存模式时创建虚拟卷，不调用宿主文件端口。
-  const fs = memoryVolume(heapBytes)
+  const fs = memoryVolume(heapBytes, owner, request)
   installFileBlobs(fs, value => {
     const file = rawPath(value)
     if (!file) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT', path: file })
@@ -49,80 +85,27 @@ export function memoryFiles(sources, heapBytes, links = {}, wasmFiles = []) {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.symlinkSync(target, file)
   }
-  return fs
+  return installFilePromises(fs, true)
 }
 
-const modeTypes = new Map([
-  [0o100000, 1], [0o040000, 2], [0o120000, 3], [0o010000, 4],
-  [0o140000, 5], [0o020000, 6], [0o060000, 7],
-])
-
-function direntType(data) {
-  if (data.mode !== undefined) return modeTypes.get(Number(data.mode) & 0o170000) ?? 0
-  return data.directory ? 2 : data.link ? 3 : 1
-}
-
-class Dirent {
-  #type
-  constructor(name, type, parentPath) {
-    this.#type = type
-    if (name !== undefined) {
-      this.name = name
-      this.parentPath = parentPath
-    }
-  }
-  isDirectory() {
-    return this.#type === 2
-  }
-  isFile() {
-    return this.#type === 1
-  }
-  isSymbolicLink() {
-    return this.#type === 3
-  }
-  isFIFO() {
-    return this.#type === 4
-  }
-  isSocket() {
-    return this.#type === 5
-  }
-  isCharacterDevice() {
-    return this.#type === 6
-  }
-  isBlockDevice() {
-    return this.#type === 7
-  }
-}
-
-class Stats extends Dirent {
-  constructor(data = {}, options) {
-    super(undefined, direntType(data))
-    const bigint = options?.bigint
-    for (const key of ['dev', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'blksize', 'ino', 'size', 'blocks']) {
-      if (data[key] !== undefined) this[key] = bigint ? BigInt(data[key]) : Number(data[key])
-    }
-    for (const key of ['atime', 'mtime', 'ctime', 'birthtime']) {
-      const seconds = data[key + 'Sec']
-      const fraction = data[key + 'Nsec']
-      const millis = data[key + 'Ms']
-      if (bigint) {
-        const ns = seconds == null ? BigInt(millis ?? 0) * 1000000n : BigInt(seconds) * 1000000000n + BigInt(fraction)
-        this[key + 'Ms'] = ns / 1000000n
-        this[key + 'Ns'] = ns
-      } else {
-        this[key + 'Ms'] = seconds == null ? millis : seconds * 1000 + fraction / 1e6
-      }
-    }
-  }
-}
-
-statDates(Stats)
-
-export function fileSystem(request) {
+export function fileSystem(request, root, mounted = false) {
+  const views = request.fileViews = fileViews()
   let cwd = '/'
   process.cwd = () => cwd
+  if (!mounted) request.commandDirectory = value => { cwd = value }
+  // 只剥离完整的授权根前缀，余下的路径仍由宿主解析与授权。模块和逻辑工作目录保持原来的命名。
+  function virtual(name) {
+    if (!root) return name
+    if (name === root) return '/'
+    return name.startsWith(root + '/') ? name.slice(root.length) : name
+  }
+  if (root) request.virtualPath = virtual
+  function createdPath(input, file) {
+    if (mounted) return path.join(root, file)
+    return rawPath(input).startsWith('/') ? file : pathModules.path.relative(cwd, file)
+  }
   function filename(value) {
-    const name = rawPath(value)
+    const name = virtual(rawPath(value))
     if (!name) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT', path: name })
     const parts = (name.startsWith('/') ? name : cwd + '/' + name).split('/')
     const result = []
@@ -135,12 +118,21 @@ export function fileSystem(request) {
     }
     return '/' + result.join('/') + (result.length && name.endsWith('/') ? '/' : '')
   }
-  const watches = fileWatches(request, filename)
+  const watches = fileWatches(request, filename, async (file, bigint) =>
+    fileStats(await perform('watchFile', file), { bigint }))
   const perform = async (op, file, ...args) => {
+    const polling = op === 'watchFile'
+    if (polling) op = 'stat'
     const target = filename(file)
     try {
+      if (request.beforeFile) await request.beforeFile()
       if (op !== 'stat') await watches.ready()
-      return await request('fs', [op, target, ...args]).promise
+      const local = views.lookup(op, target, args)
+      if (local !== undefined) return local
+      const task = request('fs', [op, target, ...args])
+      if (polling) task.unref()
+      const result = await task.promise
+      return op === 'readdir' ? views.list(target, result, args[0]) : result
     } catch (error) {
       error.syscall = op
       error.path = rawPath(file)
@@ -177,25 +169,26 @@ export function fileSystem(request) {
           await handle.close()
         }
       }
-      const bytes = Buffer.from(await perform('readFile', path), 'base64')
+      const value = await perform('readFile', path)
+      const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value, 'base64')
       return encoding(options) ? bytes.toString(encoding(options)) : bytes
     },
     writeFile: write('writeFile'),
     appendFile: write('appendFile'),
     async readdir(file, options, promise = true) {
-      const walk = directoryListing(rawPath(file), options, promise)
+      const walk = directoryListing(rawPath(file), options, promise, file)
       let step = walk.next()
       while (!step.done) {
         const types = !!(options?.withFileTypes || options?.recursive)
         const rows = await perform('readdir', step.value, types)
-        step = walk.next(rows.map(row => types ? new Dirent(row.name, direntType(row), step.value) : { name: row }))
+        step = walk.next(types ? rows : rows.map(name => ({ name })))
       }
       return step.value
     },
     async mkdir(path, options) {
       const mode = typeof options === 'number' || typeof options === 'string' ? options : options?.mode
       const first = await perform('mkdir', path, !!options?.recursive, creationMode(mode ?? 0o777))
-      if (first != null) return rawPath(path).startsWith('/') ? first : pathModules.path.relative(cwd, first)
+      if (first != null) return createdPath(path, first)
     },
     async unlink(path) {
       await perform('unlink', path)
@@ -203,13 +196,17 @@ export function fileSystem(request) {
     async access(path, mode = 0) {
       await perform('access', path, mode)
     },
-    async stat(path, options) {
-      return new Stats(await perform('stat', path), options)
+    async stat(path, options = undefined) {
+      try {
+        return fileStats(await perform('stat', path), options)
+      } catch (error) {
+        if (error.code !== 'ENOENT' || options?.throwIfNoEntry !== false) throw error
+      }
     },
-    async lstat(path, options) {
-      return new Stats(await perform('lstat', path), options)
+    async lstat(path, options = undefined) {
+      return fileStats(await perform('lstat', path), options)
     },
-    async statfs(path, options) {
+    async statfs(path, options = undefined) {
       return new StatFs(await perform('statfs', path), options?.bigint)
     },
     async link(src, dest) {
@@ -219,7 +216,7 @@ export function fileSystem(request) {
       if (type != null && !['dir', 'file', 'junction'].includes(type)) {
         throw Object.assign(new TypeError('Invalid link type'), { code: 'ERR_INVALID_ARG_VALUE' })
       }
-      await perform('symlink', path, rawPath(target))
+      await perform('symlink', path, virtual(rawPath(target)))
     },
     async readlink(path, options) {
       const data = Buffer.from(await perform('readlink', path))
@@ -237,8 +234,8 @@ export function fileSystem(request) {
     async lchown(path, uid, gid) {
       await perform('lchown', path, ...ownership(uid, gid))
     },
-    async copyFile(src, dest, mode = 0) {
-      await perform('copyFile', src, filename(dest), mode)
+    async copyFile(src, dest, mode) {
+      await perform('copyFile', src, filename(dest), mode ?? 0)
     },
     async rename(src, dest) {
       await perform('rename', src, filename(dest))
@@ -252,22 +249,28 @@ export function fileSystem(request) {
     async lutimes(file, atime, mtime) {
       await perform('lutimes', file, timestamp(atime), timestamp(mtime))
     },
-    async rmdir(file) {
+    async rmdir(file, options) {
+      if (options?.recursive) {
+        const stat = await promises.lstat(file)
+        if (stat.isDirectory()) return promises.rm(file, options)
+      }
       await perform('rmdir', file)
     },
-    async rm(file, options = {}) {
-      await perform('rm', file, !!options.recursive, !!options.force)
+    async rm(file, options) {
+      await perform('rm', file, !!options?.recursive, !!options?.force)
     },
     async realpath(file, options) {
-      const value = await perform('realpath', file)
+      const relative = await perform('realpath', file)
+      const value = root ? (relative === '/' ? root : root + relative) : relative
       return encoding(options) === 'buffer' ? Buffer.from(value) : value
     },
     async mkdtemp(prefix, options) {
       const value = await perform('mkdtemp', rawPath(prefix) || './')
-      const result = rawPath(prefix).startsWith('/') ? value : path.relative(cwd, value)
+      const result = createdPath(prefix, value)
       return encoding(options) === 'buffer' ? Buffer.from(result) : result
     },
-    async cp(src, dest, options = {}, sync = false, ancestors = new Set()) {
+    async cp(src, dest, options, sync = false, ancestors = new Set()) {
+      options ??= {}
       const from = filename(src)
       const to = filename(dest)
       const fail = code => {
@@ -329,13 +332,9 @@ export function fileSystem(request) {
       }
     },
   }
-  const constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1, COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4 }
-  const fs = {
-    ...constants, constants, Dirent, Stats, promises,
-    exists(file, callback) {
-      promises.access(file).then(() => callback(true), () => callback(false))
-    },
-  }
+  const access = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 }
+  const constants = { ...access, COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4 }
+  const fs = { ...access, constants, Dirent, Stats, promises }
   for (const [name, fn] of Object.entries(promises)) {
     fs[name] = (...args) => {
       const callback = args.pop()
@@ -345,8 +344,8 @@ export function fileSystem(request) {
       task.then(value => callback(null, value), error => callback(error))
     }
   }
-  promises.mkdtempDisposable = async prefix => {
-    const folder = await promises.mkdtemp(prefix)
+  promises.mkdtempDisposable = async (prefix, options) => {
+    const folder = await promises.mkdtemp(prefix, options)
     const remove = () => promises.rm(folder, { recursive: true, force: true })
     return { path: folder, remove, [Symbol.asyncDispose]: remove }
   }
@@ -357,13 +356,13 @@ export function fileSystem(request) {
       const target = filename(folder)
       const stat = await promises.stat(target)
       if (!stat.isDirectory()) throw Object.assign(new Error('Not a directory'), { code: 'ENOTDIR' })
-      await promises.access(target, fs.X_OK)
+      await promises.access(target, fs.constants.X_OK)
       cwd = path.resolve('/', target)
     } catch (error) {
-      throw Object.assign(error, { syscall: 'chdir', path: cwd, dest: folder })
+      throw chdirError(error, cwd, folder)
     }
   })
   fs.Utf8Stream = utf8Stream(fs, true)
   installFileBlobs(fs, filename)
-  return fileHandles(commonFiles(fs), request, filename, watches.ready)
+  return installFilePromises(fileHandles(commonFiles(fs), request, filename, watches.ready))
 }

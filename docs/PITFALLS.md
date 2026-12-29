@@ -24,4 +24,4 @@ AGP 9.5.3 拒绝把任务 Provider 直接传给 Android SourceSet。使用 Varia
 
 ## 本地 HTML 被拦截
 
-加载本地 HTML 时对所有 shouldInterceptRequest 请求统一拒绝，会导致主文档加载失败。允许本地数据及本页基准地址，保留网络、文件和内容访问限制。用启动脚本、DOM 读写及外部请求拒绝用例共同回归。
+加载本地 HTML 时，对所有 shouldInterceptRequest 请求统一拒绝会导致主文档加载失败。WebPage 交由引擎加载网页资源，并为本地 HTML 设置一致的基准地址和历史地址，避免加载完成回调与视图当前地址不一致。验证历史后退时，分别使用脚本导航配合 history.back() 和真实触摸配合 WebView.goBack()。

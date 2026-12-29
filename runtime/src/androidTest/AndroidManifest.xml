@@ -2,8 +2,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:usesCleartextTraffic="true">
         <service
-            android:name="com.eitanliu.javascript.ProcessControlService"
+            android:name="android.jsruntime.process.ProcessControlService"
             android:exported="false"
             android:process=":process_controls" />
+        <service
+            android:name="android.jsruntime.pi.DurableInterruptionService"
+            android:exported="false"
+            android:process=":durable_interruption" />
     </application>
 </manifest>

@@ -7,11 +7,20 @@
 | 方式 | 页面创建 | 影响范围 | 生效与恢复 |
 | --- | --- | --- | --- |
 | 跟随系统 | `WebView(context)` | 当前设备已选的实现 | 默认路径 |
+| 指定官方渠道 | `WebViewSelection.selectChannel` 与 `install` | 应用主进程和依赖该包的脚本服务 | Android 9 起，冷启动生效，选择跟随系统后重启恢复 |
 | 显式创建 | `provider.create(context)` | 本次新建的页面 | 立即生效，下次创建普通 WebView 即可使用进程默认内核 |
 | 应用冷启动 | `WebViewSelection.select` 与 `install` | 宿主主进程的原生构造器、静态接口与 AndroidX WebKit | 选择后冷启动。保存 null 后重启恢复系统选择 |
 | 系统切换 | 开发者选项中的 WebView 实现 | 使用系统 WebView 的应用 | 仅适用于已配置候选的系统镜像。切回原提供程序并重新启动使用方 |
 
 需要同时使用 DOM 和 AndroidX JavaScriptEngine 时，推荐显式创建。Gecko 提供网页 JavaScript 和 DOM，没有 AndroidX JavaScriptSandbox 服务。进程或系统选用 Gecko 后，依赖该服务的沙箱、Node.js 和 npm 示例会报告不支持。现有会话不会转到网页执行。
+
+## 官方 WebView 渠道
+
+示例每次打开「内核」都通过 `WebViewChannels.installed(context)` 读取本机渠道。Android 9 起可以指定包名，使用此功能无需安装 Gecko。菜单保留「跟随系统」，并列出当前用户已安装且启用的候选包及版本。保存选择和主进程启动时重新核对系统配置、包信息、WebViewLibrary 和签名。无固定发行证书的候选只接受系统预装包或其更新。
+
+在工作线程调用 `WebViewSelection.selectChannel(context, channel.packageName)` 保存选择。只有应用下次冷启动才会切换，不改变系统或其他应用的内核。启动接入见下方「主进程冷启动」。每个指定包使用独立的网页数据目录和 Chromium 版本偏好，跟随系统时使用原目录。AndroidX JavaScriptEngine 能力取决于实际加载的包及其服务。
+
+示例从已打开的 Chromium 网页立即重启时会先刷新 Cookie。网页的 `localStorage` 由浏览器异步写入，刚修改就结束进程可能来不及保存。四个渠道的冷启动、网页渲染、脚本执行和数据隔离结果见[测试记录](TESTING.md)。
 
 ## 构建与安装
 
@@ -19,19 +28,19 @@
 
 ```sh
 android sdk install platforms/android-37.2
-./gradlew :gecko:assembleRelease :provider:assembleDebug :app:assembleDebug
-adb -s "$ANDROID_SERIAL" install -r provider/build/outputs/apk/debug/provider-debug.apk
+./gradlew :gecko:assembleRelease :gecko-provider:assembleDebug :app:assembleDebug
+adb -s "$ANDROID_SERIAL" install -r gecko-provider/build/outputs/apk/debug/gecko-provider-debug.apk
 adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 android run --device="$ANDROID_SERIAL" --apks=app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`ANDROID_SERIAL` 需指向目标设备。默认包含官方 AAR 提供的 arm64-v8a、armeabi-v7a、x86_64。仅为单一 ABI 构建时可以加 `-PgeckoAbi=arm64-v8a` 等参数。系统若同时运行 32 位和 64 位应用，应保留对应架构。更新依赖后用 `./gradlew :gecko:dependencies :provider:dependencies --write-locks` 刷新两个模块的编译、运行依赖锁。提供程序版本码来自官方构建时间的 UTC 秒数。
+`ANDROID_SERIAL` 需指向目标设备。默认包含官方 AAR 提供的 arm64-v8a、armeabi-v7a、x86_64。仅为单一 ABI 构建时可以加 `-PgeckoAbi=arm64-v8a` 等参数。系统若同时运行 32 位和 64 位应用，应保留对应架构。更新依赖后用 `./gradlew :gecko:dependencies :gecko-provider:dependencies --write-locks` 刷新两个模块的编译、运行依赖锁。提供程序版本码来自官方构建时间的 UTC 秒数。
 
 | Gradle 任务 | 包名 | 用途 |
 | --- | --- | --- |
-| `:provider:assembleDebug` | `com.eitanliu.javascript.gecko.debug` | 与 Debug 示例或测试宿主配合使用 |
-| `:provider:assembleRelease` | `com.eitanliu.javascript.gecko` | 正式接入，分发前使用自己的稳定证书签名 |
-| `:provider:assembleAosp` | `com.android.webview` | 仅供预留该候选且没有同名安装的可调试系统镜像验证 |
+| `:gecko-provider:assembleDebug` | `com.eitanliu.javascript.gecko.provider.debug` | 与 Debug 示例或测试宿主配合使用 |
+| `:gecko-provider:assembleRelease` | `com.eitanliu.javascript.gecko.provider` | 正式接入，分发前使用自己的稳定证书签名 |
+| `:gecko-provider:assembleAosp` | `com.android.webview` | 仅供预留该候选且没有同名安装的可调试系统镜像验证 |
 
 独立提供程序没有桌面入口。打开示例顶部「内核」，选择「仅 DOM 使用 Gecko」后运行 DOM 示例。选择「整个应用使用 Gecko」会提示立即重启或稍后生效。立即重启通过非导出的独立进程接力，旧进程自行退出，恢复选中的示例和脚本草稿，结束旧页面与运行中的任务。选择「稍后」可继续使用当前内核，点「待重启」后重新选择可以再次确认。
 
@@ -79,12 +88,13 @@ view.loadDataWithBaseURL(
 
 进程默认实现与目标不同的情况下，返回原生 WebView 子类，系统 WebView 仍负责创建容器。调用 `provider.create(context, profile = "work")` 可隔离同一宿主中的不同站点数据。创建后不能把现有 WebView 对象改成另一种内核。若进程已经使用目标包，默认调用直接创建原生 WebView，需分区时应在工厂初始化前调用 `WebView.setDataDirectorySuffix`。
 
-显式创建不会改写 `WebView.getCurrentWebViewPackage()`、CookieManager 或 AndroidX 的全局能力查询。对 `GeckoWebView` 使用实例的 `scripts.addListener`、`scripts.addScript`。监听器只接收匹配规则的主框架字符串。支持精确 HTTP(S) 来源、通配子域和 `*`，敏感消息应限定精确来源。示例的 [GeckoEngine](../app/src/main/java/com/eitanliu/javascript/sample/SampleApplication.kt) 通过 [PageEngine](../webview/src/main/java/com/eitanliu/javascript/webview/PageEngine.kt) 接入 `WebPage.openWith`，沿用原有脚本求值、超时和释放行为。
+显式创建不会改写 `WebView.getCurrentWebViewPackage()`、CookieManager 或 AndroidX 的全局能力查询。对 `GeckoWebView` 使用实例的 `scripts.addListener`、`scripts.addScript`。监听器只接收匹配规则的主框架字符串。支持精确 HTTP(S) 来源、通配子域和 `*`，敏感消息应限定精确来源。示例的 [GeckoEngine](../app/src/main/java/com/eitanliu/javascript/sample/SampleApplication.kt) 通过 [PageEngine](../webview/src/main/java/android/jsruntime/webview/PageEngine.kt) 接入 `WebPage.openWith`，沿用原有脚本求值、超时和释放行为。
 
 ### 方法二 · 主进程冷启动
 
 ```kotlin
 import android.app.Application
+import android.content.SharedPreferences
 import android.webkit.WebSettings
 import com.eitanliu.javascript.gecko.GeckoProvider
 import com.eitanliu.javascript.gecko.WebViewSelection
@@ -94,9 +104,13 @@ class HostApplication : Application() {
         val target = GeckoProvider()
     }
 
+    override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences =
+        super.getSharedPreferences(WebViewSelection.preferencesName(name), mode)
+
     override fun onCreate() {
         super.onCreate()
-        if (WebViewSelection.install(this, target) == WebViewSelection.State.GECKO) {
+        val state = WebViewSelection.install(this, target)
+        if (state == WebViewSelection.State.GECKO || state == WebViewSelection.State.CHANNEL) {
             WebSettings.getDefaultUserAgent(this)
             WebViewSelection.ready(this)
         }
@@ -104,7 +118,7 @@ class HostApplication : Application() {
 }
 ```
 
-在宿主清单注册 Application，或者把初始化逻辑合入现有 Application。选择列表与启动时传给 `install` 的可信包必须一致。以上示例针对 Release，调试时传入对应的 Debug 包。
+在宿主清单注册 Application，或者把初始化逻辑合入现有 Application。只使用官方渠道时调用 `WebViewSelection.install(this)`。额外支持 Gecko 时传入宿主认可的提供程序，以上示例针对 Release，调试时传入对应的 Debug 包。
 
 ```kotlin
 val saved = WebViewSelection.select(context, HostApplication.target)
@@ -114,7 +128,7 @@ val active = WebViewSelection.active
 
 `saved` 表示选择写入成功，`pending` 是下一次启动要加载的包名，`active` 是当前已由应用安装的工厂包名。选择跟随系统时调用 `WebViewSelection.select(context, null)`。只有下一次冷启动才会改变主进程的工厂，重新创建 Activity 不足以切换。宿主应先完成自己的状态保存，重启动作见 [RestartActivity](../app/src/main/java/com/eitanliu/javascript/sample/RestartActivity.kt)。
 
-该入口使用 Android [非 SDK 接口](https://developer.android.com/guide/app-compatibility/restrictions-non-sdk-interfaces)，具有系统版本和厂商限制。必须早于 WebView、CookieManager、WebSettings 和 AndroidX WebKit 的首次初始化，注意某些 ContentProvider 会早于 Application.onCreate 执行。初始化期间不要从其他线程并行创建 WebView。其他进程和低版本设备会跳过。若工厂已经初始化、访问受限、上一次装载中断或重新校验失败，保留现有系统路径并清除无效选择。不要在同一进程反复装载多个工厂。启动标记由 `ready` 在工厂确认后清除。
+该入口使用 Android [非 SDK 接口](https://developer.android.com/guide/app-compatibility/restrictions-non-sdk-interfaces)，具有系统版本和厂商限制。必须早于 WebView、CookieManager、WebSettings 和 AndroidX WebKit 的首次初始化，注意某些 ContentProvider 会早于 Application.onCreate 执行。初始化期间不要从其他线程并行创建 WebView。其他进程和低版本设备会跳过。若工厂已经初始化、访问受限、上一次装载中断或重新校验失败，保留现有系统路径并清除无效选择。启动标记由 `ready` 在工厂确认后清除。若 Chromium 数据目录已切换后发生初始化异常，当前启动可能失败，下次冷启动恢复跟随系统，避免在同一进程混用两个版本。
 
 ## 系统集成
 
@@ -125,7 +139,7 @@ val active = WebViewSelection.active
 ```xml
 <webviewprovider
     description="Gecko WebView"
-    packageName="com.eitanliu.javascript.gecko"
+    packageName="com.eitanliu.javascript.gecko.provider"
     availableByDefault="false">
     <signature>BASE64_DER_CERTIFICATE</signature>
 </webviewprovider>
@@ -139,8 +153,8 @@ val active = WebViewSelection.active
 adb -s "$ANDROID_SERIAL" shell getprop ro.build.type
 adb -s "$ANDROID_SERIAL" shell dumpsys webviewupdate
 adb -s "$ANDROID_SERIAL" shell pm path com.android.webview
-./gradlew :provider:assembleAosp
-adb -s "$ANDROID_SERIAL" install provider/build/outputs/apk/aosp/provider-aosp.apk
+./gradlew :gecko-provider:assembleAosp
+adb -s "$ANDROID_SERIAL" install gecko-provider/build/outputs/apk/aosp/gecko-provider-aosp.apk
 adb -s "$ANDROID_SERIAL" shell dumpsys webviewupdate
 adb -s "$ANDROID_SERIAL" shell cmd webviewupdate set-webview-implementation com.android.webview
 adb -s "$ANDROID_SERIAL" shell dumpsys webviewupdate
@@ -155,7 +169,7 @@ adb -s "$ANDROID_SERIAL" shell dumpsys webviewupdate
 
 ## 接口映射与差异
 
-Android 保留原生 WebView 对象。系统工厂从 R、S、T 或 B 入口创建 [GeckoWebViewProvider](../provider/src/main/java/com/eitanliu/javascript/provider/GeckoWebViewProvider.java)。平台接口声明只用于编译。显式模式与系统模式共用 [GeckoPage](../gecko/src/main/java/com/eitanliu/javascript/gecko/GeckoPage.java)，由提供程序进程中的官方 GeckoView 绘制和处理输入。
+Android 保留原生 WebView 对象。系统工厂从 R、S、T 或 B 入口创建 [GeckoWebViewProvider](../gecko-provider/src/main/java/com/eitanliu/javascript/gecko/provider/GeckoWebViewProvider.java)。平台接口声明只用于编译。显式模式与系统模式共用 [GeckoPage](../gecko/src/main/java/com/eitanliu/javascript/gecko/GeckoPage.java)，由提供程序进程中的官方 GeckoView 绘制和处理输入。
 
 | 能力 | 当前行为与限制 |
 | --- | --- |
@@ -199,7 +213,7 @@ SELECTION_TEST=com.eitanliu.javascript.gecko.SelectionTest
 RUNNER=com.eitanliu.javascript.gecko.test/androidx.test.runner.AndroidJUnitRunner
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e providerSha256 "$PROVIDER_SHA256" -e mode explicit -e expected "$ORIGINAL_PROVIDER" -e sitePort 37893 -e class "$GECKO_TEST" "$RUNNER"
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e providerSha256 "$PROVIDER_SHA256" -e select gecko -e class "$SELECTION_TEST#selectNextProcess" "$RUNNER"
-adb -s "$ANDROID_SERIAL" shell am instrument -w -e providerSha256 "$PROVIDER_SHA256" -e mode process -e expected com.eitanliu.javascript.gecko.debug -e sitePort 37895 -e class "$GECKO_TEST" "$RUNNER"
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e providerSha256 "$PROVIDER_SHA256" -e mode process -e expected com.eitanliu.javascript.gecko.provider.debug -e sitePort 37895 -e class "$GECKO_TEST" "$RUNNER"
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e providerSha256 "$PROVIDER_SHA256" -e select system -e class "$SELECTION_TEST#selectNextProcess" "$RUNNER"
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e mode stock -e expected "$ORIGINAL_PROVIDER" -e class "$GECKO_TEST#renderAndEvaluate" "$RUNNER"
 ```
@@ -208,7 +222,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e mode stock -e expected "$ORIG
 
 ```sh
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e mode system -e expected com.android.webview -e sitePort 37892 -e class "$GECKO_TEST" "$RUNNER"
-adb -s "$ANDROID_SERIAL" shell am instrument -w com.eitanliu.javascript.webview.test/androidx.test.runner.AndroidJUnitRunner
+adb -s "$ANDROID_SERIAL" shell am instrument -w android.jsruntime.webview.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 核对运行器的 `OK`、失败与跳过记录，结合系统当前包、宿主进程日志、页面内核特征和实际输入结果判断。仅看到 APK 安装成功、类可加载或 UA 字符串均不足以验证切换。

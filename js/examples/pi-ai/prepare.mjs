@@ -44,6 +44,24 @@ try {
   await import('@earendil-works/pi-codemode/worker')
   await import('@earendil-works/pi-codemode/portable')
   if (testing) {
+    await import('@earendil-works/chord')
+    await import('@earendil-works/chord/output')
+    await import('@earendil-works/chord/sqlite/node')
+    await import('@earendil-works/pi-codemode/discovery')
+    await import('@earendil-works/pi-durable/env')
+    await import('@earendil-works/pi-durable/env/node')
+    await import('@earendil-works/pi-durable/tools')
+    await import('@earendil-works/pi-durable/tool-search')
+    await import('@earendil-works/pi-durable/storage/jsonl')
+    await import('@earendil-works/pi-durable/storage/indexeddb')
+    await import('@earendil-works/pi-durable/storage/sqlite')
+    await import('@earendil-works/pi-durable/storage/sqlite/cloudflare')
+    await import('@earendil-works/pi-durable/storage/store')
+    await import('@earendil-works/pi-durable/images/fit')
+    await import('@earendil-works/pi-durable/images/node')
+    await import('@earendil-works/pi-durable/images/pi-images')
+    await import('@earendil-works/pi-durable/images/pi-images/node')
+    await import('@earendil-works/pi-durable/testing')
     await import('@earendil-works/pi-ai/api/openai-decisions')
     await import('@earendil-works/pi-ai/api/openrouter-images')
     await import('@earendil-works/pi-ai/api/openrouter-chat-images')
@@ -59,7 +77,7 @@ const notices = []
 for (const dir of [...packages].sort()) {
   const { name, version } = JSON.parse(await readFile(dir + '/package.json', 'utf8'))
   // Pi 的 npm 包只声明 MIT，完整许可取自对应版本的上游仓库。
-  const license = name.startsWith('@earendil-works/') ? 'LICENSE.pi' : dir + '/LICENSE'
+  const license = name.startsWith('@earendil-works/') ? 'LICENSE.pi' : dir + (name === '@silvia-odwyer/photon' ? '/LICENSE.md' : '/LICENSE')
   notices.push(name + '@' + version + '\n' + await readFile(license, 'utf8'))
   if (name === '@earendil-works/pi-schema') {
     notices.push(await readFile(dir + '/THIRD_PARTY_NOTICES/typebox-LICENSE', 'utf8'))
@@ -68,10 +86,14 @@ for (const dir of [...packages].sort()) {
     // 与该版本 WASM 一起发布的 QuickJS-NG 引擎有独立许可。
     notices.push('QuickJS-NG\n' + await readFile('LICENSE.quickjs', 'utf8'))
   }
+  if (name === '@earendil-works/pi-images') {
+    notices.push(await readFile(dir + '/LICENSE', 'utf8'), await readFile(dir + '/THIRD-PARTY.md', 'utf8'))
+  }
 }
 files.add('lookup.mjs')
 files.add('quick-start.mjs')
 files.add('chat.mjs')
+files.add('endpoint.mjs')
 files.add('durable.mjs')
 files.add('durable-chat.mjs')
 files.add('codemode.mjs')
@@ -80,6 +102,14 @@ files.add('codemode-worker.mjs')
 files.add('recovery.mjs')
 files.add(relative(root, fileURLToPath(import.meta.resolve('quickjs-wasi/quickjs.wasm'))).split(sep).join('/'))
 if (testing) {
+  files.add('node_modules/@silvia-odwyer/photon/photon_rs_bg.wasm')
+  files.add('node_modules/@earendil-works/pi-durable/dist/images/node-worker.js')
+  files.add('node_modules/@earendil-works/pi-images/pi-images.wasm')
+  files.add('node_modules/@earendil-works/pi-durable/dist/images/pi-images/node-worker.js')
+  files.add('test/examples/observe.mjs')
+  files.add('test/environment.mjs')
+  files.add('test/conformance.mjs')
+  files.add('test/interruption.mjs')
   files.add('test/durable.mjs')
   files.add('test/durable-exchange.mjs')
   files.add('test/recovery.mjs')

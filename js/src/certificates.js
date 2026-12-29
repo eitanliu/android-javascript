@@ -1,4 +1,6 @@
 import 'reflect-metadata'
+import { inspect } from 'node-inspect-extracted'
+import { invalidArgumentType } from './platform-operations'
 import {
   X509Certificate as Certificate, BasicConstraintsExtension, SubjectAlternativeNameExtension,
   AuthorityInfoAccessExtension, AuthorityKeyIdentifierExtension, SubjectKeyIdentifierExtension,
@@ -86,6 +88,9 @@ export class X509Certificate {
     return issuer
   }
   constructor(input) {
+    if (typeof input !== 'string' && !ArrayBuffer.isView(input) && !(input instanceof ArrayBuffer)) {
+      invalidArgumentType('buffer', 'of type string or an instance of Buffer, TypedArray, or DataView', input)
+    }
     const data = typeof input === 'string' ? input : ArrayBuffer.isView(input)
       ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : new Uint8Array(input)
     this.#certificate = new Certificate(data)
@@ -93,6 +98,17 @@ export class X509Certificate {
   }
   get raw() {
     return Buffer.from(new Uint8Array(this.#certificate.rawData))
+  }
+  [inspect.custom](depth, options) {
+    if (depth < 0) return options?.stylize?.('[X509Certificate]', 'special') ?? this
+    const metadata = {}
+    for (const name of [
+      'subject', 'subjectAltName', 'issuer', 'infoAccess', 'validFrom', 'validTo', 'validFromDate', 'validToDate',
+      'fingerprint', 'fingerprint256', 'fingerprint512', 'keyUsage', 'serialNumber', 'signatureAlgorithm', 'signatureAlgorithmOid',
+    ]) {
+      metadata[name] = this[name]
+    }
+    return 'X509Certificate ' + inspect(metadata, { ...options, depth: options.depth == null ? null : options.depth - 1 })
   }
   get subject() {
     return this.#certificate.subject.replace(/, (?=[A-Za-z0-9.]+=)/g, '\n')
@@ -195,18 +211,19 @@ export class X509Certificate {
       return (types[type] ?? type) + ':' + text
     }).join(', ') || undefined
   }
-  checkHost(host, options = {}) {
+  checkHost(host, options) {
+    options ??= {}
     const dns = this.#alternatives.filter(item => item.type === 'dns').map(item => item.value)
     if (options.subject === 'always' || (!dns.length && options.subject !== 'never')) {
       dns.push(...this.#certificate.subjectName.getField('CN'))
     }
     return dns.find(value => dnsMatch(host, value, options.wildcards !== false))
   }
-  checkIP(ip) {
+  checkIP(ip, options) {
     if (!isIP(ip)) throw new TypeError('Invalid IP address')
     return this.#alternatives.some(item => item.type === 'ip' && ipMatch(ip, item.value)) ? ip : undefined
   }
-  checkEmail(email) {
+  checkEmail(email, options) {
     return this.#alternatives.some(item => item.type === 'email' && item.value === email) ? email : undefined
   }
   toString() {

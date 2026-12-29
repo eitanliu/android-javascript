@@ -72,11 +72,12 @@
 
 默认模式继续实时访问授权目录。未配置 FileAccess 时拒绝宿主文件操作。JavaScriptEngine 的消息端口异步返回结果，不能在同一调用栈阻塞等待。执行入口解析可识别的同步调用，暂停调用方并在宿主完成后继续执行。脚本看到普通值或可捕获的异常，调用期间其他事件仍可能运行。没有复制目录或缓存磁盘内容。
 
-44 个同步文件方法均已在原生临时目录、Android 实时授权目录和内存卷执行。宿主写操作要求 writable，附加权限默认关闭。内存卷与宿主目录互斥，直接执行内存操作，不写回设备。以下所有默认模式的同步方法都受调用点转换条件限制。
+44 个同步文件方法均已在原生临时目录、Android 实时授权目录和内存卷执行。宿主写操作要求 writable，附加权限默认关闭。独立内存卷不写回设备。显式提供 `fileMount` 后，只有挂载路径受宿主目录授权和端口等待条件约束。以下所有默认模式的同步方法都受调用点转换条件限制。
 
 - `evaluate`、`execute`、CommonJS 和 ESM 入口识别静态导入、直接 require、解构、别名、常量方法名、call、apply、bind、Reflect.apply、部分局部和导出函数、可判定的数组回调及断言。当前会话显式保存到全局数据属性的内置模块和操作也可识别。分析时不调用脚本的 getter。
 - 发生转换的脚本用异步函数执行，尾表达式按 `execute` 的规则取值。跨次求值共享变量应写入 `globalThis`。可转换的数组操作按原顺序逐项等待，支持提前结束和稀疏位置。
 - Array.from、数组遍历和稳定排序可按顺序等待能识别的同步回调。sort 和 toSorted 保留相同键的相对次序，但比较器的调用次数和顺序可能与特定 V8 版本不同。
+- [先登记后执行的回调](../js/test/host-contracts/parity-deferred-callbacks.js)支持直接 `await`、Promise 链、`Promise.resolve` 以及 `Promise.all` 和 `Promise.race` 的数组字面量中的调用。等待点可在另一个项目模块。普通对象的同名 then 不会自动接收异步回调。必须立即取值的未知调用者、动态生成代码和生成器仍不能暂停。等待期间其他任务可能运行。
 - 动态生成的代码、无法解析的计算属性、未知高阶函数、普通构造器、生成器及取值器等同步边界不能保证转换。未转换的宿主同步操作会在发起 I/O 前抛出 `ERR_SYNC_CALL_UNSUPPORTED`。取消或超时关闭会话，已完成的外部写入不会自动回滚。
 - 文件编号仅在本会话有效，同一个打开对象可通过同步风格调用、回调和 FileHandle 操作。文件删除后仍可读写原句柄。读写流支持区间、分块和关闭通知，FileHandle 支持按行迭代和 Web 字节流。内存卷共用这些接口，不请求宿主文件端口。
 
@@ -161,7 +162,7 @@
 
 | 显式授权 | 数据和归属 |
 | --- | --- |
-| `identity = true` | 用户、组与补充组来自宿主应用。os.userInfo 同步使用应用真实用户和组。应用所有文件的 uid、gid 来自系统文件元数据，缓存目录的组可能与进程有效组不同。内存卷保留独立身份。 |
+| `identity = true` | 用户、组与补充组来自宿主应用。os.userInfo 同步使用应用真实用户和组。应用所有文件的 uid、gid 来自系统文件元数据，缓存目录的组可能与进程有效组不同。内存卷默认保留独立身份。同时设置 `memoryFileSystem = true`、`useProcessFileOwner = true` 时，文件创建与卷内访问检查使用已授权的应用有效用户和组。 |
 | `resources = true` | cpuUsage、resourceUsage 和 memoryUsage.rss 来自宿主应用进程。threadCpuUsage 只读应用主线程。availableMemory、memoryUsage.heapTotal 和 heapUsed 为应用 Java 堆口径。无法取得 V8 的 external、arrayBuffers 和单个 isolate 实际占用。 |
 | `changeIdentity = true` | 对当前应用请求变更用户、组和补充组。已满足的单项身份请求直接成功。Android 应用的系统调用过滤可能直接终止进程，过滤生效时对受阻的变更返回 EPERM。该选项不会授予系统特权。 |
 | `changePriority = true` | 设置当前 Android 应用主线程的 nice 值并实际回读。传入的逻辑 PID 只能表示自身，不能控制其他系统进程。 |
@@ -191,7 +192,7 @@
 | 115 | `process.getuid` | 缺少 | 受限 | 受限 | 需 identity。返回宿主应用的真实用户 ID，不使用内存卷虚拟所有者代替。 |
 | 116 | `process.hasUncaughtExceptionCaptureCallback` | 可用 | 可用 | 可用 | 读取本会话当前是否注册了异常捕获器，验证设置、重复设置和清空后的状态。 |
 | 117 | `process.initgroups` | 缺少 | 受限 | 受限 | 需 changeIdentity。按用户名或用户 ID 和附加组调用系统 initgroups。Android 的实现依赖 setgroups，普通应用策略禁止此调用，返回 EPERM。 |
-| 118 | `process.kill` | 缺少 | 受限 | 受限 | 仅接受当前逻辑 PID 或会话自身的组 0。支持信号 0、数字和名称、同一编号的别名监听及无监听器时的会话终止。先校验 PID 类型和信号名称，再对其他 PID 报 ESRCH。不会向 Android 进程发信号。 |
+| 118 | `process.kill` | 缺少 | 受限 | 受限 | 默认接受当前逻辑 PID 或会话自身的组 0。支持信号 0、数字和名称、同一编号的别名监听及无监听器时的会话终止。启用命令授权后可操作本会话的直接子进程。Android 14 起另可按命令启用 `allowSystemPid` 接受其自报的正 PID，进程退出即撤销，其他系统 PID 报 ESRCH。 |
 | 119 | `process.loadEnvFile` | 缺少 | 受限 | 已有 | 从当前授权目录读取 .env 或指定文件，等待读取完成再合并到会话环境，保留已有值。不会读取宿主环境变量。 |
 | 120 | `process.reallyExit` | 受限 | 受限 | 受限 | 跳过 exit 监听器直接关闭当前会话并保留退出码，不能结束宿主进程。 |
 | 121 | `process.report` | 受限 | 受限 | 受限 | 支持可选环境与网络信息、标准流、内存文件和授权目录。可配置会话报告信号及异常终止报告。resources 控制应用计数。系统异常终止使用最后送达的快照，无法恢复原生栈或已经销毁的内存卷。 |
@@ -226,6 +227,6 @@
 
 ## 验证范围
 
-- [原生对照](../js/test/audit/native.cjs)使用同一组[行为脚本](../js/test/contracts/)、[临时宿主目录和预留端口用例](../js/test/host-contracts/)与[独立退出脚本](../js/test/process-exit/)。Android 端对应[兼容用例](../runtime/src/androidTest/java/com/eitanliu/javascript/CompatibilityTest.kt)及[退出与隔离验证](../runtime/src/androidTest/java/com/eitanliu/javascript/RuntimeTest.kt)。
-- 授权变更单独检查[文件](../runtime/src/androidTest/java/com/eitanliu/javascript/HostFilesTest.kt)、[调用点转换](../runtime/src/androidTest/java/com/eitanliu/javascript/HostCallsTest.kt)、[应用身份和资源](../runtime/src/androidTest/java/com/eitanliu/javascript/ProcessAccessTest.kt)、[DNS](../runtime/src/androidTest/java/com/eitanliu/javascript/DnsTest.kt)、[代理和握手缓存](../runtime/src/androidTest/java/com/eitanliu/javascript/NetworkTest.kt)、[回环连接和 TLS](../runtime/src/androidTest/java/com/eitanliu/javascript/SocketTest.kt)。设备拒绝硬链接的用例只验证了错误行为。
-- 密钥、证书与直方图通过[原生互操作](../runtime/src/androidTest/java/com/eitanliu/javascript/NodeApiTest.kt)、[Android 证书用例](../runtime/src/androidTest/java/com/eitanliu/javascript/CertificateTest.kt)和[主机端复核](../js/test/audit/report.cjs)验证。涉及系统进程终止、真实用户切换、原生扩展和系统信号的缺项只核对原生接口与平台边界，不执行有副作用的系统操作。
+- [原生对照](../js/test/audit/native.cjs)使用同一组[行为脚本](../js/test/contracts/)、[临时宿主目录和预留端口用例](../js/test/host-contracts/)与[独立退出脚本](../js/test/process-exit/)。Android 端对应[兼容用例](../runtime/src/androidTest/java/android/jsruntime/compat/CompatibilityTest.kt)及[退出与隔离验证](../runtime/src/androidTest/java/android/jsruntime/RuntimeTest.kt)。
+- 授权变更单独检查[文件](../runtime/src/androidTest/java/android/jsruntime/storage/HostFilesTest.kt)、[调用点转换](../runtime/src/androidTest/java/android/jsruntime/bridge/HostCallsTest.kt)、[应用身份和资源](../runtime/src/androidTest/java/android/jsruntime/process/ProcessAccessTest.kt)、[DNS](../runtime/src/androidTest/java/android/jsruntime/net/DnsTest.kt)、[代理](../runtime/src/androidTest/java/android/jsruntime/net/http/HttpProxyTest.kt)、[握手缓存](../runtime/src/androidTest/java/android/jsruntime/net/http/HttpClientTest.kt)、[回环连接](../runtime/src/androidTest/java/android/jsruntime/net/SocketTest.kt)和 [TLS](../runtime/src/androidTest/java/android/jsruntime/net/tls/TlsSocketTest.kt)。设备拒绝硬链接的用例只验证了错误行为。
+- 密钥、证书与直方图通过[原生互操作](../runtime/src/androidTest/java/android/jsruntime/compat/NodeApiTest.kt)、[Android 证书用例](../runtime/src/androidTest/java/android/jsruntime/compat/CertificateTest.kt)和[主机端复核](../js/test/audit/report.cjs)验证。涉及系统进程终止、真实用户切换、原生扩展和系统信号的缺项只核对原生接口与平台边界，不执行有副作用的系统操作。

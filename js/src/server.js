@@ -1,9 +1,32 @@
 import EventEmitter from './events'
 import { applyIdentity, serverPolicy, TicketKeys } from './tls-context'
-import { isIP } from './addresses'
+import { BlockList, isIP } from './addresses'
 import { ResourceReference } from './resources'
+import { invalidArgumentType } from './platform-operations'
 
 const reserved = new WeakMap()
+const rejection = EventEmitter.captureRejectionSymbol
+
+// 等到 close 回调后再交还控制权，确保监听资源与尚未结束的连接都已释放。
+export function disposeListener(listener) {
+  return new Promise((resolve, reject) => {
+    listener.once('error', reject)
+    try {
+      listener.close(failure => {
+        listener.off('error', reject)
+        if (failure) reject(failure)
+        else resolve()
+      })
+    } catch (failure) {
+      listener.off('error', reject)
+      reject(failure)
+    }
+  })
+}
+
+export function enumerableMethods(Type, names) {
+  for (const name of names) Object.defineProperty(Type.prototype, name, { enumerable: true })
+}
 
 function getSocket(object) {
   const state = reserved.get(object)
@@ -24,7 +47,7 @@ function error(code, message, Type = Error) {
 export function serverOptions(options, handler) {
   if (typeof options === 'function') return [{}, options]
   if (options != null && typeof options !== 'object') {
-    throw error('ERR_INVALID_ARG_TYPE', 'Expected server options or a listener', TypeError)
+    invalidArgumentType('options', 'of type object', options)
   }
   return [options ?? {}, handler]
 }
@@ -38,10 +61,17 @@ export function serverApi(Type) {
     },
   })
   Object.defineProperty(Type.prototype, 'constructor', { value: Server, configurable: true, writable: true })
-  return { Server, createServer: (...args) => new Server(...args) }
+  function createServer(options, listener) {
+    return new Server(options, listener)
+  }
+  return { Server, createServer }
 }
 
-function listenOptions(args) {
+export function isPipeAddress(value) {
+  return typeof value === 'string' && !(Number(value) >= 0)
+}
+
+function listenOptions(args, pipes) {
   const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined
   const [first, second, third] = args
   const bound = reserved.has(first) ? first : first?.handle
@@ -50,16 +80,20 @@ function listenOptions(args) {
     const { address, port } = getSocket(bound).address
     return { host: address, port, backlog: first.backlog ?? 511, callback, bound }
   }
-  const options = first && typeof first === 'object' ? first : {
+  const options = first && typeof first === 'object' ? first : pipes && isPipeAddress(first) ? { path: first } : {
     port: first,
     host: typeof second === 'string' ? second : undefined,
     backlog: typeof second === 'number' ? second : third,
   }
-  if (options.path != null || options.fd != null) {
+  if ((!pipes && options.path != null) || options.fd != null) {
     throw error('ERR_INVALID_ARG_VALUE', 'Expected a TCP listen address')
   }
   if (options.signal != null && !(options.signal instanceof AbortSignal)) {
     throw error('ERR_INVALID_ARG_TYPE', 'Expected an AbortSignal', TypeError)
+  }
+  if (options.path != null) {
+    if (typeof options.path !== 'string') invalidArgumentType('options.path', 'of type string', options.path)
+    return { path: options.path, signal: options.signal, callback }
   }
   const port = Number(options.port ?? 0)
   if (!Number.isInteger(port) || port < 0 || port > 65535 || typeof options.port === 'boolean') {
@@ -70,7 +104,9 @@ function listenOptions(args) {
   return { host, port, backlog, signal: options.signal, callback }
 }
 
-export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
+export function createServerTypes(call, Socket, TLSSocket, attachSocket, reservations = [], pipes = false) {
+  let prepareHandshake
+  let checkServerContext
   const policies = new WeakMap()
   const tickets = new WeakMap()
   const renewable = new WeakMap()
@@ -112,7 +148,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       call('close', id).catch(() => {})
     }
     [Symbol.dispose]() {
-      this.close()
+      if (reserved.get(this) !== null) this.close()
     }
   }
   function adopt(socket, backlog) {
@@ -125,6 +161,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
   const net = serverApi(class Server extends EventEmitter {
     #binding
     #listener
+    #pipeName = null
     #closing = false
     #released = false
     #connections = new Set()
@@ -137,6 +174,11 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       const [settings, handler] = serverOptions(options, listener)
       this.allowHalfOpen = !!settings.allowHalfOpen
       this.pauseOnConnect = !!settings.pauseOnConnect
+      const { blockList } = settings
+      if (blockList) {
+        if (!BlockList.isBlockList(blockList)) invalidArgumentType('options.blockList', 'an net.BlockList', blockList)
+        this.blockList = blockList
+      }
       this.secure = false
       if (handler) this.on('connection', handler)
     }
@@ -156,29 +198,35 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
     }
 
     address() {
-      if (!this.#listener) return null
+      // Node 记录最近一次请求的管道名，绑定失败或关闭后仍可查询。活动 TCP 地址优先。
+      if (!this.#listener) return this.#pipeName
+      if (this.#listener.path !== undefined) return this.#listener.path
       const { address, family, port } = this.#listener
       return { address, family, port }
     }
 
     getConnections(callback) {
       queueMicrotask(() => callback(null, this.#connections.size))
+      return this
     }
 
     listen(...args) {
       if (this.#closing && !this.#nextListen) {
-        listenOptions(args.slice())
+        const { path } = listenOptions(args.slice(), pipes && !this.secure)
+        if (path !== undefined) this.#pipeName = path
         this.#nextListen = args
         return this
       }
       if (this.#binding || this.#listener || this.#closing) {
         throw error('ERR_SERVER_ALREADY_LISTEN', 'Server is already listening')
       }
-      const { host, port, backlog, signal, callback, bound } = listenOptions(args)
+      const { host, port, path, backlog, signal, callback, bound } = listenOptions(args, pipes && !this.secure)
       if (bound && this.secure) throw error('ENOTSUP', 'The reserved socket is not a TLS listener')
+      if (path !== undefined) this.#pipeName = path
       if (callback) this.once('listening', callback)
       const requiresRotation = !!tickets.get(this)?.explicit && !policies.get(this)?.identity
-      const binding = bound ? adopt(bound, backlog) : call('listen', host, port, this.secure ? 'TLS' : 'TCP', backlog, requiresRotation)
+      const binding = path !== undefined ? call('pipeListen', path)
+        : bound ? adopt(bound, backlog) : call('listen', host, port, this.secure ? 'TLS' : 'TCP', backlog, requiresRotation)
       this.#binding = binding
       const abort = () => this.close()
       this.#detach = () => {
@@ -211,7 +259,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
           this.#release()
           return
         }
-        Object.assign(failure, { syscall: 'listen', address: host, port })
+        if (path === undefined) Object.assign(failure, { syscall: 'listen', address: host, port })
         this.emit('error', failure)
       })
       return this
@@ -229,13 +277,37 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
           }
           return
         }
-        if (this.#listener !== listener || this.#connections.size >= this.maxConnections) {
+        if (this.#listener !== listener) {
           await call('close', peer.id)
           continue
         }
-        const socket = this.secure ? new TLSSocket(this) : new Socket(this)
+        if (this.maxConnections != null && this.#connections.size >= this.maxConnections) {
+          try {
+            // 本地管道没有网络端点。TCP 只报告本次已接收连接的实际地址，不向脚本交付句柄。
+            if (peer.path !== undefined) this.emit('drop')
+            else this.emit('drop', {
+              __proto__: null,
+              localAddress: peer.localAddress, localPort: peer.localPort, localFamily: peer.family,
+              remoteAddress: peer.address, remotePort: peer.port, remoteFamily: peer.family,
+            })
+          } finally {
+            await call('close', peer.id)
+          }
+          continue
+        }
+        // 地址过滤在连接数检查之后、创建套接字与 TLS 握手之前。网络对端地址缺失时拒绝，本地管道没有 IP。
+        const blockList = this.blockList
+        if (blockList && listener.path === undefined) {
+          const family = isIP(peer.address)
+          if (!family || blockList.check(peer.address, 'ipv' + family)) {
+            await call('close', peer.id)
+            continue
+          }
+        }
+        const options = { allowHalfOpen: this.allowHalfOpen, highWaterMark: this.highWaterMark }
+        const socket = this.secure ? new TLSSocket(options) : new Socket(options)
         socket.server = this
-        socket.attach(peer)
+        attachSocket(socket, peer)
         this.#connections.add(socket)
         socket.once('close', () => {
           this.#connections.delete(socket)
@@ -248,13 +320,13 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
 
     async #handshake(socket) {
       try {
-        const policy = await this.prepareHandshake(socket)
+        const policy = await prepareHandshake(this, socket)
         if (socket.destroyed) return
         socket.peer.tls = await call('handshake', socket.peer.id, policy)
         socket.authorized = !!policy.requestCert && !!socket.peer.tls.certificate
         socket.servername = socket.peer.tls.servername ?? socket.servername ?? false
         socket.alpnProtocol = socket.peer.tls.alpnProtocol || false
-        this.checkServerContext(socket)
+        checkServerContext(this, socket)
       } catch (failure) {
         socket.destroy()
         this.emit('tlsClientError', failure, socket)
@@ -272,9 +344,9 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
 
     close(callback) {
       const listener = this.#listener
-      if (callback) {
+      if (typeof callback === 'function') {
         this.once('close', () => {
-          if (listener) callback()
+          if (listener) callback.call(this)
           else callback(error('ERR_SERVER_NOT_RUNNING', 'Server is not running.'))
         })
       }
@@ -290,16 +362,27 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       return this
     }
 
+    async [Symbol.asyncDispose]() {
+      // Android 的监听操作经端口异步完成，立即释放时也必须收回正在创建的句柄。
+      if (this.#binding && !this.#closing) await this.#binding
+      if (this.#listener) await disposeListener(this)
+    }
+
+    [rejection](failure, event, socket) {
+      if (event === 'connection') socket.destroy(failure)
+      else this.emit('error', failure)
+    }
+
     async #release(listener) {
       try {
         if (listener) await call('close', listener.id)
         else await Promise.resolve()
       } catch (failure) {
         this.emit('error', failure)
-        return
+      } finally {
+        this.#released = true
+        this.#drain()
       }
-      this.#released = true
-      this.#drain()
     }
 
     #drain() {
@@ -317,12 +400,27 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
     }
   })
 
+  enumerableMethods(net.Server, [
+    'listen', 'listening', 'address', 'getConnections', 'close', 'ref', 'unref', Symbol.asyncDispose, rejection,
+  ])
+
   const tls = serverApi(class Server extends net.Server {
+    // 监听器复用父类的连接循环。握手策略只经本会话的私有方法传递。
+    static {
+      prepareHandshake = (server, socket) => server.#prepareHandshake(socket)
+      checkServerContext = (server, socket) => server.#checkServerContext(socket)
+    }
     #contexts = new Map()
     #alpn
     #sni
+    [rejection](failure, event, socket) {
+      if (event === 'secureConnection') socket.destroy(failure)
+      else super[rejection](failure, event, socket)
+    }
+
     constructor(options, listener) {
       const [settings, handler] = serverOptions(options, listener)
+      if (Array.isArray(settings)) invalidArgumentType('options', 'of type object', settings)
       super(settings)
       if (settings.ALPNCallback && settings.ALPNProtocols) {
         throw error('ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS', 'Choose either ALPNCallback or ALPNProtocols', TypeError)
@@ -366,7 +464,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       const name = hostname.toLowerCase()
       return this.#contexts.get(name) ?? this.#contexts.get('*.' + name.split('.').slice(1).join('.'))
     }
-    async prepareHandshake(socket) {
+    async #prepareHandshake(socket) {
       const policy = { ...policies.get(this), requestCert: this.requestCert }
       const selection = tickets.get(this)
       policy.ticketSelector = selection.selector()
@@ -390,7 +488,7 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       applyIdentity(socket, policy)
       return policy
     }
-    checkServerContext(socket) {
+    #checkServerContext(socket) {
       if (!this.#contexts.size || !socket.servername) return
       const context = this.#find(socket.servername)
       if (!context) return
@@ -401,8 +499,6 @@ export function createServerTypes(call, Socket, TLSSocket, reservations = []) {
       }
     }
   })
-  for (const name of ['getTicketKeys', 'setTicketKeys']) {
-    Object.defineProperty(tls.Server.prototype, name, { enumerable: true })
-  }
+  enumerableMethods(tls.Server, ['getTicketKeys', 'setTicketKeys', 'setSecureContext', 'addContext', rejection])
   return { net: { ...net, BoundSocket }, tls }
 }

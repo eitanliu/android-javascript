@@ -52,7 +52,7 @@ tasks.matching { it.name.startsWith("configureCMake") || it.name.startsWith("bui
 }
 
 android {
-    namespace = "com.eitanliu.javascript"
+    namespace = "android.jsruntime"
     ndkVersion = libs.versions.androidNdk.get()
     externalNativeBuild {
         cmake {
@@ -95,22 +95,47 @@ dependencies {
 }
 
 abstract class NpmTestAssets : Exec() {
+    @get:Inject
+    abstract val fileSystem: FileSystemOperations
+
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
 
     @TaskAction
     override fun exec() {
+        // 仪器测试按目录枚举脚本，重建前先移除本任务生成的旧文件，避免已迁移的契约重复执行。
+        fileSystem.delete { delete(outputDirectory) }
         args("test/android-assets.mjs", outputDirectory.get().asFile)
         super.exec()
     }
 }
 
 val nodeExecutable = rootProject.extra["nodeExecutable"] as File
+val js = rootProject.layout.projectDirectory.dir("js")
+val installPiAi = rootProject.tasks.named("installPiAi")
 
 androidComponents.onVariants { variant ->
-    val assets = variant.androidTest?.sources?.assets ?: return@onVariants
-    val js = rootProject.layout.projectDirectory.dir("js")
     val variantName = variant.name.replaceFirstChar { it.uppercase() }
+    val bundle = tasks.register<BundleJavaScript>("bundle${variantName}JavaScript") {
+        dependsOn(":installJavaScript")
+        executable(nodeExecutable)
+        moduleName.set(project.name)
+        workingDir(js)
+        inputs.property("nodeVersion", libs.versions.nodejs)
+        inputs.files(js.file("package-lock.json"), js.file("build.mjs"))
+        inputs.dir(js.dir("src"))
+        inputs.dir(js.dir("licenses"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(bundle, BundleJavaScript::outputDirectory)
+
+    val androidTest = variant.androidTest ?: return@onVariants
+    androidTest.androidResources.ignoreAssetsPatterns.set(npmAssetExcludes)
+    val assets = androidTest.sources.assets ?: return@onVariants
+    assets.addGeneratedSourceDirectory(
+        piAiAssets(variantName, "test", nodeExecutable, installPiAi),
+        PiAiAssets::outputDirectory,
+    )
+
     val fixtures = tasks.register<NpmTestAssets>("prepare${variantName}NpmTestAssets") {
         dependsOn(":installJavaScript")
         executable(nodeExecutable)
@@ -133,6 +158,7 @@ androidComponents.onVariants { variant ->
             js.file("test/audit/http-stream.cjs"),
             js.file("test/audit/http-upload.cjs"),
             js.file("test/audit/fetch-failures.cjs"),
+            js.file("test/audit/fetch-diagnostics.cjs"),
             js.file("test/audit/fetch-encoding.cjs"),
             js.file("test/audit/dns-wire.cjs"),
             js.file("test/audit/tls-export.cjs"),
@@ -151,7 +177,6 @@ androidComponents.onVariants { variant ->
     assets.addGeneratedSourceDirectory(fixtures, NpmTestAssets::outputDirectory)
 }
 
-tasks.withType<Exec>().matching { it.name.startsWith("bundle") && it.name.endsWith("JavaScript") }.configureEach {
-    inputs.property("nodeVersion", libs.versions.nodejs)
-    inputs.dir(rootProject.layout.projectDirectory.dir("js/licenses"))
+tasks.named("check").configure {
+    dependsOn(":testJavaScript")
 }

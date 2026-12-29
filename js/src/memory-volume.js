@@ -1,17 +1,92 @@
 import path from 'path-browserify'
-import { Superblock } from '@jsonjoy.com/fs-core'
+import { EventEmitter } from '@jspm/core/nodelibs/events'
+import { Node, Superblock } from '@jsonjoy.com/fs-core'
 import { utf8Stream } from './utf8-stream'
-import { splitSeconds, statDates, StatFs, umask } from './file-metadata'
+import { splitSeconds, Stats, StatFs, umask, volumeStats } from './file-metadata'
 import { attachFileStreams } from './file-streams'
-import { directoryListing } from './volumes'
+import { chdirError, Dirent, directoryListing } from './volumes'
 import { installGlob } from './glob'
 import { pathModules } from './paths'
+import { bindWasiVolume } from './wasi-volume'
+import { installHandleState } from './file-handle-state'
 
-const volumeChanges = new WeakMap()
+const stores = new WeakMap()
+const volumes = new WeakMap()
+
+// 让卷内 open 使用自己的句柄适配器。卷的内部文件系统和 FileHandle 类型不属于 fs/promises 导出。
+function volumeHandles(fs, volume) {
+  const provider = fs.promises
+  const Backing = provider.FileHandle
+  const files = new WeakMap()
+  class FileHandle extends EventEmitter {
+    constructor(owner, fd) {
+      super()
+      files.set(this, new Backing(owner, fd))
+      initializeHandle(this, fd)
+    }
+    async [Symbol.asyncDispose]() {
+      await this.close()
+    }
+    truncate(length = 0) {
+      return files.get(this).truncate(length)
+    }
+    createReadStream(options = {}) {
+      return fs.createReadStream(null, { ...options, fd: this })
+    }
+    createWriteStream(options = {}) {
+      return fs.createWriteStream(null, { ...options, fd: this })
+    }
+  }
+  for (const name of ['read', 'readv', 'readFile', 'write', 'writev', 'stat', 'sync', 'datasync', 'chmod', 'chown', 'utimes']) {
+    Object.defineProperty(FileHandle.prototype, name, {
+      configurable: true, writable: true,
+      value(...args) {
+        return files.get(this)[name](...args)
+      },
+    })
+  }
+  provider.FileHandle = FileHandle
+  const api = { ...provider }
+  delete api.fs
+  delete api.FileHandle
+  Object.defineProperty(fs, 'promises', { get: () => api })
+  const readByPath = api.readFile
+  api.readFile = async (file, options) => readByPath(file, options)
+  attachFileStreams(fs, FileHandle, fd => new FileHandle(volume, fd))
+  const initializeHandle = installHandleState(FileHandle, fd => new Promise((resolve, reject) => {
+    volume.close(fd, error => error ? reject(error) : resolve())
+  }))
+}
 
 // 与卷同生命周期，模块加载器由底层事件获知文件、链接和目录的变化。
 export function onVolumeChange(fs, listener) {
-  volumeChanges.get(fs).listen(listener)
+  stores.get(fs).changes.listen(listener)
+}
+
+export function memoryTree(fs) {
+  return stores.get(fs)
+}
+
+// 套接字跟随卷内的节点，重命名或硬链接不会改变监听者，删除后复用同一编号也不会接错。
+export function socketNode(fs, file, create = false) {
+  if (create) {
+    const volume = volumes.get(fs)
+    if (volume.mounted?.(file)) volume.mkdirSync(path.dirname(file), { recursive: true })
+    volume.writeFileSync(file, '', { flag: 'wx', mode: 0o777 })
+  }
+  const node = stores.get(fs).getResolvedLinkOrThrow(file, create ? 'listen' : 'connect').getNode()
+  if (create) node.mode = 0o140000 | node.perm
+  return node
+}
+
+// 磁盘目录里的会话套接字没有可保存的文件内容，关闭时也不能删除磁盘上的同名普通文件。
+export function isVolumeSocket(fs, file) {
+  const node = stores.get(fs).getResolvedLink(file)?.getNode()
+  return node && (node.mode & 0o170000) === 0o140000
+}
+
+export function removeSocket(fs, file) {
+  volumes.get(fs).unlinkSync(file)
 }
 
 // 内存卷使用 Date 存储时间。只给本次设置的日期对象保留精度，后续写入替换日期时自动失效。
@@ -45,17 +120,17 @@ function preciseTimes(fs, store) {
       } else stat[name + 'Ms'] = seconds * 1000 + nanos / 1e6
       delete stat[name]
     }
-    return stat
+    return volumeStats(stat, bigint)
   }
 }
 
-// 保留内存卷自己的目录遍历和并发检查。额外读取的子目录在原目录读完后依次交付。
+// 内存卷与宿主目录共用公开目录项和递归遍历顺序。
 function directoryEntries(fs) {
   const list = fs.readdirSync
   function readdir(file, options, promise = false) {
     if (!options?.withFileTypes && !options?.recursive) return list(file, options)
     const base = file instanceof URL ? pathModules.url.fileURLToPath(file) : Buffer.isBuffer(file) ? file.toString() : file
-    const walk = directoryListing(base, options, promise)
+    const walk = directoryListing(base, options, promise, file)
     let step = walk.next()
     while (!step.done) step = walk.next(list(step.value, { withFileTypes: true }))
     return step.value
@@ -70,63 +145,57 @@ function directoryEntries(fs) {
     if (typeof callback !== 'function') throw Object.assign(new TypeError('Missing callback'), { code: 'ERR_INVALID_ARG_TYPE' })
     Promise.resolve().then(() => readdir(file, options)).then(entries => callback(null, entries), callback)
   }
-  const queues = new WeakMap()
-  const { read, readSync } = fs.Dir.prototype
-  const modes = [0, 0o100000, 0o040000, 0o120000, 0o010000, 0o140000, 0o020000, 0o060000]
-  function queue(dir) {
-    if (!queues.has(dir)) queues.set(dir, [])
-    return queues.get(dir)
-  }
-  function next(dir, value) {
-    return value ?? queues.get(dir)?.shift() ?? null
-  }
-  Object.assign(fs.Dir.prototype, {
-    processReadResult(folder, items) {
-      const entries = queue(this)
-      for (let i = 0; i < items.length; i += 2) {
-        const name = items[i]
-        const mode = modes[items[i + 1]] || fs.lstatSync(path.join(String(folder), String(name))).mode
-        entries.push(Object.assign(new fs.Dirent(), { name, mode, parentPath: folder, path: folder }))
-      }
-    },
-    readSyncRecursive(entry) {
-      const folder = path.join(String(entry.parentPath), String(entry.name))
-      const entries = queue(this)
-      for (const item of fs.readdirSync(folder, { withFileTypes: true })) entries.push(item)
-    },
-    readSync() {
-      return next(this, readSync.call(this))
-    },
-    read(callback) {
-      if (arguments.length === 0) return read.call(this).then(value => next(this, value))
-      if (typeof callback !== 'function') return read.call(this, callback)
-      return read.call(this, (error, value) => error ? callback(error) : callback(null, next(this, value)))
-    },
-  })
+  fs.Dirent = Dirent
 }
 
-export function memoryVolume(heapBytes = 0) {
+export function memoryVolume(heapBytes = 0, owner, request) {
   const { Volume, createFsFromVolume } = require('memfs')
   let cwd = '/'
   process.cwd = () => cwd
-  class MemoryStore extends Superblock {
-    createNode(mode) {
-      return super.createNode(mode & ~(umask() & 0o777))
+  request.commandDirectory = value => { cwd = value }
+  // 默认卷独立于宿主。显式选择应用身份时，目录遍历和节点自身的权限检查使用同一组有效 ID。
+  const ids = owner && { getuid: () => owner.euid, getgid: () => owner.egid }
+  const checks = {}
+  if (owner) {
+    for (const name of ['canRead', 'canWrite', 'canExecute']) {
+      checks[name] = function (uid = owner.euid, gid = owner.egid) {
+        return Node.prototype[name].call(this, uid, gid)
+      }
     }
   }
-  // 内存卷使用独立的文件身份，不能继承宿主应用获准查询的用户或组。
+  class MemoryStore extends Superblock {
+    createNode(mode) {
+      const node = super.createNode(mode & ~(umask() & 0o777))
+      return owner ? Object.assign(node, checks) : node
+    }
+  }
   const store = new MemoryStore({ process: {
+    ...ids,
     cwd: () => cwd, env: process.env, platform: process.platform, emitWarning: process.emitWarning.bind(process),
   } })
+  // 在真正执行 mkdir 的同一轮查找首个缺失父目录，避免并发创建时提前计算回调结果。
+  const mkdirp = store.mkdirp
+  store.mkdirp = (filename, mode) => {
+    let first = filename
+    let parent = path.dirname(first)
+    while (parent !== first && !store.getResolvedLink(parent)) {
+      first = parent
+      parent = path.dirname(first)
+    }
+    if (mkdirp(filename, mode) !== undefined) return first
+  }
   const volume = new Volume(store)
+  volume.mounted = request.volume
+  bindWasiVolume(store)
   const fs = createFsFromVolume(volume)
-  volumeChanges.set(fs, store.changes)
-  const { FileHandle } = fs.promises
-  attachFileStreams(fs, FileHandle, fd => new FileHandle(volume, fd))
-  volume.ReadStream = fs.ReadStream
-  volume.WriteStream = fs.WriteStream
-  statDates(fs.Stats)
+  stores.set(fs, store)
+  volumes.set(fs, volume)
+  volumeHandles(fs, volume)
+  for (const key of ['ReadStream', 'WriteStream']) {
+    Object.defineProperty(volume, key, { configurable: true, get: () => fs[key] })
+  }
   preciseTimes(fs, store)
+  fs.Stats = Stats
   directoryEntries(fs)
   installGlob(fs, true)
   store.fromNestedJSON({
@@ -136,11 +205,15 @@ export function memoryVolume(heapBytes = 0) {
     '/tmp': {},
   })
   process.chdir = folder => {
-    const next = path.resolve(cwd, folder)
-    if (!fs.statSync(next).isDirectory()) {
-      throw Object.assign(new Error('ENOTDIR: ' + folder), { code: 'ENOTDIR', path: cwd, dest: folder })
+    // 保留空路径交给 statSync 拒绝，不能被 resolve 解释成当前目录。
+    const next = folder === '' ? '' : path.resolve(cwd, folder)
+    try {
+      if (!fs.statSync(next).isDirectory()) throw Object.assign(new Error('Not a directory'), { code: 'ENOTDIR' })
+      cwd = fs.realpathSync(next)
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+      throw chdirError(error, cwd, folder)
     }
-    cwd = fs.realpathSync(next)
   }
   // 统计独立 inode，硬链接不重复计数。系统自动选择堆大小时，无法查询未分配空间。
   fs.statfsSync = (file, options = {}) => {
@@ -155,7 +228,7 @@ export function memoryVolume(heapBytes = 0) {
       type: 0x858458f6, bsize, frsize: bsize, blocks, bfree, bavail: bfree, files, ffree: files - nodes.length,
     }, options.bigint)
   }
-  fs.promises.statfs = async (file, options) => fs.statfsSync(file, options)
+  fs.promises.statfs = async (file, options = undefined) => fs.statfsSync(file, options)
   fs.statfs = (file, options, callback) => {
     if (typeof options === 'function') {
       callback = options

@@ -1,0 +1,237 @@
+package com.eitanliu.javascript.sample.pi.update
+
+import android.app.Application
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.eitanliu.javascript.sample.R
+import com.eitanliu.javascript.sample.component.SampleDialog
+import com.eitanliu.javascript.sample.theme.SampleTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import java.io.File
+
+data class PiChoice(val version: String, val installed: PiRelease? = null)
+
+data class PiVersionsState(
+    val current: PiRelease? = null,
+    val selected: PiChoice? = null,
+    val choices: List<PiChoice> = emptyList(),
+    val latest: String? = null,
+    val progress: PiProgress? = null,
+    val checking: Boolean = false,
+    val error: String? = null,
+)
+
+private val PiStep.title get() = when (this) {
+    PiStep.Resolve -> R.string.pi_version_resolve
+    PiStep.Download -> R.string.pi_version_download
+    PiStep.Compiler -> R.string.pi_version_compiler
+    PiStep.Sdk -> R.string.pi_version_sdk
+    PiStep.Server -> R.string.pi_version_server
+    PiStep.Plugins -> R.string.pi_version_plugins
+    PiStep.Web -> R.string.pi_version_web
+    PiStep.Verify -> R.string.pi_version_verify
+}
+
+/** 任务由页面的 ViewModel 持有，旋转保留进度，取消只清理未交付的安装目录。 */
+class PiVersionsViewModel(private val app: Application) : AndroidViewModel(app) {
+    private val versions = PiVersions(app)
+    private var task: Job? = null
+    var visible by mutableStateOf(false)
+        private set
+    var revision by mutableStateOf(0)
+        private set
+    var state by mutableStateOf(PiVersionsState())
+        private set
+
+    fun open() {
+        visible = true
+        refresh()
+    }
+
+    fun refresh() {
+        if (task?.isActive == true) return
+        task = viewModelScope.launch {
+            state = state.copy(checking = true, error = null)
+            try {
+                val current = versions.current()
+                val bundled = versions.bundled()
+                val local = versions.local().associateBy { it.version }
+                val first = PiChoice(bundled.version, bundled)
+                val choices = listOf(first) + local.map { PiChoice(it.key, it.value) }
+                state = PiVersionsState(current, PiChoice(current.version, current), choices, checking = true)
+                val available = versions.published()
+                val catalog = (available + local.keys).distinct().map { PiChoice(it, local[it]) }
+                state = state.copy(choices = listOf(first) + catalog, latest = available.firstOrNull())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                state = state.copy(error = app.getString(R.string.pi_version_network_error))
+            } finally {
+                state = state.copy(checking = false)
+            }
+        }
+    }
+
+    fun choose(choice: PiChoice) {
+        if (state.progress == null) state = state.copy(selected = choice, error = null)
+    }
+
+    fun apply() {
+        val choice = state.selected ?: return
+        if (state.progress != null || choice.installed == state.current) return
+        task?.cancel()
+        task = viewModelScope.launch {
+            state = state.copy(progress = PiProgress(PiStep.Resolve), error = null)
+            try {
+                val release = choice.installed ?: versions.install(choice.version) { value ->
+                    launch { state = state.copy(progress = value) }
+                }
+                versions.select(release)
+                state = state.copy(current = release)
+                revision++
+                Toast.makeText(app, app.getString(R.string.pi_version_ready, release.version), Toast.LENGTH_SHORT).show()
+                visible = false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                val step = state.progress?.step ?: PiStep.Resolve
+                state = state.copy(error = app.getString(R.string.pi_version_failure, app.getString(step.title)))
+            } finally {
+                state = state.copy(progress = null)
+            }
+        }
+    }
+
+    fun dismiss() {
+        task?.cancel()
+        visible = false
+    }
+}
+
+@Composable
+fun PiVersionsDialog(
+    state: PiVersionsState,
+    onChoose: (PiChoice) -> Unit,
+    onRefresh: () -> Unit,
+    onApply: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val type = MaterialTheme.typography
+    val colors = MaterialTheme.colorScheme
+    val installing = state.progress != null
+    SampleDialog(
+        onDismissRequest = { if (!installing) onDismiss() },
+        title = { Text(stringResource(R.string.pi_versions)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.pi_versions_hint), style = type.bodyMedium)
+                Column(Modifier.selectableGroup().padding(vertical = 8.dp)) {
+                    state.choices.forEach { choice ->
+                        val selected = state.selected == choice
+                        val title = when {
+                            choice.installed == null -> R.string.pi_version_npm
+                            choice.installed.directory == null -> R.string.pi_version_bundled
+                            else -> R.string.pi_version_installed
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().selectable(
+                                selected = selected, enabled = !installing, role = Role.RadioButton,
+                                onClick = { onChoose(choice) },
+                            ).padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            RadioButton(selected, onClick = null, enabled = !installing)
+                            Column(Modifier.weight(1f)) {
+                                Text(choice.version, style = type.titleMedium)
+                                Text(stringResource(title), style = type.bodySmall, color = colors.onSurfaceVariant)
+                            }
+                            if (choice.installed != null && choice.installed == state.current) {
+                                Text(stringResource(R.string.pi_version_current), style = type.labelLarge, color = colors.primary)
+                            } else if (choice.version == state.latest && (choice.installed == null || choice.installed.directory != null)) {
+                                Text(stringResource(R.string.pi_version_latest), style = type.labelLarge, color = colors.primary)
+                            }
+                        }
+                    }
+                }
+                val progress = state.progress
+                if (progress != null) {
+                    val step = stringResource(progress.step.title)
+                    if (progress.total > 0) {
+                        Text(stringResource(R.string.pi_version_progress, step, progress.completed, progress.total))
+                        LinearProgressIndicator(
+                            progress = { progress.completed.toFloat() / progress.total },
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        )
+                    } else {
+                        Text(step)
+                        LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                    }
+                } else if (state.checking) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                } else {
+                    if (state.selected?.installed == null && state.error == null) {
+                        Text(stringResource(R.string.pi_version_install_note), style = type.bodySmall)
+                    }
+                    state.error?.let { Text(it, color = colors.error, style = type.bodySmall) }
+                    TextButton(onClick = onRefresh) { Text(stringResource(R.string.pi_version_refresh)) }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.pi_cancel)) }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !installing && state.selected != null && state.selected.installed != state.current,
+                onClick = onApply,
+            ) {
+                val action = if (state.selected?.installed == null) R.string.pi_version_install else R.string.pi_version_select
+                Text(stringResource(action))
+            }
+        },
+    )
+}
+
+@Preview
+@Composable
+private fun PiVersionsPreview() {
+    SampleTheme {
+        val active = PiRelease("1.11.0", File("versions/1.11.0"))
+        val latest = PiChoice("1.12.0")
+        val state = PiVersionsState(
+            current = active,
+            selected = latest,
+            choices = listOf(PiChoice("1.11.0", PiRelease("1.11.0")), latest, PiChoice(active.version, active)),
+            latest = latest.version,
+        )
+        PiVersionsDialog(state, {}, {}, {}, {})
+    }
+}

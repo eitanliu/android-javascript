@@ -193,6 +193,13 @@ Java_android_jsruntime_platform_RuntimePlatform_nativePathFlags(JNIEnv *env, job
     return O_PATH | O_NOFOLLOW | O_CLOEXEC;
 }
 
+JNIEXPORT jint JNICALL
+Java_android_jsruntime_platform_RuntimePlatform_nativeDirectoryFlag(JNIEnv *env, jobject self) {
+    (void) env;
+    (void) self;
+    return O_DIRECTORY;
+}
+
 JNIEXPORT void JNICALL
 Java_android_jsruntime_platform_RuntimePlatform_nativeReset(JNIEnv *env, jobject self, jint fd) {
     (void) self;

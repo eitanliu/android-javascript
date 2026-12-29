@@ -38,7 +38,8 @@ export function options(value = {}, defaults = {}) {
   if (!value || typeof value !== 'object') invalid('options', 'an object')
   const result = { ...defaults }
   for (const key of Object.keys(defaults)) {
-    if (value[key] !== undefined) result[key] = flag(value[key], 'options.' + key)
+    const setting = value[key]
+    if (setting !== undefined) result[key] = flag(setting, 'options.' + key)
   }
   return result
 }
@@ -54,10 +55,11 @@ export const databaseFlags = {
 
 export function connectionOptions(input = {}) {
   const result = options(input, databaseFlags)
-  result.timeout = input.timeout === undefined ? 0 : input.timeout
+  const { timeout = 0, limits = {} } = input
+  result.timeout = timeout
   if (!Number.isInteger(result.timeout)) invalid('options.timeout', 'an integer')
-  if (input.limits !== undefined && (!input.limits || typeof input.limits !== 'object')) invalid('options.limits', 'an object')
-  result.limits = { ...input.limits }
+  if (!limits || typeof limits !== 'object') invalid('options.limits', 'an object')
+  result.limits = { ...limits }
   return result
 }
 

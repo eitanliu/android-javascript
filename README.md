@@ -1,187 +1,73 @@
 # Android JavaScript
 
-基于 Android 系统 WebView 提供程序的 Kotlin JavaScript 运行库。无页面脚本使用 `:runtime`，需要 DOM 的脚本使用 `:webview`，`:app` 提供可运行示例。
+[![JitPack](https://jitpack.io/v/eitanliu/android-javascript.svg)](https://jitpack.io/#eitanliu/android-javascript)
 
-[实施计划](docs/plans/ROADMAP.md) · [工程结构](docs/ARCHITECTURE.md) · [Gecko WebView 与内核切换](docs/GECKO.md) · [Node.js 模块兼容清单](docs/NODE_MODULES.md) · [剩余接口复核](docs/NODE_FOLLOWUP.md) · [测试规范](docs/TESTING.md)
+Android JavaScript 为 Android 应用提供**轻量级的 Node.js 兼容环境**。你可以在独立沙箱中运行 CommonJS 和 ES 模块，使用 `Buffer`、`fs`、`stream`、`http` 等常用 Node.js API，复用纯 JavaScript 编写的 npm 包。
 
-构建使用 Gradle 9.9.4、AGP 9.5.3、Kotlin 2.5.0、Android SDK 37.1、NDK 30.0.16248370 和 CMake 4.4.5。Gradle 守护进程按工程配置使用 JDK 25，Android 编译目标为 Java 17。在 Android Studio 直接运行 `app`，或在根目录执行 `./gradlew :app:assembleDebug`。首次构建时 Gradle 自动下载 Node.js 24.24.0 和配套 npm，缓存到项目的 `.gradle/nodejs/`，并按锁文件安装 JavaScript 依赖。接口对照使用相同版本的 Node.js。
+为了减小 APK 体积，运行库直接复用系统 WebView 的 JavaScript 引擎和页面渲染能力，无需随应用打包 Node.js 运行时或另一套 Chromium 内核。文件访问、网络连接和 TLS 握手使用 Android 系统接口。
 
-## 接入
+你可以用 Kotlin 协程执行脚本、等待 Promise 结果，向脚本提供 Kotlin 函数，并按会话授权访问指定目录和网络地址。需要操作 DOM 时，可以使用 `webview` 模块加载本地 HTML 或网页。
 
-在 Android 工程中按需依赖 `implementation(project(":runtime"))` 或 `implementation(project(":webview"))`。示例位于 [Examples.kt](app/src/main/java/com/eitanliu/javascript/sample/Examples.kt)。单独拷贝 AAR 需另行提供其 Gradle 依赖，库不内嵌 V8、Node 或 Chromium。
+[Kotlin 接入指南](docs/USAGE.md) · [示例应用](app/README.md) · [Node.js 模块与限制](docs/NODE_MODULES.md) · [双端验证结果](docs/NODE_OFFICIAL.md)
 
-### Gecko WebView
+## 选择模块
 
-Android 11 起可选用独立的 `:provider` APK。构建该模块还需要 Android SDK 37.2。执行 `./gradlew :provider:assembleDebug :app:assembleDebug`，在同一设备上安装两个 Debug APK，在示例顶部选择「内核」。
+三个模块通过 JitPack 分别发布 Release AAR，可独立接入，最低支持 Android 8.0（API 26）。
 
-- 仅 DOM 使用 Gecko。新页面通过 `GeckoProvider(GeckoProvider.DEBUG).create(context)` 创建，不更换进程工厂，沙箱和 Node.js 继续使用系统服务。
-- 整个应用使用 Gecko。保存选择并冷启动主进程，原生 `WebView(context)` 走 Gecko。该方式依赖非 SDK 接口，适合在受控设备验证。
-- 系统切换。需要设备预先认可提供程序的包和签名，普通设备安装 APK 不会自动增加系统候选。
+| 模块 | 适用场景 | 入口与运行条件 |
+| --- | --- | --- |
+| `runtime` | 无需创建页面，直接运行脚本和 npm 项目 | `JavaScriptRuntime` 通过 AndroidX JavaScriptEngine 连接系统沙箱 |
+| `webview` | 加载本地 HTML 或网址，读取 DOM、触发页面事件 | `WebPage` 使用 AndroidX WebKit，可将页面挂到界面 |
+| `gecko` | 为应用选择 WebView 渠道，或为单个页面使用 Gecko | Android 9 起可选官方渠道。使用 Gecko 需要 Android 11 及独立的[提供程序 APK](docs/GECKO.md) |
 
-Gecko 提供页面与 DOM，不实现 AndroidX JavaScriptEngine 的独立沙箱。签名校验、正式包、接入代码、数据隔离、系统切换与还原见 [接入说明](docs/GECKO.md)。
+## 快速接入
 
-### 系统沙箱
-
-在协程中使用，进程内共享一个连接，为不同脚本创建独立会话。最低 API 26，还要求系统 WebView 提供 Promise、可终止 isolate、超出 Binder 单次传输限制的脚本求值和消息端口。可用 `JavaScriptRuntime.inspect(context)` 查看提供程序及基础支持情况，完整特性在连接和创建会话时检查。
+在宿主工程的 `settings.gradle.kts` 中添加 JitPack 仓库。
 
 ```kotlin
-val options = SessionOptions(
-    functions = mapOf("echo" to { args -> args.first() }),
-    onConsole = { message -> println(message) },
-)
-JavaScriptRuntime.connect(context).use { runtime ->
-    runtime.openSession(options).use { session ->
-        val value = session.evaluate("6 * 7")
-        val result = session.execute(
-            """
-            await require('node:timers/promises').setTimeout(10)
-            host.echo({ answer: 42 })
-            """.trimIndent(),
-        )
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven { url = uri("https://jitpack.io") }
     }
 }
 ```
 
-示例默认用 `execute`，支持顶层 `await`，省略 `return` 时返回最后一条表达式语句的值。末尾是声明或控制语句时不会推测内部结果，仍可显式返回。对象字面量作为独立表达式时请加括号。`evaluate` 按普通脚本读取完成值。两者都等待返回的 Promise。字符串原样返回，对象按 JSON 返回，其他基本值转为文本。没有返回值时结果是 `"undefined"`。脚本应显式等待需要完成的异步任务，关闭不会等待后台定时器。
-
-默认不设求值时限，堆大小由系统引擎选择。需要时可通过 `SessionOptions` 的 `timeoutMillis` 和 `heapBytes` 分别指定，显式设置堆大小需要提供程序支持。语法错误和 Promise 拒绝以异常返回。超时或主动取消当前求值会关闭该会话。宿主函数接收 JsonArray，返回 JsonElement，需配合协程取消。
-
-### Node.js 与 npm
-
-在开发机安装项目依赖后，将所需的纯 JavaScript 项目放入应用私有目录。只导入明确要交给脚本的代码与 JSON，目录中的配置文件也可能被脚本读取。
+在应用模块的 `build.gradle.kts` 中按需添加依赖。下面以 `runtime` 为例，也可以将模块名替换为 `webview` 或 `gecko`。`main-SNAPSHOT` 跟随主分支，可用 Git 标签或提交短哈希固定版本。
 
 ```kotlin
-val options = SessionOptions(
-    modules = NodeProject.load(projectDir),
-    fileAccess = FileAccess(dataDir, writable = false),
-    networkAccess = NetworkAccess(setOf("https://api.example.org")),
-)
-runtime.openSession(options).use { session ->
-    val result = session.runModule()
+dependencies {
+    implementation("com.github.eitanliu.android-javascript:runtime:main-SNAPSHOT")
 }
 ```
 
-根入口按 package.json 的 main 或 index.js 解析，也可指定 `session.runModule("./app.mjs")`。支持 CommonJS、ES 模块、作用域包、子路径、条件 exports、包内 imports 和简单星号映射。没有顶层 await 的静态 ES 模块依赖树可用 require 加载，支持 `module-sync` 条件。存在顶层等待时请使用 `await import(...)`。ESM 加载 JSON 需声明 `with { type: 'json' }`，CommonJS 仍可直接使用 require。
-
-默认 `process.release.name` 为 `android-javascript`，`process.version` 为空。依赖 Node.js 发行信息的 npm 包可用 `runtime.openSession(options.copy(useNodeReleaseMetadata = true))` 单独开启兼容模式。版本、LTS 代号和源码、头文件地址来自构建运行库时的 Node.js，仅用于兼容判断。设备平台、系统引擎与原生扩展支持保持不变。详见[发行信息](docs/NODE_MODULES.md)。
-
-项目导入读取 js、cjs、mjs、json 和 map 文件，默认不限制文件数量和总字节数。将 `NodeProject.load` 的结果直接交给会话时，项目内的 npm 工作区链接和文件别名按真实路径加载，共用模块缓存。复制成普通 Map 会丢失链接信息。项目外、失效和循环链接不会导入。大型项目、复杂 ESM 循环与 TypeScript 可先在开发机运行以下命令，将产物作为 CommonJS 模块导入。
-
-```sh
-node js/bundle.mjs /path/to/project/src/main.ts /path/to/output/main.cjs
-```
-
-运行期文件与网络均默认关闭。文件绝对路径以授权的私有目录为根，不能越过该目录。文件读写和 HTTP 正文不设固定字节配额。文件流、`fetch`、`node:http` 和 `node:https` 支持分段读写。网络按协议、主机、端口匹配，不自动跟随重定向。脚本联网需要应用具有 INTERNET 权限、宿主显式授予 NetworkAccess，并遵守 Android 网络安全策略。
-
-使用 `FileAccess` 时，可识别的同步调用会在脚本执行前自动转换。下例每次读取宿主授权目录中的真实文件，脚本可直接使用返回值或捕获读取错误。
+在协程中调用下面的函数，无需安装 npm 包或申请网络权限。脚本使用内置定时器等待 10 毫秒，得到数值 `42`，Kotlin 端收到字符串 `"42"`。
 
 ```kotlin
-runtime.openSession(SessionOptions(fileAccess = FileAccess(dataDir))).use { session ->
-    val text = session.execute(
-        """
-        const fs = require('node:fs')
-        fs.readFileSync('settings.json', 'utf8')
-        """.trimIndent(),
-    )
-}
+import android.content.Context
+import android.jsruntime.JavaScriptRuntime
+
+suspend fun runScript(context: Context): String =
+    JavaScriptRuntime.connect(context).use { runtime ->
+        runtime.openSession().use { session ->
+            session.execute("await require('node:timers/promises').setTimeout(10, 42)")
+        }
+    }
 ```
 
-消息端口等待期间，其他事件仍可执行。动态生成的代码、无法追踪的别名和要求即时返回的同步回调可能无法转换，详见[同步调用条件与逐项限制](docs/NODE_API_144.md)。要在会话内直接同步读写，可使用 `SessionOptions(modules = NodeProject.load(projectDir), memoryFileSystem = true)`。虚拟目录由项目内容初始化，写入只保留在当前会话，不能与宿主目录授权并用。
+`execute` 支持顶层 `await`，省略 `return` 时取最后一条表达式语句的值。同一进程同时只能打开一个连接。并行执行多个脚本时，复用连接并分别调用 `openSession()`。每个会话拥有独立的全局对象和模块缓存。
 
-进程相关权限默认关闭。通过 `ProcessAccess(identity = true)` 读取宿主应用自身的用户、组和补充组，或用 `ProcessAccess(resources = true)` 读取应用进程、主线程和 Java 堆统计。
+## 运行条件与兼容性
 
-仅向可信脚本单独授予变更权限，例如 `SessionOptions(processAccess = ProcessAccess(changePriority = true))`。changePriority 可修改应用主线程的 nice 值，changeIdentity 允许请求修改应用自身的用户或组。实际变更受 Android 权限约束，可能影响同一应用的其他会话，关闭后不会自动还原。普通应用不能借此获得额外系统权限。详见[逐项行为和数据来源](docs/NODE_API_144.md)。
+- **设备支持**　用 `JavaScriptRuntime.inspect(context)` 初步检查系统沙箱，连接和创建会话时还会检查所需特性。沙箱没有 DOM，Gecko 也不提供系统沙箱服务。
+- **宿主授权**　沙箱默认不能访问宿主目录、联网或启动系统命令。通过 `SessionOptions` 按需开放。网页遵循应用的网络配置，不继承沙箱授权。
+- **npm 兼容性**　可加载带有 `node_modules` 的纯 JavaScript 项目，不支持加载 `.node` 原生扩展。项目以 Node.js 24 的实际行为为准，逐项对照 Android 系统引擎。同步磁盘操作、Worker 共享内存和系统 TLS 等仍有差异。
 
-使用 `execute` 可直接导入模块。以下示例要求项目已装入相应 npm 包。
+## 运行示例
 
-```js
-import { add } from 'lodash-es'
-const { default: ms } = await import('ms')
-add(ms('1s'), 20)
-```
+在 Android Studio 中运行 `app`，或在仓库根目录执行 `./gradlew :app:assembleDebug` 构建 APK。安装后打开「沙箱」，点击「运行」即可离线试用。
 
-DNS 和出站套接字通过 `SessionOptions.socketAccess` 单独授权。域名查询与连接权限独立，授权 HTTP 来源不会允许任意套接字连接。
+源码构建使用 JDK 25、Android SDK 37.1、NDK 30.0.16248370 和 CMake 4.4.5，Android 编译目标为 Java 17。首次构建时 Gradle 自动下载 Node.js 和 npm，按锁文件安装依赖。具体版本见[版本目录](gradle/libs.versions.toml)和 [Gradle Wrapper](gradle/wrapper/gradle-wrapper.properties)。
 
-```kotlin
-val sockets = SocketAccess(
-    endpoints = setOf(SocketEndpoint("api.example.org", 443, Transport.TLS)),
-    lookups = setOf("api.example.org"),
-)
-```
-
-### Node.js 网络与流
-
-在宿主创建会话时传入 `SessionOptions(networkAccess = NetworkAccess(setOf("https://example.com")))`，即可用标准模块处理该来源的响应。用 `session.execute` 运行下列脚本。
-
-```js
-const { Readable } = require('node:stream')
-const { text } = require('node:stream/consumers')
-const response = await fetch('https://example.com/')
-await text(Readable.fromWeb(response.body))
-```
-
-[独立网络用例](app/src/androidTest/assets/node-client.cjs)可以在原生 Node.js 和系统引擎中直接运行。它在同一来源对照 `http.get()` 或 `https.get()` 与 `fetch()`，不需要第三方 npm 包。流式读写、错误与证书策略见[兼容清单](docs/NODE_MODULES.md)。
-
-### Pi AI 示例
-
-选择「Pi AI → 在线对话 → 配置连接」，填写 Base URL、API Key 和模型。可从服务获取模型列表，也可手动输入。应用配置后发送消息，或点击「工具示例」再发送，查看工具调用、结果回传和模型回复。连接信息只保存在内存中。原有「运行」仍执行无需密钥的离线示例。
-
-在「Pi AI」的示例菜单选择「Pi Durable」提交消息并读取助手记录，选择「挂起与恢复」或「SQLite 恢复」在新会话中接续工具任务，选择「Code Mode」在默认 Worker 的内置 QuickJS 沙箱中执行可编辑代码。进入「Durable 对话」可用同一份连接配置测试真实模型、流式回复和嵌套工具。原生 Node.js 与 Android 双向恢复及复测命令见 [Pi Durable 接入说明](docs/PI_AI.md)。
-
-`sqlite-native` 在 Android 宿主直接打开 SQLite 文件。首次构建需联网运行 `./gradlew :runtime:prepareSqlite` 获取和校验[官方 SQLite 源码](https://www.sqlite.org/download.html)，之后可复用 Gradle 缓存。主分支和 `sqlite-wasm` 使用官方 SQLite WASM。选型、共享内存和同步调用限制见 [Worker 与 SQLite 双端对照](docs/WORKER_SQLITE.md)。
-
-调试版可以使用[设置脚本](scripts/save_ai_config.py)读取本项目的 `local.properties`。执行 `python3 scripts/save_ai_config.py --list-models` 查询模型，设备选择、导入和验证见[配置说明](docs/AI本地代理配置.md)。
-
-执行 `./gradlew testPiAi` 可重跑原生 Node.js 与隔离环境对照。示例使用 [Pi AI](https://docs.earendil.com/pi/latest/ai) 原始 npm 模块。开发机配置导入、直接调用和真实服务验证见[运行说明](docs/PI_AI.md)。
-
-### 回环服务
-
-创建服务对象不会自动监听。宿主通过 `SocketAccess.listeners` 授权允许绑定的本机 IP 和端口，出站与域名查询权限不包含监听权限。下面的示例只允许系统在 `127.0.0.1` 分配临时端口，脚本通过 `address()` 取得实际端口。
-
-```kotlin
-val options = SessionOptions(
-    socketAccess = SocketAccess(listeners = setOf(ListenEndpoint(port = 0))),
-)
-runtime.openSession(options).use { session ->
-    val port = session.execute(
-        """
-        const server = globalThis.server = require('node:http').createServer((req, res) => {
-          res.end('hello')
-        })
-        await new Promise((resolve, reject) => {
-          server.once('error', reject)
-          server.listen(0, '127.0.0.1', resolve)
-        })
-        server.address().port
-        """.trimIndent(),
-    ).toInt()
-    // 在会话存活期间使用 port 访问服务。
-    session.execute("await new Promise(resolve => server.close(resolve))")
-}
-```
-
-接入应用需要 INTERNET 权限。端口 0 不授权任意固定端口。为 `ListenEndpoint` 传入带服务端证书的 `tlsContext` 后，该项只允许 TLS 或 HTTPS。宿主密钥留在宿主，脚本也可为已授权的连接提供自有证书和密钥。回环地址仍可能被同一设备上的其他应用访问，授权通配地址还可能允许其他设备接入，涉及私有数据的服务应验证客户端身份。
-
-需要让脚本切换和恢复 TLS 或 HTTPS 服务端会话时，可传入 `ListenEndpoint(port = 0, tlsContextFactory = { createServerContext() })`，由宿主的 `createServerContext()` 每次创建具有相同证书和信任策略的新 SSLContext。也可由脚本提供证书与私钥。`getTicketKeys()` 返回的 48 字节 Buffer 只在当前脚本会话内标识系统上下文，`setTicketKeys()` 只影响后续握手。系统票据密钥不会交给脚本。详见[监听与连接](docs/NODE_MODULES.md)。
-
-### WebView 页面
-
-```kotlin
-WebPage.open(
-    context,
-    html = "<button id='count'>41</button>",
-    documentStart = "window.step = 1",
-).use { page ->
-    val result = page.execute(
-        """
-        const button = document.querySelector('#count')
-        button.textContent = Number(button.textContent) + window.step
-        button.textContent
-        """.trimIndent(),
-    )
-}
-```
-
-页面使用独立的随机 HTTPS 来源，默认阻止外部资源、导航、文件和内容访问。需要显示时将 `page.view` 挂到界面，持有页面直至移除并调用 `close()`。页面和脚本应由宿主信任，不能把 WebView 当作可强制终止的计算沙箱。
-
-[兼容范围](docs/COMPATIBILITY.md) · [验证记录](docs/TESTING.md)
+[工程结构](docs/ARCHITECTURE.md) · [阶段计划](docs/plans/ROADMAP.md) · [测试规范](docs/TESTING.md) · [常见问题](docs/PITFALLS.md)

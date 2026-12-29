@@ -1,365 +1,258 @@
-import path from 'path-browserify'
 import { alternateCall } from './host-sync'
-import { callbacks } from './sqlite/callbacks'
-import {
-  SQLTagStore, bindings, connectionOptions, fileName, flag, illegal, int64, integer, invalid, options,
-  outOfRange, state, statementFlags,
-} from './sqlite/values'
+import { engineLoader, check } from './sqlite/engine'
+import { installEncoding } from './sqlite/encoding'
+import { StatementSync, prepare } from './sqlite/statement'
+import { Session, applyChangeset, createSession } from './sqlite/session'
+import { defineFunction, setAuthorizer } from './sqlite/functions'
+import { sqliteFiles } from './sqlite/storage'
+import { SQLTagStore, connectionOptions, fileName, flag, invalid, options, outOfRange, state } from './sqlite/values'
 
-const token = Symbol()
-const connections = new WeakMap()
-const kinds = new WeakMap()
-export const sqliteKind = value => kinds.get(value)
-const limitNames = [
-  'length', 'sqlLength', 'column', 'exprDepth', 'compoundSelect', 'vdbeOp', 'functionArg',
-  'attach', 'likePatternLength', 'variableNumber', 'triggerDepth',
-]
+const limitNames = {
+  length: 'LENGTH', sqlLength: 'SQL_LENGTH', column: 'COLUMN', exprDepth: 'EXPR_DEPTH',
+  compoundSelect: 'COMPOUND_SELECT', vdbeOp: 'VDBE_OP', functionArg: 'FUNCTION_ARG',
+  attach: 'ATTACHED', likePatternLength: 'LIKE_PATTERN_LENGTH', variableNumber: 'VARIABLE_NUMBER',
+  triggerDepth: 'TRIGGER_DEPTH',
+}
+const prepared = Symbol()
+const connectionOf = new WeakMap()
 
 function opened(database) {
-  const connection = connections.get(database)
-  if (!connection?.id) state('database is not open')
+  const connection = connectionOf.get(database)
+  if (!connection?.db) state('database is not open')
   return connection
 }
 
-function encode(index, value) {
-  if (value === null) return [index, 5]
-  if (typeof value === 'number') return [index, 2, String(value)]
-  if (typeof value === 'string') return [index, 3, value]
-  if (typeof value === 'boolean') return [index, 1, +value]
-  if (typeof value === 'bigint') return [index, 1, String(int64(value))]
-  if (ArrayBuffer.isView(value)) {
-    const data = Buffer.from(value.buffer, value.byteOffset, value.byteLength)
-    return [index, 4, data.toString('base64')]
+function limitsFor(database) {
+  const limits = {}
+  for (const [key, suffix] of Object.entries(limitNames)) {
+    function access(value) {
+      const { sqlite, db } = opened(database)
+      const c = sqlite.capi
+      return c.sqlite3_limit(db, c['SQLITE_LIMIT_' + suffix], value)
+    }
+    Object.defineProperty(limits, key, {
+      enumerable: true, get: () => access(-1),
+      set(value) {
+        if (!Number.isInteger(value)) invalid(key, 'an integer')
+        access(value)
+      },
+    })
   }
-  throw Object.assign(new TypeError('Provided value cannot be bound to SQLite parameter ' + index + '.'), {
-    code: 'ERR_INVALID_ARG_TYPE',
-  })
+  return limits
 }
 
-function decode([type, value], big) {
-  if (type === 1) return integer(value, big)
-  if (type === 2) return Number(value)
-  if (type === 4) return Uint8Array.from(Buffer.from(value, 'base64'))
-  return value
-}
-
-function reply(data) {
-  if (data.error === undefined) return data
-  const { code = 'ERR_SQLITE_ERROR', errcode, errstr } = data
-  const Type = code === 'ERR_INVALID_ARG_VALUE' ? TypeError : Error
-  throw Object.assign(new Type(data.error), { code, errcode, errstr })
-}
-
-function rows(items) {
-  let current = 0
-  return {
-    [Symbol.iterator]() { return this },
-    next() {
-      const done = current >= items.length
-      return Object.assign(Object.create(null), { done, value: done ? null : items[current++] })
-    },
-    return() {
-      current = items.length
-      return this.next()
-    },
+function configure(database) {
+  const { sqlite, db, flags } = opened(database)
+  const c = sqlite.capi
+  const set = (key, value) => check(sqlite, db, c.sqlite3_db_config(db, c['SQLITE_DBCONFIG_' + key], +value, 0))
+  set('ENABLE_FKEY', flags.enableForeignKeyConstraints)
+  set('DQS_DDL', flags.enableDoubleQuotedStringLiterals)
+  set('DQS_DML', flags.enableDoubleQuotedStringLiterals)
+  set('DEFENSIVE', flags.defensive)
+  check(sqlite, db, c.sqlite3_busy_timeout(db, flags.timeout))
+  database.exec('PRAGMA page_size = 4096')
+  for (const key of Object.keys(limitNames)) {
+    if (flags.limits[key] !== undefined) database.limits[key] = flags.limits[key]
   }
 }
 
 export function sqliteModule(request, system, fs) {
-  const handlers = callbacks(request)
-  const finalizer = new FinalizationRegistry(({ connection, id }) => {
-    if (connection.id) connection.send('finalize', id).catch(() => {})
-  })
+  const load = engineLoader(request)
+  let engine
+  let storage
 
-  class StatementSync {
-    #db
-    #flags
-    #source
-    #statement
-    #preparing
-    #closed = false
-
-    constructor(permission, database, sql, config) {
-      if (permission !== token) illegal()
-      kinds.set(this, 'sqliteStatement')
-      this.#db = database
-      this.#source = sql
-      const { flags } = opened(database)
-      const defaults = Object.fromEntries(Object.keys(statementFlags).map(key => [key, flags[key]]))
-      this.#flags = options(config, defaults)
-      Object.defineProperties(this, {
-        sourceSQL: { get: () => this.#metadata().source, enumerable: true },
-        expandedSQL: { get: () => this.#metadata().expanded, enumerable: true },
-      })
-    }
-    #assert() {
-      if (this.#closed || !this.#db.isOpen) state('statement has been finalized')
-    }
-    #metadata() {
-      this.#assert()
-      if (!this.#statement) state('statement is not prepared')
-      return this.#statement
-    }
-    async initialize() {
-      this.#assert()
-      const connection = opened(this.#db)
-      this.#preparing ??= connection.send('prepare', this.#source).then(statement => {
-        this.#statement = statement
-        finalizer.register(this, { connection, id: statement.id }, this)
-      })
-      await this.#preparing
-      return this
-    }
-    #set(name, value) {
-      this.#assert()
-      this.#flags[name] = flag(value, name)
-    }
-    setAllowBareNamedParameters(value) { this.#set('allowBareNamedParameters', value) }
-    setAllowUnknownNamedParameters(value) { this.#set('allowUnknownNamedParameters', value) }
-    setReadBigInts(value) { this.#set('readBigInts', value) }
-    setReturnArrays(value) { this.#set('returnArrays', value) }
-    columns() {
-      return this.#metadata().columns.map(column => Object.assign(Object.create(null), column))
-    }
-    async #execute(mode, args) {
-      await this.initialize()
-      const info = this.#metadata()
-      const values = []
-      const flags = this.#flags
-      bindings(info.parameters, args, flags, (index, value) => values.push(encode(index, value)))
-      const result = await opened(this.#db).send('query', info.id, mode, values)
-      info.expanded = result.expanded
-      if (mode === 'run') {
-        return {
-          changes: integer(result.changes, flags.readBigInts),
-          lastInsertRowid: integer(result.lastInsertRowid, flags.readBigInts),
-        }
-      }
-      const output = result.rows.map(fields => {
-        const row = flags.returnArrays ? [] : Object.create(null)
-        fields.forEach((entry, i) => {
-          row[flags.returnArrays ? i : info.columns[i].name] = decode(entry, flags.readBigInts)
-        })
-        return row
-      })
-      return mode === 'get' ? output[0] : output
-    }
-    run(...args) { return this.#execute('run', args) }
-    all(...args) { return this.#execute('all', args) }
-    get(...args) { return this.#execute('get', args) }
-    async iterate(...args) { return rows(await this.#execute('all', args)) }
-    async close() {
-      this.#assert()
-      this.#closed = true
-      finalizer.unregister(this)
-      if (this.#statement) await opened(this.#db).send('finalize', this.#statement.id)
-    }
-    [Symbol.dispose]() {
-      if (!this.#closed && this.#db.isOpen) return this.close()
+  function connect(database) {
+    const connection = connectionOf.get(database)
+    if (connection.db) state('database is already open')
+    const { file, flags } = connection
+    if (!engine) throw Object.assign(new Error('SQLite requires a supported open call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
+    const handle = file === ':memory:' || file === ''
+      ? new engine.oo1.DB(':memory:', flags.readOnly ? 'r' : 'c')
+      : storage.attach(connection)
+    Object.assign(connection, { sqlite: engine, db: handle.pointer, handle })
+    try {
+      configure(database)
+      installEncoding(connection)
+      if (connection.encodingModule) setAuthorizer(connection, null)
+    } catch (error) {
+      database.close()
+      throw error
     }
   }
 
-  class Session {
-    #connection
-    #id
-    constructor(permission, connection, id) {
-      if (permission !== token) illegal()
-      kinds.set(this, 'sqliteSession')
-      this.#connection = connection
-      this.#id = id
-    }
-    #check() {
-      if (!this.#connection.id) state('database is not open')
-      if (!this.#id) state('session is not open')
-    }
-    async #extract(patch) {
-      this.#check()
-      const data = await this.#connection.send('changes', this.#id, patch)
-      return Uint8Array.from(Buffer.from(data, 'base64'))
-    }
-    changeset() { return this.#extract(false) }
-    patchset() { return this.#extract(true) }
-    async close() {
-      this.#check()
-      await this.#connection.send('sessionClose', this.#id)
-      this.#id = 0
-    }
-    [Symbol.dispose]() {
-      if (this.#connection.id && this.#id) return this.close()
-    }
+  async function ready(file, flags) {
+    engine ??= await load()
+    storage ??= sqliteFiles(engine, request, system.memoryFileSystem, fs)
+    if (!system.memoryFileSystem || request.volume) request.beforeFile = storage.flush
+    if (file && file !== ':memory:') await storage.prepare(file, !flags.readOnly)
+  }
+
+  async function open() {
+    const connection = connectionOf.get(this)
+    if (connection.db) state('database is already open')
+    await ready(connection.file, connection.flags)
+    connect(this)
   }
 
   class DatabaseSync {
-    constructor(location, config, permission) {
-      const file = fileName(location)
-      const flags = connectionOptions(config)
-      let tail = Promise.resolve()
-      const connection = {
-        file, flags, id: 0, transaction: false, limits: {}, references: new Map(),
-        send(action, ...args) {
-          const id = connection.id
-          const operation = tail.then(async () => {
-            const result = reply(await handlers.send([action, id, ...args]))
-            connection.transaction = !!result.transaction
-            if (result.image != null) fs.writeFileSync(connection.location, Buffer.from(result.image, 'base64'))
-            return result.value
-          })
-          tail = operation.catch(() => {})
-          return operation
-        },
-      }
-      connections.set(this, connection)
-      kinds.set(this, 'sqliteDb')
+    constructor(path, settings, token) {
+      const file = fileName(path)
+      const flags = token === prepared ? settings : connectionOptions(settings)
+      const connection = { file, flags, db: 0, handles: new Set(), functions: new Map() }
+      connection.commit = () => storage.committed(connection)
+      connectionOf.set(this, connection)
+      const limits = limitsFor(this)
       Object.defineProperties(this, {
-        isOpen: { get: () => !!connection.id, enumerable: true },
-        isTransaction: { get: () => opened(this).transaction, enumerable: true },
-        limits: { get: () => opened(this).limits, enumerable: true },
-      })
-      if (flags.open && permission !== token) {
-        throw Object.assign(new Error('DatabaseSync requires a supported call site'), { code: 'ERR_SYNC_CALL_UNSUPPORTED' })
-      }
-    }
-    async open() {
-      const connection = connections.get(this)
-      if (connection.id) state('database is already open')
-      const { file, flags } = connection
-      const limits = limitNames.map(name => flags.limits[name] ?? null)
-      let name = ':memory:'
-      if (file && file !== ':memory:') {
-        const relative = file.startsWith('/') ? file.slice(1) : process.cwd().slice(1) + '/' + file
-        const normalized = path.normalize(relative.replace(/^\/+/, ''))
-        if (normalized === '..' || normalized.startsWith('../')) {
-          reply({ error: 'unable to open database file', errcode: 14, errstr: 'unable to open database file' })
-        }
-        name = '/' + normalized
-      }
-      let image
-      if (system.memoryFileSystem && name !== ':memory:') {
-        try {
-          if (!flags.readOnly && !fs.existsSync(name)) fs.writeFileSync(name, new Uint8Array(), { flag: 'wx' })
-          image = fs.readFileSync(name).toString('base64')
-        } catch {
-          reply({ error: 'unable to open database file', errcode: 14, errstr: 'unable to open database file' })
-        }
-      }
-      const data = reply(await request('sqlite', ['open', name, flags, limits, image]).promise)
-      connection.id = data.id
-      connection.location = name === ':memory:' ? null : name
-      connection.limits = Object.create(Object.prototype)
-      limitNames.forEach((key, i) => Object.defineProperty(connection.limits, key, {
-        enumerable: true, get: () => data.limits[i],
-        set(value) {
-          if (!Number.isInteger(value)) invalid(key, 'an integer')
-          data.limits[i] = value
-          connection.send('limit', i, value).catch(error => process.emitWarning(error))
+        isOpen: { get: () => !!connection.db, enumerable: true },
+        isTransaction: {
+          get: () => !opened(this).sqlite.capi.sqlite3_get_autocommit(connection.db), enumerable: true,
         },
-      }))
+        limits: { get: () => { opened(this); return limits }, enumerable: true },
+      })
+      if (flags.open) connect(this)
     }
-    async close() {
+    open() { connect(this) }
+    close() {
       const connection = opened(this)
-      await connection.send('close')
-      for (const id of connection.references.values()) handlers.remove(id)
-      connection.references.clear()
-      connection.id = 0
-      connection.transaction = false
+      for (const record of connection.handles) record.close()
+      connection.handle.close()
+      connection.encodingModule?.dispose()
+      connection.encodingModule = undefined
+      connection.authorize = undefined
+      storage.detach(connection)
+      for (const dispose of connection.functions.values()) dispose()
+      connection.functions.clear()
+      connection.db = 0
     }
     [Symbol.dispose]() {
-      if (this.isOpen) return this.close()
+      if (this.isOpen) this.close()
     }
     location(name = 'main') {
-      const connection = opened(this)
+      const { sqlite, db } = opened(this)
       if (typeof name !== 'string') invalid('dbName', 'a string')
-      return name === 'main' ? connection.location : null
+      return sqlite.capi.sqlite3_db_filename(db, name) || null
     }
-    async exec(sql) {
+    exec(sql) {
+      const { sqlite, db } = opened(this)
       if (typeof sql !== 'string') invalid('sql', 'a string')
-      await opened(this).send('exec', sql)
+      const rc = sqlite.capi.sqlite3_exec(db, sql, 0, 0, 0)
+      try {
+        check(sqlite, db, rc)
+      } finally {
+        opened(this).commit()
+      }
     }
-    prepare(sql, config) {
-      if (typeof sql !== 'string') invalid('sql', 'a string')
-      return new StatementSync(token, this, sql, config)
-    }
-    createTagStore(size = 1000) {
-      opened(this)
-      const store = new SQLTagStore(this, size)
-      kinds.set(store, 'sqliteTag')
-      return store
+    prepare(sql, settings) {
+      return prepare(opened(this), sql, settings)
     }
     function(name, config, fn) {
-      return handlers.define(opened(this), name, config, fn, false)
+      defineFunction(opened(this), name, config, fn)
     }
     aggregate(name, config) {
-      return handlers.define(opened(this), name, config, undefined, true)
+      defineFunction(opened(this), name, config, undefined, true)
     }
-    setAuthorizer(fn) {
-      return handlers.authorize(opened(this), fn)
+    setAuthorizer(callback) { setAuthorizer(opened(this), callback) }
+    createTagStore(maxSize = 1000) {
+      opened(this)
+      return new SQLTagStore(this, maxSize)
     }
-    async createSession(config = {}) {
+    createSession(config) { return createSession(opened(this), config) }
+    applyChangeset(changeset, config) {
       const connection = opened(this)
-      options(config)
-      for (const key of ['table', 'db']) {
-        if (config[key] !== undefined && typeof config[key] !== 'string') invalid('options.' + key, 'a string')
+      const result = applyChangeset(connection, changeset, config)
+      connection.commit()
+      return result
+    }
+    enableDefensive(active) {
+      const { sqlite, db } = opened(this)
+      const c = sqlite.capi
+      check(sqlite, db, c.sqlite3_db_config(db, c.SQLITE_DBCONFIG_DEFENSIVE, +flag(active, 'active'), 0))
+    }
+    enableLoadExtension(allow) {
+      const { flags } = opened(this)
+      if (flag(allow, 'allow') && !flags.allowExtension) {
+        state('Cannot enable extension loading because it was disabled at database creation.')
       }
-      const id = await connection.send('session', config.db ?? 'main', config.table ?? null)
-      return new Session(token, connection, id)
+      if (allow) state('extension loading is not available')
     }
-    applyChangeset(bytes, config) {
-      return handlers.apply(opened(this), bytes, config)
+    loadExtension() {
+      opened(this)
+      state('extension loading is not allowed')
     }
-    async enableDefensive(value) {
-      await opened(this).send('defensive', flag(value, 'active'))
+    serialize(name = 'main') {
+      const { sqlite, db } = opened(this)
+      if (typeof name !== 'string') invalid('dbName', 'a string')
+      return sqlite.capi.sqlite3_js_db_export(db, name)
     }
-    enableLoadExtension(enabled) {
-      if (flag(enabled, 'allow')) state('extension loading is not allowed')
-    }
-    loadExtension() { state('extension loading is not allowed') }
-    async serialize(name = 'main') {
-      const value = await opened(this).send('serialize', name)
-      return Uint8Array.from(Buffer.from(value, 'base64'))
-    }
-    async deserialize(buffer, config = {}) {
+    deserialize(buffer, config = {}) {
+      const { sqlite, db } = opened(this)
       if (!(buffer instanceof Uint8Array)) invalid('buffer', 'a Uint8Array')
-      await opened(this).send('deserialize', config.dbName ?? 'main', Buffer.from(buffer).toString('base64'))
+      options(config)
+      const name = config.dbName ?? 'main'
+      if (typeof name !== 'string') invalid('options.dbName', 'a string')
+      const { capi: c, wasm } = sqlite
+      const size = BigInt(buffer.length)
+      const bytes = wasm.allocFromTypedArray(new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength))
+      const flags = c.SQLITE_DESERIALIZE_FREEONCLOSE | c.SQLITE_DESERIALIZE_RESIZEABLE
+      check(sqlite, db, c.sqlite3_deserialize(db, name, bytes, size, size, flags))
     }
   }
-  alternateCall(DatabaseSync, function (file, config) {
-    const database = new DatabaseSync(file, config, token)
-    if (!connections.get(database).flags.open) return database
-    return database.open().then(() => database)
+  alternateCall(DatabaseSync, function construct(path, config) {
+    const Type = new.target === construct ? DatabaseSync : new.target
+    const file = fileName(path)
+    const flags = connectionOptions(config)
+    const create = () => new Type(file, flags, prepared)
+    return flags.open ? ready(file, flags).then(create) : create()
   })
-  alternateCall(DatabaseSync.prototype.prepare, function (...args) {
-    return this.prepare(...args).initialize()
-  })
-  function backup(sourceDb, file, config = {}) {
-    if (!connections.has(sourceDb)) invalid('sourceDb', 'an object')
+  alternateCall(DatabaseSync.prototype.open, open)
+  function backup(sourceDb, path, config = {}) {
+    if (!connectionOf.has(sourceDb)) invalid('sourceDb', 'an object')
     const source = opened(sourceDb)
-    const target = new DatabaseSync(file, { open: false })
+    const file = fileName(path)
     options(config)
-    const rate = config.rate === undefined ? 100 : config.rate
-    if (!Number.isInteger(rate) || rate <= 0) outOfRange('The "options.rate" argument must be a positive integer.')
     for (const key of ['source', 'target']) {
       if (config[key] !== undefined && typeof config[key] !== 'string') invalid('options.' + key, 'a string')
     }
     if (config.progress !== undefined && typeof config.progress !== 'function') invalid('options.progress', 'a function')
-    return copy(source, target, config, rate)
+    const rate = config.rate === undefined ? 100 : config.rate
+    if (!Number.isInteger(rate) || rate <= 0) outOfRange('The "options.rate" argument must be a positive integer.')
+    return copy(source, file, config, rate)
   }
-  async function copy(source, target, config, rate) {
-    await target.open()
+  async function copy(source, file, config, rate) {
+    const target = new DatabaseSync(file, { open: false })
+    await open.call(target)
     const dest = opened(target)
+    const { sqlite } = source
+    const c = sqlite.capi
     try {
-      await dest.send('backupStart', source.id, config.source ?? 'main', config.target ?? 'main')
-      while (true) {
-        const { done, totalPages, remainingPages } = await dest.send('backupStep', rate)
-        if (done) return totalPages
-        config.progress?.({ totalPages, remainingPages })
-      }
-    } finally {
+      const handle = c.sqlite3_backup_init(dest.db, config.target ?? 'main', source.db, config.source ?? 'main')
+      if (!handle) check(sqlite, dest.db, c.sqlite3_errcode(dest.db) || c.SQLITE_ERROR)
+      let totalPages
+      let done
       try {
-        await dest.send('backupEnd')
+        while (!done) {
+          const rc = c.sqlite3_backup_step(handle, rate)
+          check(sqlite, dest.db, rc)
+          totalPages = c.sqlite3_backup_pagecount(handle)
+          done = rc === c.SQLITE_DONE
+          if (!done) {
+            config.progress?.({ totalPages, remainingPages: c.sqlite3_backup_remaining(handle) })
+            await new Promise(resolve => setImmediate(resolve))
+          }
+        }
       } finally {
-        await target.close()
+        const rc = c.sqlite3_backup_finish(handle)
+        if (done) check(sqlite, dest.db, rc)
       }
+      dest.commit()
+      await storage.flush()
+      return totalPages
+    } finally {
+      target.close()
     }
   }
-  return { DatabaseSync, StatementSync, Session, constants: { ...NODE_SQLITE_CONSTANTS }, backup }
+  return {
+    api: { DatabaseSync, StatementSync, Session, constants: { ...NODE_SQLITE_CONSTANTS }, backup },
+    get flush() { return storage?.flush },
+  }
 }

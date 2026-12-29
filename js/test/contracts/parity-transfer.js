@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict')
 const { transferableAbortController, transferableAbortSignal } = require('node:util')
+// 原生可转移信号使用不保活的端口。独立进程须等最后一次异步通知送达。
+const guard = setTimeout(() => assert.fail('AbortSignal transfer did not complete'), 5000)
 assert.throws(() => transferableAbortSignal({}), { code: 'ERR_INVALID_ARG_TYPE' })
 const original = new AbortController()
 const signal = transferableAbortSignal(original.signal)
@@ -79,6 +81,7 @@ try {
   assert.equal(payload.byteLength, 0)
   assert.deepStrictEqual([...(await event)], [1, 0, 2])
 } finally {
+  clearTimeout(guard)
   port1.close()
   port2.close()
 }

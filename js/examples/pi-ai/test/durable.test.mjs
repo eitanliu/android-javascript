@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { CodemodeSandbox, InlineCodemodeSandbox, loadQuickJSWasm } from '@earendil-works/pi-codemode'
 import { durableDemo } from '../durable.mjs'
 import { conversation, documentedQuickStart, isolatedFixture, replay, sandboxLifecycle, workerFixture } from './durable.mjs'
 import { quickStart } from '../quick-start.mjs'
+import { park, resume } from '../recovery.mjs'
 import { recordRecovery } from './record-recovery.mjs'
 import { recordSqlite } from './record-sqlite.mjs'
 
@@ -11,6 +15,25 @@ const expected = {
   status: 'done', answer: '42', sameSubmission: true, modelCalls: 2,
   calls: [{ a: 6, b: 7, value: 42 }], nested: [],
 }
+
+// 原结果已提交时，同一恢复凭据不能重复增量和乘法，下一轮仍能复用原文件。
+test('reopenSettledSubmission', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pi-resume-'))
+  t.after(() => rm(root, { recursive: true }))
+  for (const storage of ['jsonl', 'sqlite']) {
+    const file = join(root, storage)
+    const { ticket } = await park(file, { storage, requestId: 'first' })
+    const first = await resume(file, ticket, 5, { storage })
+    const restored = await resume(file, ticket, 10, { storage })
+    assert.equal(restored.delivery, undefined)
+    assert.equal(restored.answer, first.answer)
+    assert.equal(restored.next, first.next)
+    assert.equal(restored.product, 42)
+    assert.equal(restored.products, 0)
+    const second = await park(file, { storage, requestId: 'second' })
+    assert.equal((await resume(file, second.ticket, 1, { storage })).answer, '43')
+  }
+})
 
 // 官方 SQLite 存储在四个独立 Node 进程中重开，表名前缀应隔离，同一任务不得重复执行乘法。
 test('recoverDefaultWorkerFromSqlite', { timeout: 30000 }, async () => {

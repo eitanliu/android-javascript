@@ -1,14 +1,117 @@
-import { ReadableStream as WebReadable, WritableStream as WebWritable } from 'web-streams-polyfill'
+import {
+  ReadableStream as WebReadable, ReadableStreamBYOBReader, ReadableStreamBYOBRequest, WritableStream as WebWritable,
+} from 'web-streams-polyfill'
+import { inspect } from 'node-inspect-extracted'
+import { invalidArgumentType } from './platform-operations'
+import { isShared } from './worker-memory'
+import { invalidStreamReceiver } from './web-globals'
 
 const closedPromise = Symbol.for('nodejs.webstream.isClosedPromise')
 const controllerError = Symbol.for('nodejs.webstream.controllerErrorFunction')
+const completions = new WeakMap()
+
+function invalidState(reason) {
+  throw Object.assign(new TypeError('Invalid state: ' + reason), { code: 'ERR_INVALID_STATE' })
+}
+
+function checkIteratorResult(result, name) {
+  if (result === null || typeof result !== 'object') {
+    invalidState('The promise returned by the iterator.' + name + '() method must fulfill with an object')
+  }
+}
+
+// 只在有读取请求时拉取。创建时捕获 next，取消时再查找 return，并将取消原因传回原迭代器。
+Object.assign(WebReadable, {
+  from(iterable) {
+    const factory = iterable[Symbol.asyncIterator] ?? iterable[Symbol.iterator]
+    if (typeof factory !== 'function') {
+      throw Object.assign(new TypeError(inspect(iterable) + ' must be iterable'), { code: 'ERR_ARG_NOT_ITERABLE' })
+    }
+    const iterator = Reflect.apply(factory, iterable, [])
+    if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function')) {
+      invalidState('The iterator method must return an object')
+    }
+    const next = iterator.next
+    return new WebReadable({
+      async pull(controller) {
+        const step = await Reflect.apply(next, iterator, [])
+        checkIteratorResult(step, 'next')
+        if (step.done) controller.close()
+        else {
+          const value = step.value
+          const canAwait = value !== null && (typeof value === 'object' || typeof value === 'function')
+          controller.enqueue(canAwait ? await value : value)
+        }
+      },
+      async cancel(reason) {
+        const finish = iterator.return
+        if (finish !== undefined) checkIteratorResult(await Reflect.apply(finish, iterator, [reason]), 'return')
+      },
+    }, { highWaterMark: 0 })
+  },
+})
+
+// Node 不把字符串、布尔值等转换成读取长度。TypedArray 以元素计，DataView 以字节计。
+const readInto = ReadableStreamBYOBReader.prototype.read
+Object.assign(ReadableStreamBYOBReader.prototype, {
+  read(view, options = undefined) {
+    try {
+      // 与锁定流库的读取器校验保持一致。只继承原型的对象也须先被拒绝，不读取其 options.min。
+      if (!(this instanceof ReadableStreamBYOBReader) || !Object.hasOwn(this, '_readIntoRequests')) {
+        return readInto.call(this, view, options)
+      }
+      if (!ArrayBuffer.isView(view)) invalidArgumentType('view', 'an instance of Buffer, TypedArray, or DataView', view)
+      if (view.buffer.detached || !view.byteLength) invalidState('View or Viewed ArrayBuffer is zero-length or detached')
+      const min = options?.min ?? 1
+      if (typeof min !== 'number') invalidArgumentType('options.min', 'of type number', min)
+      if (!Number.isInteger(min) || min <= 0) {
+        const reason = Number.isInteger(min) ? 'greater than 0' : 'an integer'
+        const message = "The property 'options.min' must be " + reason + '. Received ' + inspect(min)
+        throw Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_VALUE' })
+      }
+      const field = view instanceof DataView ? 'byteLength' : 'length'
+      if (min > view[field]) {
+        const message = 'The value of "options.min" is out of range. It must be <= view.' + field + '. Received ' + min
+        throw Object.assign(new RangeError(message), { code: 'ERR_OUT_OF_RANGE' })
+      }
+      return readInto.call(this, view, { min })
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  },
+})
+
+const respondWithView = ReadableStreamBYOBRequest.prototype.respondWithNewView
+Object.assign(ReadableStreamBYOBRequest.prototype, {
+  respondWithNewView(view) {
+    const current = this.view
+    if (!current) invalidState('This BYOB request has been invalidated')
+    if (!ArrayBuffer.isView(view)) invalidArgumentType('view', 'an instance of Buffer, TypedArray, or DataView', view)
+    if (view.buffer.detached) invalidState('Viewed ArrayBuffer is detached')
+    const closed = this._associatedReadableByteStreamController._controlledReadableByteStream._state === 'closed'
+    if (closed && view.byteLength) invalidState('View is not zero-length')
+    if (!closed && !view.byteLength) invalidState('View is zero-length')
+    if (view.byteOffset !== current.byteOffset || view.byteLength > current.byteLength ||
+        view.buffer.byteLength !== current.buffer.byteLength) {
+      throw Object.assign(new RangeError("The argument 'view' is invalid. Received " + inspect(view)), {
+        code: 'ERR_INVALID_ARG_VALUE',
+      })
+    }
+    return respondWithView.call(this, view)
+  },
+})
 
 // 只桥接当前依赖的流状态。finished 不能为观察关闭而取得读写锁，已释放的 reader.closed 也不能代表流的结束。
 function observeCompletion() {
-  const promise = new Promise((resolve, reject) => {
-    let state = this._state
-    if (state === 'closed') return resolve()
-    if (state === 'errored') return reject(this._storedError)
+  if (completions.has(this)) return completions.get(this)
+  const completion = Promise.withResolvers()
+  const { resolve, reject } = completion
+  let state = this._state
+  if (state === 'closed' || state === 'errored') {
+    if (state === 'closed') resolve()
+    else reject(this._storedError)
+    completion.resolve = completion.reject = undefined
+  } else {
     Object.defineProperty(this, '_state', {
       configurable: true, enumerable: true,
       get: () => state,
@@ -21,9 +124,8 @@ function observeCompletion() {
         else queueMicrotask(() => reject(this._storedError))
       },
     })
-  })
-  const completion = { promise }
-  Object.defineProperty(this, closedPromise, { value: completion })
+  }
+  completions.set(this, completion)
   return completion
 }
 
@@ -32,10 +134,11 @@ for (const Type of [WebReadable, WebWritable]) {
   const readable = Type === WebReadable
   const state = readable ? 'readable' : 'writable'
   Object.defineProperties(Type.prototype, {
-    [Symbol.for('nodejs.stream.' + state)]: { get() { return this._state === state } },
-    [Symbol.for('nodejs.stream.errored')]: { get() { return this._state === 'errored' } },
-    [closedPromise]: { get: observeCompletion },
+    [Symbol.for('nodejs.stream.' + state)]: { configurable: true, get() { return this._state === state } },
+    [Symbol.for('nodejs.stream.errored')]: { configurable: true, get() { return this._state === 'errored' } },
+    [closedPromise]: { configurable: true, get: observeCompletion },
     [controllerError]: {
+      configurable: true, writable: true,
       value(error) {
         const controller = readable ? this._readableStreamController : this._writableStreamController
         controller.error(error)
@@ -44,6 +147,7 @@ for (const Type of [WebReadable, WebWritable]) {
   })
 }
 Object.defineProperty(WebReadable.prototype, Symbol.for('nodejs.stream.disturbed'), {
+  configurable: true,
   get() { return this._disturbed },
 })
 
@@ -229,13 +333,20 @@ function writableToWeb(stream, node, mapError) {
     waiting = undefined
   }
   function write(chunk) {
-    if (!node.writableObjectMode) {
-      if (chunk instanceof ArrayBuffer) chunk = new Uint8Array(chunk)
-      else if (ArrayBuffer.isView(chunk) && !(chunk instanceof Uint8Array)) {
-        chunk = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
-      }
-    }
     try {
+      if (!node.writableObjectMode) {
+        // 普通适配器共享底层内存。压缩流不接受共享输入，失败时同时终止对应的可读端。
+        const view = ArrayBuffer.isView(chunk)
+        const shared = isShared(view ? chunk.buffer : chunk)
+        if (mapError && shared) {
+          invalidArgumentType('chunk', 'an instance of ArrayBuffer, Buffer, TypedArray, or DataView', chunk)
+        }
+        if (view && !(chunk instanceof Uint8Array)) {
+          chunk = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+        } else if (chunk instanceof ArrayBuffer || (!view && shared)) {
+          chunk = new Uint8Array(chunk)
+        }
+      }
       if (node.write(chunk) || !node.writableNeedDrain) return
     } catch (error) {
       if (mapError) node.destroy(error)
@@ -307,15 +418,64 @@ export function compressionStream(stream, zlib, decode) {
     }
 
     get readable() {
+      if (!(#readable in Object(this))) invalidStreamReceiver(this, 'transform')
       return this.#readable
     }
 
     get writable() {
+      if (!(#writable in Object(this))) invalidStreamReceiver(this, 'transform')
       return this.#writable
     }
   }
   for (const name of ['readable', 'writable']) Object.defineProperty(CodecStream.prototype, name, { enumerable: true })
   return CodecStream
+}
+
+// 借助流库自身的公开只读访问器校验接收者。只复制原型链的对象没有相应状态；
+// 真实请求即使已响应失效，仍需由原方法报告 ERR_INVALID_STATE。
+function controllerReceiver(Type, name) {
+  if (name === 'ReadableStreamDefaultController') return
+  const field = name === 'ReadableStreamBYOBRequest' ? 'view' :
+    name === 'WritableStreamDefaultController' ? 'signal' : 'desiredSize'
+  const prototype = Type.prototype
+  const probe = Object.getOwnPropertyDescriptor(prototype, field).get
+  const handler = {
+    apply(method, receiver, args) {
+      let value
+      try {
+        value = Reflect.apply(probe, receiver, [])
+      } catch {
+        throw Object.assign(new TypeError('Value of "this" must be of type ' + name), { code: 'ERR_INVALID_THIS' })
+      }
+      return method === probe ? value : Reflect.apply(method, receiver, args)
+    },
+  }
+  for (const key of Object.getOwnPropertyNames(prototype)) {
+    if (key === 'constructor') continue
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, key)
+    const kind = descriptor.get ? 'get' : 'value'
+    descriptor[kind] = new Proxy(descriptor[kind], handler)
+    Object.defineProperty(prototype, key, descriptor)
+  }
+}
+
+// 控制器和 BYOB 请求只能由对应流创建。保留流库实际创建的原型，使全局入口和模块入口识别同一实例。
+export function installControllerTypes(types) {
+  // 锁定版 Node 只公开 signal.reason。移除流依赖的旧访问器，不改动其内部中止状态。
+  delete types.WritableStreamDefaultController.prototype.abortReason
+  for (const name of ['ReadableStreamBYOBRequest', 'ReadableByteStreamController', 'ReadableStreamDefaultController',
+    'TransformStreamDefaultController', 'WritableStreamDefaultController']) {
+    const Original = types[name]
+    controllerReceiver(Original, name)
+    const Type = new Proxy(Original, {
+      construct() {
+        throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
+      },
+    })
+    Original.prototype.constructor = Type
+    types[name] = Type
+    if (globalThis[name] === Original) globalThis[name] = Type
+  }
 }
 
 export function installWebAdapters(stream) {

@@ -3,12 +3,13 @@ import { x448 } from '@noble/curves/ed448.js'
 import { p256, p384, p521 } from '@noble/curves/nist.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { compare } from '@stablelib/constant-time'
-import { Writable } from '@jspm/core/nodelibs/stream'
+import { Stream } from '@jspm/core/nodelibs/stream'
 import { hashFor } from './digests.mjs'
 import { exportKem, importKem, kemMethods, kemPublic, kems } from './kem'
 import { exportRsa, importRsa, rsaMethods } from './rsa'
 import { decodeKey, encodeKey } from './key-encoding'
 import { asCryptoKey, nodeKey } from './web-keys'
+import { constructorNames } from './properties'
 
 const curves = new Map([['prime256v1', p256], ['secp384r1', p384], ['secp521r1', p521], ['secp256k1', secp256k1]])
 const jwkNames = new Map([['prime256v1', 'P-256'], ['secp384r1', 'P-384'], ['secp521r1', 'P-521'], ['secp256k1', 'secp256k1']])
@@ -48,8 +49,13 @@ export class KeyObject {
     if (key.asymmetricKeyType === 'rsa') return importRsa(key, key.type, makeKey)
     return makeKey(key.type, keyBytes(key), key.asymmetricKeyType, key.asymmetricKeyDetails)
   }
-  constructor(permission, type, bytes, algorithm, namedCurve, details) {
-    if (permission !== token) throw new TypeError('Illegal constructor')
+  constructor(permission, type, bytes = undefined, algorithm, namedCurve, details) {
+    if (permission !== token) {
+      const validType = ['secret', 'private', 'public'].includes(permission)
+      throw Object.assign(new TypeError(validType ? 'Invalid key handle' : 'Invalid key type'), {
+        code: validType ? 'ERR_INVALID_ARG_TYPE' : 'ERR_INVALID_ARG_VALUE',
+      })
+    }
     material.set(this, Buffer.from(bytes))
     this.#type = type
     Object.defineProperties(this, {
@@ -60,6 +66,7 @@ export class KeyObject {
   }
 
   get type() {
+    if (!material.has(this)) throw Object.assign(new TypeError('Value of "this" must be of type KeyObject'), { code: 'ERR_INVALID_THIS' })
     return this.#type
   }
   toCryptoKey(algorithm, extractable, usages) {
@@ -103,6 +110,8 @@ export class KeyObject {
     return result
   }
 }
+
+Object.defineProperty(KeyObject.prototype, Symbol.toStringTag, { value: 'KeyObject', configurable: true })
 
 export function importKey(input, type) {
   if (input instanceof KeyObject && type === 'public' && input.type === 'private') {
@@ -167,23 +176,33 @@ export function importKey(input, type) {
   return new KeyObject(token, type, value, algorithm)
 }
 
-class SigningStream extends Writable {
-  constructor(algorithm, options) {
-    super(options)
-    this.state = hashFor(algorithm).create()
+function initializeWriter(target, algorithm, options) {
+  Stream.Writable.call(target, options)
+  target.state = hashFor(algorithm).create()
+}
+
+export function Sign(algorithm, options) {
+  if (!(this instanceof Sign)) return new Sign(algorithm, options)
+  initializeWriter(this, algorithm, options)
+}
+
+export function Verify(algorithm, options) {
+  if (!(this instanceof Verify)) return new Verify(algorithm, options)
+  initializeWriter(this, algorithm, options)
+}
+
+Sign.prototype._write = Verify.prototype._write = function _write(chunk, encoding, done) {
+  try {
+    this.update(chunk, encoding)
+    done()
+  } catch (error) {
+    done(error)
   }
-  update(data, encoding) {
-    this.state.update(keyBytes(data, encoding))
-    return this
-  }
-  _write(chunk, encoding, done) {
-    try {
-      this.update(chunk)
-      done()
-    } catch (error) {
-      done(error)
-    }
-  }
+}
+
+Sign.prototype.update = Verify.prototype.update = function update(data, encoding) {
+  this.state.update(keyBytes(data, encoding))
+  return this
 }
 
 function signatureKey(input, type) {
@@ -197,23 +216,28 @@ function signatureKey(input, type) {
   return { curve: curveFor(key.asymmetricKeyDetails.namedCurve), bytes: keyBytes(key), options: { prehash: false, format } }
 }
 
-export class Sign extends SigningStream {
-  sign(input, encoding) {
-    const { curve, bytes, options } = signatureKey(input, 'private')
-    return output(curve.sign(this.state.digest(), bytes, options), encoding)
-  }
+Sign.prototype.sign = function sign(input, encoding) {
+  const { curve, bytes, options } = signatureKey(input, 'private')
+  return output(curve.sign(this.state.digest(), bytes, options), encoding)
 }
 
-export class Verify extends SigningStream {
-  verify(input, signature, encoding) {
-    const { curve, bytes, options } = signatureKey(input, 'public')
-    // 验证 Node.js/OpenSSL 生成的标准 ECDSA 签名。签名端仍使用库的默认规范化输出。
-    return curve.verify(keyBytes(signature, encoding), this.state.digest(), bytes, { ...options, lowS: false })
-  }
+Verify.prototype.verify = function verify(input, signature, encoding) {
+  const { curve, bytes, options } = signatureKey(input, 'public')
+  // 验证 Node.js/OpenSSL 生成的标准 ECDSA 签名。签名端仍使用库的默认规范化输出。
+  return curve.verify(keyBytes(signature, encoding), this.state.digest(), bytes, { ...options, lowS: false })
 }
 
 export function keyMethods(randomBytes) {
-  class ECDH {
+  // 两种写入器共用流操作，分别直接继承当前会话的 Writable。
+  for (const [name, Type] of Object.entries({ Sign, Verify })) {
+    Object.defineProperty(Type, 'name', { value: name })
+    Object.setPrototypeOf(Type, Stream.Writable)
+    Object.setPrototypeOf(Type.prototype, Stream.Writable.prototype)
+    for (const [key, method] of Object.entries(Type.prototype)) {
+      Object.defineProperty(method, 'name', { value: key })
+    }
+  }
+  class EllipticExchange {
     #curve
     #private
     #public
@@ -242,8 +266,9 @@ export function keyMethods(randomBytes) {
       if (!this.#private) throw new Error('Missing private key')
       return output(this.#private, encoding)
     }
-    getPublicKey(encoding, format = 'uncompressed') {
+    getPublicKey(encoding, format) {
       if (!this.#public) throw new Error('Missing public key')
+      if (format === undefined) format = 'uncompressed'
       if (!['compressed', 'uncompressed'].includes(format)) throw new TypeError('Invalid point format')
       return output(this.#curve.Point.fromBytes(this.#public).toBytes(format === 'compressed'), encoding)
     }
@@ -257,6 +282,15 @@ export function keyMethods(randomBytes) {
     }
   }
 
+  function ECDH(name) {
+    return Reflect.construct(EllipticExchange, [name], new.target ?? ECDH)
+  }
+  constructorNames({ ECDH })
+  for (const key of ['computeSecret', 'setPrivateKey', 'setPublicKey', 'getPrivateKey', 'generateKeys', 'getPublicKey']) {
+    ECDH.prototype[key] = EllipticExchange.prototype[key]
+  }
+  ECDH.convertKey = EllipticExchange.convertKey
+
   function generateKeySync(type, options) {
     const bits = options?.length
     const valid = type === 'aes' ? [128, 192, 256].includes(bits) : type === 'hmac' && Number.isInteger(bits) && bits >= 8
@@ -264,7 +298,8 @@ export function keyMethods(randomBytes) {
     return new KeyObject(token, 'secret', randomBytes(Math.floor(bits / 8)))
   }
 
-  function generateKeyPairSync(type, options = {}) {
+  function generateKeyPairSync(type, options) {
+    if (options === undefined) options = {}
     const namedCurve = type === 'ec' ? options.namedCurve : undefined
     const scheme = type === 'ec' ? curveFor(namedCurve) : pairs.get(type) ?? kems.get(type)
     if (!scheme) throw new TypeError('Unsupported key type: ' + type)

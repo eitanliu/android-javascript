@@ -5,11 +5,6 @@ import { identityChanges, usageQueries } from './process-info'
 const functions = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
 const processCalls = new Set(['chdir', 'loadEnvFile'])
 const atomicCalls = new Set(['load', 'store', 'add', 'sub', 'and', 'or', 'xor', 'exchange', 'compareExchange', 'wait', 'notify'])
-const databaseCalls = new Set([
-  'open', 'exec', 'close', 'enableDefensive', 'serialize', 'deserialize', 'applyChangeset',
-  'function', 'aggregate', 'setAuthorizer', 'dispose',
-])
-const statementCalls = new Set(['run', 'get', 'all', 'iterate', 'close', 'dispose'])
 const arrayCallbacks = new Set([
   'forEach', 'map', 'flatMap', 'filter', 'some', 'every',
   'find', 'findIndex', 'findLast', 'findLastIndex', 'reduce', 'reduceRight', 'sort', 'toSorted',
@@ -21,6 +16,8 @@ const datagramCalls = new Set([
 export const socketPattern = /\b(?:bindSync|connectSync|(?:add|drop)(?:SourceSpecific)?Membership|exportKeyingMaterial)\b/
 export const randomPattern = /\b(?:randomBytes|prng|pseudoRandomBytes|rng|randomFillSync|getRandomValues|checkPrimeSync|generatePrimeSync|createDiffieHellman|DiffieHellman)\b/
 export const processPattern = /\b(?:setuid|seteuid|setgid|setegid|setgroups|initgroups|setPriority|getPriority)\b/
+export const contextPattern = /\b(?:runInContext|runInNewContext|compileFunction)\b/
+export const inspectorPattern = /\b(?:inspector|waitForDebugger)\b/
 
 function property(node) {
   const key = node.property ?? node.key
@@ -30,29 +27,53 @@ function property(node) {
 }
 
 function moduleName(name) {
+  if (name === 'node:module' || name === 'module') return 'moduleApi'
+  if (typeof name === 'string' && /^(?:node:)?inspector(?:\/promises)?$/.test(name)) return 'inspector'
+  if (name === 'node:vm' || name === 'vm') return 'vm'
   if (name === 'node:sqlite') return 'sqlite'
+  if (name === 'child_process' || name === 'node:child_process') return 'child_process'
   if (name === 'fs' || name === 'node:fs') return 'fs'
   if (name === 'fs/promises' || name === 'node:fs/promises') return 'promises'
+  if (name === 'stream/iter' || name === 'node:stream/iter') return 'streamIterator'
   if (name === 'dgram' || name === 'node:dgram') return 'dgram'
   if (name === 'tls' || name === 'node:tls') return 'tls'
+  if (name === 'https' || name === 'node:https') return 'https'
   if (name === 'process' || name === 'node:process') return 'process'
   if (name === 'os' || name === 'node:os') return 'os'
   if (name === 'crypto' || name === 'node:crypto') return 'crypto'
-  if (name === 'zlib' || name === 'node:zlib') return 'zlib'
+  if (name === 'zlib' || name === 'node:zlib' || name === 'zlib/iter' || name === 'node:zlib/iter') return 'zlib'
   if (typeof name === 'string' && /^(?:node:)?assert(?:\/strict)?$/.test(name)) return 'assert'
 }
 
 function builtinMember(kind, key) {
+  if (kind === 'streamIterator') {
+    if (key === 'default' || key === 'Stream') return kind
+    if (['arraySync', 'arrayBufferSync', 'bytesSync', 'textSync'].includes(key)) return 'byteConsumer'
+  }
+  if (kind === 'promises' && key === 'open') return 'openFile'
+  if (kind === 'fileHandle' && key === 'pullSync') return 'filePull'
+  if (kind === 'moduleApi') {
+    if (key === 'default' || key === 'Module') return kind
+    if (key === 'stripTypeScriptTypes') return 'stripTypes'
+  }
+  if (kind === 'inspector') {
+    if (key === 'default') return kind
+    if (key === 'open') return 'inspectorOpen'
+    if (key === 'close' || key === 'waitForDebugger') return 'control'
+  }
+  if (kind === 'inspectorHandle' && key === 'dispose') return 'control'
+  if (kind === 'vm' && key === 'default') return 'vm'
+  if (kind === 'vm' && key === 'compileFunction') return 'vmCompiler'
+  if (kind === 'vm' && (key === 'Script' || key === 'createScript')) return 'scriptFactory'
+  if (kind === 'vm' && (key === 'runInContext' || key === 'runInNewContext')) return 'control'
+  if (kind === 'vmScript' && (key === 'runInContext' || key === 'runInNewContext')) return 'hostMethod'
+  if (kind === 'child_process') {
+    if (key === 'default') return kind
+    if (['spawnSync', 'execSync', 'execFileSync'].includes(key)) return 'control'
+  }
   if (kind === 'sqlite' && key === 'default') return 'sqlite'
   if (kind === 'sqlite' && key === 'DatabaseSync') return 'sqliteClass'
-  if (kind === 'sqliteDb') {
-    if (key === 'prepare') return 'sqlitePrepare'
-    if (key === 'createSession') return 'sqliteSessionFactory'
-    if (key === 'createTagStore') return 'sqliteTagFactory'
-    if (databaseCalls.has(key)) return 'sqliteCall'
-  }
-  if ((kind === 'sqliteStatement' || kind === 'sqliteTag') && statementCalls.has(key)) return 'sqliteCall'
-  if (kind === 'sqliteSession' && ['changeset', 'patchset', 'close', 'dispose'].includes(key)) return 'sqliteCall'
+  if (kind === 'sqliteDb' && key === 'open') return 'sqliteOpen'
   if (kind === 'atomics' && atomicCalls.has(key)) return 'atomic'
   if (kind?.codecKeys) {
     if (key === undefined || kind.codecKeys.has(String(key)) || kind.codecKeys.has(undefined)) return 'codec'
@@ -60,7 +81,8 @@ function builtinMember(kind, key) {
   }
   if (kind === 'zlib') {
     if (key === 'default') return kind
-    if (key === undefined || ['brotliCompressSync', 'brotliDecompressSync', 'zstdCompressSync'].includes(key)) return 'codec'
+    if (key === undefined || ['brotliCompressSync', 'brotliDecompressSync', 'zstdCompressSync', 'zstdDecompressSync',
+      'compressBrotliSync', 'decompressBrotliSync', 'compressZstdSync', 'decompressZstdSync'].includes(key)) return 'codec'
   }
   if (kind?.exposed?.has(key)) return 'published'
   if (kind === 'assert' && key === 'strict') return 'assert'
@@ -82,6 +104,9 @@ function builtinMember(kind, key) {
   if (kind === 'udp' && datagramCalls.has(key)) return 'hostMethod'
   if (kind === 'tls' && (key === 'connect' || key === 'TLSSocket')) return 'tlsFactory'
   if (kind === 'tls' && (key === 'createServer' || key === 'Server')) return 'tlsServerFactory'
+  if (kind === 'https' && key === 'Agent') return 'httpsAgentClass'
+  if (kind === 'https' && key === 'globalAgent') return 'httpsAgent'
+  if (kind === 'httpsAgent' && key === 'createConnection') return 'tlsFactory'
   if (kind === 'tlsSocket' && key === 'connect') return 'tlsFactory'
   if (kind === 'tlsSocket' && key === 'exportKeyingMaterial') return 'hostMethod'
   if (kind === 'process' && key === 'getBuiltinModule') return 'require'
@@ -104,17 +129,19 @@ function builtinMember(kind, key) {
   if (kind === 'fs' && fileNames.has(key)) return 'operation'
   if (kind === 'directory' && (key === 'remove' || key === 'dispose')) return 'operation'
   if (kind === 'operation' && key === 'native') return 'operation'
-  if (['fs', 'process', 'os', 'dgram', 'tls', 'crypto', 'assert', 'promises'].includes(kind) && key === 'default') return kind
+  if (['fs', 'process', 'os', 'dgram', 'tls', 'https', 'crypto', 'assert', 'promises'].includes(kind) && key === 'default') return kind
 }
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
-export function prepareCalls(source, depends, module = false, memory = false, globalKind, lazyReads = false) {
+export function prepareCalls(source, depends, module = false, memory = false, globalKind, lazyReads = false, mounted = false) {
   function member(owner, key) {
     if (lazyReads && owner === 'fs' && key === 'readFileSync') return 'moduleRead'
     return builtinMember(owner, key)
   }
-  if (!source.includes('Atomics') && !socketPattern.test(source) && !randomPattern.test(source) && !processPattern.test(source) && !(globalKind && source.includes('(')) &&
-      !/Sync\b|\b(?:chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|memoryUsage|import)\b|\brequire\s*\(/.test(source)) return
+  if (!source.includes('Atomics') && !socketPattern.test(source) && !randomPattern.test(source) &&
+      !processPattern.test(source) && !contextPattern.test(source) && !inspectorPattern.test(source) &&
+      !(globalKind && source.includes('(')) &&
+      !/Sync\b|\b(?:await|Promise|then|catch|finally|chdir|loadEnvFile|getReport|writeReport|Utf8Stream|readSyncRecursive|availableMemory|cpuUsage|threadCpuUsage|resourceUsage|memoryUsage|import)\b|\brequire\s*\(/.test(source)) return
   let program
   try {
     program = parse(source, {
@@ -122,30 +149,34 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true,
     })
   } catch (error) {
-    if (!module && /\b(?:import|export)\b/.test(source)) return prepareCalls(source, depends, true, memory, globalKind, lazyReads)
+    if (!module && /\b(?:import|export)\b/.test(source)) {
+      return prepareCalls(source, depends, true, memory, globalKind, lazyReads, mounted)
+    }
     throw error
   }
   const scopes = new WeakMap()
   const frames = new Map()
   const calls = []
   const identifiers = []
+  const awaited = new WeakSet()
+  const scheduled = new WeakSet()
+  const standalone = new WeakSet()
+  const defaults = new Map()
   const statements = new Set()
   const exported = new Map()
   const exportReferences = new WeakSet()
   const callbackReferences = new WeakSet()
+  let dynamicScope = false
   const root = { node: program, callable: true, active: false, calls: [] }
   const globals = new Map([
     ['process', 'process'], ['globalThis', 'global'], ['global', 'global'], ['require', 'require'],
     ['Array', 'arrayConstructor'], ['Object', 'objectConstructor'], ['Reflect', 'reflect'], ['Atomics', 'atomics'],
+    ['Promise', 'promiseConstructor'],
   ])
   const assigned = new Map()
-  const databaseFields = new Set()
-  const statementFactories = new Set()
-  let importsSqlite = false
   root.scope = { names: new Map() }
   function dependency(name, mode) {
     if (typeof name !== 'string') return
-    if (name === 'node:sqlite') importsSqlite = true
     return moduleName(name) ?? depends?.(name, mode)
   }
   function expose(key, value) {
@@ -193,6 +224,11 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   }
   function walk(node, parent, scope, owner) {
     if (!node?.type) return
+    if (node.type === 'WithStatement' || node.type === 'CallExpression' && node.callee.name === 'eval' ||
+        node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression' && property(node.left) === 'require' &&
+        ['globalThis', 'global', 'module'].includes(node.left.object.name)) {
+      dynamicScope = true
+    }
     if (owner === root) exportsOf(node)
     if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') bind(node.id, scope, node)
     if (functions.has(node.type)) {
@@ -202,16 +238,27 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       const frame = {
         node, callable: !node.generator && (node.async || local), active: false, calls: [],
         start: parent.type === 'Property' && parent.method ? parent.start : node.start,
-        method: parent.type === 'MethodDefinition' ? property(parent) : undefined,
-        delegate: parent.type === 'CallExpression' && parent.arguments.includes(node) &&
-          parent.callee.type === 'MemberExpression' && onThis(parent.callee),
+        parent, enclosing: owner,
       }
       frames.set(node, frame)
       scope = { parent: scope, names: new Map() }
       frame.scope = scope
       owner = frame
       if (node.id) bind(node.id, scope, node)
-      for (const param of node.params) bind(param, scope)
+      for (const param of node.params) {
+        bind(param, scope)
+        if (param.type === 'Identifier') scope.names.get(param.name).parameter = true
+      }
+      // 形参中不能出现 await。只处理后续形参不会再读取该默认值的直接构造。
+      if (node.body.type === 'BlockStatement') {
+        const param = node.params.findLast(item => item.type !== 'Identifier')
+        if (param?.type === 'AssignmentPattern' && param.left.type === 'Identifier' &&
+            param.right.type === 'NewExpression' && param.right.callee.type === 'Identifier') {
+          scopes.set(param.right.callee, scope)
+          defaults.set(param.right, param.left.name)
+          calls.push({ node: param.right, owner })
+        }
+      }
     } else if (node.type === 'BlockStatement' || node.type === 'CatchClause' || node.type === 'ForStatement' ||
         node.type === 'ForOfStatement' || node.type === 'ForInStatement') {
       scope = { parent: scope, names: new Map() }
@@ -220,6 +267,9 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     scopes.set(node, scope)
     if (node.type === 'ExpressionStatement' && ['Program', 'BlockStatement', 'SwitchCase'].includes(parent.type)) {
       statements.add(node.start)
+      if (owner.node.async) {
+        standalone.add(node.expression.type === 'ChainExpression' ? node.expression.expression : node.expression)
+      }
     }
     if (node.type === 'VariableDeclarator') {
       const target = parent.kind === 'var' ? owner.scope : scope
@@ -245,11 +295,15 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
         bind(item.local, scope, kind, field)
       }
     }
-    if (node.type === 'CallExpression' || node.type === 'NewExpression') calls.push({ node, owner })
-    if (node.type === 'TaggedTemplateExpression') {
-      calls.push({ node: { ...node, callee: node.tag, arguments: [] }, owner })
+    if (node.type === 'TryStatement' || node.type === 'ForOfStatement' ||
+        node.type === 'VariableDeclaration' && node.kind === 'using') owner.cleanup = true
+    if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+      const returns = parent?.type === 'ReturnStatement' || parent?.type === 'ArrowFunctionExpression' && parent.body === node
+      calls.push({ node, owner, returns })
     }
-    if (node.type === 'Identifier') identifiers.push({ node, parent })
+    if (node.type === 'CallExpression' && parent?.type === 'AwaitExpression') awaited.add(node.callee)
+    if (node.type === 'AwaitExpression') scheduled.add(node.argument.type === 'ChainExpression' ? node.argument.expression : node.argument)
+    if (node.type === 'Identifier') identifiers.push({ node, parent, owner })
     for (const [key, child] of Object.entries(node)) {
       if (key === 'params' || key === 'id' || key === 'param' || key === 'specifiers' ||
           (key === 'property' && !node.computed) || (key === 'key' && !node.computed)) continue
@@ -259,11 +313,62 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       } else if (child?.type) walk(child, node, scope, owner)
     }
   }
-  function onThis(node) {
-    while (node?.type === 'MemberExpression') node = node.object
-    return node?.type === 'ThisExpression'
-  }
   walk(program, null, root.scope, root)
+
+  function bindingOf(node) {
+    for (let scope = scopes.get(node); scope; scope = scope.parent) {
+      const binding = scope.names.get(node.name)
+      if (binding) return binding
+    }
+  }
+
+  // 立即调用的函数只有一个已知调用点。只接受真实模块加载器或其不可变别名，不从形参名称推断来源。
+  function passRequire() {
+    if (dynamicScope || assigned.has('require') || globalKind && globalKind('require') !== 'require') return
+    const candidates = new Map()
+    for (const { node, parent, scope } of frames.values()) {
+      if (node.generator || parent.type !== 'CallExpression' || parent.callee !== node || parent.optional ||
+          node.params.some(item => item.type !== 'Identifier') ||
+          new Set(node.params.map(item => item.name)).size !== node.params.length) continue
+      for (const [index, arg] of parent.arguments.entries()) {
+        if (arg.type === 'SpreadElement' || index === node.params.length) break
+        if (arg.type !== 'Identifier') continue
+        const alias = bindingOf(arg)
+        const actual = alias?.constant && !alias.fields.length ? alias.value : arg
+        if (actual?.type !== 'Identifier' || actual.name !== 'require' || bindingOf(actual)) continue
+        const param = scope.names.get(node.params[index].name)
+        if (param?.parameter) candidates.set(param, node)
+      }
+    }
+    if (!candidates.size) return
+    const unsafe = new WeakSet()
+    const used = new Set()
+    for (const { node, parent, owner } of identifiers) {
+      const binding = bindingOf(node)
+      if (!binding && node.name === 'require' && parent.type !== 'CallExpression' &&
+          parent.type !== 'VariableDeclarator' && parent.type !== 'MemberExpression') return
+      // 参数被改写、转交未知代码或函数可递归重入时，保留原同步边界。
+      if (candidates.has(binding)) {
+        if (parent.type === 'CallExpression' && parent.callee === node && owner.node === candidates.get(binding)) {
+          used.add(binding)
+        } else candidates.delete(binding)
+      }
+      if (binding?.value?.type === 'FunctionExpression') unsafe.add(binding.value)
+      if (node.name === 'arguments') {
+        for (const frame of candidates.values()) {
+          if (node.start > frame.start && node.end < frame.end) unsafe.add(frame)
+        }
+      }
+    }
+    for (const [binding, node] of candidates) {
+      if (unsafe.has(node) || !used.has(binding)) continue
+      binding.value = 'require'
+      const frame = frames.get(node)
+      frame.loaders ??= []
+      frame.loaders.push(node.params.findIndex(param => frame.scope.names.get(param.name) === binding))
+    }
+  }
+  passRequire()
 
   function globalBinding(name, node) {
     const value = assigned.get(name)
@@ -306,8 +411,34 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     return property(node) ?? (node.computed ? staticText(node.property) : undefined)
   }
   function indirect(kind) {
-    return ['usage', 'memoryUsage', 'control', 'reportCall', 'published', 'random', 'codec', 'moduleRead', 'atomic'].includes(kind) ||
+    return ['usage', 'memoryUsage', 'control', 'vmCallable', 'inspectorOpen', 'reportCall', 'published', 'random', 'codec', 'moduleRead', 'atomic', 'stripTypes'].includes(kind) ||
       (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(kind))
+  }
+  // 已知的纯擦除选项不改变同步调用边界。展开参数、计算键和运行期传入的模式在实际调用时再判断。
+  function mayTransform(args) {
+    if (args.some(arg => arg.type === 'SpreadElement')) return true
+    const options = args[1]
+    if (!options || options.type === 'Literal') return false
+    if (options.type !== 'ObjectExpression') return true
+    return options.properties.some(item => item.type === 'SpreadElement' || item.computed ||
+      (property(item) === 'mode' && staticText(item.value) !== 'strip'))
+  }
+  function contextCompiler(node) {
+    // 普通编译必须保持同步。仅显式的 parsingContext 及可静态解析的常量选项需要转接。
+    let options = node.arguments[2]
+    const seen = new Set()
+    while (options?.type === 'Identifier') {
+      if (seen.has(options)) return false
+      seen.add(options)
+      let scope = scopes.get(options)
+      while (scope && !scope.names.has(options.name)) scope = scope.parent
+      const binding = scope?.names.get(options.name)
+      if (!binding?.constant || binding.fields.length) return false
+      options = binding.value
+    }
+    return options?.type === 'ObjectExpression' && options.properties.some(item =>
+      item.type === 'Property' && methodName(item) === 'parsingContext' &&
+      !(item.value.type === 'Identifier' && item.value.name === 'undefined'))
   }
   // 跟踪实际递归链，循环别名在重入时停止，合法别名不设层数上限。
   const resolving = new WeakSet()
@@ -324,6 +455,12 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     }
   }
   function resolveKind(node) {
+    if (node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
+      if (kind(node.superClass) === 'sqliteClass' && !node.body.body.some(item => item.kind === 'constructor')) {
+        return 'sqliteDerived'
+      }
+      return
+    }
     if (node.type === 'ObjectExpression' || node.type === 'ArrayExpression') {
       if (codecTables.has(node)) return codecTables.get(node)
       const codecKeys = new Set()
@@ -359,19 +496,17 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (node.type === 'MemberExpression') {
       const owner = kind(node.object)
       const key = methodName(node)
-      if (node.object.type === 'ThisExpression') {
-        if (databaseFields.has(key)) return 'sqliteDb'
-        if (statementFactories.has(key)) return 'sqlitePrepare'
-      }
       if (owner === 'global' && typeof key === 'string') return globalBinding(key, node)
       return member(owner, key)
     }
     if (node.type === 'AssignmentExpression' && node.operator === '=') return kind(node.right)
     if (node.type === 'ChainExpression' || node.type === 'AwaitExpression') return kind(node.expression ?? node.argument)
     if (node.type === 'ImportExpression') return dependency(staticText(node.source), 'import')
-    if (node.type === 'NewExpression' && kind(node.callee) === 'sqliteClass') return 'sqliteDb'
+    if (node.type === 'NewExpression' && ['sqliteClass', 'sqliteDerived'].includes(kind(node.callee))) return 'sqliteDb'
     if (node.type === 'NewExpression' && kind(node.callee) === 'udpFactory') return 'udp'
+    if (node.type === 'NewExpression' && kind(node.callee) === 'scriptFactory') return 'vmScript'
     if (node.type === 'NewExpression' && kind(node.callee) === 'tlsFactory') return 'tlsSocket'
+    if (node.type === 'NewExpression' && kind(node.callee) === 'httpsAgentClass') return 'httpsAgent'
     if (node.type === 'NewExpression' && kind(node.callee) === 'logClass') {
       const options = node.arguments[0]
       if (!options) return 'asyncLog'
@@ -392,43 +527,38 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
         if (indirect(target)) return target
       }
       const callee = kind(node.callee)
-      if (callee === 'sqlitePrepare') return 'sqliteStatement'
-      if (callee === 'sqliteTagFactory') return 'sqliteTag'
-      if (callee === 'sqliteSessionFactory') return 'sqliteSession'
+      if (callee === 'vmCallable' || (callee === 'vmCompiler' && contextCompiler(node))) return 'vmCallable'
       if (callee === 'filesArray' || callee === 'asyncArray') return 'array'
       if (callee === 'udpFactory') return 'udp'
+      if (callee === 'scriptFactory') return 'vmScript'
+      if (callee === 'inspectorOpen') return 'inspectorHandle'
       if (callee === 'tlsFactory') return 'tlsSocket'
       if (callee === 'openDir' || callee === 'openDirSync') return 'dir'
+      if (callee === 'openFile') return 'fileHandle'
       if (callee === 'require') return dependency(staticText(node.arguments[0]))
       if (callee === 'temporary') return 'directory'
     }
     return frames.get(node)
   }
 
-  // 数据库封装类常把连接保存在字段中，缓存方法同步返回尚未使用的语句。
-  // 只在实际导入内置模块的源码中跟踪成对出现的 prepare 和 exec 调用。
-  if (source.includes('node:sqlite')) {
-    const prepared = new Map()
-    const executed = new Set()
-    for (const { node, owner } of calls) {
-      if (node.callee.type === 'Identifier' && kind(node.callee) === 'require') dependency(staticText(node.arguments[0]))
-      if (node.callee.type !== 'MemberExpression') continue
-      const field = node.callee.object
-      if (field.type !== 'MemberExpression' || field.object.type !== 'ThisExpression') continue
-      const key = methodName(field)
-      if (typeof key !== 'string') continue
-      if (methodName(node.callee) === 'prepare') prepared.set(key, owner.method)
-      if (methodName(node.callee) === 'exec') executed.add(key)
-    }
-    if (importsSqlite) {
-      for (const [field, method] of prepared) {
-        if (!executed.has(field)) continue
-        databaseFields.add(field)
-        if (method) statementFactories.add(method)
+  // 回调结果已经被等待，或在异步函数的独立语句中调用。后者只对能追踪全部调用方的同步回调插入等待。
+  const discarded = new WeakMap()
+  for (const call of calls) {
+    if (call.node.type === 'CallExpression' && standalone.has(call.node)) discarded.set(call.node.callee, call)
+  }
+  for (const { node } of identifiers) {
+    for (let scope = scopes.get(node); scope; scope = scope.parent) {
+      const binding = scope.names.get(node.name)
+      if (!binding) continue
+      if (binding.parameter) {
+        if (awaited.has(node)) binding.waits = true
+        else if (discarded.has(node)) (binding.effects ??= []).push(discarded.get(node))
+        else binding.escapes = true
       }
+      break
     }
   }
-
+  const effects = []
   // 只跟踪可定位的本地函数参数，不执行用户代码，也不改变未知回调的同步边界。
   for (const { node } of calls) {
     if (node.type !== 'CallExpression') continue
@@ -438,6 +568,16 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       if (argument.type === 'SpreadElement') break
       const param = frame.node.params[index]
       if (param?.type === 'Identifier' && kind(argument) === 'codec') frame.scope.names.get(param.name).codec = true
+      if (param?.type !== 'Identifier') continue
+      const binding = frame.scope.names.get(param.name)
+      const callback = frames.get(argument)
+      if (binding?.effects) {
+        if (!callback || argument.async || argument.generator) binding.escapes = true
+        else effects.push({ binding, callback, frame })
+      } else if (binding?.waits && !binding.escapes && callback && !argument.generator) {
+        callback.callable = true
+        callback.detached = true
+      }
     }
   }
   for (const value of exported.values()) {
@@ -483,12 +623,19 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     const frame = kind(node)
     if (frame?.node && !frame.node.async) frame.callable = false
   }
+  for (const { binding, callback, frame } of effects) {
+    if (!frame.callable || frame.exported || binding.escapes) continue
+    callback.callable = true
+    callback.calls.push(...binding.effects)
+  }
   for (const call of calls) {
     const { node, owner } = call
     const callee = kind(node.callee)
     if (node.type === 'NewExpression') {
-      if (callee === 'dhClass' || callee === 'sqliteClass' || (!memory && kind(node) === 'log')) {
+      if (defaults.has(node) && callee !== 'sqliteClass' && callee !== 'sqliteDerived') continue
+      if (callee === 'dhClass' || callee === 'sqliteClass' || callee === 'sqliteDerived' || (!memory && kind(node) === 'log')) {
         call.operation = true
+        call.derived = callee === 'sqliteDerived'
         owner.active = true
       }
       continue
@@ -497,10 +644,29 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       callee.calls.push(call)
       continue
     }
+    // 只处理直接消费已知 FileHandle 来源的四个入口。迭代器一旦逸出，仍要求真实同步读能力。
+    if (!memory && callee === 'byteConsumer' && !optionalReceiver(node) && node.start === node.callee.start) {
+      const input = node.arguments[0]
+      if (input?.type === 'CallExpression' && !optionalReceiver(input) && input.callee.type === 'MemberExpression' &&
+          kind(input.callee) === 'filePull' && input.arguments.length <= 1 &&
+          input.arguments[0]?.type !== 'SpreadElement') {
+        call.fileSource = input.callee.object
+        call.operation = true
+        owner.active = true
+        continue
+      }
+    }
     if (node.callee.type === 'MemberExpression') {
       const fn = node.callee.object
       const target = kind(fn)
       const method = methodName(node.callee)
+      // Web Crypto 在调用时校验接收者，不能像可解构的 node:crypto 函数那样提取后直接调用。
+      if (target === 'webcrypto' && callee === 'random' && method === 'getRandomValues') {
+        call.receiver = fn
+        call.adapter = 'scheduled'
+        owner.active = true
+        continue
+      }
       if (callee === 'codec' && target?.codecKeys) {
         call.receiver = fn
         call.adapter = 'codecTable'
@@ -523,22 +689,22 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       }
     }
     const name = callee === 'require' ? staticText(node.arguments[0]) : undefined
-    if (node.callee.type === 'MemberExpression' && (['sqliteCall', 'sqlitePrepare', 'sqliteSessionFactory'].includes(callee) ||
-        callee === 'hostMethod' && (!memory || ['udp', 'tlsSocket'].includes(kind(node.callee.object))))) {
-      if (owner.delegate && !owner.node.generator && callee === 'sqliteCall') {
-        owner.callable = true
-        owner.detached = true
-      }
+    if (node.callee.type === 'MemberExpression' && (callee === 'sqliteOpen' ||
+        callee === 'hostMethod' && (!memory || ['udp', 'tlsSocket', 'vmScript'].includes(kind(node.callee.object))))) {
       call.receiver = node.callee.object
       owner.active = true
       continue
     }
-    if (callee === 'usage' || callee === 'memoryUsage' || callee === 'control' || callee === 'reportCall' || callee === 'published' ||
+    if (callee === 'vmCallable' || (callee === 'vmCompiler' && contextCompiler(node)) ||
+        (callee === 'stripTypes' && mayTransform(node.arguments)) ||
+        callee === 'usage' || callee === 'memoryUsage' || callee === 'control' || callee === 'inspectorOpen' ||
+        callee === 'reportCall' || callee === 'published' ||
         callee === 'codec' || callee === 'moduleRead' || callee === 'atomic' || callee === 'random' || (callee === 'randomBytes' && node.arguments.length <= 1) ||
         callee?.exposed?.has('default') ||
         (!memory && ['operation', 'temporary', 'openDirSync', 'filesArray'].includes(callee)) ||
         (callee === 'require' && typeof name === 'string' && depends?.(name)?.suspends)) {
       call.operation = true
+      call.buffered = callee === 'randomBytes' || callee === 'random'
       owner.active = true
     }
   }
@@ -568,50 +734,206 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       }
     }
   } while (changed)
+  // 注册时可能只保存函数，真正的等待发生在另一处，如队列取出后的 await 或 Promise.race。
+  // 不以回调名判断用途。同步路径仍使用原始实现，不把普通返回值变为 Promise。
+  const delayed = [...frames.values()].filter(frame => frame.active && !frame.callable)
+  // 随机数等已有同步实现的操作，导出函数也要保留原始调用方式。静态入口另用能等待补充数据的副本。
+  const buffered = new Set()
+  for (const { owner, buffered: ready } of calls) {
+    if (ready && owner.exported && owner.callable && !owner.node.async) buffered.add(owner)
+  }
+  for (const call of calls) {
+    if (!call.buffered && (call.operation || call.receiver || call.wait)) buffered.delete(call.owner)
+  }
+  // 混合卷中的同步接口可能只访问内存中的包。动态消费者保留同步实现，
+  // 可等待的调用点沿本地声明链选择同一闭包的异步副本。
+  if (mounted) {
+    for (const frame of frames.values()) {
+      if (frame.active && frame.callable && !frame.node.async && frame.enclosing === root &&
+          frame.node.type === 'FunctionDeclaration' && frame.node.id) buffered.add(frame)
+    }
+  }
+  for (const frame of buffered) {
+    if (frame.node.type === 'FunctionDeclaration' && !frame.node.id) continue
+    frame.deferred = new Map()
+    delayed.push(frame)
+    for (const call of frame.calls) if (!call.adapter) call.deferredCall = true
+  }
+  for (const frame of delayed) {
+    const { node, parent } = frame
+    if (frame.deferred || node.async || node.generator || frame.callable) continue
+    if (parent.type === 'NewExpression' && parent.callee === node) continue
+    if (parent.type === 'MethodDefinition' || parent.type === 'PropertyDefinition') continue
+    if (parent.type === 'Property' && (parent.kind !== 'init' || parent.method &&
+        (parent.computed || property(parent) === '__proto__' || /\bsuper\b/.test(source.slice(node.start, node.end))))) continue
+    if (node.type === 'FunctionDeclaration' && !['Program', 'BlockStatement'].includes(parent.type)) continue
+    frame.deferred = new Map()
+    // 局部辅助函数也只在可等待的副本内沿调用链暂停。普通调用者保留同步边界。
+    for (const call of frame.calls) {
+      if (call.owner.callable || call.adapter || call.node.type !== 'CallExpression') continue
+      call.deferredCall = true
+      delayed.push(call.owner)
+    }
+  }
+  for (const { node } of calls) {
+    if (node.type !== 'CallExpression' || node.callee.type !== 'MemberExpression') continue
+    if (kind(node.callee.object) !== 'promiseConstructor') continue
+    const method = methodName(node.callee)
+    const first = node.arguments[0]
+    if (method === 'resolve' && first) scheduled.add(first)
+    if (first?.type === 'ArrayExpression' && ['race', 'all'].includes(method)) {
+      for (const item of first.elements) if (item) scheduled.add(item)
+    }
+    if (first?.type === 'CallExpression' && first.callee.type === 'MemberExpression' &&
+        ['race', 'all'].includes(method) && property(first.callee) === 'map' && kind(first.callee.object) === 'array') {
+      const mapper = first.arguments[0]
+      if (mapper?.type === 'ArrowFunctionExpression' && mapper.expression) scheduled.add(mapper.body)
+    }
+  }
+  // 参数值求出后再核实加载器身份，非运行库提供的实参不能进入可等待副本。
+  for (const frame of frames.values()) {
+    if (!frame.loaders) continue
+    if (!frame.active || !frame.callable || frame.deferred) {
+      frame.loaders = undefined
+      continue
+    }
+    frame.deferred = new Map()
+    delayed.push(frame)
+    if (!frame.node.async) for (const call of frame.calls) call.loaderResult = true
+  }
   let name = '__hostCall'
   while (source.includes(name)) name += '_'
   const edits = new Map()
-  function insert(index, text, before = false) {
-    const existing = edits.get(index) ?? ''
-    edits.set(index, before ? text + existing : existing + text)
+  function insert(index, text, before = false, target = edits) {
+    const existing = target.get(index) ?? ''
+    target.set(index, before ? text + existing : existing + text)
   }
-  for (const { node, owner, operation, wait, receiver, adapter, binding, target } of calls) {
+  function optionalReceiver(node) {
+    while (node.type === 'MemberExpression' || node.type === 'CallExpression') {
+      if (node.optional) return true
+      node = node.object ?? node.callee
+    }
+    return false
+  }
+  // 只在需要等待中间值或异常清理时生成 async 副本。直接返回的 Promise 交给消费者等待，
+  // 让未进入宿主调用的早退分支继续同步交付，不推迟下游回调。
+  for (const { owner, operation, wait, receiver, deferredCall, returns, loaderResult } of calls) {
+    if (owner.deferred && (operation || wait || receiver || deferredCall) && (!returns || owner.cleanup || loaderResult)) {
+      owner.awaitResult = true
+    }
+  }
+  for (const { node, owner, operation, wait, receiver, adapter, binding, target, derived, deferredCall, fileSource, loaderResult } of calls) {
     if (binding) {
       insert(binding.start, name + '.binding(')
       insert(binding.end, ')')
       continue
     }
-    if (!owner.callable || (!operation && !wait && !receiver)) continue
-    insert(node.start, '(await ')
-    if (receiver) {
-      insert(receiver.start, name + '.' + (adapter ?? 'receiver') + '(')
-      insert(receiver.end, ')')
+    if (!operation && !wait && !receiver && !deferredCall) {
+      if (node.type !== 'CallExpression') continue
+      const fn = node.callee
+      if (scheduled.has(node) && ((fn.type === 'Identifier' && fn.name !== 'eval') ||
+          (fn.type === 'CallExpression' && !optionalReceiver(fn)))) {
+        insert(fn.start, name + '.awaited(')
+        insert(fn.end, ')')
+      } else if (fn.type === 'MemberExpression' && property(fn) === 'bind' && kind(fn.object)?.deferred) {
+        insert(fn.object.start, name + '.binding(')
+        insert(fn.object.end, ')')
+      } else if (fn.type === 'MemberExpression' && fn.object.type !== 'Super' && fn.property.type !== 'PrivateIdentifier' &&
+          !optionalReceiver(fn.object) &&
+          (scheduled.has(node) || ['then', 'catch', 'finally'].includes(property(fn)))) {
+        insert(fn.object.start, name + '.scheduled(')
+        insert(fn.object.end, ')')
+      }
+      continue
     }
-    if (operation) {
+    if (!owner.callable && !owner.deferred) continue
+    const add = (index, text, before) => insert(index, text, before, owner.deferred)
+    const parameter = defaults.get(node)
+    if (parameter) {
+      add(node.start, name + '.optional(')
+      const lookup = name + '.defaults'
+      add(owner.node.body.start + 1, 'if(' + lookup + '.has(' + parameter + '))' +
+        parameter + '=await ' + lookup + '.get(' + parameter + ');')
+    } else add(node.start, owner.deferred && !owner.awaitResult ? '(' : '(await ')
+    if (receiver) {
+      add(receiver.start, name + '.' + (adapter ?? 'receiver') + '(')
+      add(receiver.end, ')')
+    }
+    if (fileSource) {
+      // 同一表达式内保留原函数、接收者及参数的求值次序。只把已确认的一对调用交给文件适配器。
+      const member = node.callee.type === 'MemberExpression'
+      const consumer = member ? node.callee.object : node.callee
+      add(consumer.start, name + (member ? '.fileConsumers(' : '.fileConsumer('))
+      add(consumer.end, ')')
+      add(node.callee.end, '(async (' + name + 'Use,' + name + 'Read)=>' + name + 'Use')
+      add(fileSource.start, name + 'Read(')
+      add(fileSource.end, ')')
+      add(node.end, ')', true)
+    } else if (deferredCall) {
+      add(node.callee.start, name + '.awaited(')
+      add(node.callee.end, ')')
+    } else if (operation) {
       const construct = node.type === 'NewExpression'
       const fn = target ?? node.callee
-      insert(fn.start, (construct ? '(' : '') + name + '(')
-      insert(fn.end, construct ? '))' : ')')
+      add(fn.start, (construct ? '(' : '') + name + (derived ? '.derived(' : '('))
+      add(fn.end, construct ? '))' : ')')
     }
-    insert(node.end, ')', true)
+    add(node.end, loaderResult ? ').value' : ')', true)
   }
-  if (!edits.size) return
-  for (const { node, callable, active, start } of frames.values()) {
-    if (!node.async && callable && active) insert(start, 'async ')
+  if (!edits.size && !delayed.length) return
+  for (const { node, callable, active, start, deferred } of frames.values()) {
+    if (!node.async && callable && active && !deferred) insert(start, 'async ')
   }
-  // 新括号不能与上一条依赖自动分号插入的语句拼成一次函数调用。
-  for (const start of statements) if (edits.get(start)?.startsWith('(')) insert(start, ';', true)
-  const pieces = []
-  let cursor = 0
-  for (const [index, value] of [...edits].sort(([a], [b]) => a - b)) {
-    pieces.push(source.slice(cursor, index), value)
-    cursor = index
+  function render(start, end, changes) {
+    const pieces = []
+    let cursor = start
+    for (const [index, value] of [...changes].sort(([a], [b]) => a - b)) {
+      // 新括号不能与上一条依赖自动分号插入的语句拼成一次函数调用。
+      pieces.push(source.slice(cursor, index))
+      if (statements.has(index) && value.startsWith('(')) pieces.push(';')
+      // 压缩源码可以紧跟关键字写括号。插入标识符时须保留 return、void、await 等的词法边界。
+      if (index > start && /[\w$]/.test(source[index - 1]) && /^[a-zA-Z_$]/.test(value)) pieces.push(' ')
+      pieces.push(value)
+      cursor = index
+    }
+    pieces.push(source.slice(cursor, end))
+    return pieces.join('')
   }
-  pieces.push(source.slice(cursor))
+  // 嵌套回调只在最近的可等待副本中登记，避免内层副本同时复制进外层的两条路径。
+  // 原函数仍保留本来就能等待的嵌套函数。声明与原函数一起提升，放在指令序言之后。
+  for (const { node, parent, deferred, enclosing, awaitResult, loaders } of [...frames.values()].reverse()) {
+    if (!deferred?.size) continue
+    let outer = enclosing
+    while (outer && !outer.deferred) outer = outer.enclosing
+    const register = (index, text, before) => insert(index, text, before, outer?.deferred)
+    for (const [index, text] of edits) {
+      if (index > node.start && index < node.end) insert(index, text, false, deferred)
+    }
+    const body = render(node.start, node.end, deferred)
+    const prefix = awaitResult && !node.async ? 'async ' : ''
+    if (loaders) {
+      register(node.start, name + '.immediate(' + JSON.stringify(loaders) + ',' + !node.async + ',')
+      register(node.end, ',' + prefix + body + ')')
+    } else if (node.type === 'FunctionDeclaration') {
+      const first = (parent.body ?? program.body).find(statement => !statement.directive)
+      // 声明的名称来自外层绑定。副本若改成同名函数表达式，自引用就会指向副本本身。
+      const copy = body.slice(0, node.id.start - node.start) + body.slice(node.id.end - node.start)
+      register(first.start, ';' + name + '.callback("",' + node.id.name + ',' + prefix + copy + ');', true)
+    } else if (parent.type === 'Property' && parent.method) {
+      const key = JSON.stringify(String(property(parent)))
+      register(node.start, ':' + name + '.callback(' + key + ',{' + key)
+      register(node.end, '}[' + key + '],' + prefix + 'function' + body + ')')
+    } else {
+      const inferred = parent.type === 'VariableDeclarator' ? parent.id.name :
+        parent.type === 'Property' ? property(parent) : parent.type === 'AssignmentExpression' ? parent.left.name : ''
+      register(node.start, name + '.callback(' + JSON.stringify(inferred ?? '') + ',')
+      register(node.end, ',' + prefix + body + ')')
+    }
+  }
   const exposed = new Set()
   for (const [key, value] of exported) {
     const frame = kind(value)
     if (frame?.node && frame.callable && frame.active && !frame.node.async) exposed.add(key)
   }
-  return { source: pieces.join(''), name, suspends: root.active, exposed }
+  return { source: render(0, source.length, edits), name, suspends: root.active, exposed }
 }

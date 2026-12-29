@@ -1,4 +1,6 @@
 import { alternateCall, hostOperation } from './host-sync'
+import { failure, invalidArgumentType } from './platform-operations'
+import { inspect } from 'node-inspect-extracted'
 
 export const usageQueries = new Set(['availableMemory', 'resourceUsage', 'cpuUsage', 'threadCpuUsage'])
 export const identityChanges = new Set(['setuid', 'seteuid', 'setgid', 'setegid', 'setgroups', 'initgroups'])
@@ -10,43 +12,53 @@ function denied() {
 function previousUsage(value) {
   if (!value) return
   for (const key of ['user', 'system']) {
-    if (typeof value[key] !== 'number' || Array.isArray(value)) {
-      throw Object.assign(new TypeError('Invalid previous CPU usage'), { code: 'ERR_INVALID_ARG_TYPE' })
+    const sample = value[key]
+    if (typeof sample === 'number' && sample >= 0 && sample <= Number.MAX_SAFE_INTEGER) continue
+    if (key === 'user' && (typeof value !== 'object' || Array.isArray(value))) {
+      invalidArgumentType('prevValue', 'of type object', value)
     }
-    if (!Number.isFinite(value[key]) || value[key] < 0 || value[key] > Number.MAX_SAFE_INTEGER) {
-      throw Object.assign(new RangeError('Invalid previous CPU usage'), { code: 'ERR_INVALID_ARG_VALUE' })
-    }
+    const field = 'prevValue.' + key
+    // Node 先检查范围，校验失败时重新取值检查类型，再读取构造范围错误所需的值。
+    const checked = value[key]
+    if (typeof checked !== 'number') invalidArgumentType(field, 'of type number', checked)
+    throw failure(RangeError, 'ERR_INVALID_ARG_VALUE',
+      "The property '" + field + "' is invalid. Received " + inspect(value[key]))
   }
 }
 
 function integer(value, min, max, field) {
-  if (typeof value !== 'number') {
-    throw Object.assign(new TypeError('Expected a number for ' + field), { code: 'ERR_INVALID_ARG_TYPE' })
-  }
+  if (typeof value !== 'number') invalidArgumentType(field, 'of type number', value)
   if (!Number.isInteger(value) || value < min || value > max) {
-    throw Object.assign(new RangeError('Invalid ' + field), { code: 'ERR_OUT_OF_RANGE' })
+    const range = Number.isInteger(value) ? '>= ' + min + ' && <= ' + max : 'an integer'
+    throw failure(RangeError, 'ERR_OUT_OF_RANGE',
+      'The value of "' + field + '" is out of range. It must be ' + range + '. Received ' + inspect(value))
   }
   return value
 }
 
-function credential(value) {
-  return typeof value === 'string' ? value : integer(value, 0, 0xffffffff, 'id')
+function credential(value, field) {
+  if (typeof value === 'string') return value
+  if (typeof value !== 'number') invalidArgumentType(field, 'one of type number or string', value)
+  return integer(value, 0, 0xffffffff, field)
 }
 
 function identifiers(name, value, extra) {
   if (name === 'setgroups') {
-    if (!Array.isArray(value)) throw Object.assign(new TypeError('Expected an array of groups'), { code: 'ERR_INVALID_ARG_TYPE' })
-    return [Array.from(value, credential)]
+    if (!Array.isArray(value)) invalidArgumentType('groups', 'an instance of Array', value)
+    const groups = []
+    for (let i = 0; i < value.length; i++) groups.push(credential(value[i], 'groups[' + i + ']'))
+    return [groups]
   }
-  if (name === 'initgroups') return [credential(value), credential(extra)]
-  return [credential(value)]
+  if (name === 'initgroups') return [credential(value, 'user'), credential(extra, 'extraGroup')]
+  return [credential(value, 'id')]
 }
 
 function priorityError(method, { code, errno, message }) {
   const syscall = 'uv_os_' + method.toLowerCase()
   const info = { code, errno: -errno, message, syscall }
-  throw Object.assign(new Error(syscall + ' returned ' + code + ' (' + message + ')'), {
-    name: 'SystemError', code: 'ERR_SYSTEM_ERROR', errno: info.errno, syscall, info,
+  const text = 'A system error occurred: ' + syscall + ' returned ' + code + ' (' + message + ')'
+  throw Object.assign(failure(Error, 'ERR_SYSTEM_ERROR', text), {
+    name: 'SystemError', errno: info.errno, syscall, info,
   })
 }
 
@@ -63,7 +75,8 @@ function installPriority(process, os, request, changePriority) {
     if (result.code) priorityError(method, result)
     priority = result.priority
   }
-  os.getPriority = (pid = 0) => {
+  os.getPriority = pid => {
+    if (pid === undefined) pid = 0
     target(pid, 'getPriority')
     return priority
   }
@@ -88,25 +101,30 @@ function installPriority(process, os, request, changePriority) {
   os.setPriority = changePriority ? hostOperation('setPriority', setPriority) : setPriority
 }
 
+// Worker 只能读取掩码。其余影响整个进程的操作在参数校验之前拒绝，不进入宿主调用。
+function workerProcess(process) {
+  const query = process.umask
+  const unsupported = name => failure(TypeError, 'ERR_WORKER_UNSUPPORTED_OPERATION', name + ' is not supported in workers')
+  for (const name of ['abort', 'chdir', ...identityChanges]) {
+    function unavailableInWorker() {
+      throw unsupported('process.' + name + '()')
+    }
+    Object.defineProperty(unavailableInWorker, 'name', { value: 'unavailableInWorker' })
+    unavailableInWorker.disabled = true
+    process[name] = unavailableInWorker
+  }
+  process.umask = function wrappedUmask(mask) {
+    if (mask !== undefined) throw unsupported('Setting process.umask()')
+    return query()
+  }
+}
+
 // 读写授权相互独立，宿主只接收本应用的操作和目标值，不接收原生 PID。
-export function processInfo(process, os, request, { identity, resources, changeIdentity, changePriority }) {
+export function processInfo(process, os, request, { identity, resources, changeIdentity, changePriority, worker }) {
   for (const field of ['uid', 'gid', 'euid', 'egid', 'groups']) {
     process['get' + field] = () => {
       if (identity?.[field] === undefined) denied()
       return field === 'groups' ? identity.groups.slice() : identity[field]
-    }
-  }
-  if (identity?.uid !== undefined) {
-    const userInfo = os.userInfo
-    os.userInfo = options => {
-      const result = { ...userInfo(), uid: identity.uid, gid: identity.gid }
-      if (identity.username) result.username = identity.username
-      if (options?.encoding === 'buffer') {
-        for (const key of ['username', 'homedir', 'shell']) {
-          if (result[key] != null) result[key] = Buffer.from(result[key])
-        }
-      }
-      return result
     }
   }
   for (const name of identityChanges) {
@@ -129,19 +147,24 @@ export function processInfo(process, os, request, { identity, resources, changeI
     Object.defineProperty(process[name], 'length', { configurable: true, value: name === 'initgroups' ? 2 : 1 })
   }
   installPriority(process, os, request, changePriority)
+  if (worker) workerProcess(process)
   if (resources) process.memoryUsage = hostOperation('memoryUsage', () => request('usage', ['memoryUsage']).promise)
   process.memoryUsage.rss = resources ? hostOperation('rss', () => request('usage', ['rss']).promise) : denied
   for (const name of usageQueries) {
+    const cpu = name === 'cpuUsage' || name === 'threadCpuUsage'
     if (!resources) {
-      process[name] = denied
+      process[name] = cpu ? previous => {
+        previousUsage(previous)
+        denied()
+      } : denied
       continue
     }
     process[name] = hostOperation(name, async previous => {
-      const cpu = name === 'cpuUsage' || name === 'threadCpuUsage'
       if (cpu) previousUsage(previous)
       const current = await request('usage', [name]).promise
       if (!cpu || !previous) return current
       return { user: current.user - previous.user, system: current.system - previous.system }
     })
+    if (cpu) Object.defineProperty(process[name], 'length', { value: 1 })
   }
 }

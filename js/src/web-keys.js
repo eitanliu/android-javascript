@@ -1,5 +1,6 @@
 import { aeskw } from '@noble/ciphers/aes.js'
 import { kems } from './kem'
+import { inspect } from 'node-inspect-extracted'
 
 const records = new WeakMap()
 const permission = Symbol()
@@ -44,30 +45,48 @@ function secretLength(options) {
   fail('NotSupportedError', 9, 'Unsupported derived key type')
 }
 
+function keyState(key) {
+  const state = records.get(key)
+  if (!state) throw Object.assign(new TypeError('Value of "this" must be of type CryptoKey'), { code: 'ERR_INVALID_THIS' })
+  return state
+}
+
 export class CryptoKey {
-  constructor(token, state) {
+  constructor(token = undefined, state) {
     if (token !== permission) throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' })
     records.set(this, state)
   }
-  get [Symbol.toStringTag]() {
-    return 'CryptoKey'
+  [inspect.custom](depth, options) {
+    if (depth < 0) return options?.stylize?.('[CryptoKey]', 'special') ?? this
+    const { key, extractable, algorithm, usages } = keyState(this)
+    const child = { ...options, depth: options.depth == null ? null : options.depth - 1 }
+    return 'CryptoKey ' + inspect({ type: key.type, extractable, algorithm, usages }, child)
   }
   get type() {
-    return records.get(this).key.type
+    return keyState(this).key.type
   }
   get extractable() {
-    return records.get(this).extractable
-  }
-  get usages() {
-    return records.get(this).usages.slice()
+    return keyState(this).extractable
   }
   get algorithm() {
-    const { algorithm } = records.get(this)
+    const state = keyState(this)
+    if (state.publicAlgorithm) return state.publicAlgorithm
+    const { algorithm } = state
     const result = { ...algorithm }
     if (algorithm.hash) result.hash = { ...algorithm.hash }
     if (algorithm.publicExponent) result.publicExponent = algorithm.publicExponent.slice()
+    // 重复读取返回同一公开对象。操作授权和导出始终使用独立的内部记录。
+    state.publicAlgorithm = result
     return result
   }
+  get usages() {
+    const state = keyState(this)
+    return state.publicUsages ??= state.usages.slice()
+  }
+}
+
+for (const name of ['type', 'extractable', 'algorithm', 'usages']) {
+  Object.defineProperty(CryptoKey.prototype, name, { enumerable: true })
 }
 
 export function asCryptoKey(key, options, extractable, usages) {
@@ -309,11 +328,12 @@ export function webKeyMethods(crypto) {
     },
     async exportKey(format, input) {
       const key = nodeKey(input)
-      const name = input.algorithm.name
+      const { algorithm, usages } = keyState(input)
+      const name = algorithm.name
       if (format === 'jwk') {
-        const jwk = { key_ops: input.usages, ext: true, ...key.export({ format }) }
-        if (aes.has(name)) jwk.alg = 'A' + input.algorithm.length + name.slice(4)
-        if (name === 'HMAC') jwk.alg = 'HS' + input.algorithm.hash.name.slice(4)
+        const jwk = { key_ops: usages.slice(), ext: true, ...key.export({ format }) }
+        if (aes.has(name)) jwk.alg = 'A' + algorithm.length + name.slice(4)
+        if (name === 'HMAC') jwk.alg = 'HS' + algorithm.hash.name.slice(4)
         return jwk
       }
       if (kems.has(key.asymmetricKeyType) && (format === 'raw-public' || format === 'raw-seed')) {

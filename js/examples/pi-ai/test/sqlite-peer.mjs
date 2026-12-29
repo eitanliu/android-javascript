@@ -14,8 +14,8 @@ const directory = await mkdtemp(join(tmpdir(), 'android-sqlite-'))
 try {
   const device = spawn('adb', [
     '-s', serial, 'shell', 'am', 'instrument', '-w',
-    '-e', 'class', 'com.eitanliu.javascript.PiDurableTest#recoverDefaultWorkerFromSqlite',
-    '-e', 'sqlitePeer', 'node', 'com.eitanliu.javascript.test/androidx.test.runner.AndroidJUnitRunner',
+    '-e', 'class', 'android.jsruntime.pi.PiDurableTest#recoverDefaultWorkerFromSqlite',
+    '-e', 'sqlitePeer', 'node', 'android.jsruntime.test/androidx.test.runner.AndroidJUnitRunner',
   ], { stdio: ['ignore', 'pipe', 'inherit'], timeout: 180000 })
   const exit = once(device, 'close')
   const parts = []

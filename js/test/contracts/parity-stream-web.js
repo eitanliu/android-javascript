@@ -211,4 +211,114 @@ const broken = Writable.fromWeb(new WritableStream({ write() { throw failure } }
 const rejected = finished(broken)
 broken.end('data')
 await assert.rejects(rejected, error => error === failure)
+
+// 取消会同步撤销转换算法。此时已解除背压的写入完成但不再转换，关闭原因仍由取消回调决定。
+for (const rejectCancel of [false, true]) {
+  const stopped = new Error('cancelled')
+  const failed = new Error('cancel callback')
+  let transforms = 0
+  let resume
+  const gate = new Promise(resolve => { resume = resolve })
+  const pair = new TransformStream({
+    transform(chunk, controller) {
+      transforms++
+      controller.enqueue(chunk)
+    },
+    async cancel(reason) {
+      assert.equal(reason, stopped)
+      await gate
+      if (rejectCancel) throw failed
+    },
+  })
+  const reader = pair.readable.getReader()
+  const writer = pair.writable.getWriter()
+  await writer.ready
+  await new Promise(resolve => setImmediate(resolve))
+  const read = reader.read()
+  const cancellation = reader.cancel(stopped)
+  const late = writer.write('late')
+  const settled = Promise.allSettled([read, cancellation, late, writer.closed])
+  resume()
+  const [item, cancel, write, closed] = await settled
+  assert.deepEqual(item, { status: 'fulfilled', value: { done: true, value: undefined } })
+  assert.equal(cancel.status, rejectCancel ? 'rejected' : 'fulfilled')
+  if (rejectCancel) assert.equal(cancel.reason, failed)
+  assert.deepEqual(write, { status: 'fulfilled', value: undefined })
+  assert.equal(closed.status, 'rejected')
+  assert.equal(closed.reason, rejectCancel ? failed : stopped)
+  assert.equal(transforms, 0)
+}
+
+// 写端中止在途转换时，转换本身也可能失败。读写请求、abort 和关闭各自保留原生拒绝原因。
+{
+  const stopped = new Error('abort')
+  const failure = new Error('transform')
+  const started = Promise.withResolvers()
+  const pending = Promise.withResolvers()
+  let cancellations = 0
+  const pair = new TransformStream({
+    transform() {
+      started.resolve()
+      return pending.promise
+    },
+    cancel() {
+      cancellations++
+    },
+  })
+  const reader = pair.readable.getReader()
+  const writer = pair.writable.getWriter()
+  const read = reader.read()
+  const write = writer.write('in flight')
+  await started.promise
+  const abort = writer.abort(stopped)
+  const settling = Promise.allSettled([read, write, abort, reader.closed, writer.closed])
+  pending.reject(failure)
+  const results = await settling
+  assert.ok(results.every(item => item.status === 'rejected'))
+  assert.equal(results[0].reason, failure)
+  assert.equal(results[1].reason, failure)
+  assert.ok(results[2].reason instanceof TypeError)
+  assert.equal(results[3].reason, failure)
+  assert.equal(results[4].reason, stopped)
+  assert.equal(cancellations, 0)
+}
+
+// 已排队的数据与尚在等待读取的记录具有不同的可枚举键序，字节流的 BYOB 读取另走一条路径。
+for (const mode of ['default', 'bytes', 'byob']) {
+  let source
+  const stream = new ReadableStream({
+    type: mode === 'default' ? undefined : 'bytes',
+    start(controller) { source = controller },
+  })
+  const reader = stream.getReader(mode === 'byob' ? { mode } : undefined)
+  const read = () => mode === 'byob' ? reader.read(new Uint8Array(4)) : reader.read()
+  source.enqueue(Uint8Array.of(1))
+  assert.deepEqual(Object.keys(await read()), mode === 'byob' ? ['value', 'done'] : ['done', 'value'])
+  const next = read()
+  source.enqueue(Uint8Array.of(2))
+  assert.deepEqual(Object.keys(await next), ['value', 'done'])
+  source.close()
+  assert.deepEqual(Object.keys(await read()), ['value', 'done'])
+  reader.releaseLock()
+}
+
+// 终止后的入队及写入使用各自的状态错误。正在关闭和已关闭的写端也有不同原因。
+{
+  const invalid = reason => ({ name: 'TypeError', code: 'ERR_INVALID_STATE', message: 'Invalid state: ' + reason })
+  let controller
+  const pair = new TransformStream({ start(value) { controller = value } })
+  const writer = pair.writable.getWriter()
+  controller.terminate()
+  assert.throws(() => controller.enqueue(1), invalid('Unable to enqueue'))
+  await assert.rejects(writer.closed, invalid('TransformStream has been terminated'))
+  for (const useWriter of [false, true]) {
+    const stream = new WritableStream()
+    const sink = useWriter ? stream.getWriter() : stream
+    const closing = sink.close()
+    await assert.rejects(sink.close(), invalid(useWriter ? 'Failure to close WritableStream' : 'Failure closing WritableStream'))
+    await closing
+    await assert.rejects(sink.close(), invalid('WritableStream is closed'))
+    if (useWriter) await assert.rejects(sink.write('late'), invalid('WritableStream is closed'))
+  }
+}
 'ok'

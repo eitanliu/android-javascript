@@ -15,7 +15,7 @@ export function processConfiguration(emitter) {
       if (name === 'debugPort') {
         value |= 0
         if (value !== 0 && (value < 1024 || value > 65535)) {
-          throw signalError('ERR_OUT_OF_RANGE', 'Debug port must be 0 or in 1024..65535', RangeError)
+          throw signalError('ERR_OUT_OF_RANGE', 'process.debugPort must be 0 or in range 1024 to 65535', RangeError)
         }
       }
       return Reflect.set(target, name, value, receiver)
