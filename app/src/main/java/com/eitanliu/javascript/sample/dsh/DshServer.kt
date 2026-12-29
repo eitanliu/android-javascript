@@ -76,6 +76,18 @@ class DshServer private constructor(
                     for (let i = 0; i < files.length; i += 16) {
                       await Promise.all(files.slice(i, i + 16).map(path => fs.readFile('/' + path)))
                     }
+                    const old = '/home/.dsh/.credentials.yaml'
+                    const migrate = require('node:fs').existsSync(old)
+                    if (migrate) {
+                      const { writeFileAtomic } = await import('@deepseek-ai/dsh-atomic-write')
+                      const path = '/config/.credentials.yaml'
+                      const data = await fs.readFile(old)
+                      const existing = await fs.readFile(path).catch(error => {
+                        if (error.code !== 'ENOENT') throw error
+                      })
+                      if (!existing) await writeFileAtomic(path, data, { mode: 0o600, dirMode: 0o700 })
+                      else if (!existing.equals(data)) throw Error('Conflicting credential files')
+                    }
                     require('node:module').registerHooks({
                       resolve(name, context, next) {
                         if (name === '@deepseek-ai/node-addon-system/flock') {
@@ -86,6 +98,7 @@ class DshServer private constructor(
                     })
                     const { start } = await import('./host.mjs')
                     globalThis.dsh = await start('/workspace', host.modelOrigins)
+                    if (migrate) await fs.unlink(old)
                     dsh.port
                     """.trimIndent(),
                 ).toInt()
@@ -112,7 +125,15 @@ class DshServer private constructor(
             val root = release.directory.canonicalFile
             sources["memory-lock.mjs"] = "export const tryLockExclusive = host.tryLockExclusive"
             sources["host.mjs"] = root.resolve("host.mjs").readText()
-            sources["android.patch.yml"] = root.resolve("android.patch.yml").readText()
+            // 存储位置由宿主决定，已安装的版本也使用同一个官方凭据目录。
+            val config = state.resolveSibling("config")
+            check(config.isDirectory || config.mkdirs())
+            sources["android.patch.yml"] = root.resolve("android.patch.yml").readText() + """
+
+                - id: credentials
+                  config:
+                    dshHome: /config
+            """.trimIndent()
             for (file in root.resolve("node_modules").walkTopDown()) {
                 ensureActive()
                 if (!file.isFile || file.name.startsWith("LICENSE", true) || file.name.startsWith("NOTICE", true)) continue
@@ -133,7 +154,10 @@ class DshServer private constructor(
                 ),
                 fileAccess = FileAccess(workspace, writable = true),
                 fileMount = "/workspace",
-                fileMounts = mapOf("/home" to NodeStorage.openSnapshot(state)),
+                fileMounts = mapOf(
+                    "/home" to NodeStorage.openSnapshot(state),
+                    "/config" to FileAccess(config, writable = true),
+                ),
                 preserveMemoryFileCalls = true,
                 memoryFileLocks = true,
                 processAccess = ProcessAccess(identity = true),
