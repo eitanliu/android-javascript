@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,7 +84,7 @@ class PiVersionsViewModel(private val app: Application) : AndroidViewModel(app) 
     private var task: Job? = null
     var visible by mutableStateOf(false)
         private set
-    var revision by mutableStateOf(0)
+    var revision by mutableIntStateOf(0)
         private set
     var state by mutableStateOf(PiVersionsState())
         private set
