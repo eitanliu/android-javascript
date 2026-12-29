@@ -114,7 +114,7 @@ class DshServer private constructor(
                 sources.resourceFiles[path] = { file.readBytes() }
             }
             val files = JsonArray(sources.resourceFiles.keys.map(::JsonPrimitive))
-            val network = NetworkAccess(setOf("https://api.deepseek.com"))
+            val network = NetworkAccess(setOf("https://api.deepseek.com"), retryDefaultTlsSite = true)
             SessionOptions(
                 modules = sources,
                 functions = mapOf(
