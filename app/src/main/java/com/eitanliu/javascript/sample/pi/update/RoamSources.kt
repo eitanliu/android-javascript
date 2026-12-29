@@ -22,14 +22,15 @@ class RoamSources(context: Context) {
     private val cache = context.cacheDir.resolve("pi-sources")
 
     companion object {
-        private const val REVISION = "46e3467e9786be9b866de6ba388ae2bae5341aba"
-        private const val BASE = "https://raw.githubusercontent.com/eitanliu/android-javascript/$REVISION"
+        private const val BASE = "https://raw.githubusercontent.com/eitanliu/android-javascript"
+        private const val COMMON = "eb78be30fd386d9e8288ce62b826a2c42232f57d"
+        private const val ENTRIES = "297329670333b454ee030bac0e241f408c9ef49b"
         private val client = OkHttpClient.Builder().followRedirects(false).build()
         private val hashes = mapOf(
             "package-lock.json" to "380b0da52d27bf87655105de02f5f1665228ddcdc31a66cb3784c8fc039ac9b4",
             "compile.mjs" to "85c8b6ae77794333256e90a42265731f7a68a539076e36822ca1749e081c916d",
             "android.mjs" to "fe3c5816ace21323e26ef7a0b36c223268c1b3a607b1d3650bc4327f7e0db8fa",
-            "server.mjs" to "8c4f772ad163344c3bde8a0da031dfeff7269fd11ae4eb2e76a17bf6ede5e588",
+            "server.mjs" to "a8f47f645078789ac6bd2e5d8433be3b82f9396531bb9553149d5bbcfa299089",
             "mcp-origins.mjs" to "43e880fa585e21a740435595b451ce0c559b4f4489717a92dfc0a4c04c37c668",
         )
     }
@@ -48,9 +49,9 @@ class RoamSources(context: Context) {
         fun valid(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString() == digest
         val cached = NodeStorage.Disk.read(file)
         if (cached != null && valid(cached)) return@withContext cached.decodeToString()
-        // 固定提交中的编译器仍位于旧路径。
-        val path = if (name == "compile.mjs") "app/src/main/assets/pi-update/$name" else "js/examples/pi-roam/$name"
-        val bytes = download("$BASE/$path")
+        // 启动入口与 SQLite 实现配套，其余安装文件复用主分支的同一套编译流程。
+        val revision = if (name == "android.mjs" || name == "server.mjs") ENTRIES else COMMON
+        val bytes = download("$BASE/$revision/js/examples/pi-roam/$name")
         if (!valid(bytes)) throw IOException("Invalid digest for $name")
         ensureActive()
         NodeStorage.Disk.write(file, bytes)

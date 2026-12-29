@@ -22,7 +22,7 @@ Pi AI、Durable 和 Code Mode 的默认 SDK 可以离线使用。APK 不含 [Pi 
 
 | 数据 | 应用内位置 |
 | --- | --- |
-| 版本目录 | `no_backup/pi/versions/<版本>/` |
+| 版本目录 | `no_backup/pi/versions/sqlite-native-wasm/<版本>/`。同版本的不同 SQLite 实现使用独立的编译入口，下载缓存按文件摘要复用 |
 | Roam 安装脚本与依赖锁缓存 | `cache/pi-sources/` |
 | 依赖压缩包缓存 | `cache/npm/` |
 | 按需安装的 WASM 编译器 | `no_backup/node-tools/esbuild-wasm/<版本>/` |

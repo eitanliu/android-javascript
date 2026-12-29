@@ -50,7 +50,7 @@ data class PiRelease(val version: String, val directory: File? = null) {
 /** 发行目录与连接、工作区和会话分开保存。下载与编译失败或取消时，不改变已选择的版本。 */
 class PiVersions(
     context: Context,
-    private val root: File = context.noBackupFilesDir.resolve("pi/versions"),
+    private val root: File = context.noBackupFilesDir.resolve("pi/versions/sqlite-native-wasm"),
     private val preferencesName: String = "pi_versions",
 ) {
     private val app = context.applicationContext

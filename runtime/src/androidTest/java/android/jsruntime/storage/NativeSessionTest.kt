@@ -17,6 +17,42 @@ import java.nio.file.Files
 class NativeSessionTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 保留内存文件的同步回调和独占锁时，挂载目录的原生 SQL 仍需等待宿主返回。
+    @Test
+    fun preserveFileCallbacksAlongsideNativeSqlite() = runBlocking {
+        val dir = Files.createTempDirectory(context.cacheDir.toPath(), "sqlite-callback").toFile()
+        val options = SessionOptions(
+            fileMounts = mapOf("/disk" to FileAccess(dir, writable = true)),
+            preserveMemoryFileCalls = true,
+            memoryFileLocks = true,
+        )
+        try {
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val value = session.execute(
+                        """
+                        const fs = require('node:fs')
+                        const { DatabaseSync } = require('node:sqlite')
+                        fs.writeFileSync('/input', '42')
+                        const fd = fs.openSync('/input', 'r')
+                        await host.tryLockExclusive(fd)
+                        const db = new DatabaseSync('/disk/test.sqlite')
+                        const [text] = ['/input'].map(path => fs.readFileSync(path, 'utf8'))
+                        const row = db.prepare('SELECT ? AS value').get(text)
+                        db.close()
+                        fs.closeSync(fd)
+                        row.value
+                        """.trimIndent(),
+                    )
+                    assertEquals("42", value)
+                    assertTrue(dir.resolve("test.sqlite").isFile)
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     // 相对路径按每次打开时的工作目录解析。切换目录后保留同一个子类实例和不同库的数据。
     @Test
     fun resolveOnEachOpen() = runBlocking {
