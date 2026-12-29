@@ -1,0 +1,78 @@
+package com.eitanliu.javascript.sample.pi.update
+
+import android.content.Context
+import android.jsruntime.storage.NodeStorage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
+import java.security.MessageDigest
+import kotlin.coroutines.resumeWithException
+
+/** 只下载已发布的项目文件。缓存与网络响应都校验后再交给编译器，取消时关闭在途请求。 */
+class RoamSources(context: Context) {
+    private val cache = context.cacheDir.resolve("pi-sources")
+
+    companion object {
+        private const val REVISION = "46e3467e9786be9b866de6ba388ae2bae5341aba"
+        private const val BASE = "https://raw.githubusercontent.com/eitanliu/android-javascript/$REVISION"
+        private val client = OkHttpClient.Builder().followRedirects(false).build()
+        private val hashes = mapOf(
+            "package-lock.json" to "380b0da52d27bf87655105de02f5f1665228ddcdc31a66cb3784c8fc039ac9b4",
+            "compile.mjs" to "85c8b6ae77794333256e90a42265731f7a68a539076e36822ca1749e081c916d",
+            "android.mjs" to "fe3c5816ace21323e26ef7a0b36c223268c1b3a607b1d3650bc4327f7e0db8fa",
+            "server.mjs" to "8c4f772ad163344c3bde8a0da031dfeff7269fd11ae4eb2e76a17bf6ede5e588",
+            "mcp-origins.mjs" to "43e880fa585e21a740435595b451ce0c559b4f4489717a92dfc0a4c04c37c668",
+        )
+    }
+
+    suspend fun lock() = read("package-lock.json")
+
+    suspend fun scripts() = coroutineScope {
+        hashes.keys.filter { it.endsWith(".mjs") }
+            .associateWith { async { read(it) } }
+            .mapValues { it.value.await() }
+    }
+
+    private suspend fun read(name: String) = withContext(Dispatchers.IO) {
+        val digest = hashes.getValue(name)
+        val file = cache.resolve(digest)
+        fun valid(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString() == digest
+        val cached = NodeStorage.Disk.read(file)
+        if (cached != null && valid(cached)) return@withContext cached.decodeToString()
+        // 固定提交中的编译器仍位于旧路径。
+        val path = if (name == "compile.mjs") "app/src/main/assets/pi-update/$name" else "js/examples/pi-roam/$name"
+        val bytes = download("$BASE/$path")
+        if (!valid(bytes)) throw IOException("Invalid digest for $name")
+        ensureActive()
+        NodeStorage.Disk.write(file, bytes)
+        bytes.decodeToString()
+    }
+
+    private suspend fun download(url: String): ByteArray = suspendCancellableCoroutine { continuation ->
+        val call = client.newCall(Request.Builder().url(url).build())
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                continuation.resumeWith(runCatching {
+                    response.use {
+                        if (!it.isSuccessful) throw IOException("GitHub HTTP ${it.code}")
+                        it.body.bytes()
+                    }
+                })
+            }
+        })
+    }
+}

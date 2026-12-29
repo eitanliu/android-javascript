@@ -12,6 +12,8 @@ import com.eitanliu.javascript.sample.pi.update.PiProgress
 import com.eitanliu.javascript.sample.pi.update.PiRelease
 import com.eitanliu.javascript.sample.pi.update.PiStep
 import com.eitanliu.javascript.sample.pi.update.PiVersions
+import com.eitanliu.javascript.sample.pi.update.PiVersionsState
+import com.eitanliu.javascript.sample.pi.update.piChoices
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -31,6 +33,25 @@ class PiUpdateTest {
     private val args = InstrumentationRegistry.getArguments()
     private val catalog = PiCatalog(context)
 
+    // SDK 本身不代表已安装 Roam，同版本只展示一次，缺少 Roam 时允许单独安装。
+    @Test
+    fun distinguishSdkFromRoam() {
+        val sdk = PiRelease("1.12.0")
+        val installed = PiRelease(sdk.version, context.cacheDir.resolve(sdk.version))
+        val available = listOf(sdk.version, "1.11.0")
+        val fresh = piChoices(sdk, sdk, emptyList(), available)
+        assertEquals(available, fresh.map { it.version })
+        assertFalse(fresh.first().hasRoam)
+        assertTrue(PiVersionsState(sdk, fresh.first(), fresh).canApply)
+        val ready = piChoices(sdk, sdk, listOf(installed), available)
+        assertEquals(available, ready.map { it.version })
+        assertTrue(ready.first().hasRoam)
+        assertFalse(PiVersionsState(sdk, ready.first(), ready).canApply)
+        val other = PiRelease("1.11.0", context.cacheDir.resolve("1.11.0"))
+        val offline = piChoices(other, sdk, listOf(other))
+        assertEquals(sdk, offline.single { it.version == sdk.version }.installed)
+    }
+
     // 取消、失败和尝试选择未安装的版本都保留原选择，重新打开时不会出现半成品。
     @Test
     fun preserveSelectionOnFailure() = runBlocking {
@@ -40,6 +61,8 @@ class PiUpdateTest {
             val versions = PiVersions(context, root, name)
             val initial = versions.current()
             assertTrue(context.assets.list("pi-roam").isNullOrEmpty())
+            assertTrue(context.assets.list("pi-update").isNullOrEmpty())
+            assertTrue(context.assets.list("pi-ai/node_modules/@earendil-works/pi-roam").isNullOrEmpty())
             assertTrue("chat.mjs" in initial.sdkModules(context))
             assertTrue(versions.local().isEmpty())
             val cancelled = runCatching {

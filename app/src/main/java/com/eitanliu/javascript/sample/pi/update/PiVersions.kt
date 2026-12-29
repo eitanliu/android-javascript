@@ -21,7 +21,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.nio.file.Files
 
-/** 内置版只从 APK 读取 SDK。Roam 的服务、Worker 和资源始终来自同一个安装目录。 */
+/** 默认 SDK 从 APK 读取。Roam 的服务、Worker 和资源始终来自同一个安装目录。 */
 data class PiRelease(val version: String, val directory: File? = null) {
     suspend fun sdkModules(context: Context): NodeProject.Sources {
         val files = directory?.let { NodeProject.load(it.resolve("pi-ai")) } ?: NodeProject.load(context.assets, "pi-ai")
@@ -106,6 +106,8 @@ class PiVersions(
                 root.listFiles().orEmpty().filter { it.name.startsWith("install-") }.forEach { it.deleteRecursively() }
                 val temporary = Files.createTempDirectory(root.toPath(), "install-").toFile().canonicalFile
                 try {
+                    progress(PiProgress(PiStep.Sources))
+                    val scripts = catalog.sources.scripts()
                     progress(PiProgress(PiStep.Resolve))
                     val packages = catalog.dependencies(version)
                     progress(PiProgress(PiStep.Download, 0, packages.size))
@@ -115,7 +117,7 @@ class PiVersions(
                     progress(PiProgress(PiStep.Compiler))
                     val esbuild = packages.getValue("node_modules/esbuild").jsonObject.getValue("version").jsonPrimitive.content
                     val compiler = Esbuild.prepare(app, esbuild)
-                    PiCompiler(app, temporary, compiler, progress).compile(version, packages)
+                    PiCompiler(app, temporary, compiler, scripts, progress).compile(version, packages)
                     val output = temporary.resolve("release")
                     progress(PiProgress(PiStep.Verify))
                     validate(PiRelease(version, output), temporary.resolve("validation"))

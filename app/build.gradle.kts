@@ -103,14 +103,11 @@ androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(nativeTool, EsbuildNative::outputDirectory)
     val bundle = piAiAssets(variantName, "sample", nodeExecutable, installPiAi)
     variant.sources.assets?.addGeneratedSourceDirectory(bundle, PiAiAssets::outputDirectory)
-    // 只提供设备编译所需的项目入口、依赖锁与许可。官方模块和编译产物由设备安装。
     val update = tasks.register<UpdateAssets>("prepare${variantName}UpdateAssets") {
         into(outputDirectory)
-        into("pi-update") {
-            from(piRoam.file("package-lock.json"), piRoam.file("../pi-ai/LICENSE.pi"), piRoam.file("../pi-ai/LICENSE.quickjs"))
-            into("entries") {
-                from(piRoam.file("android.mjs"), piRoam.file("server.mjs"), piRoam.file("mcp-origins.mjs"))
-                from(piRoam.file("../pi-ai/endpoint.mjs"))
+        into("pi-licenses") {
+            from(rootProject.layout.projectDirectory.dir("js/examples/pi-ai")) {
+                include("LICENSE.pi", "LICENSE.quickjs")
             }
         }
         into("dsh-install") {
