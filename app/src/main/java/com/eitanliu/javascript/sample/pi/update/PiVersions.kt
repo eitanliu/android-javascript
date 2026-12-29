@@ -21,18 +21,19 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.nio.file.Files
 
-/** 一次打开只使用一个发行目录，切换不改变已打开会话持有的文件。目录为空时直接读取 APK。 */
+/** 内置版只从 APK 读取 SDK。Roam 的服务、Worker 和资源始终来自同一个安装目录。 */
 data class PiRelease(val version: String, val directory: File? = null) {
-    suspend fun modules(context: Context, path: String): NodeProject.Sources {
-        val files = directory?.let { NodeProject.load(it.resolve(path)) } ?: NodeProject.load(context.assets, path)
+    suspend fun sdkModules(context: Context): NodeProject.Sources {
+        val files = directory?.let { NodeProject.load(it.resolve("pi-ai")) } ?: NodeProject.load(context.assets, "pi-ai")
         return files as NodeProject.Sources
     }
 
-    suspend fun serverModules(context: Context): NodeProject.Sources = withContext(Dispatchers.IO) {
-        val files = modules(context, "pi-roam/modules")
+    suspend fun workerModules() = NodeProject.load(checkNotNull(directory).resolve("pi-roam/worker"))
+
+    suspend fun serverModules(): NodeProject.Sources = withContext(Dispatchers.IO) {
+        val root = checkNotNull(directory).resolve("pi-roam").canonicalFile
+        val files = NodeProject.load(root.resolve("modules")) as NodeProject.Sources
         fun read(name: String): ByteArray {
-            val folder = directory ?: return context.assets.open("pi-roam/$name").use { it.readBytes() }
-            val root = folder.resolve("pi-roam").canonicalFile
             val file = root.resolve(name)
             require(file.canonicalFile == file && file.startsWith(root))
             return file.readBytes()
@@ -70,6 +71,9 @@ class PiVersions(
         if (!PiCatalog.stable.matches(version)) return null
         val home = root.resolve(version)
         if (!home.resolve("ready").isFile || !home.resolve("pi-ai/chat.mjs").isFile ||
+            !home.resolve("pi-roam/modules/android.mjs").isFile ||
+            !home.resolve("pi-roam/worker/node_modules/${PiCatalog.ROAM}/dist/worker.js").isFile ||
+            !home.resolve("pi-roam/resources.json").isFile ||
             !home.resolve("pi-roam/resources/cache/manifest.json").isFile
         ) return null
         return PiRelease(version, home)
@@ -77,6 +81,12 @@ class PiVersions(
 
     suspend fun current(): PiRelease = withContext(Dispatchers.IO) {
         preferences.getString("version", null)?.let(::installed) ?: bundled()
+    }
+
+    /** 首次打开 Roam 才安装与当前 SDK 同版的程序，保留原来的 SDK 选择。 */
+    suspend fun prepareRoam(release: PiRelease? = null, progress: (PiProgress) -> Unit = {}): PiRelease {
+        val selected = release ?: current()
+        return if (selected.directory != null) selected else install(selected.version, progress)
     }
 
     suspend fun local(): List<PiRelease> = withContext(Dispatchers.IO) {
@@ -113,6 +123,8 @@ class PiVersions(
                     output.resolve("ready").writeText(version)
                     output.resolve("packages.json").writeText(packages.toString())
                     val destination = root.resolve(version)
+                    // 同名但缺少入口的旧目录在新版本验证成功后才移出，随临时目录清理。
+                    if (destination.exists()) check(destination.renameTo(temporary.resolve("incomplete")))
                     check(output.renameTo(destination))
                     PiRelease(version, destination)
                 } finally {
@@ -135,7 +147,7 @@ class PiVersions(
         val home = root.resolve("home")
         check(home.mkdirs())
         val options = SessionOptions(
-            modules = release.modules(app, "pi-ai"),
+            modules = release.sdkModules(app),
             fileAccess = FileAccess(home, writable = true),
         )
         JavaScriptRuntime.connect(app).use { runtime ->

@@ -13,6 +13,7 @@ import android.jsruntime.process.ScriptCommand
 import android.jsruntime.storage.FileAccess
 import android.jsruntime.storage.NodeStorage
 import com.eitanliu.javascript.sample.pi.PiSettings
+import com.eitanliu.javascript.sample.pi.update.PiProgress
 import com.eitanliu.javascript.sample.pi.update.PiRelease
 import com.eitanliu.javascript.sample.pi.update.PiVersions
 import com.eitanliu.javascript.sample.workspace.Workspace
@@ -32,7 +33,10 @@ class RoamServer private constructor(
     companion object {
         private const val WORKER = "/node_modules/@earendil-works/pi-roam/dist/worker.js"
 
-        /** Roam 可启动本机程序和工作目录内的 Node 脚本。Shell 具有应用自身权限。 */
+        /**
+         * 首次使用时安装所选版本。准备完成后调用 onProgress(null) 并启动服务，取消或失败会释放临时资源。
+         * Roam 可启动本机程序和工作目录内的 Node 脚本。Shell 具有应用自身权限。
+         */
         suspend fun start(
             context: Context,
             settings: PiSettings = PiSettings(context),
@@ -40,14 +44,16 @@ class RoamServer private constructor(
             files: NodeStorage = NodeStorage.Disk,
             workspace: File? = null,
             release: PiRelease? = null,
+            onProgress: (PiProgress?) -> Unit = {},
             onConsole: (String) -> Unit = {},
         ): RoamServer {
+            val selected = PiVersions(context).prepareRoam(release, onProgress)
+            onProgress(null)
             val profile = settings.synchronize().takeIf { it.model.isNotBlank() }
             val home = workspace ?: Workspace.directory(context)
             val network = profile?.network() ?: NetworkAccess(emptySet())
-            val selected = release ?: PiVersions(context).current()
-            val modules = selected.serverModules(context)
-            val worker = selected.modules(context, "pi-roam/worker")
+            val modules = selected.serverModules()
+            val worker = selected.workerModules()
             val (directory, commands) = withContext(Dispatchers.IO) {
                 FileAccess(home, writable = true, exposeRealPaths = true) to NodeCommands(home, "/home", network)
             }

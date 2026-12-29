@@ -77,15 +77,9 @@ abstract class EsbuildNative : Exec() {
     }
 }
 
-abstract class RoamAssets : Exec() {
+abstract class PiUpdateAssets : Sync() {
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
-
-    @TaskAction
-    override fun exec() {
-        args("prepare.mjs", outputDirectory.get().asFile)
-        super.exec()
-    }
 }
 
 androidComponents.onVariants { variant ->
@@ -107,28 +101,43 @@ androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(nativeTool, EsbuildNative::outputDirectory)
     val bundle = piAiAssets(variantName, "sample", nodeExecutable, installPiAi)
     variant.sources.assets?.addGeneratedSourceDirectory(bundle, PiAiAssets::outputDirectory)
-    val roam = tasks.register<RoamAssets>("prepare${variantName}PiRoamAssets") {
-        dependsOn(":installPiRoam")
-        executable(nodeExecutable)
-        workingDir(piRoam)
-        inputs.files(
-            piRoam.file("package-lock.json"), piRoam.file("prepare.mjs"),
-            piRoam.file("server.mjs"), piRoam.file("android.mjs"),
-            piRoam.file("mcp-origins.mjs"),
-            piRoam.file("../pi-ai/endpoint.mjs"),
-            piRoam.file("../pi-ai/LICENSE.pi"), piRoam.file("../pi-ai/LICENSE.quickjs"),
-        )
-    }
-    variant.sources.assets?.addGeneratedSourceDirectory(roam, RoamAssets::outputDirectory)
-    if (variant.name == "debug") {
-        tasks.register<Exec>("testPiRoam") {
-            dependsOn(roam, ":testJavaScript")
-            workingDir(piRoam)
-            executable(nodeExecutable)
-            args("--test", "test/server.test.mjs", "test/mcp.test.mjs", "test/sdk.test.mjs")
-            environment("ROAM_ASSETS", roam.get().outputDirectory.get().asFile)
+    // 只提供设备编译所需的项目入口、依赖锁与许可。官方模块和编译产物由设备安装。
+    val update = tasks.register<PiUpdateAssets>("prepare${variantName}PiUpdateAssets") {
+        into(outputDirectory)
+        into("pi-update") {
+            from(piRoam.file("package-lock.json"), piRoam.file("../pi-ai/LICENSE.pi"), piRoam.file("../pi-ai/LICENSE.quickjs"))
+            into("entries") {
+                from(piRoam.file("android.mjs"), piRoam.file("server.mjs"), piRoam.file("mcp-origins.mjs"))
+                from(piRoam.file("../pi-ai/endpoint.mjs"))
+            }
         }
     }
+    variant.sources.assets?.addGeneratedSourceDirectory(update, PiUpdateAssets::outputDirectory)
+    variant.androidTest?.sources?.assets?.addGeneratedSourceDirectory(
+        piAiAssets("${variantName}AndroidTest", "workspace", nodeExecutable, installPiAi),
+        PiAiAssets::outputDirectory,
+    )
+}
+
+val roamFixtures = layout.buildDirectory.dir("test-fixtures/roam")
+val prepareRoamFixtures = tasks.register<Exec>("prepareRoamFixtures") {
+    dependsOn(":installPiRoam")
+    executable(nodeExecutable)
+    workingDir(piRoam)
+    inputs.files(
+        piRoam.file("package-lock.json"), piRoam.file("prepare.mjs"),
+        piRoam.file("server.mjs"), piRoam.file("android.mjs"), piRoam.file("mcp-origins.mjs"),
+    )
+    outputs.dir(roamFixtures)
+    args("prepare.mjs", roamFixtures.get().asFile)
+}
+
+tasks.register<Exec>("testPiRoam") {
+    dependsOn(prepareRoamFixtures, ":testJavaScript")
+    workingDir(piRoam)
+    executable(nodeExecutable)
+    args("--test", "test/server.test.mjs", "test/mcp.test.mjs", "test/sdk.test.mjs")
+    environment("ROAM_ASSETS", roamFixtures.get().asFile)
 }
 
 tasks.named("check").configure {

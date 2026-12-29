@@ -52,7 +52,7 @@ node js/examples/pi-ai/live.mjs --model "$MODEL_ID" --device "$ANDROID_SERIAL"
 
 在「Pi AI」页通过下拉菜单选择示例，每项的修改会单独保存到应用私有目录，重启后恢复。「恢复示例」只移除当前脚本的草稿。「运行」只执行离线示例。可编辑脚本不接收连接配置或网络授权。「模型查询」可通过 `node:fs` 访问「Node.js → 工作目录」中的真实文件。Durable 和 Code Mode 使用当前模式下的独立目录。
 
-同一菜单的「Pi Roam」直接打开独立的本机服务与官方网页。服务端、会话 Worker、插件和实际文件访问见 [Pi Roam 双端验证](PI_ROAM.md)。
+同一菜单的「Pi Roam」首次打开时自动下载并编译当前版本，此后可离线启动本机服务和官方网页。使用内置 Pi AI 和 Durable 无需安装 Roam。详见 [Pi Roam 双端验证](PI_ROAM.md)。
 
 [入口脚本](../app/src/main/java/com/eitanliu/javascript/sample/pi/PiAiExample.kt)导入官方 `fauxProvider()`。[本地工具](../js/examples/pi-ai/lookup.mjs)用 `complete()` 生成工具调用，用 `validateToolCall()` 校验参数，查出 `builtinModels()` 中的实际模型，再将工具结果提交给 `stream()` 并逐段拼接文本。默认结果如下。
 

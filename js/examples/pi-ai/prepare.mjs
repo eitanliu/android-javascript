@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 const output = join(process.argv[2], 'pi-ai')
 const testing = process.argv[3] === 'test'
+const workspace = process.argv[3] === 'workspace'
 const files = new Set()
 const packages = new Set()
 const root = fileURLToPath(new URL('.', import.meta.url))
@@ -14,8 +15,9 @@ const root = fileURLToPath(new URL('.', import.meta.url))
 const hooks = registerHooks({
   load(url, context, next) {
     if (url.startsWith('file:')) {
-      const file = relative(root, fileURLToPath(url)).split(sep).join('/')
+      let file = relative(root, fileURLToPath(url)).split(sep).join('/')
       if (!file.startsWith('node_modules/')) throw Error('Unexpected npm source ' + file)
+      if (file.endsWith('/isexe/windows.js')) file = dirname(file) + '/mode.js'
       files.add(file)
       const dir = /^.*node_modules\/(?:@[^/]+\/)?[^/]+/.exec(file)[0]
       packages.add(dir)
@@ -43,6 +45,13 @@ try {
   await import('@earendil-works/pi-codemode')
   await import('@earendil-works/pi-codemode/worker')
   await import('@earendil-works/pi-codemode/portable')
+  if (workspace) {
+    // 已在应用里的模块留在 Node 的加载缓存里，测试 APK 只补充工具和 MCP 实际加载的依赖。
+    files.clear()
+    packages.clear()
+    await import('@earendil-works/pi-durable/tools')
+    await import('@earendil-works/pi-mcp')
+  }
   if (testing) {
     await import('@earendil-works/chord')
     await import('@earendil-works/chord/output')
@@ -77,10 +86,14 @@ const notices = []
 for (const dir of [...packages].sort()) {
   const { name, version } = JSON.parse(await readFile(dir + '/package.json', 'utf8'))
   // Pi 的 npm 包只声明 MIT，完整许可取自对应版本的上游仓库。
-  const license = name.startsWith('@earendil-works/') ? 'LICENSE.pi' : dir + (name === '@silvia-odwyer/photon' ? '/LICENSE.md' : '/LICENSE')
+  const license = name.startsWith('@earendil-works/') ? 'LICENSE.pi'
+    : ['LICENSE', 'LICENSE.md', 'license'].map(file => join(dir, file)).find(existsSync)
   notices.push(name + '@' + version + '\n' + await readFile(license, 'utf8'))
   if (name === '@earendil-works/pi-schema') {
     notices.push(await readFile(dir + '/THIRD_PARTY_NOTICES/typebox-LICENSE', 'utf8'))
+  }
+  if (name === '@earendil-works/pi-mcp') {
+    notices.push(await readFile(dir + '/THIRD_PARTY_NOTICES/modelcontextprotocol-typescript-sdk.txt', 'utf8'))
   }
   if (name === 'quickjs-wasi') {
     // 与该版本 WASM 一起发布的 QuickJS-NG 引擎有独立许可。
@@ -90,17 +103,19 @@ for (const dir of [...packages].sort()) {
     notices.push(await readFile(dir + '/LICENSE', 'utf8'), await readFile(dir + '/THIRD-PARTY.md', 'utf8'))
   }
 }
-files.add('lookup.mjs')
-files.add('quick-start.mjs')
-files.add('chat.mjs')
-files.add('endpoint.mjs')
-files.add('durable.mjs')
-files.add('durable-chat.mjs')
-files.add('codemode.mjs')
-files.add('isolated.mjs')
-files.add('codemode-worker.mjs')
-files.add('recovery.mjs')
-files.add(relative(root, fileURLToPath(import.meta.resolve('quickjs-wasi/quickjs.wasm'))).split(sep).join('/'))
+if (!workspace) {
+  files.add('lookup.mjs')
+  files.add('quick-start.mjs')
+  files.add('chat.mjs')
+  files.add('endpoint.mjs')
+  files.add('durable.mjs')
+  files.add('durable-chat.mjs')
+  files.add('codemode.mjs')
+  files.add('isolated.mjs')
+  files.add('codemode-worker.mjs')
+  files.add('recovery.mjs')
+  files.add(relative(root, fileURLToPath(import.meta.resolve('quickjs-wasi/quickjs.wasm'))).split(sep).join('/'))
+}
 if (testing) {
   files.add('node_modules/@silvia-odwyer/photon/photon_rs_bg.wasm')
   files.add('node_modules/@earendil-works/pi-durable/dist/images/node-worker.js')

@@ -48,7 +48,7 @@ data class PiVersionsState(
     val error: String? = null,
 )
 
-private val PiStep.title get() = when (this) {
+val PiStep.title get() = when (this) {
     PiStep.Resolve -> R.string.pi_version_resolve
     PiStep.Download -> R.string.pi_version_download
     PiStep.Compiler -> R.string.pi_version_compiler
@@ -57,6 +57,24 @@ private val PiStep.title get() = when (this) {
     PiStep.Plugins -> R.string.pi_version_plugins
     PiStep.Web -> R.string.pi_version_web
     PiStep.Verify -> R.string.pi_version_verify
+}
+
+@Composable
+fun PiInstallProgress(progress: PiProgress) {
+    val step = stringResource(progress.step.title)
+    val bar = Modifier.fillMaxWidth().padding(top = 8.dp)
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (progress.total > 0) {
+            Text(stringResource(R.string.pi_version_progress, step, progress.completed, progress.total))
+            LinearProgressIndicator(
+                progress = { progress.completed.toFloat() / progress.total },
+                modifier = bar,
+            )
+        } else {
+            Text(step)
+            LinearProgressIndicator(bar)
+        }
+    }
 }
 
 /** 任务由页面的 ViewModel 持有，旋转保留进度，取消只清理未交付的安装目录。 */
@@ -183,17 +201,7 @@ fun PiVersionsDialog(
                 }
                 val progress = state.progress
                 if (progress != null) {
-                    val step = stringResource(progress.step.title)
-                    if (progress.total > 0) {
-                        Text(stringResource(R.string.pi_version_progress, step, progress.completed, progress.total))
-                        LinearProgressIndicator(
-                            progress = { progress.completed.toFloat() / progress.total },
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        )
-                    } else {
-                        Text(step)
-                        LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-                    }
+                    PiInstallProgress(progress)
                 } else if (state.checking) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 } else {

@@ -48,8 +48,12 @@ class PiCompiler(
 
     private fun strings(values: List<String>) = JsonArray(values.map(::JsonPrimitive))
 
-    private suspend fun compileModules(target: String, additional: List<String> = emptyList()) {
-        val scripts = entries(target)
+    private suspend fun compileModules(
+        target: String,
+        additional: List<String> = emptyList(),
+        source: String = target,
+    ) {
+        val scripts = entries(source)
         val files = compiler.withCompiler(root, mapOf("compile.mjs" to controller)) { session ->
             session.execute(
                 """
@@ -169,12 +173,12 @@ class PiCompiler(
                     val manifest = Json.parseToJsonElement(directory.resolve("package.json").readText()).jsonObject
                     manifest["license"]?.let { writer.appendLine(it.toString()) }
                 }
+                val thirdParty = directory.resolve("THIRD_PARTY_NOTICES").listFiles().orEmpty()
+                for (file in thirdParty.filter { it.isFile }.sortedBy { it.name }) writer.appendLine(file.readText())
                 writer.appendLine()
             }
-            val typebox = scope.resolve("pi-schema/THIRD_PARTY_NOTICES/typebox-LICENSE")
-            if (typebox.isFile) writer.appendLine(typebox.readText())
             for (file in listOf("LICENSE.pi", "LICENSE.quickjs")) {
-                context.assets.open("pi-roam/$file").bufferedReader().use { writer.appendLine(it.readText()) }
+                context.assets.open("pi-update/$file").bufferedReader().use { writer.appendLine(it.readText()) }
             }
         }
     }
@@ -188,7 +192,7 @@ class PiCompiler(
         ))
         for (name in listOf("package.json", "quickjs.wasm")) copy(npm.resolve("quickjs-wasi/$name"), output.resolve("pi-ai"))
         progress(PiProgress(PiStep.Server))
-        compileModules("pi-roam/modules")
+        compileModules("pi-roam/modules", source = "pi-update/entries")
         copyWorker()
         val preload = copyResources()
         progress(PiProgress(PiStep.Plugins))

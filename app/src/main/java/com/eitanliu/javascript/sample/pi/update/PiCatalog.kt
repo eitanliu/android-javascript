@@ -35,7 +35,7 @@ class PiCatalog(context: Context) {
 
     suspend fun dependencies(version: String): JsonObject = withContext(Dispatchers.IO) {
         require(stable.matches(version))
-        val lock = app.assets.open("pi-roam/package-lock.json").bufferedReader().use {
+        val lock = app.assets.open("pi-update/package-lock.json").bufferedReader().use {
             Json.parseToJsonElement(it.readText()).jsonObject.getValue("packages").jsonObject
         }
         val packages = npm.resolve(mapOf(ROAM to version), lock)

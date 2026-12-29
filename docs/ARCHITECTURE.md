@@ -6,7 +6,7 @@
 | runtime/src/main | AndroidX JavaScriptEngine 连接、会话生命周期、宿主授权与消息处理 |
 | js | 共享表达式解析、沙箱兼容层、依赖锁、脚本测试和打包工具。WebView 只打包表达式解析入口 |
 | js/examples/pi-ai | 独立锁定示例 npm 依赖，按实际加载的文件生成应用与仪器测试各自的 assets 目录。运行库 AAR 不包含示例依赖 |
-| js/examples/pi-roam | 服务端、Worker 和网页使用同版 npm 发布物，按插件及资源路径打包到示例应用 |
+| js/examples/pi-roam | 提供项目入口、依赖锁和原生对照测试。设备首次使用时从 npm 安装并编译 Roam |
 | webview | AndroidX WebKit 页面模式，独立管理 WebView 和页面生命周期 |
 | gecko | 应用内选择、显式页面容器、原生回调与 Binder 客户端，不包含 Gecko 原生库 |
 | gecko-provider | 独立提供程序 APK，系统工厂入口、Gecko 渲染服务、浏览器扩展与 AndroidX WebKit 适配 |
@@ -120,7 +120,7 @@ Pi AI、Durable 和 Roam 共用应用私有的 `SharedPreferences`，连接参�
 
 三个入口将同一个 NodeStorage 实例用于会话和数据库。普通对话保存模型消息和显示内容。Durable 直接打开选定存储中的官方 JSONL 日志，单独保存界面记录。两者按连接和对话类型隔离。离线示例分别在所选存储中使用独立目录，挂起任务以提交和任务标识接续。可编辑 Code Mode 和在线工具使用官方默认 Worker 沙箱，QuickJS 只接收注册工具和脚本数据。
 
-示例应用的 [npm 安装和 esbuild 编译](PI_UPDATE.md)可由不同示例使用。Pi 版本管理在临时目录准备新版本并验证启动，成功后保存完整目录和当前选择。每次打开会话时只解析一次版本，服务端、插件、网页和 Worker 使用同一份发行内容。
+示例应用共用 [npm 安装和 esbuild 编译](PI_UPDATE.md)。Pi AI 和 Durable 可以使用内置 SDK。首次打开 Roam 时，版本管理器复用同版安装或在临时目录完成下载、编译和启动验证。验证通过后交付完整目录，只有手动切换版本才会修改 SDK 选择。服务端、插件、网页和 Worker 始终从同一目录加载。
 
 [Pi Roam](PI_ROAM.md) 由系统 JavaScriptEngine 启动服务端。WebView 通过本机回环端口和一次性链接登录。工作目录与服务数据分别挂载，供官方服务和插件读写真实文件。默认会话启动器经 `fork` 进入另一个系统 isolate，单独核准包内 Worker 入口、IPC、工作目录、Worker 数据目录和模型服务来源。
 
