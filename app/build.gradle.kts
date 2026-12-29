@@ -36,6 +36,7 @@ android {
 val nodeExecutable = rootProject.extra["nodeExecutable"] as File
 val installPiAi = rootProject.tasks.named("installPiAi")
 val piRoam = rootProject.layout.projectDirectory.dir("js/examples/pi-roam")
+val dsh = rootProject.layout.projectDirectory.dir("js/examples/dsh")
 
 abstract class NodeToolsAssets : DefaultTask() {
     @get:InputDirectory
@@ -77,7 +78,7 @@ abstract class EsbuildNative : Exec() {
     }
 }
 
-abstract class PiUpdateAssets : Sync() {
+abstract class UpdateAssets : Sync() {
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
 }
@@ -102,7 +103,7 @@ androidComponents.onVariants { variant ->
     val bundle = piAiAssets(variantName, "sample", nodeExecutable, installPiAi)
     variant.sources.assets?.addGeneratedSourceDirectory(bundle, PiAiAssets::outputDirectory)
     // 只提供设备编译所需的项目入口、依赖锁与许可。官方模块和编译产物由设备安装。
-    val update = tasks.register<PiUpdateAssets>("prepare${variantName}PiUpdateAssets") {
+    val update = tasks.register<UpdateAssets>("prepare${variantName}UpdateAssets") {
         into(outputDirectory)
         into("pi-update") {
             from(piRoam.file("package-lock.json"), piRoam.file("../pi-ai/LICENSE.pi"), piRoam.file("../pi-ai/LICENSE.quickjs"))
@@ -111,8 +112,11 @@ androidComponents.onVariants { variant ->
                 from(piRoam.file("../pi-ai/endpoint.mjs"))
             }
         }
+        into("dsh-install") {
+            from(dsh.file("package-lock.json"), dsh.file("host.mjs"), dsh.file("compile.mjs"))
+        }
     }
-    variant.sources.assets?.addGeneratedSourceDirectory(update, PiUpdateAssets::outputDirectory)
+    variant.sources.assets?.addGeneratedSourceDirectory(update, UpdateAssets::outputDirectory)
     variant.androidTest?.sources?.assets?.addGeneratedSourceDirectory(
         piAiAssets("${variantName}AndroidTest", "workspace", nodeExecutable, installPiAi),
         PiAiAssets::outputDirectory,
@@ -141,7 +145,7 @@ tasks.register<Exec>("testPiRoam") {
 }
 
 tasks.named("check").configure {
-    dependsOn(":testPiAi", "testPiRoam")
+    dependsOn(":testPiAi", "testPiRoam", ":testDsh")
 }
 
 dependencies {
