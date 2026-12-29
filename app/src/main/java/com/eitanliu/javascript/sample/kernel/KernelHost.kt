@@ -33,6 +33,7 @@ fun KernelHost(
     restored: EditorDrafts?,
     tab: Example,
     onSelect: (Example) -> Unit,
+    onDsh: () -> Unit,
     content: @Composable (EditorNavigation) -> Unit,
 ) {
     val context = LocalContext.current
@@ -69,6 +70,7 @@ fun KernelHost(
             kernelError = error,
             clearError = { error = null },
             onSelect = onSelect,
+            onDsh = onDsh,
         ),
     )
 

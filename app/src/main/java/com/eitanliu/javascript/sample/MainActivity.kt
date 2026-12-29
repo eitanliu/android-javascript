@@ -11,7 +11,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.eitanliu.javascript.gecko.GeckoProvider
 import com.eitanliu.javascript.sample.dom.DomTab
+import com.eitanliu.javascript.sample.dsh.DshPage
+import com.eitanliu.javascript.sample.dsh.DshViewModel
 import com.eitanliu.javascript.sample.editor.Example
+import com.eitanliu.javascript.sample.editor.activityModel
 import com.eitanliu.javascript.sample.kernel.KernelHost
 import com.eitanliu.javascript.sample.node.NodeTab
 import com.eitanliu.javascript.sample.pi.PiAiTab
@@ -29,11 +32,16 @@ class MainActivity : ComponentActivity() {
                     val initial = if (GeckoProvider.isCurrent(this)) Example.Dom else Example.Sandbox
                     mutableStateOf(restored?.example?.tab ?: initial)
                 }
-                KernelHost(restored, tab, onSelect = { tab = it }) { navigation ->
-                    if (tab == Example.Sandbox) SandboxTab(navigation)
-                    if (tab == Example.Node) NodeTab(navigation)
-                    if (tab == Example.Dom) DomTab(navigation)
-                    PiAiTab(navigation, active = tab == Example.PiAi)
+                val dsh = activityModel<DshViewModel>()
+                KernelHost(restored, tab, onSelect = { tab = it }, onDsh = dsh::open) { navigation ->
+                    if (dsh.visible) {
+                        DshPage(dsh)
+                    } else {
+                        if (tab == Example.Sandbox) SandboxTab(navigation)
+                        if (tab == Example.Node) NodeTab(navigation)
+                        if (tab == Example.Dom) DomTab(navigation)
+                    }
+                    PiAiTab(navigation, active = !dsh.visible && tab == Example.PiAi)
                 }
             }
         }
