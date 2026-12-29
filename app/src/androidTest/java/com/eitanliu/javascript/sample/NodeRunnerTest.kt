@@ -1,8 +1,5 @@
 package com.eitanliu.javascript.sample
 
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.pm.ApplicationInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import com.eitanliu.javascript.sample.editor.Example
 import com.eitanliu.javascript.sample.node.Esbuild
@@ -76,14 +73,8 @@ class NodeRunnerTest {
             assertTrue(dir.resolve("dist/main.mjs").isFile)
             assertEquals("60000", runner.run(dir, "dist/main.mjs"))
             dir.resolve("period.txt").writeText("2m")
-            val fallback = object : ContextWrapper(context) {
-                override fun getApplicationContext(): Context = this
-                override fun getApplicationInfo() = ApplicationInfo(super.getApplicationInfo()).apply {
-                    nativeLibraryDir = root.path
-                }
-            }
             withTimeout(30000) {
-                assertEquals("120000", NodeRunner(fallback).run(dir, entry, compile = true))
+                assertEquals("120000", runner.run(dir, entry, compile = true))
             }
             assertEquals("time=120000", dir.resolve("result.txt").readText())
         } finally {

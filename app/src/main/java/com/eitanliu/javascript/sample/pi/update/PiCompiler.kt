@@ -201,7 +201,7 @@ class PiCompiler(
             put("preload", strings(preload))
             put("plugins", plugins)
             put("compiler", compiler.version)
-            put("native", compiler.native)
+            put("native", false)
         }
         resources.resolve("cache/manifest.json").writeText(manifest.toString())
         val paths = resources.walkTopDown().filter { it.isFile }

@@ -15,8 +15,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -81,7 +83,11 @@ class PiUpdateTest {
             val directory = checkNotNull(release.directory)
             val manifest = directory.resolve("pi-roam/resources/cache/manifest.json")
             val data = Json.parseToJsonElement(manifest.readText()).jsonObject
-            Log.i("PiUpdateTest", "Native esbuild: " + data.getValue("native"))
+            val packages = Json.parseToJsonElement(directory.resolve("packages.json").readText()).jsonObject
+            val version = packages.getValue("node_modules/esbuild").jsonObject.getValue("version")
+            assertEquals(version, data.getValue("compiler"))
+            assertFalse(data.getValue("native").jsonPrimitive.boolean)
+            Log.i("PiUpdateTest", "esbuild-wasm " + data.getValue("compiler").jsonPrimitive.content)
             val pages = data.getValue("base").jsonObject.getValue("files").jsonArray
             val scripts = directory.resolve("pi-roam/resources/cache/facets").listFiles().orEmpty()
             Log.i("PiUpdateTest", "Artifacts ${scripts.size} ${pages.size} " + data.getValue("base").jsonObject["hash"])

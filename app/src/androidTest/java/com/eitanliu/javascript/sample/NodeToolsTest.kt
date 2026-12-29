@@ -1,8 +1,5 @@
 package com.eitanliu.javascript.sample
 
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.pm.ApplicationInfo
 import android.jsruntime.JavaScriptRuntime
 import android.jsruntime.NodeProject
 import android.jsruntime.SessionOptions
@@ -20,14 +17,32 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.nio.file.Files
+import java.util.zip.ZipFile
 
 class NodeToolsTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    // 应用只携带编译适配脚本。原生服务及按需下载的编译器都不应随 APK 分发。
+    @Test
+    fun keepCompilerOutOfApk() {
+        val info = context.applicationInfo
+        val scripts = context.assets.list("node-tools").orEmpty()
+        assertTrue("compiler.cjs" in scripts && "project.cjs" in scripts)
+        for (path in listOf(info.sourceDir) + info.splitSourceDirs.orEmpty()) {
+            ZipFile(path).use { apk ->
+                val unexpected = apk.entries().asSequence().map { it.name }.filter { name ->
+                    name.endsWith("/libandroid_esbuild.so") || name.endsWith("/esbuild.wasm") ||
+                        name.startsWith("assets/esbuild-service/") ||
+                        name == "assets/node-tools/native.cjs" || name == "assets/node-tools/stdio.cjs"
+                }.toList()
+                assertTrue(unexpected.toString(), unexpected.isEmpty())
+            }
+        }
+    }
 
     // 从锁定范围选取上层依赖，不兼容的子依赖单独安装。
     @Test
@@ -46,33 +61,48 @@ class NodeToolsTest {
         assertEquals("1.3.1", result.getValue("node_modules/demo/node_modules/lib").jsonObject.getValue("version").jsonPrimitive.content)
     }
 
+    // 导入编译器不应初始化 WASM。第一次转换和后续打包共用同一个实例。
+    @Test
+    fun loadWasmOnFirstCompilation() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("npmLive") == "true")
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "esbuild-wasm-").toFile()
+        try {
+            val compiler = Esbuild.prepare(context)
+            val result = compiler.withCompiler(root) { session ->
+                session.execute(
+                    """
+                    const compile = WebAssembly.compile
+                    let count = 0
+                    WebAssembly.compile = (...args) => { count++; return compile(...args) }
+                    const esbuild = require('esbuild')
+                    const counts = [count]
+                    const transformed = await esbuild.transform('const answer: number = 42', { loader: 'ts' })
+                    counts.push(count)
+                    const built = await esbuild.build({
+                      stdin: { contents: transformed.code },
+                      outfile: 'result.js',
+                    })
+                    counts.push(count)
+                    const output = built.outputFiles.find(file => file.path.endsWith('/result.js'))
+                    ;[esbuild.version, counts, output.text.includes('42')]
+                    """.trimIndent(),
+                )
+            }
+            assertEquals("""["${BuildConfig.ESBUILD_VERSION}",[0,1,1],true]""", result)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     // 显式联网测试从 npm 安装普通依赖并在系统引擎中打包和运行 TypeScript 项目。
     @Test
     fun buildTypeScriptProject() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("npmLive") == "true")
-        compileProject(context)
-    }
-
-    // 只替换安装目录来模拟不含 ARM64 组件的 APK，其余步骤使用真实的 WASM、文件和系统会话。
-    @Test
-    fun useWasmWithoutNativeBinary() = runBlocking {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("npmLive") == "true")
-        val installed = object : ContextWrapper(context) {
-            override fun getApplicationContext(): Context = this
-            override fun getApplicationInfo() = ApplicationInfo(super.getApplicationInfo()).apply {
-                nativeLibraryDir = context.cacheDir.resolve("absent-abi").path
-            }
-        }
-        compileProject(installed, expectFallback = true)
-    }
-
-    private suspend fun compileProject(context: Context, expectFallback: Boolean = false) {
         val root = Files.createTempDirectory(context.cacheDir.toPath(), "esbuild-").toFile()
         try {
             val npm = NpmRegistry(context)
-            val compiler = Esbuild.prepare(context, "0.28.2")
-            if (expectFallback) assertFalse(compiler.native)
-            Log.i("NodeTools", "Native esbuild: " + compiler.native)
+            val compiler = Esbuild.prepare(context)
+            Log.i("NodeTools", "esbuild-wasm ${compiler.version}")
             npm.install(root, npm.resolve(mapOf("ms" to "2.1.3")))
             root.resolve("app.ts").writeText(
                 """

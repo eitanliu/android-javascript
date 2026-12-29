@@ -48,7 +48,7 @@
     <string name="pi_version_web">编译网页</string>
     <string name="pi_version_verify">验证启动</string>
     <string name="pi_version_progress">%1$s · %2$d/%3$d</string>
-    <string name="pi_version_install_note">下载依赖并在本机编译，验证通过后自动切换。没有匹配的内置编译器时会下载 WASM。</string>
+    <string name="pi_version_install_note">下载依赖并在本机编译，验证通过后自动切换。首次使用某个版本时会下载对应的 WASM 编译器。</string>
     <string name="pi_storage">会话存储</string>
     <string name="pi_disk">磁盘</string>
     <string name="pi_memory">内存</string>
@@ -81,7 +81,7 @@
     <string name="workspace">工作目录</string>
     <string name="workspace_private">应用目录</string>
     <string name="workspace_shared">手机目录</string>
-    <string name="workspace_access">选择手机目录需要在系统中允许访问所有文件。请选择可信项目，终端和原生编译器以应用身份运行。</string>
+    <string name="workspace_access">选择手机目录需要在系统中允许访问所有文件。请选择可信项目，终端以应用身份运行。</string>
     <string name="workspace_unavailable">无法访问该目录，请检查权限或重新选择。</string>
     <string name="workspace_parent">上级目录</string>
     <string name="workspace_select">使用此目录</string>
