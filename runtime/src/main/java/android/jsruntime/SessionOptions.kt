@@ -50,6 +50,8 @@ import java.io.File
  * 在求值交付前向该存储实例提交变更。真实工作目录可单独挂载，脚本子进程需要重新授权。
  * synchronousDatabases 为已授权挂载中的指定 SQLite 文件保留同步打开所需的卷内视图，用于不能暂停的动态代码。
  * 首次打开必须在可等待的入口执行。SQL 提交写回磁盘，视图不用于外部文件编辑，关闭会话后释放。
+ * preserveMemoryFileCalls 使混合卷项目的同步文件函数保留同步返回值。仅对内存卷生效，默认仍自动转换。
+ * 开启后用异步文件接口访问宿主目录、预读延迟资源，直接同步访问磁盘会报告不支持。
  */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),
@@ -81,6 +83,7 @@ data class SessionOptions(
     val experimentalWebStorage: Boolean = false,
     val localStorageFile: File? = null,
     val workerFileAccess: ((WorkerFileRequest) -> NodeDirectory?)? = null,
+    val preserveMemoryFileCalls: Boolean = false,
 ) {
     val usesMemoryFiles get() = memoryFileSystem || fileAccess is NodeStorage.MemoryDirectory ||
         fileMount != null || fileMounts.isNotEmpty()

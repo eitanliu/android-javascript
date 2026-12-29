@@ -27,6 +27,71 @@ class NodeStorageTest {
         root.deleteRecursively()
     }
 
+    // 同步目录重建后保留文件内容、权限和改名结果，真实工作目录仍通过异步文件接口读写。
+    @Test
+    fun reopenSnapshotWithLiveWorkspace() = runBlocking {
+        val work = root.resolve("work").apply { mkdir() }
+        val snapshot = root.resolve("private/state.json")
+        val modules = NodeProject.Sources(emptyMap()).apply {
+            resourceFiles["settings.json"] = { """{"value":42}""".encodeToByteArray() }
+            this["settings.mjs"] = """
+                import {readFileSync} from 'node:fs'
+                export function settings() { return JSON.parse(readFileSync('/settings.json', 'utf8')) }
+                export function useSettings(value = settings()) { return value.value }
+            """.trimIndent()
+        }
+        fun options() = SessionOptions(
+            modules = modules,
+            fileAccess = FileAccess(work, writable = true),
+            fileMount = "/work",
+            fileMounts = mapOf("/state" to NodeStorage.openSnapshot(snapshot)),
+            preserveMemoryFileCalls = true,
+        )
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(options()).use { session ->
+                assertEquals("42", session.execute(
+                    """
+                    const fs = require('node:fs')
+                    await fs.promises.readFile('/settings.json')
+                    const {useSettings} = await import('./settings.mjs')
+                    fs.mkdirSync('/state/folder')
+                    fs.writeFileSync('/state/tmp', Buffer.from([0, 255]), { mode: 0o600 })
+                    fs.renameSync('/state/tmp', '/state/folder/value')
+                    await fs.promises.writeFile('/work/live', String(useSettings()))
+                    useSettings()
+                    """.trimIndent(),
+                ))
+            }
+            assertEquals("42", work.resolve("live").readText())
+            work.resolve("live").writeText("fresh")
+            runtime.openSession(options()).use { session ->
+                assertEquals("""["00ff",384,false,"fresh"]""", session.execute(
+                    """
+                    const fs = require('node:fs')
+                    const file = '/state/folder/value'
+                    const data = [fs.readFileSync(file).toString('hex'), fs.statSync(file).mode & 511,
+                        fs.existsSync('/state/tmp'), await fs.promises.readFile('/work/live', 'utf8')]
+                    fs.rmSync('/state/folder', { recursive: true })
+                    data
+                    """.trimIndent(),
+                ))
+            }
+            runtime.openSession(options()).use { session ->
+                assertEquals("false", session.execute("require('fs').existsSync('/state/folder')"))
+            }
+        }
+    }
+
+    // 不完整的快照和越出挂载点的名称都不能覆盖原来的宿主文件。
+    @Test
+    fun rejectInvalidSnapshot() {
+        for (data in listOf("{", """{"../outside":{"mode":33152,"data":""}}""")) {
+            state.writeText(data)
+            assertTrue(runCatching { NodeStorage.openSnapshot(state) }.isFailure)
+            assertEquals(data, state.readText())
+        }
+    }
+
     // 未修改的 WASM 不进入持久内存卷。改名过程中收到的旧写入回执不能让子文件回到原目录。
     @Test
     fun preserveEditsWithoutCachingProjectResources() = runBlocking {

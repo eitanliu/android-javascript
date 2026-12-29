@@ -278,7 +278,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     },
     'timers/promises': timerPromises,
   }, system.memoryFileSystem, system.resources, system.moduleLinks, system.nativeAddons, moduleData, coverage,
-    system.testFileAccess, volumes.length > 0)
+    system.testFileAccess, volumes.length > 0, system.preserveMemoryFileCalls)
   if (system.experimentalTestModuleMocks === true && process.execArgv.includes('--experimental-test-module-mocks')) {
     loader.installModuleMocks()
   }

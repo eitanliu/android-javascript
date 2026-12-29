@@ -88,10 +88,12 @@ function validateAttributes(file, attributes = {}) {
 }
 
 export function createLoader(sources, builtins, memory, resources = false, links, nativeAddons, moduleData = new Map(),
-  coverage, testFileAccess, mounted = false) {
+  coverage, testFileAccess, mounted = false, preserveMemoryFileCalls = false) {
   const files = moduleFiles(sources, memory ? builtins.fs : null, links, nativeAddons, moduleData)
   const wasmPaths = new Set([...moduleData.keys()].filter(file => file.endsWith('.wasm')))
-  const lazyReads = memory && moduleData.size > 0
+  // 需要同步回调的项目可自行预读资源并只用异步接口访问挂载点，保留内存文件的同步语义。
+  const lazyReads = memory && !preserveMemoryFileCalls && moduleData.size > 0
+  const rewriteMounts = mounted && !preserveMemoryFileCalls
   const cache = Object.create(null)
   const namespaces = new Map()
   const completed = new Map()
@@ -201,7 +203,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
       }
     }
     // 挂载宿主目录时，入口和模块都可能需要等待磁盘访问。
-    const compiled = prepareCalls(source, depends, module, memory && !mounted, lookup, lazyReads, mounted)
+    const compiled = prepareCalls(source, depends, module, memory && !rewriteMounts, lookup, lazyReads, rewriteMounts)
     if (source.includes('getStore') && source.includes('await')) {
       const contextual = prepareContexts(compiled?.source ?? source, compiled?.name, module)
       if (contextual) return { ...compiled, ...contextual, target: operationTarget }
