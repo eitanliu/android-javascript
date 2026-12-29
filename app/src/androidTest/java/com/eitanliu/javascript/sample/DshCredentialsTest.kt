@@ -7,7 +7,9 @@ import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
 import com.eitanliu.javascript.sample.dsh.DshServer
 import com.eitanliu.javascript.sample.dsh.DshVersions
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.After
@@ -70,6 +72,11 @@ class DshCredentialsTest {
         DshServer.start(context, release, state, work).use { server ->
             assertEquals("edited-test-value", server.session.execute("($resolve).value"))
             assertEquals("file", server.session.execute("($resolve).source"))
+            val changed = credentials.readText().replace("edited-test-value", "live-test-value")
+            NodeStorage.Disk.write(credentials, changed.encodeToByteArray())
+            withTimeout(10000) {
+                while (server.session.execute("($resolve).value") != "live-test-value") delay(100)
+            }
             server.session.execute("await dsh.ctx.credentials.unset('$key')")
             server.session.execute("await dsh.close()")
         }

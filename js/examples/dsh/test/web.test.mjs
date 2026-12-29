@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import './assets/dsh-messages.mjs'
 
 // 原生 Node 使用同一应用入口、官方 Web 插件和登录地址，模型仅访问回环测试服务。
@@ -36,4 +38,17 @@ test('serveWebProfile', { timeout: 120000 }, async t => {
   assert.deepEqual(stream, [1, true, ['Hello ', 'DSH'], true])
   assert.ok(changes.some(origins => origins.some(origin => origin.startsWith('http://127.0.0.1:'))))
   assert.deepEqual(changes.at(-1), [])
+
+  // 用同目录原子替换模拟外部编辑，下一次解析必须读取文件中的新值。
+  const file = join(process.env.DSH_HOME, '.credentials.yaml')
+  const key = 'DSH_RELOAD_KEY'
+  await app.ctx.credentials.set(key, 'before-test-value')
+  const document = await readFile(file, 'utf8')
+  await writeFileAtomic(file, document.replace('before-test-value', 'after-test-value'), { mode: 0o600 })
+  const deadline = Date.now() + 10000
+  while ((await app.ctx.credentials.resolve(key))?.value !== 'after-test-value') {
+    if (Date.now() > deadline) assert.fail('Credential replacement was not observed')
+    await delay(100)
+  }
+  assert.equal((await app.ctx.credentials.describe(key)).source, 'file')
 })
