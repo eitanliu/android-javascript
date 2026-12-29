@@ -36,7 +36,7 @@ Android 11 起可另行安装 Gecko 提供程序。要同时使用沙箱、Node.
 
 ## Pi AI 与工具调用
 
-点击「连接设置」，选择协议并填写 Base URL、API Key 和模型。普通对话、Durable 和 Roam 共用一份配置。密钥以明文保存在应用私有偏好和 Roam 的 `models.json` 中，终端可读取。调试版也可以通过[设置脚本](../scripts/save_ai_config.py)读取项目的 `local.properties`，详见[配置说明](../docs/AI本地代理配置.md)。
+点击「连接设置」，选择协议并填写 Base URL、API Key 和模型。普通对话、Durable 和 Roam 共用 `no_backup/pi/config/models.json`。密钥以明文保存，应用身份的终端可读取。调试版也可以通过[设置脚本](../scripts/save_ai_config.py)读取项目的 `local.properties`，详见[配置说明](../docs/AI本地代理配置.md)。
 
 | 操作 | 入口与说明 |
 | --- | --- |

@@ -24,9 +24,15 @@ class PiRecords(
     durable: Boolean,
     private val storage: NodeStorage = NodeStorage.Disk,
 ) {
-    private val id = MessageDigest.getInstance("SHA-256")
-        .digest(connection.fields().toString().encodeToByteArray()).toHexString()
-    val directory = root.resolve(id).resolve(if (durable) "durable" else "chat")
+    companion object {
+        fun profileDirectory(root: File, connection: PiConnection): File {
+            val id = MessageDigest.getInstance("SHA-256")
+                .digest(connection.fields().toString().encodeToByteArray()).toHexString()
+            return root.resolve(id)
+        }
+    }
+
+    val directory = profileDirectory(root, connection).resolve(if (durable) "durable" else "chat")
     private val display = directory.resolve("messages.json")
     private val roles = mapOf(
         "user" to R.string.pi_user,

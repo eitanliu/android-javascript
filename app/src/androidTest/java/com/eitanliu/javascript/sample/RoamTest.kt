@@ -7,6 +7,7 @@ import com.eitanliu.javascript.sample.pi.PiConnection
 import com.eitanliu.javascript.sample.pi.PiProtocol
 import com.eitanliu.javascript.sample.pi.PiSettings
 import com.eitanliu.javascript.sample.pi.PiStorage
+import com.eitanliu.javascript.sample.pi.normalized
 import com.eitanliu.javascript.sample.pi.roam.RoamServer
 import com.eitanliu.javascript.sample.pi.update.PiVersions
 import com.eitanliu.javascript.sample.workspace.Workspace
@@ -147,7 +148,7 @@ class RoamTest {
                 first.save(settings, profile)
                 val restored = PiChatViewModel()
                 restored.restore(settings)
-                assertTrue(restored.state.connection.sameAs(profile))
+                assertTrue(restored.state.connection.sameAs(profile.normalized()))
                 assertTrue(restored.durable.connection === restored.state.connection)
                 withTimeout(30000) {
                     RoamServer.start(context, settings, data).use { server ->

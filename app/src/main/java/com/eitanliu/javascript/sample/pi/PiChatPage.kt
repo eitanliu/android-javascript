@@ -80,10 +80,10 @@ class PiChatViewModel : ViewModel() {
         if (ready) return
         files = NodeStorage(settings.storage())
         val saved = try {
-            settings.synchronize()
+            settings.read()
         } catch (failure: PiFailure) {
             onFailure(failure)
-            settings.read()
+            PiConnection()
         }
         configure(saved)
         openChats(settings)
@@ -103,9 +103,9 @@ class PiChatViewModel : ViewModel() {
     }
 
     suspend fun save(settings: PiSettings, next: PiConnection?) {
-        settings.save(next)
-        if (next != null && connection.sameAs(next)) return
-        configure(next ?: PiConnection())
+        val saved = settings.save(next) ?: PiConnection()
+        if (connection.sameAs(saved)) return
+        configure(saved)
         openChats(settings)
     }
 

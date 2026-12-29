@@ -10,7 +10,7 @@
 
 点击「磁盘」或「内存」直接切换共用的 [Node 存储](NODE_MODULES.md)。切换会重新启动服务，主服务和 Worker 使用同一存储实例下分别授权的目录。内存模式可在同一实例内重新打开会话，切回磁盘或进程退出后释放临时数据。两种模式都直接访问选定的工作目录。
 
-在页面右上角的「连接设置」中管理与 [Pi AI 和 Durable](PI_AI.md) 共用的模型和密钥。保存时同步更新 Android 私有偏好和服务配置目录的 `models.json`。清除时同时移除对应的 `providers.android`，保留其他提供商、会话和工作文件。修改或清除连接会重启当前服务。
+在页面右上角的「连接设置」中管理与 [Pi AI 和 Durable](PI_AI.md) 共用的模型和密钥。三个入口读写同一个 `no_backup/pi/config/models.json`。清除时移除对应的 `providers.android`，保留其他提供商、会话和工作文件。修改或清除连接会重启当前服务。
 
 ## Shell 与 MCP
 
@@ -88,7 +88,7 @@ Roam 默认允许系统命令和已配置的 MCP。Shell 及其启动的程序�
 | MCP | 已验证本机 stdio 和回环 HTTP 服务。直接启动 `node` 脚本使用系统 JavaScriptEngine，不会在 Android Shell 内安装 Node、npm 或 npx。未验证外部服务的 OAuth 登录、原生扩展或远程机器 |
 | SQLite | 同步语句在 SQLite WASM 中执行。搜索插件从动态脚本同步开库，启动时预先打开当前存储中的数据库以供复用。磁盘模式下 SQL 提交后写回主库，交付 IPC 和网络数据前等待写入。没有跨进程事务锁，无法保证强制中断时尚未写完的修改 |
 | 构建与扩展 | 首次安装和手动[切换版本](PI_UPDATE.md)共用安装目录。安装 Roam 保留当前 SDK 选择，工作文件与会话独立保存。未验证用户另外安装的第三方插件 |
-| 模型与服务 | [兼容端点](https://github.com/earendil-works/pi/blob/145f6b3a1f9239e82e587ad60a17290227ae1b55/apps/roam/plugins/providers/README.md)直接读取配置目录中的 `models.json`。文件与私有偏好均含明文密钥，不在工作目录复制，也不向页面传送密钥。Responses、Anthropic Messages 在官方会话接口上验证真实推理，Anthropic Messages 另测过网页交互。Chat Completions 验证了配置解析 |
+| 模型与服务 | [兼容端点](https://github.com/earendil-works/pi/blob/145f6b3a1f9239e82e587ad60a17290227ae1b55/apps/roam/plugins/providers/README.md)直接读取配置目录中的 `models.json`。文件含明文密钥，不在工作目录复制，也不向页面传送密钥。Responses、Anthropic Messages 在官方会话接口上验证真实推理，Anthropic Messages 另测过网页交互。Chat Completions 验证了配置解析 |
 
 ## 复测
 

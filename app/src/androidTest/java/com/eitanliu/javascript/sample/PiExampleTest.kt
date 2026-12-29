@@ -116,7 +116,7 @@ class PiExampleTest {
         }
     }
 
-    // 重建模型时读取实际 Android 偏好和磁盘记录。两种对话独立恢复，换连接不混用，清除后不再自动登录。
+    // 重建模型时读取官方配置和磁盘记录。两种对话独立恢复，换连接不混用，清除后不再自动登录。
     @Test
     fun restoreConnectionAndHistory() = runBlocking {
         val settings = PiSettings(context, preferences, directory)

@@ -163,7 +163,7 @@
     <string name="pi_key">API Key</string>
     <string name="pi_clear">清除配置</string>
     <string name="pi_store_error">无法保存连接设置，请重试。</string>
-    <string name="pi_models_store_error">无法同步 Roam 的 models.json，请检查文件内容和存储空间。</string>
+    <string name="pi_models_store_error">无法读写 Pi 的 models.json，请检查文件内容和存储空间。</string>
     <string name="pi_draft_error">无法读写脚本草稿，请检查应用存储空间。</string>
     <string name="pi_history_error">无法读取对话记录。可开启新对话，原文件会保留。</string>
     <string name="pi_history_save_error">无法保存对话记录，请检查可用空间。</string>

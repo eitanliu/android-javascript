@@ -49,7 +49,7 @@ class RoamServer private constructor(
         ): RoamServer {
             val selected = PiVersions(context).prepareRoam(release, onProgress)
             onProgress(null)
-            val profile = settings.synchronize().takeIf { it.model.isNotBlank() }
+            val profile = settings.read().takeIf { it.model.isNotBlank() }
             val home = workspace ?: Workspace.directory(context)
             val network = profile?.network() ?: NetworkAccess(emptySet())
             val modules = selected.serverModules()
