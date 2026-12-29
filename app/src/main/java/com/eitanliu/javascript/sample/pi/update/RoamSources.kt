@@ -24,13 +24,13 @@ class RoamSources(context: Context) {
     companion object {
         private const val BASE = "https://raw.githubusercontent.com/eitanliu/android-javascript"
         private const val COMMON = "eb78be30fd386d9e8288ce62b826a2c42232f57d"
-        private const val ENTRIES = "297329670333b454ee030bac0e241f408c9ef49b"
+        private const val ENTRIES = "1ff64590b168ba6b9081bafb11052865968cc559"
         private val client = OkHttpClient.Builder().followRedirects(false).build()
         private val hashes = mapOf(
             "package-lock.json" to "380b0da52d27bf87655105de02f5f1665228ddcdc31a66cb3784c8fc039ac9b4",
             "compile.mjs" to "85c8b6ae77794333256e90a42265731f7a68a539076e36822ca1749e081c916d",
-            "android.mjs" to "fe3c5816ace21323e26ef7a0b36c223268c1b3a607b1d3650bc4327f7e0db8fa",
-            "server.mjs" to "a8f47f645078789ac6bd2e5d8433be3b82f9396531bb9553149d5bbcfa299089",
+            "android.mjs" to "067d673695ddc7b794d61f2debbf157120859ef1ddb86d1cf52dc6f9a336c1c5",
+            "server.mjs" to "6c77d144ec11955cfc03e9d55f334d917c30f5180f4f110f59799b9d8d10e86a",
             "mcp-origins.mjs" to "43e880fa585e21a740435595b451ce0c559b4f4489717a92dfc0a4c04c37c668",
         )
     }
