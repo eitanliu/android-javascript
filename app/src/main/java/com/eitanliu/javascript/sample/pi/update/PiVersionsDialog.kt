@@ -37,7 +37,23 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
 
-data class PiChoice(val version: String, val installed: PiRelease? = null)
+data class PiChoice(val version: String, val installed: PiRelease? = null) {
+    val hasRoam get() = installed?.directory != null
+}
+
+/** 同号 SDK 和本地 Roam 共用一行。切回默认 SDK 时即使没有 Roam 也能离线使用。 */
+fun piChoices(
+    current: PiRelease,
+    sdk: PiRelease,
+    local: List<PiRelease>,
+    published: List<String> = emptyList(),
+): List<PiChoice> {
+    val installed = local.associateBy { it.version }
+    return (listOf(current.version, sdk.version) + installed.keys + published).distinct().map { version ->
+        val fallback = sdk.takeIf { version == sdk.version && version != current.version }
+        PiChoice(version, installed[version] ?: fallback)
+    }
+}
 
 data class PiVersionsState(
     val current: PiRelease? = null,
@@ -47,9 +63,13 @@ data class PiVersionsState(
     val progress: PiProgress? = null,
     val checking: Boolean = false,
     val error: String? = null,
-)
+) {
+    val canApply get() = progress == null && selected != null &&
+        (selected.installed == null || selected.version != current?.version)
+}
 
 val PiStep.title get() = when (this) {
+    PiStep.Sources -> R.string.pi_version_sources
     PiStep.Resolve -> R.string.pi_version_resolve
     PiStep.Download -> R.string.pi_version_download
     PiStep.Compiler -> R.string.pi_version_compiler
@@ -100,14 +120,12 @@ class PiVersionsViewModel(private val app: Application) : AndroidViewModel(app) 
             state = state.copy(checking = true, error = null)
             try {
                 val current = versions.current()
-                val bundled = versions.bundled()
-                val local = versions.local().associateBy { it.version }
-                val first = PiChoice(bundled.version, bundled)
-                val choices = listOf(first) + local.map { PiChoice(it.key, it.value) }
-                state = PiVersionsState(current, PiChoice(current.version, current), choices, checking = true)
+                val sdk = versions.bundled()
+                val local = versions.local()
+                val choices = piChoices(current, sdk, local)
+                state = PiVersionsState(current, choices.first(), choices, checking = true)
                 val available = versions.published()
-                val catalog = (available + local.keys).distinct().map { PiChoice(it, local[it]) }
-                state = state.copy(choices = listOf(first) + catalog, latest = available.firstOrNull())
+                state = state.copy(choices = piChoices(current, sdk, local, available), latest = available.firstOrNull())
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -124,18 +142,27 @@ class PiVersionsViewModel(private val app: Application) : AndroidViewModel(app) 
 
     fun apply() {
         val choice = state.selected ?: return
-        if (state.progress != null || choice.installed == state.current) return
+        if (!state.canApply) return
         task?.cancel()
         task = viewModelScope.launch {
-            state = state.copy(progress = PiProgress(PiStep.Resolve), error = null)
+            state = state.copy(progress = PiProgress(PiStep.Sources), error = null)
             try {
                 val release = choice.installed ?: versions.install(choice.version) { value ->
                     launch { state = state.copy(progress = value) }
                 }
-                versions.select(release)
-                state = state.copy(current = release)
-                revision++
-                Toast.makeText(app, app.getString(R.string.pi_version_ready, release.version), Toast.LENGTH_SHORT).show()
+                val sameVersion = release.version == state.current?.version
+                if (!sameVersion) {
+                    versions.select(release)
+                    revision++
+                }
+                val active = PiChoice(release.version, release)
+                state = state.copy(
+                    current = if (sameVersion) state.current else release,
+                    selected = active,
+                    choices = state.choices.map { if (it.version == release.version) active else it },
+                )
+                val message = if (sameVersion) R.string.pi_roam_installed else R.string.pi_version_ready
+                Toast.makeText(app, app.getString(message, release.version), Toast.LENGTH_SHORT).show()
                 visible = false
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -175,9 +202,9 @@ fun PiVersionsDialog(
                     state.choices.forEach { choice ->
                         val selected = state.selected == choice
                         val title = when {
-                            choice.installed == null -> R.string.pi_version_npm
-                            choice.installed.directory == null -> R.string.pi_version_bundled
-                            else -> R.string.pi_version_installed
+                            choice.hasRoam -> R.string.pi_version_installed
+                            choice.installed != null || choice.version == state.current?.version -> R.string.pi_version_missing
+                            else -> R.string.pi_version_npm
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth().selectable(
@@ -192,9 +219,9 @@ fun PiVersionsDialog(
                                 Text(choice.version, style = type.titleMedium)
                                 Text(stringResource(title), style = type.bodySmall, color = colors.onSurfaceVariant)
                             }
-                            if (choice.installed != null && choice.installed == state.current) {
+                            if (choice.version == state.current?.version) {
                                 Text(stringResource(R.string.pi_version_current), style = type.labelLarge, color = colors.primary)
-                            } else if (choice.version == state.latest && (choice.installed == null || choice.installed.directory != null)) {
+                            } else if (choice.version == state.latest) {
                                 Text(stringResource(R.string.pi_version_latest), style = type.labelLarge, color = colors.primary)
                             }
                         }
@@ -219,7 +246,7 @@ fun PiVersionsDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !installing && state.selected != null && state.selected.installed != state.current,
+                enabled = state.canApply,
                 onClick = onApply,
             ) {
                 val action = if (state.selected?.installed == null) R.string.pi_version_install else R.string.pi_version_select
@@ -238,7 +265,7 @@ private fun PiVersionsPreview() {
         val state = PiVersionsState(
             current = active,
             selected = latest,
-            choices = listOf(PiChoice("1.11.0", PiRelease("1.11.0")), latest, PiChoice(active.version, active)),
+            choices = listOf(PiChoice(active.version, active), latest),
             latest = latest.version,
         )
         PiVersionsDialog(state, {}, {}, {}, {})

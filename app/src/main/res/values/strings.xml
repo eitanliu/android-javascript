@@ -53,10 +53,11 @@
     <string name="pi_ai">Pi AI</string>
     <string name="pi_roam">Pi Roam</string>
     <string name="pi_versions">Pi 版本</string>
-    <string name="pi_versions_hint">Pi AI、Durable 和 Roam 共用一个版本。使用内置版时，首次打开 Roam 会下载并编译。切换时保留连接、会话和工作文件。</string>
-    <string name="pi_version_bundled">内置</string>
-    <string name="pi_version_current">当前使用</string>
-    <string name="pi_version_installed">已安装</string>
+    <string name="pi_versions_hint">Pi AI 和 Durable 可直接使用。Roam 按需下载，在本机编译。</string>
+    <string name="pi_version_missing">Roam 未安装</string>
+    <string name="pi_version_current">当前 SDK</string>
+    <string name="pi_roam_installed">已安装 Pi Roam %1$s</string>
+    <string name="pi_version_installed">Roam 已安装</string>
     <string name="pi_version_npm">官方 npm</string>
     <string name="pi_version_latest">最新</string>
     <string name="pi_version_refresh">检查更新</string>
@@ -64,7 +65,8 @@
     <string name="pi_version_install">下载并编译</string>
     <string name="pi_version_ready">已切换到 Pi %1$s</string>
     <string name="pi_version_network_error">无法获取 npm 版本，仍可使用本地版本。</string>
-    <string name="pi_version_failure">%1$s失败，原版本仍可用。请检查网络和可用空间后重试。</string>
+    <string name="pi_version_failure">%1$s失败，当前 SDK 未更改。请检查网络和可用空间后重试。</string>
+    <string name="pi_version_sources">获取 Roam 安装文件</string>
     <string name="pi_version_resolve">解析依赖</string>
     <string name="pi_version_download">下载并校验</string>
     <string name="pi_version_compiler">准备编译器</string>
@@ -74,7 +76,7 @@
     <string name="pi_version_web">编译网页</string>
     <string name="pi_version_verify">验证启动</string>
     <string name="pi_version_progress">%1$s · %2$d/%3$d</string>
-    <string name="pi_version_install_note">下载依赖并在本机编译，验证通过后自动切换。没有匹配的内置编译器时会下载 WASM。</string>
+    <string name="pi_version_install_note">首次从 GitHub 和 npm 下载所需文件，在本机编译并验证。没有匹配的原生编译器时会下载 WASM。</string>
     <string name="pi_storage">会话存储</string>
     <string name="pi_disk">磁盘</string>
     <string name="pi_memory">内存</string>

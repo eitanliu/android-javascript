@@ -6,7 +6,7 @@
 | runtime/src/main | AndroidX JavaScriptEngine 连接、会话生命周期、宿主授权与消息处理 |
 | js | 共享表达式解析、沙箱兼容层、依赖锁、脚本测试和打包工具。WebView 只打包表达式解析入口 |
 | js/examples/pi-ai | 独立锁定示例 npm 依赖，按实际加载的文件生成应用与仪器测试各自的 assets 目录。运行库 AAR 不包含示例依赖 |
-| js/examples/pi-roam | 提供项目入口、依赖锁和原生对照测试。设备首次使用时从 npm 安装并编译 Roam |
+| js/examples/pi-roam | 提供项目入口、编译脚本、依赖锁和原生对照测试。Roam 的安装文件与运行产物均不进入应用 APK，设备首次使用时从本项目固定提交和 npm 获取 |
 | js/examples/dsh | 提供 DSH 宿主入口、编译脚本、配置覆盖层、依赖锁和双端用例。设备按版本安装官方 Web 服务与插件 |
 | webview | AndroidX WebKit 页面模式，独立管理 WebView 和页面生命周期 |
 | gecko | 应用内选择、显式页面容器、原生回调与 Binder 客户端，不包含 Gecko 原生库 |

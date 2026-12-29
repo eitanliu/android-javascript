@@ -1,6 +1,6 @@
 # Pi Roam 双端验证
 
-在「Pi AI」页打开示例菜单，选择「Pi Roam」。首次使用会从官方 npm 下载当前 Pi 版本的依赖，在设备上校验、编译并验证启动，无需模型密钥。已安装同版时直接启动，离线也能打开本机网页。
+在「Pi AI」页打开示例菜单，选择「Pi Roam」。首次使用时，应用从本项目 GitHub 仓库的固定提交获取入口脚本、编译脚本和依赖锁，逐份校验 SHA-256，再从官方 npm 下载当前版本的依赖并在设备上编译。安装无需模型密钥。已有同版安装时直接启动，离线也能打开本机网页。
 
 安装时可以查看下载和插件编译进度。返回会取消安装，重新进入可复用已校验的压缩包。安装失败可在原页面重试。旋转屏幕会保留安装任务或已启动的服务。服务启动后，系统 WebView 使用一次性链接登录，返回时结束服务。
 
@@ -34,11 +34,11 @@ Roam 默认允许系统命令和已配置的 MCP。Shell 及其启动的程序�
 | 连接与对话 | Android 上用官方提供程序接口分别检查 Chat Completions、Responses、Anthropic Messages 的模型、地址和凭据。网页使用项目配置的 `deepseek-flash` 和 Anthropic Messages，发送问题后收到 `42`。强制停止后重新进入编程页，从侧栏打开原会话，能看到原问题、回复和模型 |
 | MCP 配置 | [双端用例](../js/examples/pi-roam/test/assets/mcp-files.mjs)用真实 Worker 检查机器和项目开关、工具发现及停止后的授权撤销。另测网页所用接口新增、修改和删除服务后的来源变化 |
 | MCP 错误恢复 | [官方客户端](../js/examples/pi-roam/test/assets/mcp-clients.mjs)在两端先收到缺文件和缺参数的错误回执，补齐输入后通过原连接调用成功，两个服务都继续响应 `ping` |
-| 安装 | Debug 和 Release APK 只携带编译所需的项目入口、锁文件和许可。Roam 的服务模块、Worker、插件与网页由[设备编译器](../app/src/main/java/com/eitanliu/javascript/sample/pi/update/PiCompiler.kt)生成，保存在 `no_backup/pi/versions/<版本>/`。构建机上的[准备脚本](../js/examples/pi-roam/prepare.mjs)仅用于本机对照测试 |
+| 安装 | Debug 和 Release APK 均不携带 Roam 安装脚本、依赖锁、服务模块、Worker、插件或网页。[设备编译器](../app/src/main/java/com/eitanliu/javascript/sample/pi/update/PiCompiler.kt)将验证通过的版本保存到 `no_backup/pi/versions/<版本>/`。构建机上的[准备脚本](../js/examples/pi-roam/prepare.mjs)仅用于本机对照测试 |
 
 2026-12-29 在 API 35 ARM64、系统 WebView 159.0.8154.58 上从空缓存安装 1.12.0。安装中重建页面后继续完成编译和登录。移开 npm 压缩包缓存并断网后，应用重启仍能打开原安装。另用不含原生编译器的测试 APK 验证按需下载 esbuild WASM。两种设备编译方式与 Node.js 24.24.0、26.15.1 生成的 109 份插件产物和 443 个网页文件逐字节一致。
 
-本次通用 Release APK 从 37.06 MiB 降至 21.05 MiB。设备上的完整安装约 104 MiB，依赖压缩包约 68 MiB，编译时还需要临时解包空间。
+在不含安装脚本和依赖锁的 Debug、Release APK 中，按路径和文件摘要复核均未发现 Roam 资源。设备上的完整安装约 104 MiB，依赖压缩包约 68 MiB，编译时还需要临时解包空间。
 
 ## 真实流式对话与恢复
 
