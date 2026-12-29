@@ -7,6 +7,7 @@
 | js | 共享表达式解析、沙箱兼容层、依赖锁、脚本测试和打包工具。WebView 只打包表达式解析入口 |
 | js/examples/pi-ai | 独立锁定示例 npm 依赖，按实际加载的文件生成应用与仪器测试各自的 assets 目录。运行库 AAR 不包含示例依赖 |
 | js/examples/pi-roam | 提供项目入口、依赖锁和原生对照测试。设备首次使用时从 npm 安装并编译 Roam |
+| js/examples/dsh | 提供 DSH 宿主入口、编译脚本、配置覆盖层、依赖锁和双端用例。设备按版本安装官方 Web 服务与插件 |
 | webview | AndroidX WebKit 页面模式，独立管理 WebView 和页面生命周期 |
 | gecko | 应用内选择、显式页面容器、原生回调与 Binder 客户端，不包含 Gecko 原生库 |
 | gecko-provider | 独立提供程序 APK，系统工厂入口、Gecko 渲染服务、浏览器扩展与 AndroidX WebKit 适配 |
@@ -129,6 +130,8 @@ Pi AI、Durable 和 Roam 共用应用私有的 `SharedPreferences`，连接参�
 [Pi Roam](PI_ROAM.md) 由系统 JavaScriptEngine 启动服务端。WebView 通过本机回环端口和一次性链接登录。工作目录与服务数据分别挂载，供官方服务和插件读写真实文件。默认会话启动器经 `fork` 进入另一个系统 isolate，单独核准包内 Worker 入口、IPC、工作目录、Worker 数据目录和模型服务来源。
 
 Roam 主服务和会话 Worker 显式使用 [NodeCommands](../runtime/src/main/java/android/jsruntime/process/NodeCommands.kt)。系统程序从实际工作目录启动，具有应用权限。直接启动的 Node 脚本使用独立系统会话和标准管道。每个 Roam 服务独立持有 NetworkAccess，主服务与其 Worker 共享模型来源和当前启用的 MCP 来源。[宿主授权入口](../js/examples/pi-roam/mcp-origins.mjs)读取官方服务的策略判定与 Worker 报告，只交付 HTTP(S) 来源。MCP 配置解析、工具发现和调用仍由官方插件负责。
+
+[DSH](DSH.md) 使用独立的版本目录和用户快照。设备上的 esbuild 编译 Web 宿主入口，Cordis 按包清单加载插件，系统 WebView 通过回环服务完成认证。服务独占用户快照，卷内会话锁随文件描述符释放。模型请求的来源按 DSH 配置更新，工作文件通过授权的 `/workspace` 目录访问。
 
 页面模式在主线程创建 WebView。本地 HTML 通过独立的 HTTPS 基准地址加载，网址交给引擎加载。两者使用宿主应用的网络权限，页面无法调用沙箱注册的宿主函数。
 
