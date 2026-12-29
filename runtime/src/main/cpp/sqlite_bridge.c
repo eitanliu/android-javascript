@@ -223,6 +223,14 @@ JNIEXPORT jlong JNICALL API(nativeVolume)(JNIEnv *env, jobject self, jlong handl
     return (jlong)(intptr_t)vfs;
 }
 
+JNIEXPORT jbyteArray JNICALL API(nativeWal)(JNIEnv *env, jobject self, jlong handle) {
+    (void)self;
+    const unsigned char *data = NULL;
+    sqlite3_int64 size = 0;
+    if (!handle || !volume_wal((sqlite3_vfs *)(intptr_t)handle, &data, &size)) return NULL;
+    return bytes(env, data, size);
+}
+
 JNIEXPORT jlong JNICALL API(nativeOpen)(JNIEnv *env, jobject self, jint fd, jint flags, jint timeout, jlong handle) {
     struct stat held;
     char path[PATH_MAX + 1] = ":memory:";
@@ -330,6 +338,7 @@ JNIEXPORT jlong JNICALL API(nativeValue)(JNIEnv *env, jobject self, jlong stmt, 
         case 7: return sqlite3_clear_bindings(s);
         case 8: return sqlite3_finalize(s);
         case 9: return sqlite3_stmt_readonly(s);
+        case 10: return sqlite3_stmt_status(s, SQLITE_STMTSTATUS_REPREPARE, 1);
         default: return SQLITE_MISUSE;
     }
 }

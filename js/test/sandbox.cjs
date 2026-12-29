@@ -11,6 +11,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   const codecs = new Map()
   const codecRequests = []
   const runtimeRequests = []
+  let sqlite
   const modules = new Map()
   const {
     wasmFiles = {}, fetchTransport, inspectorTransport, socketTransport, childTransport, testFileTransport,
@@ -34,6 +35,14 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
         return
       }
       const reply = value => port.onmessage({ data: JSON.stringify({ id, ...value }) })
+      if (method === 'sqlite') {
+        sqlite ??= require('./sqlite-host.cjs')()
+        sqlite.perform(...args).then(
+          result => reply({ result }),
+          error => reply({ result: { error: error.message, code: error.code, errcode: error.errcode, errstr: error.errstr } }),
+        )
+        return
+      }
       if (method === 'memory' && memoryTransport) {
         Promise.resolve().then(() => memoryTransport(...args)).then(
           result => reply({ result }),
@@ -148,6 +157,7 @@ module.exports = async function sandbox(sources = {}, functions = {}, system = {
   run.codecRequests = codecRequests
   run.runtimeRequests = runtimeRequests
   run.close = () => {
+    sqlite?.close()
     for (const timer of timers.values()) clearTimeout(timer)
     timers.clear()
   }

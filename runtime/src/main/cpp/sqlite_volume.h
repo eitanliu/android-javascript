@@ -7,3 +7,4 @@ sqlite3_vfs *volume_create(unsigned char *initial, int length);
 void volume_retain(sqlite3_vfs *vfs);
 void volume_release(sqlite3_vfs *vfs);
 int volume_changed(sqlite3_vfs *vfs);
+int volume_wal(sqlite3_vfs *vfs, const unsigned char **data, sqlite3_int64 *size);

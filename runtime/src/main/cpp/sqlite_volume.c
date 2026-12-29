@@ -254,6 +254,7 @@ static int delete_image(sqlite3_vfs *vfs, const char *key, int flush) {
     Image *image = find_image(v, key);
     if (!image || image == &v->db) return SQLITE_IOERR_DELETE;
     clear_image(image);
+    if (image == &v->wal) v->dirty = 1;
     return SQLITE_OK;
 }
 
@@ -305,6 +306,14 @@ int volume_changed(sqlite3_vfs *vfs) {
     const int dirty = v->dirty;
     v->dirty = 0;
     return dirty;
+}
+
+// 只在当前会话串行操作期间借用日志内容。空文件和已删除的日志需要分别交付。
+int volume_wal(sqlite3_vfs *vfs, const unsigned char **data, sqlite3_int64 *size) {
+    const Image *wal = &((Volume *)vfs)->wal;
+    *data = wal->data;
+    *size = wal->size;
+    return wal->exists;
 }
 
 void volume_release(sqlite3_vfs *vfs) {

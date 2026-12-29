@@ -9,6 +9,7 @@ import { installGlob } from './glob'
 import { pathModules } from './paths'
 import { bindWasiVolume } from './wasi-volume'
 import { installHandleState } from './file-handle-state'
+import { alternateCall } from './host-sync'
 
 const stores = new WeakMap()
 const volumes = new WeakMap()
@@ -214,6 +215,23 @@ export function memoryVolume(heapBytes = 0, owner, request) {
       if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
       throw chdirError(error, cwd, folder)
     }
+  }
+  // 真实挂载点需要等待宿主校验。工作目录继续使用虚拟路径，供 fs 和数据库解析后续相对路径。
+  if (request.volume) {
+    const local = process.chdir
+    alternateCall(local, async folder => {
+      const next = folder === '' ? '' : path.resolve(cwd, folder)
+      const disk = request.volume(next)
+      if (!disk) return local(folder)
+      try {
+        const info = await disk.fs.promises.stat(next)
+        if (!info.isDirectory()) throw Object.assign(new Error('Not a directory'), { code: 'ENOTDIR' })
+        await disk.fs.promises.access(next, fs.constants.X_OK)
+        cwd = next
+      } catch (error) {
+        throw chdirError(error, cwd, folder)
+      }
+    })
   }
   // 统计独立 inode，硬链接不重复计数。系统自动选择堆大小时，无法查询未分配空间。
   fs.statfsSync = (file, options = {}) => {

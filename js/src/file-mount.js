@@ -2,18 +2,21 @@ import path from 'path-browserify'
 import { fileSystem, rawPath } from './files'
 import { alternateCall, fileNames, operationTarget } from './host-sync'
 import { isVolumeSocket } from './memory-volume'
+import { viewDescriptors } from './file-views'
 
 const pairs = new Set(['rename', 'link', 'copyFile', 'cp'])
 const extra = ['watch', 'watchFile', 'unwatchFile', 'openAsBlob', 'createReadStream', 'createWriteStream']
 
 export function diskVolumes(request, { fileMount, fileMounts = [], synchronousDatabases = [] }) {
   const volumes = []
+  const viewDescriptor = viewDescriptors()
   for (const point of fileMount ? [fileMount, ...fileMounts] : fileMounts) {
     const call = point === fileMount
       ? (method, args) => request(method, args)
       : (method, args) => request('mount', [point, method, args])
     call.beforeFile = () => request.beforeFile?.()
     call.mountDescriptors = new Set()
+    call.viewDescriptor = viewDescriptor
     const databases = new Set(synchronousDatabases.filter(file => file.startsWith(point + '/')))
     volumes.push({ point, call, fs: fileSystem(call, point, true), databases })
   }

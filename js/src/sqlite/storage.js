@@ -1,6 +1,5 @@
-import path from 'path-browserify'
 import { check } from './engine'
-import { state } from './values'
+import { databasePath, state } from './values'
 import { virtualFiles } from './vfs'
 
 export function sqliteFiles(sqlite, request, memory, fs) {
@@ -22,11 +21,9 @@ export function sqliteFiles(sqlite, request, memory, fs) {
     check(sqlite, null, code, busy ? 'database is locked' : 'unable to open database file')
   }
   function filename(file) {
-    if (request.virtualPath) file = request.virtualPath(file)
-    const relative = file.startsWith('/') ? file.slice(1) : process.cwd().slice(1) + '/' + file
-    const normal = path.normalize(relative.replace(/^\/+/, ''))
-    if (normal === '..' || normal.startsWith('../')) check(sqlite, null, c.SQLITE_CANTOPEN)
-    return '/' + normal
+    const name = databasePath(request, file)
+    if (!name) check(sqlite, null, c.SQLITE_CANTOPEN)
+    return name
   }
   function create(name, image, writable) {
     const entry = {

@@ -177,17 +177,45 @@ class RoamTest {
                     """
                     const { plugins } = await server.command('plugin-list')
                     const workers = await server.workerScripts()
-                    ;[plugins.length, plugins.some(p => p.name === 'pi.files'), workers.length]
+                    const state = name => plugins.find(plugin => plugin.name === name).state
+                    ;[plugins.length, state('pi.files'), state('pi.search'), state('pi.context'), workers.length]
                     """.trimIndent(),
                 )
-                assertEquals("[44,true,29]", result)
+                assertEquals("""[44,"loaded","loaded","loaded",29]""", result)
                 verifyFiles(server)
+                verifySearchIndex(server)
                 assertTrue(failures.toString(), failures.isEmpty())
                 server.session.evaluate("server.close()")
                 assertTrue(data.resolve("roam/server/search.sqlite").length() > 0)
             }
         }
         Unit
+    }
+
+    // 在插件创建的索引上通过动态代码同步开库，检查写入触发器、全文检索和事务回滚。
+    private suspend fun verifySearchIndex(server: RoamServer) {
+        val result = server.session.execute(
+            """
+            const verify = Function('DatabaseSync', `
+              const db = new DatabaseSync('/state/roam/server/search.sqlite')
+              try {
+                const query = db.prepare('SELECT count(*) n FROM message_search WHERE message_search MATCH ?')
+                const hits = () => query.get('jsruntimeprobe').n
+                const before = hits()
+                db.exec('BEGIN')
+                db.prepare('INSERT INTO messages(session,conversation,entry,role,messageAt,text) VALUES(?,?,?,?,?,?)')
+                  .run('test', 'test', 1, 'user', 1, 'jsruntimeprobe')
+                const during = hits()
+                db.exec('ROLLBACK')
+                return [before, during, hits()]
+              } finally {
+                db.close()
+              }
+            `)
+            verify(require('node:sqlite').DatabaseSync)
+            """.trimIndent(),
+        )
+        assertEquals("[0,1,0]", result)
     }
 
     private suspend fun verifyFiles(server: RoamServer) {

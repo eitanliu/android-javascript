@@ -36,4 +36,15 @@ const original = Promise.resolve(null)
 assert.equal(useDatabase(original, original), true)
 assert.equal(useDatabase(), 7)
 assert.equal(useDatabase(undefined), 7)
+
+function values(connection, column) {
+  const entry = connection.prepare('SELECT ? AS value').get(column)
+  return entry.value
+}
+function combine(connection) {
+  return values(connection, 40) + values(connection, 2)
+}
+const local = new DatabaseSync(':memory:')
+assert.equal(combine(local), 42)
+local.close()
 'ok'

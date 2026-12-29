@@ -1,6 +1,6 @@
 import { build } from 'esbuild'
 import { asyncWrapProviders } from 'node:async_hooks'
-import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { METHODS, STATUS_CODES } from 'node:http'
 import { constants as http2Constants, getDefaultSettings } from 'node:http2'
 import { basename, join } from 'node:path'
@@ -42,6 +42,8 @@ async function buildScript(options) {
   return result.metafile
 }
 
+// 命令行测试目录与 Gradle 的变体目录独立。切换分支后不要保留上一种实现的旧资源。
+if (process.argv[2] === undefined) await rm(output, { recursive: true, force: true })
 await mkdir(output, { recursive: true })
 const metafile = await buildScript({
   entryPoints: [page ? 'src/execute.js' : 'src/index.js'],

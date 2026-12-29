@@ -39,6 +39,7 @@ async function visit(server) {
   assert.ok((await resource.arrayBuffer()).byteLength > 0)
   const { plugins } = await server.command('plugin-list')
   assert.equal(plugins.length, 44)
+  for (const name of ['pi.search', 'pi.context']) assert.equal(plugins.find(p => p.name === name).state, 'loaded')
   for (const name of ['pi.files', 'pi.sign-in', 'pi.control']) assert.ok(plugins.some(p => p.name === name))
   const workers = await server.workerScripts()
   assert.equal(workers.length, 29)
@@ -57,6 +58,26 @@ async function checkWorker({ runner, session, release }) {
   assert.equal(runner.state()[session], undefined)
   return session
 }
+
+// 新库启动后立即验证文件账户。只在本地检查绑定，不请求模型服务。
+test('resolveSavedModelOnFirstStart', { timeout: 30000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'roam-model-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const home = join(dir, 'home')
+  const config = join(dir, 'config')
+  await mkdir(home)
+  await mkdir(config)
+  const profile = { api: 'openai-responses', baseUrl: 'https://api.example.com/v1', apiKey: 'sample-key' }
+  const model = 'example-model'
+  const android = { ...profile, name: 'Pi AI', models: [{ id: model, name: model, input: ['text'], reasoning: false }] }
+  await writeFile(join(config, 'models.json'), JSON.stringify({ providers: { android } }))
+  const server = await openServer(join(dir, 'state'), home, {}, config)
+  try {
+    assert.equal(await server.verifyConnection({ ...profile, model }), true)
+  } finally {
+    await server.close()
+  }
+})
 
 // 原生从官方发布物构建，兼容层从 APK 的待打包目录加载，同一组请求核对插件、登录和网页资源。
 test('servePublishedRoam', { timeout: 120000 }, async t => {

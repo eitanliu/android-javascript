@@ -1,13 +1,17 @@
 import path from 'path-browserify'
 import constants from '@jspm/core/nodelibs/constants'
 
+// 同一会话的所有挂载共用编号。宿主描述符从 3 递增，视图句柄从有符号整数的另一端分配。
+export function viewDescriptors() {
+  let next = 0x7fffffff
+  return () => next--
+}
+
 // 同一会话中由引擎维护的只读文件。句柄保留打开时的文件对象，路径删除后仍可读到原来的内容。
-export function fileViews() {
+export function fileViews(allocate = viewDescriptors()) {
   const entries = new Map()
   const handles = new Map()
   let sequence = 0
-  // 宿主逻辑描述符从 3 递增，视图句柄从有符号整数的另一端分配。
-  let next = 0x7fffffff
 
   function attach(name, file) {
     const time = Date.now()
@@ -49,7 +53,7 @@ export function fileViews() {
       if (!(flags === 'r' || flags === 'rs' || flags === 'sr' ||
           typeof flags === 'number' && !(flags & write))) throw Error('EROFS')
       if (typeof flags === 'number' && flags & constants.O_DIRECTORY) throw Error('ENOTDIR')
-      const fd = next--
+      const fd = allocate()
       handles.set(fd, { view, position: 0 })
       return fd
     }

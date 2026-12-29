@@ -1,6 +1,7 @@
 import { parse } from 'acorn'
 import { fileNames } from './host-sync'
 import { identityChanges, usageQueries } from './process-info'
+import { sqliteMember, sqliteParameters, sqliteReceivers } from './sqlite/host-calls'
 
 const functions = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
 const processCalls = new Set(['chdir', 'loadEnvFile'])
@@ -133,9 +134,14 @@ function builtinMember(kind, key) {
 }
 
 // 只转换有静态来源的调用。单独收集作用域，避免同名参数、字符串和普通对象误触发。
-export function prepareCalls(source, depends, module = false, memory = false, globalKind, lazyReads = false, mounted = false) {
+export function prepareCalls(source, depends, module = false, memory = false, globalKind, lazyReads = false, mounted = false,
+  nativeSqlite = false) {
   function member(owner, key) {
     if (lazyReads && owner === 'fs' && key === 'readFileSync') return 'moduleRead'
+    if (nativeSqlite) {
+      const method = sqliteMember(owner, key)
+      if (method) return method
+    }
     return builtinMember(owner, key)
   }
   if (!source.includes('Atomics') && !socketPattern.test(source) && !randomPattern.test(source) &&
@@ -150,7 +156,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     })
   } catch (error) {
     if (!module && /\b(?:import|export)\b/.test(source)) {
-      return prepareCalls(source, depends, true, memory, globalKind, lazyReads, mounted)
+      return prepareCalls(source, depends, true, memory, globalKind, lazyReads, mounted, nativeSqlite)
     }
     throw error
   }
@@ -174,9 +180,11 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     ['Promise', 'promiseConstructor'],
   ])
   const assigned = new Map()
+  const sqlite = nativeSqlite && source.includes('node:sqlite') ? sqliteReceivers() : null
   root.scope = { names: new Map() }
   function dependency(name, mode) {
     if (typeof name !== 'string') return
+    if (sqlite && name === 'node:sqlite') sqlite.imported = true
     return moduleName(name) ?? depends?.(name, mode)
   }
   function expose(key, value) {
@@ -224,6 +232,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
   }
   function walk(node, parent, scope, owner) {
     if (!node?.type) return
+    sqlite?.visit(node, parent, owner)
     if (node.type === 'WithStatement' || node.type === 'CallExpression' && node.callee.name === 'eval' ||
         node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression' && property(node.left) === 'require' &&
         ['globalThis', 'global', 'module'].includes(node.left.object.name)) {
@@ -256,6 +265,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
             param.right.type === 'NewExpression' && param.right.callee.type === 'Identifier') {
           scopes.set(param.right.callee, scope)
           defaults.set(param.right, param.left.name)
+          if (nativeSqlite) scope.names.get(param.left.name).defaultValue = param.right
           calls.push({ node: param.right, owner })
         }
       }
@@ -300,6 +310,9 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (node.type === 'CallExpression' || node.type === 'NewExpression') {
       const returns = parent?.type === 'ReturnStatement' || parent?.type === 'ArrowFunctionExpression' && parent.body === node
       calls.push({ node, owner, returns })
+    }
+    if (nativeSqlite && node.type === 'TaggedTemplateExpression') {
+      calls.push({ node: { ...node, callee: node.tag, arguments: [] }, owner })
     }
     if (node.type === 'CallExpression' && parent?.type === 'AwaitExpression') awaited.add(node.callee)
     if (node.type === 'AwaitExpression') scheduled.add(node.argument.type === 'ChainExpression' ? node.argument.expression : node.argument)
@@ -487,8 +500,9 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (node.type === 'Identifier') {
       for (let scope = scopes.get(node); scope; scope = scope.parent) {
         if (!scope.names.has(node.name)) continue
-        const { value, fields, column, codec } = scope.names.get(node.name)
+        const { value, fields, column, codec, defaultValue } = scope.names.get(node.name)
         if (codec || column?.some(item => kind(item) === 'codec')) return 'codec'
+        if (defaultValue && kind(defaultValue) === 'sqliteDb') return 'sqliteDb'
         return fields.reduce(member, kind(value))
       }
       return globalBinding(node.name, node)
@@ -496,6 +510,10 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     if (node.type === 'MemberExpression') {
       const owner = kind(node.object)
       const key = methodName(node)
+      if (sqlite && node.object.type === 'ThisExpression') {
+        const field = sqlite.member(node.object, key)
+        if (field) return field
+      }
       if (owner === 'global' && typeof key === 'string') return globalBinding(key, node)
       return member(owner, key)
     }
@@ -527,6 +545,9 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
         if (indirect(target)) return target
       }
       const callee = kind(node.callee)
+      if (callee === 'sqlitePrepare') return 'sqliteStatement'
+      if (callee === 'sqliteTagFactory') return 'sqliteTag'
+      if (callee === 'sqliteSessionFactory') return 'sqliteSession'
       if (callee === 'vmCallable' || (callee === 'vmCompiler' && contextCompiler(node))) return 'vmCallable'
       if (callee === 'filesArray' || callee === 'asyncArray') return 'array'
       if (callee === 'udpFactory') return 'udp'
@@ -540,6 +561,8 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     }
     return frames.get(node)
   }
+
+  sqlite?.resolve(calls, kind, methodName, bindingOf)
 
   // 回调结果已经被等待，或在异步函数的独立语句中调用。后者只对能追踪全部调用方的同步回调插入等待。
   const discarded = new WeakMap()
@@ -628,6 +651,7 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
     callback.callable = true
     callback.calls.push(...binding.effects)
   }
+  if (nativeSqlite && (sqlite?.imported || globalKind)) sqliteParameters(calls, kind)
   for (const call of calls) {
     const { node, owner } = call
     const callee = kind(node.callee)
@@ -689,8 +713,13 @@ export function prepareCalls(source, depends, module = false, memory = false, gl
       }
     }
     const name = callee === 'require' ? staticText(node.arguments[0]) : undefined
-    if (node.callee.type === 'MemberExpression' && (callee === 'sqliteOpen' ||
+    if (node.callee.type === 'MemberExpression' && (callee === 'sqliteOpen' || callee === 'sqliteCall' ||
+        callee === 'sqlitePrepare' || callee === 'sqliteSessionFactory' ||
         callee === 'hostMethod' && (!memory || ['udp', 'tlsSocket', 'vmScript'].includes(kind(node.callee.object))))) {
+      if (callee === 'sqliteCall' && sqlite?.delegated(owner)) {
+        owner.callable = true
+        owner.detached = true
+      }
       call.receiver = node.callee.object
       owner.active = true
       continue

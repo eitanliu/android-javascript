@@ -1,11 +1,11 @@
-import { alternateCall } from './host-sync'
-import { engineLoader, check } from './sqlite/engine'
-import { installEncoding } from './sqlite/encoding'
-import { StatementSync, prepare } from './sqlite/statement'
-import { Session, applyChangeset, createSession } from './sqlite/session'
-import { defineFunction, setAuthorizer } from './sqlite/functions'
-import { sqliteFiles } from './sqlite/storage'
-import { SQLTagStore, connectionOptions, fileName, flag, invalid, options, outOfRange, state } from './sqlite/values'
+import { alternateCall } from '../host-sync'
+import { engineLoader, check } from './engine'
+import { installEncoding } from './encoding'
+import { StatementSync, prepare } from './statement'
+import { Session, applyChangeset, createSession } from './session'
+import { defineFunction, setAuthorizer } from './functions'
+import { sqliteFiles } from './storage'
+import { SQLTagStore, backupOptions, connectionOptions, fileName, flag, invalid, limitValue, options, state } from './values'
 
 const limitNames = {
   length: 'LENGTH', sqlLength: 'SQL_LENGTH', column: 'COLUMN', exprDepth: 'EXPR_DEPTH',
@@ -33,8 +33,7 @@ function limitsFor(database) {
     Object.defineProperty(limits, key, {
       enumerable: true, get: () => access(-1),
       set(value) {
-        if (!Number.isInteger(value)) invalid(key, 'an integer')
-        access(value)
+        access(limitValue(value))
       },
     })
   }
@@ -56,7 +55,7 @@ function configure(database) {
   }
 }
 
-export function sqliteModule(request, system, fs) {
+export function wasmSqlite(request, system, fs) {
   const load = engineLoader(request)
   let engine
   let storage
@@ -209,29 +208,22 @@ export function sqliteModule(request, system, fs) {
     if (!connectionOf.has(sourceDb)) invalid('sourceDb', 'an object')
     const source = opened(sourceDb)
     const file = fileName(path)
-    options(config)
-    for (const key of ['source', 'target']) {
-      if (config[key] !== undefined && typeof config[key] !== 'string') invalid('options.' + key, 'a string')
-    }
-    if (config.progress !== undefined && typeof config.progress !== 'function') invalid('options.progress', 'a function')
-    const rate = config.rate === undefined ? 100 : config.rate
-    if (!Number.isInteger(rate) || rate <= 0) outOfRange('The "options.rate" argument must be a positive integer.')
-    return copy(source, file, config, rate)
+    return copy(source, file, backupOptions(config))
   }
-  async function copy(source, file, config, rate) {
+  async function copy(source, file, config, capture = false) {
     const target = new DatabaseSync(file, { open: false })
     await open.call(target)
     const dest = opened(target)
     const { sqlite } = source
     const c = sqlite.capi
     try {
-      const handle = c.sqlite3_backup_init(dest.db, config.target ?? 'main', source.db, config.source ?? 'main')
+      const handle = c.sqlite3_backup_init(dest.db, config.target, source.db, config.source)
       if (!handle) check(sqlite, dest.db, c.sqlite3_errcode(dest.db) || c.SQLITE_ERROR)
       let totalPages
       let done
       try {
         while (!done) {
-          const rc = c.sqlite3_backup_step(handle, rate)
+          const rc = c.sqlite3_backup_step(handle, config.rate)
           check(sqlite, dest.db, rc)
           totalPages = c.sqlite3_backup_pagecount(handle)
           done = rc === c.SQLITE_DONE
@@ -244,6 +236,7 @@ export function sqliteModule(request, system, fs) {
         const rc = c.sqlite3_backup_finish(handle)
         if (done) check(sqlite, dest.db, rc)
       }
+      if (capture) return target.serialize()
       dest.commit()
       await storage.flush()
       return totalPages
@@ -253,6 +246,9 @@ export function sqliteModule(request, system, fs) {
   }
   return {
     api: { DatabaseSync, StatementSync, Session, constants: { ...NODE_SQLITE_CONSTANTS }, backup },
+    snapshot(database, source) {
+      return copy(opened(database), ':memory:', backupOptions({ source }), true)
+    },
     get flush() { return storage?.flush },
   }
 }

@@ -3,6 +3,7 @@ package android.jsruntime.storage
 import android.jsruntime.platform.NativeSqlite
 import android.jsruntime.platform.SqliteFailure
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,7 +25,7 @@ import java.util.concurrent.CompletableFuture
 
 /** 会话内串行执行 SQL，连接和语句只使用局部编号。取消会话时中断当前操作并释放资源。 */
 class SessionSqlite(
-    private val access: FileAccess?,
+    private val openFile: suspend (String, JsonObject) -> NativeSqlite?,
     private val memory: Boolean,
     private val publish: (JsonObject) -> Unit,
 ) : AutoCloseable {
@@ -37,10 +38,13 @@ class SessionSqlite(
     private val lock = Mutex()
     private val connections = mutableMapOf<Int, Connection>()
     private var next = 0
-    @Volatile private var closed = false
-    @Volatile private var running: NativeSqlite? = null
+    @Volatile
+    private var closed = false
+    @Volatile
+    private var running: NativeSqlite? = null
     private class Pending(val id: Int, val value: CompletableFuture<ByteArray?>)
-    @Volatile private var waiting: Pending? = null
+    @Volatile
+    private var waiting: Pending? = null
     private var requestId = 0L
 
     // 已在 IO 调度器的连接锁内。只挂起当前 SQLite 调用线程，不占用宿主端口调度器。
@@ -68,8 +72,13 @@ class SessionSqlite(
     fun answer(args: JsonArray) {
         val pending = waiting ?: return
         if (pending.id != args[0].jsonPrimitive.int) return
-        val bytes = args[1].jsonPrimitive.contentOrNull?.let { Base64.decode(it, Base64.DEFAULT) }
-        pending.value.complete(bytes)
+        try {
+            val bytes = args[1].jsonPrimitive.contentOrNull?.let { Base64.decode(it, Base64.DEFAULT) }
+            pending.value.complete(bytes)
+        } catch (error: Exception) {
+            pending.value.complete(null)
+            throw error
+        }
     }
 
     suspend fun perform(id: Long, args: JsonArray): JsonObject = withContext(Dispatchers.IO) {
@@ -105,31 +114,34 @@ class SessionSqlite(
             val path = args[1].jsonPrimitive.content
             val config = args[2].jsonObject
             val db = try {
-                when {
-                    path == ":memory:" || path.isEmpty() -> NativeSqlite(null, config)
-                    memory -> {
-                        val peer = connections.values.firstOrNull { it.path == path }
-                        val initial = if (peer == null) Base64.decode(args[4].jsonPrimitive.content, Base64.DEFAULT) else null
-                        NativeSqlite(null, config, initial, peer?.db)
-                    }
-                    else -> checkNotNull(access).sqliteDatabase(path, config)
+                if (path == ":memory:" || path.isEmpty()) NativeSqlite(null, config)
+                else openFile(path, config) ?: run {
+                    check(memory)
+                    val peer = connections.values.firstOrNull { it.path == path }
+                    val initial = if (peer == null) {
+                        val image = requireNotNull(args[4].jsonPrimitive.contentOrNull)
+                        Base64.decode(image, Base64.DEFAULT)
+                    } else null
+                    NativeSqlite(null, config, initial, peer?.db)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 throw SqliteFailure(14, "unable to open database file", "unable to open database file")
             }
             running = db
             db.callback = ::invoke
-            val key = ++next
-            connections[key] = Connection(db, path)
-            return buildJsonObject {
-                put("id", key)
-                put("limits", buildJsonArray {
-                    for (i in 0..10) {
-                        val value = args[3].jsonArray[i].jsonPrimitive
-                        if (value != JsonNull) db.limit(i, value.int)
-                        add(JsonPrimitive(db.limit(i)))
-                    }
-                })
+            try {
+                val limits = configureLimits(db, args[3].jsonArray)
+                val key = ++next
+                connections[key] = Connection(db, path)
+                return buildJsonObject {
+                    put("id", key)
+                    put("limits", limits)
+                }
+            } catch (error: Throwable) {
+                db.close()
+                throw error
             }
         }
         val id = args[1].jsonPrimitive.int
@@ -214,6 +226,8 @@ class SessionSqlite(
                 buildJsonObject {
                     put("rows", rows)
                     put("expanded", statement.expanded)
+                    // 授权回调或表结构变化可能使 SQLite 在 step 时重新编译，列信息以执行后的语句为准。
+                    if (statement.wasReprepared()) put("columns", statement.metadata().getValue("columns"))
                     put("changes", db.changes.toString())
                     put("lastInsertRowid", db.lastInsertRowid.toString())
                 }
@@ -233,7 +247,25 @@ class SessionSqlite(
         return buildJsonObject {
             put("value", value)
             put("transaction", db.transaction)
-            db.changedImage()?.let { put("image", Base64.encodeToString(it, Base64.NO_WRAP)) }
+            db.changedImage()?.let { image ->
+                put("image", Base64.encodeToString(image, Base64.NO_WRAP))
+                db.volumeWal()?.let { put("wal", Base64.encodeToString(it, Base64.NO_WRAP)) }
+            }
+        }
+    }
+
+    // sqlite3_limit 返回修改前的值。先取得当前构建的上下界，再恢复默认值或应用用户配置。
+    private fun configureLimits(db: NativeSqlite, settings: JsonArray) = buildJsonArray {
+        for (i in 0..10) {
+            val value = settings[i].jsonPrimitive
+            val original = db.limit(i, Int.MAX_VALUE)
+            val maximum = db.limit(i, 0)
+            val minimum = db.limit(i, if (value == JsonNull) original else value.int)
+            add(buildJsonArray {
+                add(JsonPrimitive(minimum))
+                add(JsonPrimitive(maximum))
+                add(JsonPrimitive(db.limit(i)))
+            })
         }
     }
 

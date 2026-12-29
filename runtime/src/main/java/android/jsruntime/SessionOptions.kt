@@ -48,8 +48,8 @@ import java.io.File
  * fileMounts 可分别授权多个不重叠的宿主目录。每个目录保留自己的权限，文件编号在本会话内统一分配。
  * fileAccess 和 fileMounts 接受 NodeStorage 授权的目录。使用内存目录或挂载点时自动启用同步卷，
  * 在求值交付前向该存储实例提交变更。真实工作目录可单独挂载，脚本子进程需要重新授权。
- * synchronousDatabases 为已授权挂载中的指定 SQLite 文件保留同步打开所需的卷内视图，用于不能暂停的动态代码。
- * 首次打开必须在可等待的入口执行。SQL 提交写回磁盘，视图不用于外部文件编辑，关闭会话后释放。
+ * synchronousDatabases 只为已授权挂载内逐个指定的虚拟绝对路径启用 SQLite WASM。其余连接使用宿主原生 SQLite。
+ * 指定文件首次打开必须在可等待的入口执行。磁盘挂载提交时写回映像，内存挂载只更新卷内视图，关闭会话后释放。
  */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),

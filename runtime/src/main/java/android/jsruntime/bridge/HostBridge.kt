@@ -13,6 +13,7 @@ import android.jsruntime.process.SessionChildren
 import android.jsruntime.session.SessionContexts
 import android.jsruntime.session.SessionTestFiles
 import android.jsruntime.session.TerminationReport
+import android.jsruntime.storage.SessionSqlite
 import android.jsruntime.storage.WebStorageFile
 import android.jsruntime.worker.SessionWorkers
 import android.util.Base64
@@ -35,6 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
@@ -68,6 +70,7 @@ class HostBridge(
     val resourcePaths: Set<String> get() = binaryFiles.keys
     private val random = SecureRandom()
     private val files = HostFiles(options)
+    private val sqlite = SessionSqlite(files::sqliteDatabase, options.usesMemoryFiles, ::sendSqliteCallback)
     val diskMounts get() = files.diskMounts
     val memoryMounts get() = files.memoryMounts
     private val children = options.childProcessAccess?.let { SessionChildren(it, scope) }
@@ -207,6 +210,11 @@ class HostBridge(
                         JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
                     }
                     "fs", "file", "watch", "sqliteImage", "memory", "mount" -> files.perform(method, args)
+                    "sqlite" -> sqlite.perform(id, args)
+                    "sqliteAnswer" -> {
+                        sqlite.answer(args)
+                        null
+                    }
                     "localStorage" -> localStorage?.perform(args, buffers) { output = listOf(it) }
                         ?: throw SecurityException("localStorage access denied")
                     "usage" -> options.processAccess.query(args.single().jsonPrimitive.content)
@@ -253,6 +261,21 @@ class HostBridge(
                 reply(id, error.message ?: "Host operation failed", hostErrorCode(method, args, error))
             } finally {
                 jobs.remove(id)
+            }
+        }
+    }
+
+    // 回调通过原请求的进度通道返回。SQL 工作线程等待回复期间，消息调度器仍可接收回答和关闭请求。
+    private fun sendSqliteCallback(event: JsonObject) {
+        scope.launch {
+            try {
+                val message = buildJsonObject {
+                    put("id", event.getValue("request"))
+                    put("progress", event)
+                }
+                checkNotNull(port).postMessage(Message.createStringMessage(message.toString()))
+            } catch (_: Exception) {
+                sqlite.answer(JsonArray(listOf(event.getValue("sqliteCallback"), JsonNull)))
             }
         }
     }
@@ -305,6 +328,7 @@ class HostBridge(
     @Synchronized
     override fun close() {
         scope.cancel()
+        sqlite.close()
         testFiles?.close()
         contexts?.close()
         workers?.close()

@@ -1,6 +1,6 @@
 # Worker 和 SQLite 双端对照
 
-原生基线为项目锁定的 Node.js 24.24.0，内置 SQLite 3.54.1。Android 使用系统 WebView 159.0.8154.107 提供的 JavaScriptEngine，SQLite 为 3.55.0。两条分支共用 Worker、脚本入口和 Pi Durable 1.11.0 的原始 npm 文件。
+原生基线为项目锁定的 Node.js 24.24.0，内置 SQLite 3.54.1。Android 使用系统 WebView 提供的 JavaScriptEngine，SQLite 为 3.55.0。各分支共用 Worker、脚本入口和 Pi Durable 1.12.0 的原始 npm 文件。
 
 ## 选择分支
 
@@ -9,11 +9,15 @@
 | 引擎位置 | 运行库按需加载[官方 SQLite WASM](https://sqlite.org/wasm/doc/trunk/api-c-style.md)，在当前 isolate 执行 SQL | NDK 编译[官方 SQLite 合并源码](https://www.sqlite.org/download.html)，宿主 IO 线程直接操作连接 |
 | 同步调用 | 首次初始化和打开磁盘文件要等待端口。打开后语句和回调在 JS 调用栈同步执行 | 数据库操作需要宿主回包。可识别的构造、方法和标签调用由入口转换，调用方获得值或异常 |
 | 写入和提交 | 同一 isolate 内直接可见。文件模式导出已提交的一致映像，在脚本交付前检查版本并写回 | 每次提交直接作用于真实数据库文件。两个系统会话同时打开时遵守 SQLite 原生事务和文件锁 |
-| WAL | 同一 isolate 的 VFS 维护页、日志和共享索引。主分支另支持通过当前会话的 `node:fs` 读取活动 WAL。宿主收到合并提交帧后的主文件 | 磁盘连接实际生成 `-wal`、`-shm` 文件。内存卷使用独立的原生内存 VFS |
+| WAL | 同一 isolate 的 VFS 维护页、日志和共享索引。可通过当前会话的 `node:fs` 读取活动 WAL。宿主收到合并提交帧后的主文件 | 磁盘连接实际生成 `-wal`、`-shm` 文件。内存卷使用独立的原生内存 VFS |
 | 函数和聚合 | SQLite 在当前引擎调用 JS | 宿主等待原会话的回调结果，取消时唤醒等待者并中断连接 |
 | 主要适用情况 | 依赖同步 API、单会话操作和可移植文件的脚本 | 需要多个会话在同一授权目录实时访问数据库的脚本 |
 
-文件数据库由宿主显式提供 `FileAccess`。只读访问使用 `new DatabaseSync(path, { readOnly: true })`。写入或建库还需 `writable = true`。纯内存库使用 `:memory:`。命名内存卷的文件生命周期与系统会话一致，不写入设备目录。
+磁盘数据库由宿主显式提供 `FileAccess`。只读访问使用 `new DatabaseSync(path, { readOnly: true })`。写入或建库还需 `writable = true`。纯内存库使用 `:memory:`。命名内存卷不写入设备目录，复用同一 `NodeStorage` 实例可在新会话恢复已提交内容。
+
+`sqlite-native-wasm` 默认使用原生 SQLite。`sqlite-native` 从该分支分出，移除了 SQLite WASM。混合方案的 `SessionOptions.synchronousDatabases` 只匹配已授权挂载内的完整虚拟路径。每次打开都按当前工作目录解析相对路径。首次打开指定文件时按需加载 WASM，保留连接后动态代码可直接重开该文件。导入模块、构造延迟连接、打开其他文件和原生打开失败均不会触发加载。不同挂载下的同名文件可使用不同引擎。
+
+同一引擎的 `backup()` 直接按页复制。跨引擎时先由源端 SQLite 备份到临时内存库，再把完整映像交给目标引擎逐页备份。源连接持有写事务时备份失败，未提交数据不会写入目标。额外内存随数据库大小增长，目标始终遵守挂载权限。见[混合会话和双向备份测试](../runtime/src/androidTest/java/android/jsruntime/storage/HybridSqliteTest.kt)。
 
 ## Worker 与共享内存
 
@@ -26,7 +30,7 @@
 
 ## SQLite 差异与验收
 
-两条分支使用相同 SQL 对照[原生接口](https://nodejs.org/docs/latest-v24.x/api/sqlite.html)。覆盖 `DatabaseSync`、`StatementSync`、`Session`、标签缓存、变更集和备份。测试包含 64 位整数、BLOB、命名参数、列信息、约束错误、函数、窗口聚合、授权、事务快照和回滚。
+各分支使用相同 SQL 对照[原生接口](https://nodejs.org/docs/latest-v24.x/api/sqlite.html)。覆盖 `DatabaseSync`、`StatementSync`、`Session`、标签缓存、变更集和备份。测试包含 64 位整数、BLOB、命名参数、列信息、约束错误、函数、窗口聚合、授权、事务快照和回滚。
 
 | 边界 | 原因与处理 |
 | --- | --- |
@@ -47,7 +51,7 @@
 npm --prefix js run test:native
 adb -s "$ANDROID_SERIAL" install -r runtime/build/outputs/apk/androidTest/debug/runtime-debug-androidTest.apk
 adb -s "$ANDROID_SERIAL" shell am instrument -w \
-  -e class android.jsruntime.compat.CompatibilityTest,android.jsruntime.worker.WorkerTest,android.jsruntime.storage.SqliteTest,android.jsruntime.pi.PiDurableTest \
+  -e tests_regex '.*(parity-sqlite|worker[.]WorkerTest|storage[.](NativeSessionTest|[A-Za-z]*SqliteTest)|pi[.]PiDurableTest).*' \
   android.jsruntime.test/androidx.test.runner.AndroidJUnitRunner
 npm --prefix js/examples/pi-ai run test:sqlite-device -- "$ANDROID_SERIAL"
 ```

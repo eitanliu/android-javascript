@@ -5,7 +5,7 @@ import { Files } from '@earendil-works/pi-roam/v1/files'
 import { COMPATIBLE_TYPE, CompatibleKind } from '@earendil-works/pi-roam/v1/providers'
 import { makeWorkspace, OneThing, People, Things, thingIdFor } from '@earendil-works/pi-roam/v1/server'
 import { SessionStart, SessionWorkspace } from '@earendil-works/pi-roam/v1/sessions'
-import { ModelProviderAccount, ModelProviderStore, ProviderSetup } from './node_modules/@earendil-works/pi-roam/dist/plugins/providers/own.server.js'
+import { ModelProviderAccount, ModelProviderStore, ModelsKeeper, ProviderSetup } from './node_modules/@earendil-works/pi-roam/dist/plugins/providers/own.server.js'
 import { openConfig } from './node_modules/@earendil-works/pi-roam/dist/src/config/config-reader.js'
 import { configPlaces, NO_ADMIN } from './node_modules/@earendil-works/pi-roam/dist/src/config/places.js'
 import { inOneDirectory, openPiDirs } from './node_modules/@earendil-works/pi-roam/dist/src/files.js'
@@ -61,6 +61,9 @@ export async function openServer(directory, home, { onMcpOrigins, ...options } =
       return server.runtime.host.root(async ctx => {
         const workspace = await (await ctx.get(Things, {})).pi({}, ctx)
         const provider = thingIdFor(workspace, CompatibleKind, 'android')
+        // ProviderSetup 只在首次打开时判断来源。新库要先等文件配置登记完成，避免把它识别成应用内账户。
+        const keeper = await ctx.get(ModelsKeeper, {})
+        await until(keeper.settled, providers => providers.includes(provider), ctx)
         const setup = await ctx.get(ProviderSetup, { provider })
         await until(setup.setup, value => value.kind === 'file', ctx)
         const account = await ctx.get(ModelProviderAccount, { provider, providerType: COMPATIBLE_TYPE })

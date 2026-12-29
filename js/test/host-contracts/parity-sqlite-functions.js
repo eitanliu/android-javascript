@@ -1,6 +1,24 @@
 const assert = require('node:assert/strict')
 const { DatabaseSync, constants: C } = require('node:sqlite')
+for (const value of [null, '1', 1.5, Infinity, 2147483648]) {
+  assert.throws(() => new DatabaseSync(':memory:', { open: false, limits: { column: value } }), { code: 'ERR_INVALID_ARG_TYPE' })
+  assert.throws(() => new DatabaseSync(':memory:', { timeout: value }), { code: 'ERR_INVALID_ARG_TYPE' })
+}
+assert.throws(() => new DatabaseSync(':memory:', { limits: { column: -1 } }), { code: 'ERR_OUT_OF_RANGE' })
 const db = new DatabaseSync(':memory:', { enableDoubleQuotedStringLiterals: true, limits: { column: 16 } })
+assert.equal(db.limits.column, 16)
+const limits = db.limits
+assert.throws(() => { limits.column = -1 }, { code: 'ERR_OUT_OF_RANGE' })
+assert.throws(() => { limits.column = 2.5 }, { code: 'ERR_INVALID_ARG_TYPE' })
+limits.column = Infinity
+const maximum = limits.column
+assert.ok(maximum > 16 && maximum < Infinity)
+limits.column = 2147483647
+assert.equal(limits.column, maximum)
+db.close()
+assert.throws(() => limits.column, { code: 'ERR_INVALID_STATE' })
+db.open()
+assert.equal(db.limits, limits)
 assert.equal(db.limits.column, 16)
 db.limits.column = 32
 assert.equal(db.limits.column, 32)

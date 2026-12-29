@@ -8,6 +8,7 @@ import { invalidArgumentType } from './platform-operations'
 import { contextPattern, inspectorPattern, prepareCalls, processPattern, randomPattern, socketPattern } from './host-calls'
 import { alternateCall, exposedOperation, hostOperation, isHostOperation, operationTarget } from './host-sync'
 import { identityChanges, usageQueries } from './process-info'
+import { sqliteKind } from './sqlite/native'
 import { prepareContexts } from './context-calls'
 import { moduleAPI } from './module-api'
 import { constructorNames } from './properties'
@@ -156,6 +157,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
   if (lazyReads) aliases.set(builtins.fs.readFileSync, 'moduleRead')
   aliases.set(builtins.sqlite, 'sqlite')
   aliases.set(builtins.sqlite.DatabaseSync, 'sqliteClass')
+  const nativeSqlite = sqliteKind(builtins.sqlite.DatabaseSync) === 'sqliteClass'
   for (const key of ['brotliCompressSync', 'brotliDecompressSync', 'zstdCompressSync', 'zstdDecompressSync']) {
     if (builtins.zlib[key]) aliases.set(builtins.zlib[key], 'codec')
   }
@@ -176,7 +178,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
     const value = descriptor.value
     if (name === 'require' && value === rootRequire) return 'require'
     if (isContextFunction(value)) return 'vmCallable'
-    return aliases.get(value) ?? (isHostOperation(value) ? 'operation' : undefined)
+    return aliases.get(value) ?? sqliteKind(value) ?? (isHostOperation(value) ? 'operation' : undefined)
   }
   const platformCall = text => contextPattern.test(text) || inspectorPattern.test(text) || socketPattern.test(text) ||
     randomPattern.test(text) || processPattern.test(text) ||
@@ -201,7 +203,7 @@ export function createLoader(sources, builtins, memory, resources = false, links
       }
     }
     // 挂载宿主目录时，入口和模块都可能需要等待磁盘访问。
-    const compiled = prepareCalls(source, depends, module, memory && !mounted, lookup, lazyReads, mounted)
+    const compiled = prepareCalls(source, depends, module, memory && !mounted, lookup, lazyReads, mounted, nativeSqlite)
     if (source.includes('getStore') && source.includes('await')) {
       const contextual = prepareContexts(compiled?.source ?? source, compiled?.name, module)
       if (contextual) return { ...compiled, ...contextual, target: operationTarget }

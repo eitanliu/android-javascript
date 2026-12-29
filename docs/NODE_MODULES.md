@@ -85,29 +85,21 @@ Worker 支持共享脚本环境变量、标准流重定向和同一根会话的�
 
 ### SQLite 数据库
 
-只通过 `node:sqlite` 导入，不占用 npm 包名 `sqlite`。首次打开数据库时加载运行库附带的官方 SQLite WASM 3.55.0。仅导入模块或使用 `open: false` 不初始化 WASM。可识别的首次构造和 `open()` 调用由脚本入口等待资源。初始化完成后，SQL、参数绑定、迭代器、事务及回调直接同步执行。
+只通过 `node:sqlite` 导入，不占用 npm 包名 `sqlite`。本分支默认使用宿主编译的 SQLite 3.55.0。仅在 `SessionOptions.synchronousDatabases` 列出的挂载路径上按需加载官方 SQLite WASM 3.55.0。原生连接失败时直接报告错误，不自动切换后端。
 
-`DatabaseSync(':memory:')` 支持预编译语句、标签缓存、64 位整数、BLOB、列元数据、序列化和反序列化、标量函数、聚合及窗口函数、授权回调和变更集。运行库不加载本机 SQLite 扩展。见[核心断言](../js/test/contracts/parity-sqlite.js)、[函数和授权](../js/test/contracts/parity-sqlite-functions.js)及[会话变更集](../js/test/contracts/parity-sqlite-session.js)。
+`DatabaseSync` 支持预编译语句、标签缓存、64 位整数、BLOB、列元数据、序列化与反序列化、标量函数、聚合及窗口函数、授权回调和变更集。文件名支持字符串、Buffer 和文件 URL。见[核心断言](../js/test/host-contracts/parity-sqlite.js)、[构造和函数传参](../js/test/contracts/parity-sqlite-construction.js)、[函数与授权](../js/test/host-contracts/parity-sqlite-functions.js)及[会话变更集](../js/test/host-contracts/parity-sqlite-session.js)。
 
-官方 WASM 使用 `OMIT_UTF16` 构建，只支持 UTF-8 数据库。运行库补齐 `PRAGMA encoding` 和只读表值查询 `pragma_encoding()`，均遵守授权回调。设置其他编码不能切换到 UTF-16。反序列化按传入的 Uint8Array 或 Buffer 视图范围读取。
+| 使用方式 | 资源和可见范围 |
+| --- | --- |
+| 原生磁盘连接 | `FileAccess` 授权实际目录，建库和写入需要 `writable = true`。主文件、WAL、SHM 和锁由 SQLite 直接管理。独立会话读写同一数据库时遵守快照与事务锁 |
+| 原生内存连接 | `:memory:` 独占一份数据库。内存卷中的同名连接共享会话内的原生 VFS，提交后更新卷中的文件和 WAL。复用同一个 `NodeStorage` 可跨会话重开已提交的数据 |
+| 显式同步文件 | 首次打开时等待 WASM 初始化，后续语句和回调直接在 JS 引擎中执行。挂载目录中的活动 WAL 只在当前会话可见。宿主接收合并后的主库，写回时核对内容版本并原子替换。冲突可能在交付脚本结果时报告，没有跨进程事务锁 |
 
-文件数据库支持字符串、Buffer 和文件 URL。默认模式须先通过 `FileAccess` 授权目录，新建和写入需要 `writable = true`。独立内存卷的同名数据库只属于当前会话。挂载路径中的 SQLite 主库使用对应的真实目录，提交后开始异步写回，交付脚本结果、IPC 或套接字输出前等待当前写入。同一 isolate 中的连接共用 SQLite VFS、文件锁和 WAL 索引，支持快照读、写冲突和检查点。可使用异步 `backup()` 逐页备份。见[文件对照](../js/test/host-contracts/parity-sqlite-file.js)。
+原生连接的构造、语句、标签和会话方法通过系统消息端口交付结果。入口会自动等待可识别的调用。动态生成的代码、未知高阶回调和失去来源的别名无法保证同步语义。原生迭代在宿主先读取结果集，提前停止迭代不会撤销已完成的行读取。JS 回调需同步返回，无法等待同一连接上的另一条 SQL。运行库不加载 SQLite 共享扩展，脚本授权回调不能放行授权范围外的 `ATTACH` 或 `VACUUM INTO`。
 
-当前会话可通过 `node:fs` 列出和读取 SQLite VFS 创建的 `-wal`。默认模式提供只读视图，日志内容、长度和截断来自实际写入，时间与文件编号归虚拟文件系统。支持路径、只读句柄、读取流及对应的可转换同步调用。最后一个数据库连接关闭后移除路径。内存卷在提交和检查点更新卷内日志。授权目录只接收合并后的主库，宿主和其他会话不能凭这个虚拟路径访问活动 WAL，也不会产生跨进程的 `-shm` 锁。
+同步文件使用的官方 WASM 以 `OMIT_UTF16` 构建，只支持 UTF-8 数据库。`PRAGMA encoding` 和 `pragma_encoding()` 均遵守授权回调。文件接口可按路径、只读句柄或流读取活动 WAL，最后一个连接关闭后移除日志视图。磁盘提交会在交付求值、套接字和 IPC 结果前等待写回，强制退出可能丢失未完成的写入。
 
-WASM 方案只在宿主目录保存合并了已提交 WAL 帧的标准 SQLite 主文件。打开时读入文件，脚本交付结果前等待快照写回。宿主不持有 SQLite 的跨进程文件锁，不保证其他连接即时可见、运行中进程崩溃或断电后恢复最近提交。若检测到过期快照或活动外部日志，报告冲突。写入失败可能在脚本交付时才出现。请在写入期间保持目录由应用独占。
-
-### SQLite 宿主原生分支
-
-`sqlite-native` 使用官方 SQLite 3.55.0 的 C 实现，原生 Node.js 24.24.0 的内置 SQLite 为 3.54.1。只通过 `node:sqlite` 导入，保留同名 npm 包的解析。使用 `new DatabaseSync(':memory:')` 打开独立内存库，命名数据库在内存卷共用文件页，磁盘文件需要 `FileAccess` 授权。写入和建库要求 `writable = true`。
-
-| 范围 | 已验证 | 边界 |
-| --- | --- | --- |
-| 连接与语句 | 普通 SQL、事务、预编译、参数、整型和 BLOB、列元数据、标签缓存、序列化、变更集与逐页备份 | 宿主调用经过异步端口。语法树能识别的构造、连接和语句调用会自动等待。动态生成代码、失去来源的别名、复杂封装和必须即时返回的回调无法保证同步语义 |
-| 文件与并发 | 两个独立系统 isolate 对同一个真实 WAL 数据库读写。写锁冲突、事务快照、回滚和重新打开通过 | 文件由 SQLite 管理，读取 `location()` 得到授权根内的虚拟路径。禁止借助 `ATTACH` 或 `VACUUM INTO` 在授权检查之外打开其他文件。未验证其他应用进程和突然断电 |
-| JS 回调 | 标量函数、窗口聚合、授权回调和变更集冲突。处理中关闭会话可中断等待、回滚并释放锁 | 回调要求同步值，不能等待同一连接的嵌套 SQL 调用。原生实现不加载外部扩展。迭代接口先在宿主读取结果集，再在脚本端按行迭代，大结果的内存使用与原生 Node.js 有别 |
-
-复测见[核心语句](../js/test/contracts/parity-sqlite.js)、[文件和备份](../js/test/host-contracts/parity-sqlite-file.js)、[函数与授权](../js/test/contracts/parity-sqlite-functions.js)、[变更集](../js/test/contracts/parity-sqlite-session.js)及[原生连接测试](../runtime/src/androidTest/java/android/jsruntime/storage/NativeSqliteTest.kt)。
+`backup()` 支持逐页复制和进度回调。跨引擎复制需要额外的完整数据库映像。见[文件对照](../js/test/host-contracts/parity-sqlite-file.js)、[原生连接](../runtime/src/androidTest/java/android/jsruntime/storage/NativeSqliteTest.kt)、[混合后端](../runtime/src/androidTest/java/android/jsruntime/storage/HybridSqliteTest.kt)与[同步文件](../runtime/src/androidTest/java/android/jsruntime/storage/SynchronousSqliteTest.kt)。
 
 ## 模块逐项对照
 

@@ -38,6 +38,7 @@ class NativeSqlite(
     }
 
     private external fun nativeVolume(volume: Long, action: Int, image: ByteArray?): Long
+    private external fun nativeWal(volume: Long): ByteArray?
     private external fun nativeOpen(fd: Int, flags: Int, timeout: Int, volume: Long): Long
     private external fun nativeExec(db: Long, sql: ByteArray): Int
     private external fun nativePrepare(db: Long, sql: ByteArray): Long
@@ -106,6 +107,9 @@ class NativeSqlite(
 
     fun changedImage(): ByteArray? =
         if (volume != 0L && !readOnly && !transaction && nativeVolume(volume, 2, null) != 0L) serialize("main") else null
+
+    /** 复制当前命名内存卷实际持有的 WAL，磁盘连接的日志由文件接口直接读取。 */
+    fun volumeWal(): ByteArray? = if (volume != 0L) nativeWal(volume) else null
 
     fun limit(key: Int, value: Int = -1) = nativeDbValue(current, 4, key, value).toInt()
 
@@ -217,6 +221,8 @@ class NativeSqlite(
         private fun name(op: Int, index: Int = 0) = nativeBytes(handle, op, index)?.decodeToString()
         private val columns get() = value(1).toInt()
         val expanded: String get() = checkNotNull(name(7))
+
+        fun wasReprepared() = value(10) != 0L
 
         fun metadata() = buildJsonObject {
             put("source", name(6))

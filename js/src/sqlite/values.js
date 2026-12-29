@@ -1,3 +1,4 @@
+import path from 'path-browserify'
 import { pathModules } from '../paths'
 
 export function invalid(name, expected) {
@@ -29,6 +30,16 @@ export function fileName(file) {
   return file
 }
 
+// 选取后端和实际打开时共用同一条虚拟路径，不能将越过授权根的路径折叠进其他挂载。
+export function databasePath(request, file) {
+  if (!file || file === ':memory:') return ':memory:'
+  if (request.virtualPath) file = request.virtualPath(file)
+  const relative = file.startsWith('/') ? file.slice(1) : process.cwd().slice(1) + '/' + file
+  const name = path.normalize(relative.replace(/^\/+/, ''))
+  if (name === '..' || name.startsWith('../')) return
+  return '/' + name
+}
+
 export function flag(value, name) {
   if (typeof value !== 'boolean') invalid(name, 'a boolean')
   return value
@@ -53,14 +64,50 @@ export const databaseFlags = {
   enableDoubleQuotedStringLiterals: false, allowExtension: false, defensive: true,
 }
 
+// 对应 SQLite 的 SQLITE_LIMIT_* 编号，顺序与宿主返回的每项范围一致。
+export const limitNames = [
+  'length', 'sqlLength', 'column', 'exprDepth', 'compoundSelect', 'vdbeOp', 'functionArg',
+  'attach', 'likePatternLength', 'variableNumber', 'triggerDepth',
+]
+
+function int32(value) {
+  return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647
+}
+
+export function limitValue(value, option) {
+  if (!option && value === Infinity) return 2147483647
+  if (!int32(value)) {
+    if (option) invalid(option, 'an integer')
+    throw Object.assign(new TypeError('Limit value must be a non-negative integer or Infinity.'), {
+      code: 'ERR_INVALID_ARG_TYPE',
+    })
+  }
+  if (value < 0) outOfRange(option ? 'The "' + option + '" argument must be non-negative.' : 'Limit value must be non-negative.')
+  return value
+}
+
 export function connectionOptions(input = {}) {
   const result = options(input, databaseFlags)
   const { timeout = 0, limits = {} } = input
   result.timeout = timeout
-  if (!Number.isInteger(result.timeout)) invalid('options.timeout', 'an integer')
+  if (!int32(result.timeout)) invalid('options.timeout', 'an integer')
   if (!limits || typeof limits !== 'object') invalid('options.limits', 'an object')
-  result.limits = { ...limits }
+  result.limits = {}
+  for (const key of limitNames) {
+    const value = limits[key]
+    if (value !== undefined) result.limits[key] = limitValue(value, 'options.limits.' + key)
+  }
   return result
+}
+
+export function backupOptions(config) {
+  options(config)
+  const { source = 'main', target = 'main', rate = 100, progress } = config
+  if (!Number.isInteger(rate) || rate <= 0) outOfRange('The "options.rate" argument must be a positive integer.')
+  if (typeof source !== 'string') invalid('options.source', 'a string')
+  if (typeof target !== 'string') invalid('options.target', 'a string')
+  if (progress !== undefined && typeof progress !== 'function') invalid('options.progress', 'a function')
+  return { source, target, rate, progress }
 }
 
 export function integer(value, big) {

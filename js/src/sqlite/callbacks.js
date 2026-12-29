@@ -37,7 +37,7 @@ export function callbacks(request) {
   let active = false
   const handlers = new Map()
   const errors = new Map()
-  request.sqliteCallback = message => {
+  function receive(message) {
     let response = null
     active = true
     try {
@@ -53,7 +53,7 @@ export function callbacks(request) {
   }
   async function send(payload) {
     if (active) state('Reentrant SQLite calls are not supported')
-    const operation = request('sqlite', payload)
+    const operation = request('sqlite', payload, undefined, receive)
     try {
       const response = await operation.promise
       if (errors.has(operation.id)) throw errors.get(operation.id)

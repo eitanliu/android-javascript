@@ -89,7 +89,7 @@ export function memoryFiles(sources, heapBytes, links = {}, wasmFiles = [], owne
 }
 
 export function fileSystem(request, root, mounted = false) {
-  const views = request.fileViews = fileViews()
+  const views = request.fileViews = fileViews(request.viewDescriptor)
   let cwd = '/'
   process.cwd = () => cwd
   if (!mounted) request.commandDirectory = value => { cwd = value }
