@@ -13,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.nio.file.Files
+import java.util.UUID
 
 class DshUiTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -42,7 +43,7 @@ class DshUiTest {
         waitFor("document.body.innerText.includes('Hello DSH')")
     }
 
-    // 在独立工作区进入官方页面，向本机服务发消息，再重开并核对首次设置、工作区和会话记录。
+    // 通过官方页面发消息，要求 read 读取提示之外的随机内容，重开后从会话日志核对回执与回复。
     @Test
     fun onboardingAndWorkspace() = runBlocking {
         val installed = DshVersions(context).current()
@@ -50,14 +51,17 @@ class DshUiTest {
         val root = Files.createTempDirectory(context.cacheDir.toPath(), "dsh-web-").toFile()
         val state = root.resolve("state.json")
         val work = root.resolve("work").apply { mkdir() }
+        val proof = UUID.randomUUID().toString()
+        val note = work.resolve("proof.txt")
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
         val messages = assets.open("dsh-messages.mjs").bufferedReader().use { it.readText() }
         try {
+            note.writeText(proof)
             val release = installed ?: DshVersions(context, root).prepare()
             repeat(2) { index ->
                 withTimeout(120000) {
                     DshServer.start(context, release, state, work).use { server ->
-                        server.session.execute("$messages\nglobalThis.peer = await openDshMessages(dsh.ctx); true")
+                        server.session.execute("$messages\nglobalThis.peer = await openDshMessages(dsh.ctx, '$proof'); true")
                         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                             lateinit var activity: MainActivity
                             scenario.onActivity { activity = it }
@@ -82,7 +86,9 @@ class DshUiTest {
                         assertEquals("[true,1]", saved)
                         if (index == 0) {
                             assertEquals("true", server.session.evaluate("peer.status()[1]"))
+                            assertEquals("[true,true]", server.session.evaluate("peer.tool()"))
                             server.session.execute("await dsh.ctx.sessionPersistence.flush()")
+                            check(note.delete())
                         } else {
                             val restored = server.session.execute(
                                 """
@@ -93,7 +99,8 @@ class DshUiTest {
                                   const reader = await store.open(header.id, 'read')
                                   try {
                                     const events = JSON.stringify((await reader.read()).events)
-                                    if (events.includes('sample prompt') && events.includes('Hello DSH')) found = true
+                                    if (events.includes('sample prompt') && events.includes('Hello DSH') &&
+                                        events.includes('$proof')) found = true
                                   } finally {
                                     await reader.close()
                                   }
