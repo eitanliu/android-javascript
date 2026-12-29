@@ -1,9 +1,11 @@
-import { fork } from 'node:child_process'
-import { randomInt } from 'node:crypto'
+import { execFile, fork } from 'node:child_process'
+import { randomInt, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parseArgs } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { parseArgs, promisify } from 'node:util'
 import { configuration } from '../../pi-ai/live.mjs'
 import './assets/dsh-conversation.mjs'
 
@@ -57,6 +59,44 @@ async function verifyNative(api) {
   }
 }
 
+async function verifyDevice(serial, api) {
+  const run = promisify(execFile)
+  const app = 'com.eitanliu.javascript.sample'
+  const id = randomUUID()
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  const version = manifest.dependencies['@deepseek-ai/dsh']
+  const adb = (...args) => run('adb', ['-s', serial, 'shell', ...args], { timeout: 600000 })
+  let ended = false
+  const test = adb(
+    'am', 'instrument', '-w', '-e', 'class', app + '.DshLiveTest#conversation',
+    '-e', 'live', 'true', '-e', 'api', api, '-e', 'case', id, '-e', 'version', version,
+    app + '.test/androidx.test.runner.AndroidJUnitRunner',
+  ).catch(() => null).finally(() => { ended = true })
+  const deadline = Date.now() + 60000
+  let delivered = false
+  while (!ended && Date.now() < deadline) {
+    const ready = "'test -d cache/dsh-live-" + id + " && test -p cache/pi-ai-import'"
+    if (await adb('run-as', app, 'sh', '-c', ready).then(() => true, () => false)) {
+      await run(process.execPath, [
+        fileURLToPath(new URL('../../pi-ai/live.mjs', import.meta.url)),
+        '--properties', fileURLToPath(new URL('../../../../local.properties', import.meta.url)),
+        '--device', serial, '--model', model, '--api', api,
+      ])
+      delivered = true
+      break
+    }
+    await delay(200)
+  }
+  const { stdout = '' } = await test ?? {}
+  if (!delivered) throw Error('DEVICE_IMPORT_FAILED')
+  const result = stdout.match(/^DSH (\{.+\})/m)
+  if (!result || !stdout.includes('OK (1 test)')) {
+    const code = stdout.match(/(?:Error|Exception): ([A-Z_0-9]{3,})\b/)?.[1]
+    throw Error(code ?? 'DEVICE_FAILED')
+  }
+  return JSON.parse(result[1])
+}
+
 function diagnostic(error) {
   if (/^[A-Z_0-9]+$/.test(error.message)) return error.message
   const line = error.stack?.match(/dsh-conversation\.mjs:(\d+)/)?.[1]
@@ -64,7 +104,9 @@ function diagnostic(error) {
 }
 
 const { values } = parseArgs({
-  options: { live: { type: 'boolean' }, api: { type: 'string' }, peer: { type: 'boolean' } },
+  options: {
+    live: { type: 'boolean' }, api: { type: 'string' }, peer: { type: 'boolean' }, device: { type: 'string' },
+  },
 })
 if (!values.live) throw Error('Use --live to run actual inference')
 if (values.api && !protocols.includes(values.api)) throw Error('INVALID_API')
@@ -80,7 +122,8 @@ if (values.peer && process.send) {
 } else {
   for (const api of values.api ? [values.api] : protocols) {
     try {
-      console.log('Node.js', process.version, JSON.stringify(await verifyNative(api)))
+      if (values.device) console.log('Android', JSON.stringify(await verifyDevice(values.device, api)))
+      else console.log('Node.js', process.version, JSON.stringify(await verifyNative(api)))
     } catch (error) {
       console.error(api, diagnostic(error))
       process.exitCode = 1

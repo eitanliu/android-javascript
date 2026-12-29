@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { resolve } from 'node:path'
 
 // 使用 Web 页面同一套会话控制器。凭据只交给临时配置，测试结果不带请求、回复或文件内容。
@@ -21,6 +22,30 @@ async function configure(ctx, { api, baseUrl, apiKey, model }) {
 
 function textOf(message) {
   return message.content.filter(block => block.type === 'text').map(block => block.text).join('')
+}
+
+// 只观察对应推理端点的 POST，不记录地址、请求头或正文。网络分块和模型文本增量分别计数。
+function observeRequests({ api, baseUrl }) {
+  const target = new URL(baseUrl + (api === 'anthropic-messages' ? '/v1/messages' : '/responses'))
+  const events = ['create', 'bodySent', 'headers', 'bodyChunkReceived', 'error'].map(name => 'undici:request:' + name)
+  const requests = []
+  const traces = new WeakMap()
+  const observe = ({ request, response, error }, name) => {
+    if (request.method !== 'POST' || String(request.origin) !== target.origin || request.path !== target.pathname) return
+    if (name === 'undici:request:create') {
+      const state = { sent: false, status: 0, chunks: 0 }
+      requests.push(state)
+      traces.set(request, state)
+    }
+    const state = traces.get(request)
+    if (!state) return
+    if (name === 'undici:request:bodySent') state.sent = true
+    if (response) state.status = response.statusCode
+    if (name === 'undici:request:bodyChunkReceived') state.chunks++
+    if (error) state.error = /^[A-Z_0-9]+$/.test(error.code) ? error.code : 'NETWORK'
+  }
+  for (const name of events) subscribe(name, observe)
+  return { requests, close: () => events.forEach(name => unsubscribe(name, observe)) }
 }
 
 // 只统计会话在完成前发布的实时帧。结束后再和正式回复、工具回执逐一比对。
@@ -97,6 +122,7 @@ globalThis.verifyDshConversation = async function verifyDshConversation(ctx, con
     reads++
     return next()
   })
+  const { requests, close } = observeRequests(config)
   try {
     const stream = await turn(ctx, sessionId, selection,
       'Do not use any tools. Copy this paragraph exactly, without quotation marks or comments: ' + paragraph,
@@ -106,8 +132,16 @@ globalThis.verifyDshConversation = async function verifyDshConversation(ctx, con
       'Reply with only the digits in it. Do not use any other tools.', proof, true)
     if (reads !== 1) throw Error('READ_COUNT')
     await ctx.sessionPersistence.flush()
-    return { api: config.api, ...selection, stream, tool }
+    if (requests.length !== 3 || requests.some(item => !item.sent || item.status !== 200 || !item.chunks)) {
+      throw Error('HTTP_EXCHANGE')
+    }
+    return { api: config.api, ...selection, stream, tool, requests }
+  } catch (error) {
+    const failure = requests.find(item => item.error)
+    if (failure) throw Error((failure.sent ? 'AFTER_BODY_' : 'BEFORE_BODY_') + failure.error)
+    throw error
   } finally {
+    close()
     offTool()
   }
 }

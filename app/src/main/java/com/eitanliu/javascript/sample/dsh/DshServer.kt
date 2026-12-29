@@ -1,6 +1,7 @@
 package com.eitanliu.javascript.sample.dsh
 
 import android.content.Context
+import android.jsruntime.HostFunction
 import android.jsruntime.JavaScriptRuntime
 import android.jsruntime.JavaScriptSession
 import android.jsruntime.NodeProject
@@ -41,12 +42,16 @@ class DshServer private constructor(
             return url.scheme == "https" || url.scheme == "http" && host in localHosts
         }
 
-        /** 配置与工作目录独立授权，启动失败或取消时关闭已创建的会话。 */
+        /**
+         * 配置与工作目录独立授权，启动失败或取消时关闭已创建的会话。
+         * functions 只向当前系统会话提供宿主回调，默认不附加。回调不覆盖项目文件和模型来源接口。
+         */
         suspend fun start(
             context: Context,
             release: DshRelease,
             state: File,
             workspace: File,
+            functions: Map<String, HostFunction> = emptyMap(),
             onConsole: (String) -> Unit = {},
         ): DshServer {
             val runtime = JavaScriptRuntime.connect(context)
@@ -60,7 +65,7 @@ class DshServer private constructor(
                     checkNotNull(channel.tryLock()) { "DSH data is in use" }
                     channel
                 }
-                val session = runtime.openSession(options(release, state, workspace, onConsole))
+                val session = runtime.openSession(options(release, state, workspace, functions, onConsole))
                 val port = session.execute(
                     """
                     process.env.HOME = '/home'
@@ -100,6 +105,7 @@ class DshServer private constructor(
             release: DshRelease,
             state: File,
             workspace: File,
+            functions: Map<String, HostFunction>,
             onConsole: (String) -> Unit,
         ) = withContext(Dispatchers.IO) {
             val sources = NodeProject.Sources(emptyMap())
@@ -117,7 +123,7 @@ class DshServer private constructor(
             val network = NetworkAccess(setOf("https://api.deepseek.com"), retryDefaultTlsSite = true)
             SessionOptions(
                 modules = sources,
-                functions = mapOf(
+                functions = functions + mapOf<String, HostFunction>(
                     "projectFiles" to { files },
                     "modelOrigins" to { args ->
                         val origins = args.single().jsonArray.map { it.jsonPrimitive.content }
