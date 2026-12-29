@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 
 // 仅在测试配置中使用临时凭据和回环服务，模型调用、认证和流的解析均由官方插件完成。
-globalThis.verifyDshMessages = async function verifyDshMessages(ctx) {
+globalThis.openDshMessages = async function openDshMessages(ctx) {
   let requests = 0
   let correct = false
   const server = createServer(async (request, response) => {
@@ -10,7 +10,7 @@ globalThis.verifyDshMessages = async function verifyDshMessages(ctx) {
     for await (const chunk of request) chunks.push(chunk)
     const body = JSON.parse(Buffer.concat(chunks).toString())
     requests++
-    correct = request.method === 'POST' && request.url === '/anthropic/v1/messages' &&
+    correct ||= request.method === 'POST' && request.url === '/anthropic/v1/messages' &&
       request.headers['x-api-key'] === 'local-dsh-test' && body.stream && body.model === 'deepseek-flash' &&
       JSON.stringify(body.messages).includes('sample prompt')
     response.writeHead(200, { 'Content-Type': 'text/event-stream' })
@@ -37,6 +37,23 @@ globalThis.verifyDshMessages = async function verifyDshMessages(ctx) {
     const provider = ctx.settings.describe().find(item => item.ns === 'llm-deepseek')
     if (provider?.value.baseURL !== baseURL) throw Error('Loopback provider was not selected')
     await ctx.credentials.set(apiKeyEnv, 'local-dsh-test')
+  } catch (error) {
+    server.close()
+    throw error
+  }
+  return {
+    status: () => [requests, correct],
+    async close() {
+      server.close()
+      await ctx.credentials.unset(apiKeyEnv)
+      await ctx.settings.replace('llm-deepseek', {})
+    },
+  }
+}
+
+globalThis.verifyDshMessages = async function verifyDshMessages(ctx) {
+  const peer = await globalThis.openDshMessages(ctx)
+  try {
     const text = []
     let finished = false
     for await (const chunk of ctx.llm.stream({
@@ -48,10 +65,8 @@ globalThis.verifyDshMessages = async function verifyDshMessages(ctx) {
       if (chunk.type === 'text-delta') text.push(chunk.text)
       if (chunk.type === 'finish') finished = true
     }
-    return [requests, correct, text, finished]
+    return [...peer.status(), text, finished]
   } finally {
-    server.close()
-    await ctx.credentials.unset(apiKeyEnv)
-    await ctx.settings.replace('llm-deepseek', {})
+    await peer.close()
   }
 }

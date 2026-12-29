@@ -2,6 +2,7 @@ package com.eitanliu.javascript.sample.dsh
 
 import android.app.Application
 import android.jsruntime.SandboxConnectionException
+import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -10,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.eitanliu.javascript.sample.R
 import com.eitanliu.javascript.sample.workspace.Workspace
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -48,8 +50,8 @@ class DshViewModel(private val app: Application) : AndroidViewModel(app) {
     fun retry() = start(requested)
 
     private fun start(target: String?) {
-        val previous = task
         close()
+        val previous = task
         visible = true
         requested = target
         failure = null
@@ -57,6 +59,7 @@ class DshViewModel(private val app: Application) : AndroidViewModel(app) {
         task = viewModelScope.launch {
             try {
                 previous?.join()
+                progress = DshProgress(DshStep.Start)
                 version = versions.current()?.version
                 val report: (DshProgress) -> Unit = { value -> launch { progress = value } }
                 val release = if (target == null) versions.prepare(report) else versions.activate(target, report)
@@ -113,11 +116,24 @@ class DshViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun close() {
         dismissVersions()
-        task?.cancel()
-        server?.close()
+        if (visible) task?.cancel()
+        val running = server
         server = null
         visible = false
+        if (running != null) {
+            task = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    running.stop()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    Toast.makeText(app, R.string.dsh_close_failed, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
-    override fun onCleared() = close()
+    override fun onCleared() {
+        server?.close()
+    }
 }

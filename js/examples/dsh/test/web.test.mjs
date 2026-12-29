@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import './assets/dsh-messages.mjs'
 
-// 原生 Node 使用同一应用入口、官方 Web 插件和登录地址，隔离个人配置且不调用模型。
+// 原生 Node 使用同一应用入口、官方 Web 插件和登录地址，模型仅访问回环测试服务。
 test('serveWebProfile', { timeout: 120000 }, async t => {
   const home = await mkdtemp(join(import.meta.dirname, '..', '.dsh-test-'))
   t.after(() => rm(home, { recursive: true, force: true }))
