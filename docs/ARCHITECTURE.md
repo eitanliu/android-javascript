@@ -131,7 +131,7 @@ Pi AI、Durable 和 Roam 通过 [PiSettings](../app/src/main/java/com/eitanliu/j
 
 Roam 主服务和会话 Worker 显式使用 [NodeCommands](../runtime/src/main/java/android/jsruntime/process/NodeCommands.kt)。系统程序从实际工作目录启动，具有应用权限。直接启动的 Node 脚本使用独立系统会话和标准管道。每个 Roam 服务独立持有 NetworkAccess，主服务与其 Worker 共享模型来源和当前启用的 MCP 来源。[宿主授权入口](../js/examples/pi-roam/mcp-origins.mjs)读取官方服务的策略判定与 Worker 报告，只交付 HTTP(S) 来源。MCP 配置解析、工具发现和调用仍由官方插件负责。
 
-[DSH](DSH.md) 使用独立的版本目录和用户快照。设备上的 esbuild 编译 Web 宿主入口，Cordis 按包清单加载插件，系统 WebView 通过回环服务完成认证。服务独占用户快照，卷内会话锁随文件描述符释放。模型请求的来源按 DSH 配置更新，工作文件通过授权的 `/workspace` 目录访问。
+[DSH](DSH.md) 使用独立的版本目录和用户快照。设备上的 esbuild 编译 Web 宿主入口，Cordis 按包清单加载插件，系统 WebView 通过回环服务完成认证。服务独占用户快照，卷内会话锁随文件描述符释放。宿主将 `no_backup/dsh/config` 单独挂载到 `/config`，官方凭据服务直接在此读写 `.credentials.yaml`。模型请求的来源按 DSH 配置更新，工作文件通过独立授权的 `/workspace` 目录访问。
 
 页面模式在主线程创建 WebView。本地 HTML 通过独立的 HTTPS 基准地址加载，网址交给引擎加载。两者使用宿主应用的网络权限，页面无法调用沙箱注册的宿主函数。
 
