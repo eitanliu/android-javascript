@@ -24,6 +24,79 @@ import java.net.SocketException
 class NetworkTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    // 立即关闭和等待响应头时关闭各收到一次异步错误，打开后或收到消息后关闭只释放连接。
+    @Test
+    fun closeEventSourceAtDifferentStages() = runBlocking {
+        server().use { server ->
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val pending = CompletableDeferred<Unit>()
+            val options = SessionOptions(
+                experimentalEventSource = true,
+                networkAccess = NetworkAccess(setOf(origin)),
+                functions = mapOf("received" to {
+                    pending.await()
+                    JsonNull
+                }),
+                timeoutMillis = 15000,
+            )
+            JavaScriptRuntime.connect(context).use { runtime ->
+                runtime.openSession(options).use { session ->
+                    val peer = async(Dispatchers.IO) {
+                        for (phase in listOf("pending", "open", "message")) {
+                            server.accept().use { socket ->
+                                socket.soTimeout = 5000
+                                val input = socket.getInputStream().bufferedReader()
+                                assertEquals("GET /$phase HTTP/1.1", input.readLine())
+                                assertEquals("text/event-stream", input.headers()["accept"])
+                                if (phase == "pending") {
+                                    pending.complete(Unit)
+                                } else {
+                                    val head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+                                    socket.getOutputStream().write((head + "data: value\n\n").encodeToByteArray())
+                                }
+                                try {
+                                    assertEquals(-1, input.read())
+                                } catch (_: SocketException) {
+                                    // 客户端取消时也可能复位连接。
+                                }
+                            }
+                        }
+                    }
+                    val result = session.execute(
+                        """
+                        const trace = []
+                        for (const phase of ['immediate', 'pending', 'open', 'message']) {
+                          const done = Promise.withResolvers()
+                          const source = new EventSource('$origin/' + phase)
+                          source.onopen = source.onmessage = source.onerror = event => {
+                            trace.push([phase, event.type, source.readyState])
+                            if (event.type === phase || event.type === 'error') {
+                              source.close()
+                              done.resolve()
+                            }
+                          }
+                          if (phase === 'pending') await host.received()
+                          if (phase === 'pending' || phase === 'immediate') {
+                            source.close()
+                            source.close()
+                            trace.push([phase, 'closed', source.readyState])
+                          }
+                          await done.promise
+                          await new Promise(resolve => setImmediate(resolve))
+                        }
+                        trace
+                        """.trimIndent(),
+                    )
+                    peer.await()
+                    assertEquals(
+                        """[["immediate","closed",2],["immediate","error",2],["pending","closed",2],["pending","error",2],["open","open",1],["message","open",1],["message","message",1]]""",
+                        result,
+                    )
+                }
+            }
+        }
+    }
+
     // 接到 bodySent 才发响应头，接到第一个响应块的通知才发尾段和尾字段，验证实际流式顺序。
     @Test
     fun fetchDiagnostics() = runBlocking {

@@ -31,11 +31,13 @@ android {
         keepDebugSymbols.add("**/libandroid_esbuild.so")
     }
     sourceSets.getByName("androidTest").assets.directories.add("../js/examples/pi-roam/test/assets")
+    sourceSets.getByName("androidTest").assets.directories.add("../js/examples/dsh/test/assets")
 }
 
 val nodeExecutable = rootProject.extra["nodeExecutable"] as File
 val installPiAi = rootProject.tasks.named("installPiAi")
 val piRoam = rootProject.layout.projectDirectory.dir("js/examples/pi-roam")
+val dsh = rootProject.layout.projectDirectory.dir("js/examples/dsh")
 
 abstract class NodeToolsAssets : DefaultTask() {
     @get:InputDirectory
@@ -77,15 +79,9 @@ abstract class EsbuildNative : Exec() {
     }
 }
 
-abstract class RoamAssets : Exec() {
+abstract class UpdateAssets : Sync() {
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
-
-    @TaskAction
-    override fun exec() {
-        args("prepare.mjs", outputDirectory.get().asFile)
-        super.exec()
-    }
 }
 
 androidComponents.onVariants { variant ->
@@ -107,32 +103,47 @@ androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(nativeTool, EsbuildNative::outputDirectory)
     val bundle = piAiAssets(variantName, "sample", nodeExecutable, installPiAi)
     variant.sources.assets?.addGeneratedSourceDirectory(bundle, PiAiAssets::outputDirectory)
-    val roam = tasks.register<RoamAssets>("prepare${variantName}PiRoamAssets") {
-        dependsOn(":installPiRoam")
-        executable(nodeExecutable)
-        workingDir(piRoam)
-        inputs.files(
-            piRoam.file("package-lock.json"), piRoam.file("prepare.mjs"),
-            piRoam.file("server.mjs"), piRoam.file("android.mjs"),
-            piRoam.file("mcp-origins.mjs"),
-            piRoam.file("../pi-ai/endpoint.mjs"),
-            piRoam.file("../pi-ai/LICENSE.pi"), piRoam.file("../pi-ai/LICENSE.quickjs"),
-        )
-    }
-    variant.sources.assets?.addGeneratedSourceDirectory(roam, RoamAssets::outputDirectory)
-    if (variant.name == "debug") {
-        tasks.register<Exec>("testPiRoam") {
-            dependsOn(roam, ":testJavaScript")
-            workingDir(piRoam)
-            executable(nodeExecutable)
-            args("--test", "test/server.test.mjs", "test/mcp.test.mjs", "test/sdk.test.mjs")
-            environment("ROAM_ASSETS", roam.get().outputDirectory.get().asFile)
+    val update = tasks.register<UpdateAssets>("prepare${variantName}UpdateAssets") {
+        into(outputDirectory)
+        into("pi-licenses") {
+            from(rootProject.layout.projectDirectory.dir("js/examples/pi-ai")) {
+                include("LICENSE.pi", "LICENSE.quickjs")
+            }
+        }
+        into("dsh-install") {
+            from(dsh.file("package-lock.json"), dsh.file("host.mjs"), dsh.file("compile.mjs"), dsh.file("android.patch.yml"))
         }
     }
+    variant.sources.assets?.addGeneratedSourceDirectory(update, UpdateAssets::outputDirectory)
+    variant.androidTest?.sources?.assets?.addGeneratedSourceDirectory(
+        piAiAssets("${variantName}AndroidTest", "workspace", nodeExecutable, installPiAi),
+        PiAiAssets::outputDirectory,
+    )
+}
+
+val roamFixtures = layout.buildDirectory.dir("test-fixtures/roam")
+val prepareRoamFixtures = tasks.register<Exec>("prepareRoamFixtures") {
+    dependsOn(":installPiRoam")
+    executable(nodeExecutable)
+    workingDir(piRoam)
+    inputs.files(
+        piRoam.file("package-lock.json"), piRoam.file("prepare.mjs"),
+        piRoam.file("server.mjs"), piRoam.file("android.mjs"), piRoam.file("mcp-origins.mjs"),
+    )
+    outputs.dir(roamFixtures)
+    args("prepare.mjs", roamFixtures.get().asFile)
+}
+
+tasks.register<Exec>("testPiRoam") {
+    dependsOn(prepareRoamFixtures, ":testJavaScript")
+    workingDir(piRoam)
+    executable(nodeExecutable)
+    args("--test", "test/server.test.mjs", "test/mcp.test.mjs", "test/sdk.test.mjs")
+    environment("ROAM_ASSETS", roamFixtures.get().asFile)
 }
 
 tasks.named("check").configure {
-    dependsOn(":testPiAi", "testPiRoam")
+    dependsOn(":testPiAi", "testPiRoam", ":testDsh")
 }
 
 dependencies {

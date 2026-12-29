@@ -48,7 +48,7 @@ val piAiExample = ExampleSpec(
     execute(SessionOptions(modules = piModules(context), fileAccess = Workspace.access(context)))
 }
 
-suspend fun piModules(context: Context) = PiVersions(context).current().modules(context, "pi-ai")
+suspend fun piModules(context: Context) = PiVersions(context).current().sdkModules(context)
 
 @Composable
 fun PiAiPage(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""通过私有管道导入本项目配置，点击应用后写入 Android 示例的共用偏好。"""
+"""通过私有管道导入本项目配置，点击应用后写入手机上的 Pi models.json。"""
 
 import argparse
 import json

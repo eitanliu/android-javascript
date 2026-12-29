@@ -2,6 +2,7 @@ package android.jsruntime.storage
 
 import android.util.AtomicFile
 import android.util.Base64
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -32,10 +33,34 @@ class NodeStorage(val mode: Mode) {
 
     companion object {
         val Disk = NodeStorage(Mode.Disk)
+
+        /**
+         * 从宿主指定的单个私有文件恢复同步内存目录。文件不存在时从空目录开始，损坏时抛出异常。
+         * 每批变更以完整快照原子替换，文件未加密。调用方在 IO 线程打开，同一文件同时只使用一个目录实例。
+         * 适合小型配置和会话数据。取消或强制退出不等待尚未交付的变更。
+         */
+        fun openSnapshot(file: File): MemoryDirectory {
+            val storage = NodeStorage(Mode.Memory)
+            val bytes = Disk.read(file)
+            if (bytes != null) {
+                val values = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
+                for ((path, value) in values) {
+                    checkPath(path)
+                    storage.entries["/$path"] = Entry(value.jsonObject, ++storage.revision)
+                }
+            }
+            storage.snapshot = file
+            return MemoryDirectory(storage, "")
+        }
+
+        private fun checkPath(path: String) {
+            require(path.split('/').none { it.isEmpty() || it == "." || it == ".." || '\u0000' in it })
+        }
     }
 
     private class Entry(val value: JsonObject, val version: Long)
     private val entries = mutableMapOf<String, Entry>()
+    private var snapshot: File? = null
     private var revision = 0L
 
     /** 创建并授权可读写目录。磁盘的链接和权限位仍单独授权，内存节点只在卷内解析。 */
@@ -118,10 +143,17 @@ class NodeStorage(val mode: Mode) {
                     val changes = args[2].jsonArray.associate { change ->
                         val (name, version, value) = change.jsonArray
                         val path = name.jsonPrimitive.content
-                        require(path.split('/').none { it.isEmpty() || it == "." || it == ".." || '\u0000' in it })
+                        checkPath(path)
                         val key = "$root/$path"
                         if ((files[key]?.version ?: 0L) != version.jsonPrimitive.long) throw IOException("EBUSY")
                         key to if (value == JsonNull) null else value.jsonObject
+                    }
+                    storage.snapshot?.let { file ->
+                        val next = buildJsonObject {
+                            for ((key, entry) in files) if (key !in changes) put(key.drop(1), entry.value)
+                            for ((key, value) in changes) if (value != null) put(key.drop(1), value)
+                        }
+                        Disk.write(file, next.toString().encodeToByteArray())
                     }
                     val version = ++storage.revision
                     for ((key, value) in changes) {

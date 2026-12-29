@@ -6,7 +6,8 @@
 | runtime/src/main | AndroidX JavaScriptEngine 连接、会话生命周期、宿主授权与消息处理 |
 | js | 共享表达式解析、沙箱兼容层、依赖锁、脚本测试和打包工具。WebView 只打包表达式解析入口 |
 | js/examples/pi-ai | 独立锁定示例 npm 依赖，按实际加载的文件生成应用与仪器测试各自的 assets 目录。运行库 AAR 不包含示例依赖 |
-| js/examples/pi-roam | 服务端、Worker 和网页使用同版 npm 发布物，按插件及资源路径打包到示例应用 |
+| js/examples/pi-roam | 提供项目入口、编译脚本、依赖锁和原生对照测试。Roam 的安装文件与运行产物均不进入应用 APK，设备首次使用时从本项目固定提交和 npm 获取 |
+| js/examples/dsh | 提供 DSH 宿主入口、编译脚本、配置覆盖层、依赖锁和双端用例。设备按版本安装官方 Web 服务与插件 |
 | webview | AndroidX WebKit 页面模式，独立管理 WebView 和页面生命周期 |
 | gecko | 应用内选择、显式页面容器、原生回调与 Binder 客户端，不包含 Gecko 原生库 |
 | gecko-provider | 独立提供程序 APK，系统工厂入口、Gecko 渲染服务、浏览器扩展与 AndroidX WebKit 适配 |
@@ -106,6 +107,10 @@ APK 内的 npm 项目按目录存放入口、包清单和依赖文件。应用�
 
 [NodeStorage](../runtime/src/main/java/android/jsruntime/storage/NodeStorage.kt) 为宿主提供统一的读写目录授权。磁盘目录按路径实时访问。可复用的内存目录由同一存储实例持有，运行库按授权路径向新会话装入已提交的文件，在文件树变动后只提交发生变化的节点。提交检查路径和版本，避免过期视图覆盖同一文件。进程结束或释放存储实例后临时数据消失。独立的脚本子进程仍需显式获得目录授权。
 
+需要跨进程保留小型同步目录时，宿主可用 `NodeStorage.openSnapshot(file)` 指定一个私有文件。每批变更原子替换整份快照，关闭前未交付的写入可能丢失。同一文件同时只打开一个目录实例。对使用同步回调读取包内文件的项目，可启用 `SessionOptions.preserveMemoryFileCalls`，主动异步预读所需资源，并通过异步文件接口访问独立授权的磁盘目录。
+
+启用 `SessionOptions.memoryFileLocks` 后，`host.tryLockExclusive(fd)` 可在当前内存卷上申请非阻塞独占锁。锁跟随打开的文件实例，硬链接共享竞争状态。关闭描述符会释放锁，重新使用该编号不会继承旧锁。需要跨进程互斥的宿主还应独占快照文件的访问权。
+
 内存卷按实际模块路径复用依赖分析和包清单。文件系统发出变更事件时清除分析结果、包清单和未完成的加载判断，避免共享依赖重复解析，也允许修改后重试。已执行模块仍由 CommonJS 缓存和 ES 模块命名空间决定是否复用。
 
 脚本命令和系统命令均由宿主逐次批准。脚本命令使用新 isolate 和独立的项目快照，按标准流传递字节，退出、超时和父会话关闭时结束。系统命令由宿主提供实际程序、目录和参数。默认只识别逻辑进程编号，显式授权后可以将直接子进程的系统 PID 映射到本会话的存活句柄。原生信号接口只操作已有句柄，不接收脚本指定的系统 PID。
@@ -120,15 +125,17 @@ TLS 客户端使用不透明引用选择本脚本会话、目标、服务名和�
 
 宿主可显式启用 `NetworkAccess(retryDefaultTlsSite = true)`。直连 TLS 握手被中断且 HTTP 请求头尚未发送时，用原有系统 TLS 配置访问同一地址的默认站点，仍按原域名校验证书。不会因证书错误、收到 HTTP 错误或已发送的 POST 中断而重放请求。
 
-Pi AI、Durable 和 Roam 共用应用私有的 `SharedPreferences`，连接参数和密钥不额外加密。[PiSettings](../app/src/main/java/com/eitanliu/javascript/sample/pi/PiSettings.kt) 在保存或清除时同步更新 `no_backup/pi/config/models.json` 的对应提供商。Roam 服务只读挂载 `/pi`，不向 Worker 和网页挂载配置目录。偏好与配置文件排除在应用备份和设备迁移之外。调试版可通过临时私有管道导入配置，发布版没有该入口。在线对话只运行随包提供的固定模块，按用户选择的来源授权。离线编辑器不接收连接参数和网络授权。
+Pi AI、Durable 和 Roam 通过 [PiSettings](../app/src/main/java/com/eitanliu/javascript/sample/pi/PiSettings.kt) 读写 `no_backup/pi/config/models.json` 的 `providers.android`。首次读取时迁移旧版连接与历史目录，偏好只保存会话存储方式。配置文件不额外加密，排除在应用备份和设备迁移之外。Roam 服务只读挂载 `/pi`，不向 Worker 和网页挂载配置目录。调试版可通过临时私有管道导入配置，发布版没有该入口。在线对话只运行随包提供的固定模块，按用户选择的来源授权。离线编辑器不接收连接参数和网络授权。
 
 三个入口将同一个 NodeStorage 实例用于会话和数据库。普通对话保存模型消息和显示内容。Durable 直接打开选定存储中的官方 JSONL 日志，单独保存界面记录。两者按连接和对话类型隔离。离线示例分别在所选存储中使用独立目录，挂起任务以提交和任务标识接续。可编辑 Code Mode 和在线工具使用官方默认 Worker 沙箱，QuickJS 只接收注册工具和脚本数据。
 
-示例应用的 [npm 安装和 esbuild 编译](PI_UPDATE.md)可由不同示例使用。Pi 版本管理在临时目录准备新版本并验证启动，成功后保存完整目录和当前选择。每次打开会话时只解析一次版本，服务端、插件、网页和 Worker 使用同一份发行内容。
+示例应用共用 [npm 安装和 esbuild 编译](PI_UPDATE.md)。Pi AI 和 Durable 可以使用内置 SDK。首次打开 Roam 时，版本管理器复用同版安装或在临时目录完成下载、编译和启动验证。验证通过后交付完整目录，只有手动切换版本才会修改 SDK 选择。服务端、插件、网页和 Worker 始终从同一目录加载。
 
 [Pi Roam](PI_ROAM.md) 由系统 JavaScriptEngine 启动服务端。WebView 通过本机回环端口和一次性链接登录。工作目录与服务数据分别挂载，供官方服务和插件读写真实文件。默认会话启动器经 `fork` 进入另一个系统 isolate，单独核准包内 Worker 入口、IPC、工作目录、Worker 数据目录和模型服务来源。
 
 Roam 主服务和会话 Worker 显式使用 [NodeCommands](../runtime/src/main/java/android/jsruntime/process/NodeCommands.kt)。系统程序从实际工作目录启动，具有应用权限。直接启动的 Node 脚本使用独立系统会话和标准管道。每个 Roam 服务独立持有 NetworkAccess，主服务与其 Worker 共享模型来源和当前启用的 MCP 来源。[宿主授权入口](../js/examples/pi-roam/mcp-origins.mjs)读取官方服务的策略判定与 Worker 报告，只交付 HTTP(S) 来源。MCP 配置解析、工具发现和调用仍由官方插件负责。
+
+[DSH](DSH.md) 使用独立的版本目录和用户快照。设备上的 esbuild 编译 Web 宿主入口，Cordis 按包清单加载插件，系统 WebView 通过回环服务完成认证。服务独占用户快照，卷内会话锁随文件描述符释放。宿主将 `no_backup/dsh/config` 单独挂载到 `/config`，官方凭据服务直接在此读写 `.credentials.yaml`。模型请求的来源按 DSH 配置更新，工作文件通过独立授权的 `/workspace` 目录访问。
 
 页面模式在主线程创建 WebView。本地 HTML 通过独立的 HTTPS 基准地址加载，网址交给引擎加载。两者使用宿主应用的网络权限，页面无法调用沙箱注册的宿主函数。
 

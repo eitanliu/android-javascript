@@ -55,6 +55,33 @@ class RoamLiveTest {
         })
     }
 
+    // 两个 SDK 独立运行，从测试 APK 补充工具和 MCP，不安装或启动 Roam。
+    private suspend fun workspaceModules(): NodeProject.Sources {
+        val modules = piModules(context)
+        val extras = NodeProject.load(instrumentation.context.assets, "pi-ai")
+        for ((name, content) in extras) modules.putIfAbsent(name, content)
+        return modules
+    }
+
+    // 断网且尚未使用 Roam 时，工具测试所需的 SDK 入口也能在系统引擎内加载。
+    @Test
+    fun loadWorkspaceTools() = runBlocking {
+        val modules = workspaceModules()
+        assertFalse(modules.keys.any { it.startsWith("node_modules/@earendil-works/pi-roam/") })
+        JavaScriptRuntime.connect(context).use { runtime ->
+            runtime.openSession(SessionOptions(modules = modules)).use { session ->
+                val result = session.execute(
+                    """
+                    ${script("workspace-turns.mjs")}
+                    ${script("sdk-workspace.mjs")}
+                    typeof verifySdkWorkspace
+                    """.trimIndent(),
+                )
+                assertEquals("function", result)
+            }
+        }
+    }
+
     // 磁盘模式由测试脚本分两次启动应用进程，内存模式在同一进程重开服务。仅显式启用时访问真实服务。
     @Test
     fun conversation() = runBlocking {
@@ -197,7 +224,6 @@ class RoamLiveTest {
         }
     }
 
-    // 两个 SDK 独立运行，测试只复用已随包提供的官方 npm 依赖，不启动 Roam 服务。
     private suspend fun runSdk(
         input: PiConnection,
         state: File,
@@ -206,11 +232,7 @@ class RoamLiveTest {
         proof: String,
         previous: Boolean,
     ): JsonObject {
-        val modules = piModules(context)
-        val extras = NodeProject.load(context.assets, "pi-roam/modules/node_modules")
-        for ((name, content) in extras) {
-            if (!name.startsWith("@earendil-works/pi-roam/")) modules.putIfAbsent("node_modules/$name", content)
-        }
+        val modules = workspaceModules()
         val network = input.network()
         val commands = NodeCommands(home, "/home")
         val result = JavaScriptRuntime.connect(context).use { runtime ->

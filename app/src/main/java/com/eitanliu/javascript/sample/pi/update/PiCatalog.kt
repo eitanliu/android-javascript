@@ -13,6 +13,7 @@ import kotlinx.serialization.json.jsonPrimitive
 class PiCatalog(context: Context) {
     private val app = context.applicationContext
     val npm = NpmRegistry(app)
+    val sources = RoamSources(app)
 
     companion object {
         const val ROAM = "@earendil-works/pi-roam"
@@ -35,9 +36,7 @@ class PiCatalog(context: Context) {
 
     suspend fun dependencies(version: String): JsonObject = withContext(Dispatchers.IO) {
         require(stable.matches(version))
-        val lock = app.assets.open("pi-roam/package-lock.json").bufferedReader().use {
-            Json.parseToJsonElement(it.readText()).jsonObject.getValue("packages").jsonObject
-        }
+        val lock = Json.parseToJsonElement(sources.lock()).jsonObject.getValue("packages").jsonObject
         val packages = npm.resolve(mapOf(ROAM to version), lock)
         for (name in family) {
             val entry = packages.getValue("node_modules/$name").jsonObject

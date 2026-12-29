@@ -78,7 +78,7 @@ class PiUpgradeTest {
 
     private suspend fun durable(release: PiRelease, root: File, kind: String, ticket: String? = null): String {
         val options = SessionOptions(
-            modules = release.modules(context, "pi-ai"),
+            modules = release.sdkModules(context),
             fileAccess = NodeStorage.Disk.writableDirectory(root),
         )
         val path = if (kind == "sqlite") "/session.sqlite" else "/state"

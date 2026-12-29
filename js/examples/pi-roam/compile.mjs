@@ -40,8 +40,8 @@ export async function plugins() {
     return options
   })
   const { KINDS } = await import('./node_modules/@earendil-works/pi-roam/dist/src/app.js')
-  const { PLUGIN_API } = await import('./node_modules/@earendil-works/pi-roam/dist/src/install.js')
-  const { discoverPlugins, buildFacet } = await import('@earendil-works/chord/plugins')
+  const { PLUGIN_API, PLUGIN_HOSTS } = await import('./node_modules/@earendil-works/pi-roam/dist/src/install.js')
+  const { discoverPlugins, buildFacet, HostExports } = await import('@earendil-works/chord/plugins')
   const { WEB_PREFIX } = await import('@earendil-works/chord/surfaces')
   const { BACKGROUND_CONTEXT: context } = await import('@earendil-works/chord/context')
   const dir = root + '/node_modules/@earendil-works/pi-roam'
@@ -49,11 +49,13 @@ export async function plugins() {
   const found = await discoverPlugins(roots, { kinds: Object.keys(KINDS) }, context)
   if (found.problems.length || !found.plugins.length) throw Error('Incomplete plugin discovery')
   const api = { ...PLUGIN_API, files: { ...PLUGIN_API.files, dir } }
+  // 编译会话没有预先加载服务端和 Worker。由 Chord 在本次安装目录解析宿主导出，供所有插件共用。
+  const hostExports = HostExports && PLUGIN_HOSTS ? new HostExports({ ...PLUGIN_HOSTS, dir }) : undefined
   const total = found.plugins.reduce((sum, plugin) => sum + Object.keys(plugin.facets).length, 0)
   let count = 0
   for (const plugin of found.plugins) {
     for (const kind of Object.keys(plugin.facets)) {
-      const options = { ...KINDS[kind], plugins: found.plugins, api, publicPath: WEB_PREFIX + 'assets/' }
+      const options = { ...KINDS[kind], plugins: found.plugins, api, hostExports, publicPath: WEB_PREFIX + 'assets/' }
       const built = await buildFacet(plugin, kind, options, context)
       if (built.kind !== 'script') throw Error(plugin.name + '/' + kind + ': ' + built.errors.join('\n'))
       const data = {

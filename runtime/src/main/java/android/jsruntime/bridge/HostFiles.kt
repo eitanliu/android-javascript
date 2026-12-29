@@ -4,6 +4,8 @@ import android.jsruntime.SessionOptions
 import android.jsruntime.platform.NativeSqlite
 import android.jsruntime.storage.FileAccess
 import android.jsruntime.storage.NodeStorage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -65,8 +67,10 @@ class HostFiles(options: SessionOptions) : AutoCloseable {
     }
 
     suspend fun perform(method: String, args: JsonArray): JsonElement = when (method) {
-        "memory" -> memory[args[0].jsonPrimitive.content]?.perform(args)
-            ?: throw SecurityException("File access denied")
+        "memory" -> withContext(Dispatchers.IO) {
+            memory[args[0].jsonPrimitive.content]?.perform(args)
+                ?: throw SecurityException("File access denied")
+        }
         "mount" -> {
             val directory = mounts[args[0].jsonPrimitive.content] ?: throw SecurityException("File access denied")
             directory.perform(args[1].jsonPrimitive.content, args[2].jsonArray)

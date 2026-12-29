@@ -11,6 +11,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import com.eitanliu.javascript.gecko.GeckoProvider
 import com.eitanliu.javascript.gecko.WebViewChannel
@@ -33,6 +34,7 @@ fun KernelHost(
     restored: EditorDrafts?,
     tab: Example,
     onSelect: (Example) -> Unit,
+    onDsh: () -> Unit,
     content: @Composable (EditorNavigation) -> Unit,
 ) {
     val context = LocalContext.current
@@ -46,7 +48,7 @@ fun KernelHost(
     var choosing by rememberSaveable { mutableStateOf(false) }
     var restarting by rememberSaveable { mutableStateOf(false) }
     var current by rememberSaveable { mutableStateOf(tab) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var saveFailed by remember { mutableStateOf(false) }
     val drafts = Example.entries.associateWith { item ->
         rememberTextFieldState(restored?.scripts?.get(item.ordinal) ?: item.code, TextRange.Zero)
     }
@@ -66,15 +68,13 @@ fun KernelHost(
                 current = it
                 choosing = true
             },
-            kernelError = error,
-            clearError = { error = null },
+            kernelError = if (saveFailed) stringResource(R.string.kernel_save_error) else null,
+            clearError = { saveFailed = false },
             onSelect = onSelect,
+            onDsh = onDsh,
         ),
     )
 
-    fun reportFailure() {
-        error = context.getString(R.string.kernel_save_error)
-    }
     if (choosing) {
         var channels by remember { mutableStateOf<List<WebViewChannel>?>(null) }
         LaunchedEffect(Unit) {
@@ -101,7 +101,9 @@ fun KernelHost(
                         if (!restarting && pageOnly != (next == Kernel.Page)) {
                             pageOnly = next == Kernel.Page
                         }
-                    } else reportFailure()
+                    } else {
+                        saveFailed = true
+                    }
                 }
             },
         )
@@ -119,7 +121,9 @@ fun KernelHost(
                 )
                 scope.launch {
                     dom.flushCookies()
-                    if (!RestartActivity.launch(context, state)) reportFailure()
+                    if (!RestartActivity.launch(context, state)) {
+                        saveFailed = true
+                    }
                 }
             },
         )

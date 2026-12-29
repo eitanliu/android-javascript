@@ -80,7 +80,7 @@ test('resolveSavedModelOnFirstStart', { timeout: 30000 }, async t => {
   }
 })
 
-// 原生从官方发布物构建，兼容层从 APK 的待打包目录加载，同一组请求核对插件、登录和网页资源。
+// 原生从官方发布物构建，兼容层从独立测试目录加载，同一组请求核对插件、登录和网页资源。
 test('servePublishedRoam', { timeout: 120000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'roam-test-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -118,7 +118,7 @@ test('servePublishedRoam', { timeout: 120000 }, async t => {
   } finally {
     await restored.close()
   }
-  const root = resolve(process.env.ROAM_ASSETS ?? '../../../app/build/generated/assets/prepareDebugPiRoamAssets', 'pi-roam')
+  const root = resolve(process.env.ROAM_ASSETS ?? '../../../app/build/test-fixtures/roam', 'pi-roam')
   const modules = {}
   const wasmFiles = {}
   const src = join(root, 'modules')

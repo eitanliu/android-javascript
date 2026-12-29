@@ -13,6 +13,20 @@ import { alternateCall } from './host-sync'
 
 const stores = new WeakMap()
 const volumes = new WeakMap()
+const lockOwners = new WeakMap()
+
+// 硬链接指向同一节点，关闭后复用的描述符对应新的打开实例。
+export async function tryLockExclusive(fs, fd, errno) {
+  const store = stores.get(fs)
+  const file = Number.isInteger(fd) && store.getFileByFd(fd)
+  const owner = file && lockOwners.get(file.node)
+  const conflict = owner && owner !== file && store.getFileByFd(owner.fd) === owner
+  if (!file || conflict) {
+    const code = file ? 'EAGAIN' : 'EBADF'
+    throw Object.assign(new Error(code + ': flock failed'), { code, errno: errno[code], syscall: 'flock' })
+  }
+  lockOwners.set(file.node, file)
+}
 
 // 让卷内 open 使用自己的句柄适配器。卷的内部文件系统和 FileHandle 类型不属于 fs/promises 导出。
 function volumeHandles(fs, volume) {
