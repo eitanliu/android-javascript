@@ -6,6 +6,6 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@deepseek-ai/dsh": "0.4.0-rc.1"
+    "@deepseek-ai/dsh": "0.4.0-rc.2"
   }
 }

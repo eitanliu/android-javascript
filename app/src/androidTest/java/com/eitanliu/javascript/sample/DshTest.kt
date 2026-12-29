@@ -57,7 +57,9 @@ class DshTest {
             }
         }
         try {
-            val first = versions.prepare(::progress)
+            val from = arguments.getString("dshFrom")
+            val first = if (from == null) versions.prepare(::progress) else versions.activate(from, ::progress)
+            Log.i("DshTest", "Opened ${first.version}")
             assertEquals(first, DshVersions(context, root).prepare { error("Unexpected reinstall") })
             assertFalse(versions.state.exists())
             val work = root.resolve("work").apply { mkdir() }
@@ -79,14 +81,17 @@ class DshTest {
             }
             assertEquals("ok", work.resolve("marker").readText())
             val next = arguments.getString("dshUpdate")
+            if (next != null) assertFalse("Choose a different update version", next == first.version)
             val selected = if (next != null) versions.activate(next, ::progress) else first
             assertEquals(selected, versions.current())
+            if (next != null) assertEquals(next, selected.version)
             DshServer.start(context, selected, versions.state, work).use { server ->
                 assertEquals("ready", server.session.execute("require('fs').readFileSync('/home/.dsh/marker','utf8')"))
                 server.session.execute("await dsh.close()")
             }
             assertEquals(first, versions.activate(first.version) { error("Unexpected reinstall") })
             assertEquals(first, versions.current())
+            Log.i("DshTest", "Checked ${selected.version}, restored ${first.version}")
         } finally {
             root.deleteRecursively()
         }
