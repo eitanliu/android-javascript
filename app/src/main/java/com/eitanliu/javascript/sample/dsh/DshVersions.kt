@@ -45,6 +45,7 @@ class DshVersions(
         if (!versionPattern.matches(version)) return null
         val dir = versions.resolve(version)
         if (!dir.resolve("ready").isFile || !dir.resolve("host.mjs").isFile ||
+            !dir.resolve("android.patch.yml").isFile ||
             !dir.resolve("node_modules/$PACKAGE/package.json").isFile ||
             !dir.resolve("node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html").isFile
         ) return null

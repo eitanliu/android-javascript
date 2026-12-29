@@ -9,34 +9,14 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import com.eitanliu.javascript.sample.pi.roam.RoamViewModel
 import com.eitanliu.javascript.sample.pi.update.PiVersions
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
-import kotlin.coroutines.resume
 
 class RoamUiTest {
-    private suspend fun WebView.script(code: String) = withContext(Dispatchers.Main) {
-        suspendCancellableCoroutine { continuation ->
-            evaluateJavascript(code) { if (continuation.isActive) continuation.resume(it) }
-        }
-    }
-
-    private suspend fun WebView.waitFor(expression: String) {
-        // 登录页跳转时旧文档的求值回调可能丢失。只重复只读检查，不重复点击。
-        val ready = withTimeoutOrNull(30000) {
-            while (withTimeoutOrNull(2000) { script("Boolean($expression)") } != "true") delay(100)
-            true
-        }
-        check(ready == true) { "Web page did not reach $expression" }
-    }
-
     private suspend fun ActivityScenario<MainActivity>.awaitPage(model: RoamViewModel): WebView {
         var page: WebView? = null
         while (page == null) {

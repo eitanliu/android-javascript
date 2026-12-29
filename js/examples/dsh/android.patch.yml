@@ -1,0 +1,8 @@
+# 桌面热重载需要 Node 内部加载器。版本切换使用新会话，登录地址只交给当前 WebView。
+- id: hmr
+  disabled: true
+- id: web-runtime
+  config:
+    openBrowser: false
+    printUrl: false
+    surfaceContext: true

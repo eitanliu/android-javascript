@@ -26,7 +26,8 @@ class DshTest {
         val root = Files.createTempDirectory(context.cacheDir.toPath(), "dsh-cancel-").toFile()
         try {
             val versions = DshVersions(context, root)
-            assertEquals(setOf("compile.mjs", "host.mjs", "package-lock.json"), context.assets.list("dsh-install")!!.toSet())
+            val inputs = setOf("compile.mjs", "host.mjs", "package-lock.json", "android.patch.yml")
+            assertEquals(inputs, context.assets.list("dsh-install")!!.toSet())
             root.resolve("versions/0.1.0/ready").apply { parentFile?.mkdirs() }.writeText("0.1.0")
             assertTrue(versions.local().isEmpty())
             val cancelled = runCatching { versions.activate("0.1.0") { throw CancellationException("cancel") } }

@@ -38,6 +38,7 @@ class DshServer private constructor(
                 val sources = NodeProject.Sources(emptyMap())
                 val root = release.directory.canonicalFile
                 sources["host.mjs"] = root.resolve("host.mjs").readText()
+                sources["android.patch.yml"] = root.resolve("android.patch.yml").readText()
                 for (file in root.resolve("node_modules").walkTopDown()) {
                     ensureActive()
                     if (!file.isFile || file.name.startsWith("LICENSE", true) || file.name.startsWith("NOTICE", true)) continue

@@ -113,7 +113,7 @@ androidComponents.onVariants { variant ->
             }
         }
         into("dsh-install") {
-            from(dsh.file("package-lock.json"), dsh.file("host.mjs"), dsh.file("compile.mjs"))
+            from(dsh.file("package-lock.json"), dsh.file("host.mjs"), dsh.file("compile.mjs"), dsh.file("android.patch.yml"))
         }
     }
     variant.sources.assets?.addGeneratedSourceDirectory(update, UpdateAssets::outputDirectory)

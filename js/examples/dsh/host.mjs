@@ -4,6 +4,7 @@ import { provideCmdline } from '@deepseek-ai/dsh-cmdline'
 import { createLaunchEnvironmentSnapshot, DSH_LAUNCH_ENVIRONMENT_KEY } from '@deepseek-ai/dsh-launch-environment'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 // 每个版本独占一棵 node_modules。由 Cordis 使用标准包解析，无需桌面 Node 的内部加载器扩展。
 export async function start(workspace = process.cwd()) {
@@ -15,14 +16,11 @@ export async function start(workspace = process.cwd()) {
   const info = {
     name: 'web', home: resolveDshHome(), cwd: workspace, dir: profile.dir, patchPath: profile.patchPath,
     installAnchor: INSTALL_ANCHOR, startedBundles, runtimeVersion: getDshRuntimeVersion(),
-    overlayPaths: [], telemetryDisabledEnv: '1',
+    // 设置编辑器重新组合配置时也必须应用同一覆盖层。
+    overlayPaths: [fileURLToPath(new URL('./android.patch.yml', import.meta.url))],
+    telemetryDisabledEnv: '1',
   }
   const patches = readProfilePatches('dsh', info, profile)
-  // 热替换依赖桌面加载器。版本更新在新会话中生效，登录地址只交给当前 WebView。
-  patches.push(
-    { id: 'hmr', disabled: true },
-    { id: 'web-runtime', config: { printUrl: false, openBrowser: false, surfaceContext: true } },
-  )
   const environment = createLaunchEnvironmentSnapshot([{ source: 'process', values: { ...process.env } }])
   const ctx = await boot('dsh', join(profile.dir, 'cordis.yml'), patches, async host => {
     host.provide('profileContext', info)
@@ -34,6 +32,8 @@ export async function start(workspace = process.cwd()) {
     })
   })
   try {
+    // Android 没有桌面 Documents 目录。首次使用时沿用宿主授权的工作目录，保留已有工作区。
+    await ctx.workspaceRegistry.initializeDefault(async () => workspace)
     const origin = ctx.webServer.getOrigin()
     const address = new URL(origin)
     if (address.protocol !== 'http:' || address.hostname !== '127.0.0.1' || !address.port) {

@@ -70,6 +70,9 @@ class DshCompiler(private val context: Context, private val root: File) {
             val destination = output.resolve(file.relativeTo(root))
             if (!destination.exists()) file.copyTo(destination)
         }
+        context.assets.open("dsh-install/android.patch.yml").use { source ->
+            output.resolve("android.patch.yml").outputStream().use { source.copyTo(it) }
+        }
         return output
     }
 
