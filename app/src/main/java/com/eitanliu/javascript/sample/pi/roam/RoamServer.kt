@@ -84,7 +84,6 @@ class RoamServer private constructor(
                     fileAccess = directory,
                     fileMount = "/home",
                     fileMounts = mapOf("/state" to state, "/pi" to configuration),
-                    synchronousDatabases = setOf("/state/roam/server/search.sqlite"),
                     networkAccess = network,
                     functions = mapOf(
                         "mcpOrigins" to { args ->

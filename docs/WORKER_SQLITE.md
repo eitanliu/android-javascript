@@ -15,9 +15,9 @@
 
 磁盘数据库由宿主显式提供 `FileAccess`。只读访问使用 `new DatabaseSync(path, { readOnly: true })`。写入或建库还需 `writable = true`。纯内存库使用 `:memory:`。命名内存卷不写入设备目录，复用同一 `NodeStorage` 实例可在新会话恢复已提交内容。
 
-`sqlite-native-wasm` 默认使用原生 SQLite。`sqlite-native` 从该分支分出，移除了 SQLite WASM。混合方案的 `SessionOptions.synchronousDatabases` 只匹配已授权挂载内的完整虚拟路径。每次打开都按当前工作目录解析相对路径。首次打开指定文件时按需加载 WASM，保留连接后动态代码可直接重开该文件。导入模块、构造延迟连接、打开其他文件和原生打开失败均不会触发加载。不同挂载下的同名文件可使用不同引擎。
+`sqlite-native-wasm` 默认使用原生 SQLite，只为显式指定的同步数据库按需加载 SQLite WASM。原生连接失败时直接报告错误。
 
-同一引擎的 `backup()` 直接按页复制。跨引擎时先由源端 SQLite 备份到临时内存库，再把完整映像交给目标引擎逐页备份。源连接持有写事务时备份失败，未提交数据不会写入目标。额外内存随数据库大小增长，目标始终遵守挂载权限。见[混合会话和双向备份测试](../runtime/src/androidTest/java/android/jsruntime/storage/HybridSqliteTest.kt)。
+`sqlite-native` 从 `sqlite-native-wasm` 分出，移除了 SQLite WASM 和 `synchronousDatabases` 选项，磁盘库和内存库都使用原生连接。动态生成的同步代码无法在原调用栈中等待宿主回包。[Roam 示例](PI_ROAM.md)通过官方配置关闭依赖此行为的搜索和上下文工具，不改变用户保存的配置。
 
 ## Worker 与共享内存
 

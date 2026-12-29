@@ -6,6 +6,7 @@ import test from 'node:test'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import loopback from '../../../test/loopback.cjs'
 import sandbox from '../../../test/sandbox.cjs'
+import { nativeSqlitePolicy } from '../android.mjs'
 import { openServer } from '../server.mjs'
 import { WORKER } from '../node_modules/@earendil-works/pi-roam/dist/src/install.js'
 
@@ -39,10 +40,10 @@ async function visit(server) {
   assert.ok((await resource.arrayBuffer()).byteLength > 0)
   const { plugins } = await server.command('plugin-list')
   assert.equal(plugins.length, 44)
-  for (const name of ['pi.search', 'pi.context']) assert.equal(plugins.find(p => p.name === name).state, 'loaded')
+  for (const name of ['pi.search', 'pi.context']) assert.equal(plugins.find(p => p.name === name).state, 'off')
   for (const name of ['pi.files', 'pi.sign-in', 'pi.control']) assert.ok(plugins.some(p => p.name === name))
   const workers = await server.workerScripts()
-  assert.equal(workers.length, 29)
+  assert.equal(workers.length, 27)
   return plugins.map(({ name, state }) => [name, state])
 }
 
@@ -88,7 +89,8 @@ test('servePublishedRoam', { timeout: 120000 }, async t => {
   const worker = process.versions.node.startsWith('24.')
     ? { ...WORKER, execArgv: WORKER.execArgv.filter(flag => flag !== '--managed-zone-memory') }
     : WORKER
-  const start = () => openServer(join(dir, 'state'), join(dir, 'home'), { worker })
+  const admin = await nativeSqlitePolicy(join(dir, 'policy'))
+  const start = () => openServer(join(dir, 'state'), join(dir, 'home'), { worker, admin })
   const server = await start()
   let expected
   let session

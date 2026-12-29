@@ -113,7 +113,6 @@ class JavaScriptRuntime private constructor(
         val prepared = options.copy(
             modules = metadata,
             fileMounts = options.fileMounts.toMap(),
-            synchronousDatabases = options.synchronousDatabases.toSet(),
         )
         return openSession(prepared, null, snapshot, command, testFileIsolation)
     }

@@ -209,7 +209,7 @@ class HostBridge(
                         random.nextBytes(bytes)
                         JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
                     }
-                    "fs", "file", "watch", "sqliteImage", "memory", "mount" -> files.perform(method, args)
+                    "fs", "file", "watch", "memory", "mount" -> files.perform(method, args)
                     "sqlite" -> sqlite.perform(id, args)
                     "sqliteAnswer" -> {
                         sqlite.answer(args)

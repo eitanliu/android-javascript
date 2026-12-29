@@ -38,7 +38,7 @@ class FileAccess(
 
     fun watches() = FileWatches(lock) { name -> paths.resolve(name).toPath() }
 
-    // 路径、句柄和数据库映像共用授权目录锁。文件监听等待事件时不占用该锁。
+    // 路径、句柄和数据库打开操作共用授权目录锁。文件监听等待事件时不占用该锁。
     private suspend fun <T> locked(action: suspend () -> T): T = withContext(Dispatchers.IO) {
         lock.withLock { action() }
     }
@@ -62,12 +62,6 @@ class FileAccess(
             Os.close(descriptor)
         }
     }
-
-    /**
-     * SQLite WASM 在授权目录读入主文件，在交付脚本结果前提交完整的一致性快照。
-     * 同进程提交串行比较原文件内容。外部写入冲突或活动日志不能用过期快照覆盖。
-     */
-    suspend fun sqliteImage(args: JsonArray): JsonElement = locked { paths.sqliteImage(args) }
 
     suspend fun perform(args: JsonArray) = perform(args, identity = false)
 

@@ -19,7 +19,7 @@ import { hasExited, sessionProcess } from './session-process'
 import { processInfo } from './process-info'
 import { childProcess, installChildProcesses } from './child-process'
 import { startCommand } from './script-command'
-import { sqliteModule } from './sqlite/selection'
+import { nativeSqlite } from './sqlite/native'
 import { connect, installTimers, queueCallback } from './bridge'
 import { createLoader } from './modules'
 import { installTestIsolation } from './test-isolation'
@@ -239,7 +239,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
   accessors(http, ['globalAgent'], { writable: true })
   installProxy(http, https)
   const loadDomain = domains(process)
-  const sqlite = sqliteModule(request, system, fs)
+  const sqlite = nativeSqlite(request, system, fs)
   const locks = workerLocks(request, system.worker?.threadId ?? 0)
   installNavigatorLocks(locks)
   const vm = createVM(request)
@@ -262,7 +262,7 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
     },
     buffer, events, process, os, timers, crypto, zlib,
     child_process: childProcess,
-    sqlite: sqlite.api,
+    sqlite,
     worker_threads: Object.assign(await workerThreads(request, system), { locks }),
     async_hooks: asyncHooks,
     string_decoder: stringDecoder,
@@ -311,7 +311,6 @@ globalThis.installRuntime = async (sources, functions, system = {}) => {
         const pending = !hasExited() && checkpoint()
         if (pending) await pending
         if (!hasExited() && storage) await storage.flush()
-        if (!hasExited() && sqlite.flush) await sqlite.flush()
         if (!hasExited() && coverage) await coverage.flush()
         if (!hasExited() && request.flushMemory) await request.flushMemory()
       } finally {

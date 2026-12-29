@@ -16,8 +16,6 @@ class HostFiles(options: SessionOptions) : AutoCloseable {
     private class Disk(
         val access: FileAccess,
         private val identity: Boolean,
-        private val point: String,
-        private val synchronous: Set<String>,
         nextFile: AtomicInteger,
     ) : AutoCloseable {
         private val handles = access.Handles(identity, nextFile)
@@ -27,10 +25,6 @@ class HostFiles(options: SessionOptions) : AutoCloseable {
             "fs" -> access.perform(args, identity)
             "file" -> handles.perform(args)
             "watch" -> watches.perform(args)
-            "sqliteImage" -> {
-                check(point + args[1].jsonPrimitive.content in synchronous) { "Database snapshot denied" }
-                access.sqliteImage(args)
-            }
             else -> throw SecurityException("Unknown volume operation")
         }
 
@@ -42,12 +36,11 @@ class HostFiles(options: SessionOptions) : AutoCloseable {
 
     private val nextFile = AtomicInteger(3)
     private val rootPoint = options.fileMount.orEmpty()
-    private val synchronous = options.synchronousDatabases
     private val disk = (options.fileAccess as? FileAccess)?.let {
-        Disk(it, options.processAccess.identity, rootPoint, synchronous, nextFile)
+        Disk(it, options.processAccess.identity, nextFile)
     }
-    private val mounts = options.fileMounts.filterValues { it is FileAccess }.mapValues { (point, directory) ->
-        Disk(directory as FileAccess, options.processAccess.identity, point, synchronous, nextFile)
+    private val mounts = options.fileMounts.filterValues { it is FileAccess }.mapValues { (_, directory) ->
+        Disk(directory as FileAccess, options.processAccess.identity, nextFile)
     }
     private val memory = buildMap {
         val root = options.fileAccess
@@ -64,7 +57,6 @@ class HostFiles(options: SessionOptions) : AutoCloseable {
         require(path.startsWith('/') && path.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." })
         // 挂载点是目录。不能因缺少相对文件名而把它当作未挂载的内存文件。
         require(path != rootPoint && path !in mounts && path !in memory)
-        check(path !in synchronous) { "Database requires synchronous access" }
         if (disk != null && path.startsWith("$rootPoint/")) {
             return disk.access.sqliteDatabase(path.removePrefix(rootPoint), config)
         }

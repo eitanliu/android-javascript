@@ -51,7 +51,6 @@ export async function startCommand(request, loader, host) {
     channel = scriptIpc(process, {
       child: true, serialization,
       async send(frame) {
-        if (request.volume && request.beforeFile) await request.beforeFile()
         if (request.flushMemory) await request.flushMemory()
         return host.ipcSend(frame)
       },

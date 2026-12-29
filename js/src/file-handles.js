@@ -43,9 +43,7 @@ export function fileHandles(fs, request, filename, ready) {
   async function call(op, fd, ...args) {
     try {
       await ready()
-      const local = op === 'open' ? request.fileViews.lookup(op, fd, args) : request.fileViews.handle(op, fd, args)
-      // 挂载目录中的 WAL 视图也要登记描述符，否则下一次 fstat 会错误地落到内存卷。
-      const result = local === undefined ? await request('file', [op, fd, ...args]).promise : local
+      const result = await request('file', [op, fd, ...args]).promise
       if (op === 'open') request.mountDescriptors?.add(result)
       if (op === 'close') request.mountDescriptors?.delete(fd)
       return result

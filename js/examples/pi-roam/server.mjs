@@ -16,10 +16,10 @@ import { startServer } from './node_modules/@earendil-works/pi-roam/dist/src/ser
 import { observeMcpOrigins } from './mcp-origins.mjs'
 
 // 两端都从发布包的服务入口启动，保留其目录校验、插件发现、登录流程和 HTTP 监听。
-export async function openServer(directory, home, { onMcpOrigins, ...options } = {}, configuration = directory) {
+export async function openServer(directory, home, { onMcpOrigins, admin = NO_ADMIN, ...options } = {}, configuration = directory) {
   const context = BACKGROUND_CONTEXT
   const dirs = await openPiDirs({ ...inOneDirectory(directory), config: configuration }, [])
-  const config = await openConfig(await configPlaces(dirs.config, NO_ADMIN), context)
+  const config = await openConfig(await configPlaces(dirs.config, admin), context)
   const policy = await pluginPolicyOf(config.boot, config.reader.adminPlaces, home, context)
   const server = await startServer({
     dirs, config, policy, home, shipped: [{ path: PLUGINS }], installed: true,

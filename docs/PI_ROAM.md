@@ -4,7 +4,9 @@
 
 「Node.js → 工作目录」选中的真实目录对应 Roam 的 `/home`。默认使用应用私有目录，选择手机共享目录需要用户授予存储访问权。官方环境可能在主目录内创建 `.local/share/pi` 工作子目录。
 
-默认的磁盘模式下，服务数据单独保存在应用私有目录。服务端的 `store.sqlite`、搜索索引 `search.sqlite` 和各会话的 `workers/<会话编号>/store.sqlite` 都写入磁盘。退出页面会结束服务。重新进入后可从侧栏选择原会话，继续使用已有的偏好、会话记录和工作文件。
+默认的磁盘模式下，服务数据单独保存在应用私有目录。服务端的 `store.sqlite` 和各会话的 `workers/<会话编号>/store.sqlite` 由原生 SQLite 直接写入磁盘。退出页面会结束服务。重新进入后可从侧栏选择原会话，继续使用已有的偏好、会话记录和工作文件。
+
+纯原生分支使用 Roam 的 `plugins.deny` 策略关闭会话搜索 `pi.search` 和依赖它的上下文工具 `pi.context`。搜索插件需要在动态脚本中同步开库，宿主端口无法即时返回。策略只存在于当前会话的内存卷，即使用户在 `pi.json` 中启用这两个插件，也不会改写原文件。需要完整搜索和上下文工具时，使用 [`sqlite-native-wasm` 或 `sqlite-wasm`](WORKER_SQLITE.md)。
 
 点击「磁盘」或「内存」直接切换共用的 [Node 存储](NODE_MODULES.md)。切换会重新启动服务，主服务和 Worker 使用同一存储实例下分别授权的目录。内存模式可在同一实例内重新打开会话，切回磁盘或进程退出后释放临时数据。两种模式都直接访问选定的工作目录。
 
@@ -20,7 +22,7 @@ Roam 默认允许系统命令和已配置的 MCP。Shell 及其启动的程序�
 
 ## 验证结果
 
-按[官方文档](https://docs.earendil.com/pi/latest/roam)和 [1.12.0 源码](https://github.com/earendil-works/pi/tree/145f6b3a1f9239e82e587ad60a17290227ae1b55/apps/roam)核对。原生使用 Node.js 26.15.1，Android 使用 API 35 arm64 模拟器和系统 WebView 159.0.8154.107。
+按[官方文档](https://docs.earendil.com/pi/latest/roam)和 [1.12.0 源码](https://github.com/earendil-works/pi/tree/145f6b3a1f9239e82e587ad60a17290227ae1b55/apps/roam)核对。以下为主分支的验证记录，纯原生分支的搜索限制见[平台差异](#平台差异)。原生使用 Node.js 26.15.1，Android 使用 API 35 arm64 模拟器和系统 WebView 159.0.8154.107。
 
 | 功能 | 实际结果 |
 | --- | --- |
@@ -80,7 +82,7 @@ Roam 默认允许系统命令和已配置的 MCP。Shell 及其启动的程序�
 | 设备文件 | `/home` 和 `/state` 分别映射工作目录和当前会话存储目录。`/pi` 只读挂载到 `no_backup/pi/config/`，不随会话存储切换。内存卷用于同步加载 npm 模块和临时本地套接字 |
 | Shell | 原生测试机有 Bash，Android 测试设备上的官方 `bash` 工具按上游逻辑回退到 `/system/bin/sh`。相对路径从实际工作目录解析，Shell 不识别运行库的虚拟挂载点。未安装的命令及 GNU Bash 特有语法不能保证可用 |
 | MCP | 已验证本机 stdio 和回环 HTTP 服务。直接启动 `node` 脚本使用系统 JavaScriptEngine，不会在 Android Shell 内安装 Node、npm 或 npx。未验证外部服务的 OAuth 登录、原生扩展或远程机器 |
-| SQLite | 服务和 Worker 的存储默认使用原生 SQLite。搜索和上下文工具保持启用。搜索插件从动态脚本同步开库，宿主单独为 `/state/roam/server/search.sqlite` 启用 SQLite WASM 并在启动时预先打开。只有该搜索库使用会话内同步视图和快照写回，磁盘上的其他数据库由 SQLite 直接管理 WAL 与锁。[设备用例](../app/src/androidTest/java/com/eitanliu/javascript/sample/RoamTest.kt)在插件创建的索引中插入临时消息，全文检索命中一次，回滚后恢复为零 |
+| SQLite | 服务和 Worker 使用原生 SQLite，支持新建、重开和持久化。纯原生示例仍发现 44 个插件，`pi.search` 和 `pi.context` 状态为 `off`，Worker 脚本为 27 份。不会创建搜索索引或删除已有索引 |
 | 构建与扩展 | 内置版本随应用提供。使用[版本管理](PI_UPDATE.md)时，设备从 npm 获取所选版本，在本机重新编译配套插件与网页。未验证用户另外安装的第三方插件 |
 | 模型与服务 | [兼容端点](https://github.com/earendil-works/pi/blob/145f6b3a1f9239e82e587ad60a17290227ae1b55/apps/roam/plugins/providers/README.md)直接读取配置目录中的 `models.json`。文件与私有偏好均含明文密钥，不在工作目录复制，也不向页面传送密钥。Responses、Anthropic Messages 在官方会话接口上验证真实推理，Anthropic Messages 另测过网页交互。Chat Completions 验证了配置解析 |
 

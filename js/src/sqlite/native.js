@@ -10,9 +10,6 @@ const token = Symbol()
 const connections = new WeakMap()
 const kinds = new WeakMap()
 export const sqliteKind = value => kinds.get(value)
-export function markSqlite(value, kind) {
-  kinds.set(value, kind)
-}
 
 function opened(database) {
   const connection = connections.get(database)
@@ -304,30 +301,23 @@ export function nativeSqlite(request, system, fs) {
     const name = fileName(file)
     return copy(source, new DatabaseSync(name, { open: false }), backupOptions(config))
   }
-  async function copy(source, target, config, capture = false) {
+  async function copy(source, target, config) {
     await target.open()
     const dest = opened(target)
     try {
-      let step
-      try {
-        await dest.send('backupStart', source.id, config.source, config.target)
-        do {
-          step = await dest.send('backupStep', config.rate)
-          if (!step.done) config.progress?.({ totalPages: step.totalPages, remainingPages: step.remainingPages })
-        } while (!step.done)
-      } finally {
-        await dest.send('backupEnd')
+      await dest.send('backupStart', source.id, config.source, config.target)
+      while (true) {
+        const { done, totalPages, remainingPages } = await dest.send('backupStep', config.rate)
+        if (done) return totalPages
+        config.progress?.({ totalPages, remainingPages })
       }
-      return capture ? await target.serialize() : step.totalPages
     } finally {
-      await target.close()
+      try {
+        await dest.send('backupEnd')
+      } finally {
+        await target.close()
+      }
     }
   }
-  return {
-    api: { DatabaseSync, StatementSync, Session, constants: { ...NODE_SQLITE_CONSTANTS }, backup },
-    snapshot(database, source) {
-      const target = new DatabaseSync(':memory:', { open: false })
-      return copy(opened(database), target, backupOptions({ source }), true)
-    },
-  }
+  return { DatabaseSync, StatementSync, Session, constants: { ...NODE_SQLITE_CONSTANTS }, backup }
 }

@@ -311,22 +311,6 @@ if (!page) {
     'Modified dist/index.js to load SWC from a separate asset.\n' + await readFile(amaro + '/LICENSE.md', 'utf8'))
   notices.push('SWC (distributed with amaro@' + metadata.version + ')\n' + await readFile(amaro + '/dist/LICENSE', 'utf8'))
 
-  // 引导代码与二进制分开，未打开数据库的会话不需要读取或运行 SQLite。
-  const pkg = 'node_modules/@sqlite.org/sqlite-wasm'
-  const { name, version } = JSON.parse(await readFile(pkg + '/package.json', 'utf8'))
-  await buildScript({
-    entryPoints: [pkg + '/dist/index.mjs'],
-    outfile: output + '/sqlite3.js',
-    bundle: true,
-    globalName: 'sqliteDriver',
-    format: 'iife',
-    platform: 'neutral',
-    target: 'es2022',
-    define: { 'import.meta.url': '"file:///sqlite3.js"' },
-    minify: true,
-  })
-  await copyFile(pkg + '/dist/sqlite3.wasm', output + '/sqlite3.wasm')
-  notices.push(name + '@' + version + '\n' + await readFile(pkg + '/LICENSE.md', 'utf8'))
   const source = 'https://github.com/nodejs/node/blob/' + process.version + '/src/node_root_certs.h'
   notices.push('Node.js ' + process.version + ' bundled Mozilla CA certificates\n' + source + '\n' +
     await readFile('licenses/node.txt', 'utf8'))

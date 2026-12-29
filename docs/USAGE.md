@@ -114,7 +114,7 @@ runtime.openSession(SessionOptions(fileAccess = FileAccess(dataDir))).use { sess
 
 需要切换存储时，为 `SessionOptions` 或 `ScriptCommand` 传入 `fileAccess = storage.writableDirectory(dir)`。`storage` 默认可用 `NodeStorage.Disk`，改用 `NodeStorage(NodeStorage.Mode.Memory)` 并复用该实例即可在内存中连续打开同一目录。两种存储相互独立，切换请重新打开会话。
 
-主分支与 `sqlite-wasm` 使用官方 SQLite WASM。`sqlite-native` 只使用原生 SQLite。`sqlite-native-wasm` 默认使用原生 SQLite。需要在动态脚本中同步访问时，先挂载目录，再用 `synchronousDatabases` 指定完整虚拟文件路径，例如 `SessionOptions(fileAccess = FileAccess(dataDir, writable = true), fileMount = "/data", synchronousDatabases = setOf("/data/search.db"))`。只有该文件首次打开时才加载 SQLite WASM，其他文件继续使用原生连接。选型、共享内存和同步调用限制见 [Worker 与 SQLite 双端对照](WORKER_SQLITE.md)。
+`sqlite-native` 只使用原生 SQLite。用 `fileAccess` 或 `fileMounts` 授权目录，写入和建库还需 `writable = true`。构造和语句调用需要可等待的脚本入口。主分支与 `sqlite-wasm` 使用 SQLite WASM，`sqlite-native-wasm` 支持为指定文件开启同步访问。详见 [Worker 与 SQLite 双端对照](WORKER_SQLITE.md)。
 
 ### 进程与身份
 

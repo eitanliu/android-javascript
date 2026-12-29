@@ -85,7 +85,7 @@ Worker 支持共享脚本环境变量、标准流重定向和同一根会话的�
 
 ### SQLite 数据库
 
-只通过 `node:sqlite` 导入，不占用 npm 包名 `sqlite`。本分支默认使用宿主编译的 SQLite 3.55.0。仅在 `SessionOptions.synchronousDatabases` 列出的挂载路径上按需加载官方 SQLite WASM 3.55.0。原生连接失败时直接报告错误，不自动切换后端。
+只通过 `node:sqlite` 导入，不占用 npm 包名 `sqlite`。本分支只使用宿主编译的 SQLite 3.55.0。所有连接都走原生接口，运行库没有 SQLite WASM 依赖和同步文件快照入口。
 
 `DatabaseSync` 支持预编译语句、标签缓存、64 位整数、BLOB、列元数据、序列化与反序列化、标量函数、聚合及窗口函数、授权回调和变更集。文件名支持字符串、Buffer 和文件 URL。见[核心断言](../js/test/host-contracts/parity-sqlite.js)、[构造和函数传参](../js/test/contracts/parity-sqlite-construction.js)、[函数与授权](../js/test/host-contracts/parity-sqlite-functions.js)及[会话变更集](../js/test/host-contracts/parity-sqlite-session.js)。
 
@@ -93,13 +93,12 @@ Worker 支持共享脚本环境变量、标准流重定向和同一根会话的�
 | --- | --- |
 | 原生磁盘连接 | `FileAccess` 授权实际目录，建库和写入需要 `writable = true`。主文件、WAL、SHM 和锁由 SQLite 直接管理。独立会话读写同一数据库时遵守快照与事务锁 |
 | 原生内存连接 | `:memory:` 独占一份数据库。内存卷中的同名连接共享会话内的原生 VFS，提交后更新卷中的文件和 WAL。复用同一个 `NodeStorage` 可跨会话重开已提交的数据 |
-| 显式同步文件 | 首次打开时等待 WASM 初始化，后续语句和回调直接在 JS 引擎中执行。挂载目录中的活动 WAL 只在当前会话可见。宿主接收合并后的主库，写回时核对内容版本并原子替换。冲突可能在交付脚本结果时报告，没有跨进程事务锁 |
 
 原生连接的构造、语句、标签和会话方法通过系统消息端口交付结果。入口会自动等待可识别的调用。动态生成的代码、未知高阶回调和失去来源的别名无法保证同步语义。原生迭代在宿主先读取结果集，提前停止迭代不会撤销已完成的行读取。JS 回调需同步返回，无法等待同一连接上的另一条 SQL。运行库不加载 SQLite 共享扩展，脚本授权回调不能放行授权范围外的 `ATTACH` 或 `VACUUM INTO`。
 
-同步文件使用的官方 WASM 以 `OMIT_UTF16` 构建，只支持 UTF-8 数据库。`PRAGMA encoding` 和 `pragma_encoding()` 均遵守授权回调。文件接口可按路径、只读句柄或流读取活动 WAL，最后一个连接关闭后移除日志视图。磁盘提交会在交付求值、套接字和 IPC 结果前等待写回，强制退出可能丢失未完成的写入。
+磁盘连接的活动 WAL 可以通过授权目录的文件接口读取，其他获得同一目录权限的会话也能观察文件的创建、增长、截断和删除。只读访问请使用只读连接，避免在数据库打开期间直接修改主文件和日志。
 
-`backup()` 支持逐页复制和进度回调。跨引擎复制需要额外的完整数据库映像。见[文件对照](../js/test/host-contracts/parity-sqlite-file.js)、[原生连接](../runtime/src/androidTest/java/android/jsruntime/storage/NativeSqliteTest.kt)、[混合后端](../runtime/src/androidTest/java/android/jsruntime/storage/HybridSqliteTest.kt)与[同步文件](../runtime/src/androidTest/java/android/jsruntime/storage/SynchronousSqliteTest.kt)。
+`backup()` 使用 SQLite 原生备份接口，支持逐页复制和进度回调。见[文件对照](../js/test/host-contracts/parity-sqlite-file.js)、[原生连接](../runtime/src/androidTest/java/android/jsruntime/storage/NativeSqliteTest.kt)、[并发与取消](../runtime/src/androidTest/java/android/jsruntime/storage/NativeSessionTest.kt)与[挂载和日志](../runtime/src/androidTest/java/android/jsruntime/storage/SqliteTest.kt)。
 
 ## 模块逐项对照
 
@@ -213,7 +212,7 @@ HTTP 与 HTTPS 共用 `http.ClientRequest`。默认客户端连接由宿主传�
 - 文件句柄使用会话内编号，改名或同名重建后仍指向原对象，关闭会话后失效。实时授权目录支持可转换的同步方法。单独使用 `SessionOptions(memoryFileSystem = true)` 时直接操作内存卷。两种模式的工作目录和环境变化均限当前会话。
 - `NodeStorage(NodeStorage.Mode.Disk)` 与 `NodeStorage(NodeStorage.Mode.Memory)` 使用相同的 `writableDirectory(dir)` 授权接口，结果可作为 `SessionOptions` 或 `ScriptCommand` 的 `fileAccess` 或挂载目录。磁盘模式创建并访问真实目录。内存模式用路径标识卷内目录，不读取同名磁盘文件，也不会向它写入。
 - 需要跨会话重开时复用同一个 `NodeStorage` 实例。内存目录在打开时读取已提交的节点，普通文件、目录、链接与 SQLite 文件的变动由运行库提交。交付结果、IPC 和网络输出前等待当前写入。已经打开的视图不会自动看到另一个会话的改写，同一文件的旧版本提交报 `EBUSY`。强制终止不保证最后一次写入完成。切换存储需重新打开会话，不迁移数据。见[存储测试](../runtime/src/androidTest/java/android/jsruntime/storage/NodeStorageTest.kt)。
-- 动态代码需同步打开已加载的数据库时，可显式指定 `synchronousDatabases`。先在可等待的入口打开挂载路径内的数据库，保留该连接供动态代码建立自己的连接。同步文件操作看到的是该库及附属路径的会话视图，只有 SQL 提交经 SQLite 接口写回主库。外部编辑与直接改写视图不会双向同步。
+- 原生 SQLite 需要等待宿主回包。动态脚本要在同一调用栈中打开数据库时，参见[分支选择](WORKER_SQLITE.md)。
 - 授权目录的 `O_DIRECTORY` 使用当前 ABI 的系统标志，打开普通文件或命名管道报 `ENOTDIR`。命名管道只接受非阻塞打开，避免等待尚未连接的另一端。混合卷按当前设备 ABI 处理目录和不跟随链接的打开标志。
 - `ProcessAccess(identity = true)` 允许访问应用自身的用户名、用户、组、补充组和应用所有文件的归属。`ProcessAccess(resources = true)` 允许按调用读取应用常驻内存、Java 堆、应用进程与应用主线程的资源计数。
 - `ProcessAccess(changeIdentity = true)` 允许请求变更宿主应用用户和组。`ProcessAccess(changePriority = true)` 允许设置应用主线程的 nice 值。四项权限相互独立，默认均关闭。已生效的系统变更会影响宿主，不随会话关闭而撤销。

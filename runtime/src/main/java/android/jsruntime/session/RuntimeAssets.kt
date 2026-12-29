@@ -16,7 +16,7 @@ object RuntimeAssets {
     suspend fun load(assets: AssetManager, resource: String): ByteArray {
         val file = when (resource) {
             "brotli", "zstd" -> "$resource.wasm"
-            "sqlite3.js", "sqlite3.wasm", "amaro.js", "amaro.wasm" -> resource
+            "amaro.js", "amaro.wasm" -> resource
             else -> error("Unknown runtime resource")
         }
         return withContext(Dispatchers.IO) { assets.readWasm("$DIRECTORY/$file") }

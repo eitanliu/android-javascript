@@ -6,7 +6,6 @@ import { installDirectories } from './directory'
 import { memoryVolume } from './memory-volume'
 import { pathModules } from './paths'
 import { fileHandles } from './file-handles'
-import { fileViews } from './file-views'
 import { creationMode, fileMode, fileStats, ownership, Stats, StatFs, timestamp } from './file-metadata'
 import { fileWatches, installStatWatch } from './file-watch'
 import { installVolumeWatch } from './watch-api'
@@ -89,7 +88,6 @@ export function memoryFiles(sources, heapBytes, links = {}, wasmFiles = [], owne
 }
 
 export function fileSystem(request, root, mounted = false) {
-  const views = request.fileViews = fileViews(request.viewDescriptor)
   let cwd = '/'
   process.cwd = () => cwd
   if (!mounted) request.commandDirectory = value => { cwd = value }
@@ -125,14 +123,10 @@ export function fileSystem(request, root, mounted = false) {
     if (polling) op = 'stat'
     const target = filename(file)
     try {
-      if (request.beforeFile) await request.beforeFile()
       if (op !== 'stat') await watches.ready()
-      const local = views.lookup(op, target, args)
-      if (local !== undefined) return local
       const task = request('fs', [op, target, ...args])
       if (polling) task.unref()
-      const result = await task.promise
-      return op === 'readdir' ? views.list(target, result, args[0]) : result
+      return await task.promise
     } catch (error) {
       error.syscall = op
       error.path = rawPath(file)

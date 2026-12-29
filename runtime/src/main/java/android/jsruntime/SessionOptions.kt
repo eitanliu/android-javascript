@@ -48,8 +48,8 @@ import java.io.File
  * fileMounts 可分别授权多个不重叠的宿主目录。每个目录保留自己的权限，文件编号在本会话内统一分配。
  * fileAccess 和 fileMounts 接受 NodeStorage 授权的目录。使用内存目录或挂载点时自动启用同步卷，
  * 在求值交付前向该存储实例提交变更。真实工作目录可单独挂载，脚本子进程需要重新授权。
- * synchronousDatabases 只为已授权挂载内逐个指定的虚拟绝对路径启用 SQLite WASM。其余连接使用宿主原生 SQLite。
- * 指定文件首次打开必须在可等待的入口执行。磁盘挂载提交时写回映像，内存挂载只更新卷内视图，关闭会话后释放。
+ * node:sqlite 只使用宿主原生连接。磁盘挂载直接访问授权文件，内存挂载使用会话内的原生卷。
+ * 数据库调用需要可等待的脚本入口。会话关闭时中断正在运行的操作、回滚未提交事务并释放连接。
  */
 data class SessionOptions(
     val modules: Map<String, String> = emptyMap(),
@@ -73,7 +73,6 @@ data class SessionOptions(
     val useProcessFileOwner: Boolean = false,
     val fileMount: String? = null,
     val fileMounts: Map<String, NodeDirectory> = emptyMap(),
-    val synchronousDatabases: Set<String> = emptySet(),
     val experimentalStreamIter: Boolean = false,
     val experimentalVmModules: Boolean = false,
     val experimentalTestModuleMocks: Boolean = false,
@@ -99,11 +98,6 @@ data class SessionOptions(
             require(fileAccess != null) { "A mount requires a directory" }
         }
         val points = fileMounts.keys.toList() + listOfNotNull(fileMount)
-        for (database in synchronousDatabases) {
-            require(points.any { database.startsWith("$it/") } &&
-                database.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." }
-            ) { "Expected a database in a mounted directory" }
-        }
         for ((index, point) in points.withIndex()) {
             require(point.startsWith('/') && '\u0000' !in point &&
                 point.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." }

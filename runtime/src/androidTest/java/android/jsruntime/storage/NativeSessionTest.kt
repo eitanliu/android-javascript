@@ -28,7 +28,6 @@ class NativeSessionTest {
                 "/one" to FileAccess(first, writable = true),
                 "/two" to FileAccess(second, writable = true),
             ),
-            synchronousDatabases = setOf("/two/data.db"),
         )
         try {
             JavaScriptRuntime.connect(context).use { runtime ->

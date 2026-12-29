@@ -104,7 +104,6 @@ private fun JsonObjectBuilder.putFileAccess(options: SessionOptions, bridge: Hos
     if (options.fileAccess is FileAccess) options.fileMount?.let { put("fileMount", it) }
     put("fileMounts", JsonArray(bridge.diskMounts.map { JsonPrimitive(it) }))
     put("memoryMounts", JsonArray(bridge.memoryMounts.map { JsonPrimitive(it) }))
-    put("synchronousDatabases", JsonArray(options.synchronousDatabases.map { JsonPrimitive(it) }))
     put("useProcessFileOwner", options.useProcessFileOwner)
     put("testFileAccess", options.fileAccess is FileAccess)
     (options.fileAccess as? FileAccess)?.exposedRoot?.let { put("fileRoot", it) }
